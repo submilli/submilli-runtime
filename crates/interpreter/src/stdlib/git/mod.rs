@@ -4,6 +4,7 @@ use crate::runtime::host::permission_denied;
 pub(crate) mod class;
 pub mod declaration;
 mod diff;
+mod executor;
 mod history;
 mod index_limits;
 mod install;
@@ -31,12 +32,10 @@ use crate::stdlib::shared::running_package;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use wasmtime::{Caller, Result, bail};
-
-static WORKERS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
 pub const MODULE_NAME: &str = "submilli:git";
 pub use declaration::package_declaration;
@@ -60,8 +59,13 @@ struct Job {
     metrics: Arc<dyn MetricsSink>,
     secrets: Arc<dyn SecretProvider>,
     http: Arc<dyn HttpClient>,
-    runtime: tokio::runtime::Handle,
     cancelled: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+    /// Blocking pool injected into `gix` and used for synchronous VFS/stage work.
+    executor: gix::BlockingPool,
+    /// Weak reference to the active repository hold shared with `GitBlockingExecutor`
+    /// so blocking workers upgrade it while live without forming an `Arc` cycle.
+    hold: Arc<Mutex<Option<std::sync::Weak<storage::RepositoryHold>>>>,
     max_bytes: u64,
     transferred: Arc<AtomicU64>,
     /// The worker's own file and object work, charged when it returns.
@@ -90,9 +94,8 @@ impl Job {
 
     fn check(&self, capability: &str, context: Value) -> Result<()> {
         self.check_cancelled()?;
-        // Git's decisions are made on a worker thread, after the program's stack is gone;
-        // they attach to the call `GitCall::execute` opened, or open their own in direct
-        // worker tests.
+        // Git's decisions run outside the Wasm call stack; they attach to the
+        // call `GitCall::execute` opened, or open their own in direct tests.
         let site = CallSite::new(
             self.security
                 .recorder()
@@ -121,144 +124,233 @@ impl Job {
         })
     }
 
-    /// One of the workers Git shares across the process, waited for until
-    /// cancelled.
-    fn worker_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
-        let workers = WORKERS
-            .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
-            .clone();
-        // Polled from the worker's own thread, which is not the runtime's.
-        loop {
-            match workers.clone().try_acquire_owned() {
-                Ok(permit) => return Ok(permit),
-                Err(tokio::sync::TryAcquireError::Closed) => {
-                    return Err(crate::runtime::host::fatal_host_error(
-                        "git: workers closed",
-                    ));
-                }
-                Err(tokio::sync::TryAcquireError::NoPermits) => {}
-            }
-            self.check_cancelled()?;
-            std::thread::sleep(std::time::Duration::from_millis(10));
+    fn blocking_executor(&self) -> Option<Arc<dyn gix::BlockingExecutor>> {
+        self.executor.executor().cloned()
+    }
+
+    fn attach_hold(&self, hold: std::sync::Weak<storage::RepositoryHold>) {
+        // Poison may leave hold ownership partly updated; AGENTS.md permits
+        // poisoned-lock panics rather than recovering this ownership state.
+        *self
+            .hold
+            .lock()
+            .expect("git repository hold slot lock poisoned") = Some(hold);
+    }
+
+    fn map_blocking_error(&self, error: gix::Error) -> wasmtime::Error {
+        if self.cancelled.load(Ordering::Acquire) {
+            return wasmtime::Error::msg(executor::CANCELLED_MSG);
+        }
+        crate::runtime::host::fatal_host_error(error.to_string())
+    }
+
+    /// Offloads synchronous repository/VFS work onto the repository's blocking pool.
+    async fn run_blocking<T, F>(&self, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T> + Send + 'static,
+    {
+        self.executor
+            .run(work)
+            .await
+            .map_err(|error| self.map_blocking_error(error))?
+    }
+
+    /// Offloads synchronous I/O work onto the repository's blocking pool.
+    async fn run_blocking_io<T, F>(&self, work: F) -> std::io::Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> std::io::Result<T> + Send + 'static,
+    {
+        match self.executor.run(work).await {
+            Ok(result) => result,
+            Err(error) => Err(std::io::Error::other(error)),
         }
     }
 
     fn check_cancelled(&self) -> Result<()> {
-        if self.cancelled.load(Ordering::Relaxed) {
+        if self.cancelled.load(Ordering::Acquire) {
             bail!("git: operation cancelled");
         }
         Ok(())
     }
 }
-struct CancelOnDrop(Arc<AtomicBool>);
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+
+/// Awaits `future` without lost wakeups, returning `None` immediately when
+/// `cancelled` is set (signalled via `cancel_notify`).
+pub(super) async fn await_cancellable<T>(
+    cancelled: &AtomicBool,
+    cancel_notify: &tokio::sync::Notify,
+    future: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    if cancelled.load(Ordering::Acquire) {
+        return None;
+    }
+    let notified = cancel_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if cancelled.load(Ordering::Acquire) {
+        return None;
+    }
+    tokio::pin!(future);
+    tokio::select! {
+        biased;
+        _ = &mut notified => None,
+        output = &mut future => (!cancelled.load(Ordering::Acquire)).then_some(output),
     }
 }
 
-fn open(vfs: &Vfs, job: &Job, (): ()) -> Result<()> {
+struct CancelOnDrop {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl CancelOnDrop {
+    fn new(cancelled: Arc<AtomicBool>, notify: Arc<tokio::sync::Notify>) -> Self {
+        Self { cancelled, notify }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+async fn open(vfs: Vfs, job: Job, (): ()) -> Result<()> {
     job.authorize("git.open")?;
-    let (_permit, _snapshot) = worker::open_repository(vfs, job)?;
+    let _snapshot = worker::open_repository(&vfs, &job).await?;
     Ok(())
 }
 
-fn status(vfs: &Vfs, job: &Job, (): ()) -> Result<Value> {
+async fn status(vfs: Vfs, job: Job, (): ()) -> Result<Value> {
     job.authorize("git.read")?;
-    let (_permit, snapshot) = worker::open_repository(vfs, job)?;
-    operations::status(&snapshot)
+    let snapshot = worker::open_repository(&vfs, &job).await?;
+    job.run_blocking(move || operations::status(&snapshot))
+        .await
 }
 
-fn branches(vfs: &Vfs, job: &Job, (): ()) -> Result<Value> {
+async fn branches(vfs: Vfs, job: Job, (): ()) -> Result<Value> {
     job.authorize("git.read")?;
-    let (_permit, snapshot) = worker::open_repository(vfs, job)?;
-    operations::branches(&snapshot)
+    let snapshot = worker::open_repository(&vfs, &job).await?;
+    job.run_blocking(move || operations::branches(&snapshot))
+        .await
 }
 
-fn remotes(vfs: &Vfs, job: &Job, (): ()) -> Result<Value> {
+async fn remotes(vfs: Vfs, job: Job, (): ()) -> Result<Value> {
     job.authorize("git.read")?;
-    let (_permit, snapshot) = worker::open_repository(vfs, job)?;
-    operations::remotes(&snapshot)
+    let snapshot = worker::open_repository(&vfs, &job).await?;
+    job.run_blocking(move || operations::remotes(&snapshot))
+        .await
 }
 
-fn log(vfs: &Vfs, job: &Job, arguments: Value) -> Result<Value> {
-    job.authorize("git.read")?;
-    worker::validate_branch_options(&arguments)?;
-    let (_permit, snapshot) = worker::open_repository(vfs, job)?;
-    operations::log(&snapshot, &arguments)
-}
-
-fn diff(vfs: &Vfs, job: &Job, arguments: Value) -> Result<Value> {
+async fn log(vfs: Vfs, job: Job, arguments: Value) -> Result<Value> {
     job.authorize("git.read")?;
     worker::validate_branch_options(&arguments)?;
-    let (_permit, snapshot) = worker::open_repository(vfs, job)?;
-    diff::read(&snapshot, &arguments)
+    let snapshot = worker::open_repository(&vfs, &job).await?;
+    job.run_blocking(move || operations::log(&snapshot, &arguments))
+        .await
 }
 
-fn show(vfs: &Vfs, job: &Job, arguments: ShowArguments) -> Result<effects::OutcomeBytes> {
+async fn diff(vfs: Vfs, job: Job, arguments: Value) -> Result<Value> {
     job.authorize("git.read")?;
-    let (_permit, snapshot) = worker::open_repository(vfs, job)?;
-    operations::show(&snapshot, &arguments.revision, &arguments.path).map(effects::OutcomeBytes)
+    worker::validate_branch_options(&arguments)?;
+    let snapshot = worker::open_repository(&vfs, &job).await?;
+    job.run_blocking(move || diff::read(&snapshot, &arguments))
+        .await
 }
 
-fn ls(vfs: &Vfs, job: &Job, arguments: ListArguments) -> Result<Value> {
+async fn show(vfs: Vfs, job: Job, arguments: ShowArguments) -> Result<effects::OutcomeBytes> {
     job.authorize("git.read")?;
-    let (_permit, snapshot) = worker::open_repository(vfs, job)?;
-    operations::ls(&snapshot, &arguments.revision, &arguments.path)
+    let snapshot = worker::open_repository(&vfs, &job).await?;
+    job.run_blocking(move || {
+        operations::show(&snapshot, &arguments.revision, &arguments.path).map(effects::OutcomeBytes)
+    })
+    .await
 }
 
-fn init(vfs: &Vfs, job: &Job, arguments: Value) -> Result<()> {
-    let branch = worker::requested_branch(&arguments, "main")?;
+async fn ls(vfs: Vfs, job: Job, arguments: ListArguments) -> Result<Value> {
+    job.authorize("git.read")?;
+    let snapshot = worker::open_repository(&vfs, &job).await?;
+    job.run_blocking(move || operations::ls(&snapshot, &arguments.revision, &arguments.path))
+        .await
+}
+
+async fn publish_snapshot(job: &Job, snapshot: storage::Snapshot) -> Result<()> {
+    let job_check = job.clone();
+    job.run_blocking(move || {
+        job_check.check_cancelled()?;
+        job_check.algorithm_fuel.before_effect();
+        snapshot.publish()
+    })
+    .await
+}
+
+async fn init(vfs: Vfs, job: Job, arguments: Value) -> Result<()> {
+    let branch = worker::requested_branch(&arguments, "main")?.to_owned();
     job.check("git.init", serde_json::json!({"path":job.path}))?;
-    let (_permit, snapshot) = worker::create_repository(vfs, job, branch)?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
-    Ok(())
+    let snapshot = worker::create_repository(&vfs, &job, &branch).await?;
+    publish_snapshot(&job, snapshot).await
 }
 
-fn clone_repository(vfs: &Vfs, job: &Job, arguments: CloneArguments) -> Result<()> {
-    let branch = worker::requested_branch(&arguments.options, "")?;
+async fn clone_repository(vfs: Vfs, job: Job, arguments: CloneArguments) -> Result<()> {
+    let branch = worker::requested_branch(&arguments.options, "")?.to_owned();
     let depth = fetch_depth("clone", &arguments.options)?;
     let url = transport::canonical_url(&arguments.url)?;
     job.check(
         "git.clone",
         serde_json::json!({"path":job.path,"remote":url,"remoteName":"origin","branch":branch}),
     )?;
-    let (_permit, mut snapshot) = worker::create_clone_repository(vfs, job, branch)?;
-    worker::clone_repository(&mut snapshot, job, &arguments.url, branch, depth)?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
-    Ok(())
+    let snapshot = worker::create_clone_repository(&vfs, &job, &branch).await?;
+    let snapshot =
+        worker::clone_repository(snapshot, &job, &arguments.url, &branch, depth).await?;
+    publish_snapshot(&job, snapshot).await
 }
 
-fn add(vfs: &Vfs, job: &Job, arguments: Vec<String>) -> Result<()> {
+async fn add(vfs: Vfs, job: Job, arguments: Vec<String>) -> Result<()> {
     job.authorize("git.write")?;
-    let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    operations::add(&snapshot, &arguments)?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
-    Ok(())
+    let snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let job_check = job.clone();
+    job.run_blocking(move || {
+        operations::add(&snapshot, &arguments)?;
+        job_check.check_cancelled()?;
+        job_check.algorithm_fuel.before_effect();
+        snapshot.publish()
+    })
+    .await
 }
 
-fn commit(vfs: &Vfs, job: &Job, arguments: CommitArguments) -> Result<String> {
-    let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
+async fn commit(vfs: Vfs, job: Job, arguments: CommitArguments) -> Result<String> {
+    let snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let (snapshot, branch) = job
+        .run_blocking(move || {
+            let branch = operations::current_branch(&snapshot)?;
+            Ok((snapshot, branch))
+        })
+        .await?;
     job.check(
         "git.commit",
-        serde_json::json!({"path":job.path,"branch":operations::current_branch(&snapshot)?}),
+        serde_json::json!({"path":job.path,"branch":branch}),
     )?;
-    let id = operations::commit(
-        &snapshot,
-        &arguments.message,
-        arguments.allow_empty,
-        &job.config,
-    )?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
-    Ok(id)
+    let job_check = job.clone();
+    job.run_blocking(move || {
+        let id = operations::commit(
+            &snapshot,
+            &arguments.message,
+            arguments.allow_empty,
+            &job_check.config,
+        )?;
+        job_check.check_cancelled()?;
+        job_check.algorithm_fuel.before_effect();
+        snapshot.publish()?;
+        Ok(id)
+    })
+    .await
 }
 
 /// Reads `allowEmpty` from `Repository.commit`'s options; missing, undefined or null is false.
@@ -270,44 +362,56 @@ fn allow_empty(options: &Value) -> Result<bool> {
     }
 }
 
-fn create_branch(vfs: &Vfs, job: &Job, arguments: BranchArguments) -> Result<()> {
+async fn create_branch(vfs: Vfs, job: Job, arguments: BranchArguments) -> Result<()> {
     job.authorize("git.write")?;
-    let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    operations::create_branch(&snapshot, &arguments.name, &arguments.start)?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
-    Ok(())
+    let snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let job_check = job.clone();
+    job.run_blocking(move || {
+        operations::create_branch(&snapshot, &arguments.name, &arguments.start)?;
+        job_check.check_cancelled()?;
+        job_check.algorithm_fuel.before_effect();
+        snapshot.publish()
+    })
+    .await
 }
 
-fn switch_branch(vfs: &Vfs, job: &Job, arguments: String) -> Result<()> {
+async fn switch_branch(vfs: Vfs, job: Job, arguments: String) -> Result<()> {
     job.authorize("git.write")?;
-    let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    operations::checkout(&snapshot, &arguments)?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
-    Ok(())
+    let snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let job_check = job.clone();
+    job.run_blocking(move || {
+        operations::checkout(&snapshot, &arguments)?;
+        job_check.check_cancelled()?;
+        job_check.algorithm_fuel.before_effect();
+        snapshot.publish()
+    })
+    .await
 }
 
-fn add_remote(vfs: &Vfs, job: &Job, arguments: RemoteArguments) -> Result<()> {
+async fn add_remote(vfs: Vfs, job: Job, arguments: RemoteArguments) -> Result<()> {
     job.authorize("git.write")?;
-    let (_permit, mut snapshot) = worker::open_repository_for_write(vfs, job)?;
-    operations::add_remote(&mut snapshot, &arguments.name, &arguments.url)?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
-    Ok(())
+    let mut snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let job_check = job.clone();
+    job.run_blocking(move || {
+        operations::add_remote(&mut snapshot, &arguments.name, &arguments.url)?;
+        job_check.check_cancelled()?;
+        job_check.algorithm_fuel.before_effect();
+        snapshot.publish()
+    })
+    .await
 }
 
-fn set_remote_url(vfs: &Vfs, job: &Job, arguments: RemoteArguments) -> Result<()> {
+async fn set_remote_url(vfs: Vfs, job: Job, arguments: RemoteArguments) -> Result<()> {
     job.authorize("git.write")?;
-    let (_permit, mut snapshot) = worker::open_repository_for_write(vfs, job)?;
-    operations::set_remote_url(&mut snapshot, &arguments.name, &arguments.url)?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
-    Ok(())
+    let mut snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let job_check = job.clone();
+    job.run_blocking(move || {
+        operations::set_remote_url(&mut snapshot, &arguments.name, &arguments.url)?;
+        job_check.check_cancelled()?;
+        job_check.algorithm_fuel.before_effect();
+        snapshot.publish()
+    })
+    .await
 }
 
 /// Default commit depth for shallow `clone` and initial `fetch`.
@@ -388,42 +492,39 @@ fn fetch_depth(op: &str, options: &Value) -> Result<FetchDepth> {
     }
 }
 
-fn fetch(vfs: &Vfs, job: &Job, arguments: FetchArguments) -> Result<Value> {
-    let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    let branches = transport::fetch(
-        &snapshot,
-        job,
+async fn fetch(vfs: Vfs, job: Job, arguments: FetchArguments) -> Result<Value> {
+    let snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let (snapshot, branches) = transport::fetch(
+        snapshot,
+        &job,
         &arguments.remote,
         &arguments.branch,
         arguments.depth,
-    )?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
+    )
+    .await?;
+    publish_snapshot(&job, snapshot).await?;
     Ok(serde_json::json!({"branches":branches.branches}))
 }
 
-fn pull(vfs: &Vfs, job: &Job, arguments: FetchArguments) -> Result<Value> {
-    let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    let result = transport::pull(
-        &snapshot,
-        job,
+async fn pull(vfs: Vfs, job: Job, arguments: FetchArguments) -> Result<Value> {
+    let snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let (snapshot, result) = transport::pull(
+        snapshot,
+        &job,
         &arguments.remote,
         &arguments.branch,
         arguments.depth,
-    )?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
+    )
+    .await?;
+    publish_snapshot(&job, snapshot).await?;
     Ok(result)
 }
 
-fn push(vfs: &Vfs, job: &Job, arguments: PushArguments) -> Result<Value> {
-    let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    let result = transport::push(&snapshot, job, &arguments.remote, &arguments.branch)?;
-    job.check_cancelled()?;
-    job.algorithm_fuel.before_effect();
-    snapshot.publish()?;
+async fn push(vfs: Vfs, job: Job, arguments: PushArguments) -> Result<Value> {
+    let snapshot = worker::open_repository_for_write(&vfs, &job).await?;
+    let (snapshot, result) =
+        transport::push(snapshot, &job, &arguments.remote, &arguments.branch).await?;
+    publish_snapshot(&job, snapshot).await?;
     Ok(result)
 }
 
@@ -624,7 +725,7 @@ impl GitCall {
         });
     }
 
-    async fn execute<A, T, M, F>(
+    async fn execute<A, T, M, F, Fut>(
         &mut self,
         caller: &mut Caller<'_, StoreData>,
         path: String,
@@ -636,7 +737,8 @@ impl GitCall {
         A: Serialize + Send + 'static,
         T: Serialize + DeserializeOwned + Send + 'static,
         M: FnOnce(&str, &A) -> Value,
-        F: FnOnce(&Vfs, &Job, A) -> Result<T> + Send + 'static,
+        F: FnOnce(Vfs, Job, A) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send,
     {
         let op = self.operation;
         let principal = running_package(&*caller)
@@ -684,8 +786,21 @@ impl GitCall {
                 let args = request.arguments;
                 let budget = worker_budget;
                 let cancelled = Arc::new(AtomicBool::new(false));
-                let cancel_guard = CancelOnDrop(cancelled.clone());
-                // The worker stops itself once its work passes what the run has left.
+                let cancel_notify = Arc::new(tokio::sync::Notify::new());
+                let cancel_guard = CancelOnDrop::new(cancelled.clone(), cancel_notify.clone());
+                let blocking_error = Arc::new(Mutex::new(None));
+                let hold = Arc::new(Mutex::new(None));
+                let executor = gix::BlockingPool::new(Arc::new(executor::GitBlockingExecutor {
+                    workers: caller.data().blocking_work.handle(),
+                    budget: Arc::clone(&budget),
+                    hold: Arc::clone(&hold),
+                    cancelled: cancelled.clone(),
+                    cancel_notify: cancel_notify.clone(),
+                    fatal_error: blocking_error.clone(),
+                    #[cfg(test)]
+                    path: path.clone(),
+                }));
+                // The operation stops itself once its work passes what the run has left.
                 let meter = Arc::new(meter::Meter::new(
                     fuel::remaining_fuel(&mut *caller)?,
                     Some(cancelled.clone()),
@@ -699,12 +814,10 @@ impl GitCall {
                     metrics: caller.data().metrics.clone(),
                     secrets: caller.data().secret_provider.clone(),
                     http: caller.data().http_client.clone(),
-                    runtime: tokio::runtime::Handle::try_current().map_err(|_| {
-                        crate::runtime::host::fatal_host_error(
-                            "git worker requires a Tokio runtime",
-                        )
-                    })?,
                     cancelled,
+                    cancel_notify,
+                    executor,
+                    hold,
                     max_bytes,
                     transferred: Arc::new(AtomicU64::new(0)),
                     meter: Arc::clone(&meter),
@@ -716,20 +829,27 @@ impl GitCall {
                 let vfs = caller.data().vfs.clone();
                 let denial = job.denial.clone();
                 let principal = job.caller.clone();
-                let outcome = caller
-                    .data_mut()
-                    .blocking_work
-                    .spawn(move || {
-                        job.check_cancelled()?;
-                        let _budget = budget;
-                        operation(&vfs, &job, args)
-                    })
-                    .await
-                    .map_err(blocking_worker_failure)
-                    .and_then(|result| result);
+                let outcome = async move {
+                    job.check_cancelled()?;
+                    let _budget = budget;
+                    operation(vfs, job, args).await
+                }
+                .await;
                 // The work is done, and may be published, whether or not it succeeded:
                 // it is settled, not refused.
                 meter.settle(&mut *caller)?;
+                if let Some(blocking) = blocking_error
+                    .lock()
+                    .expect("git blocking executor error lock poisoned")
+                    .take()
+                {
+                    if let Err(error) = outcome
+                        && error.is::<stage::NeedsHostRecovery>()
+                    {
+                        return Err(crate::runtime::host::fatal_host_error(error));
+                    }
+                    return Err(blocking_worker_failure(blocking));
+                }
                 if let Err(error) = &outcome
                     && meter.is_exhausted()
                     && !crate::runtime::host::ends_the_run(error)
@@ -767,7 +887,6 @@ impl GitCall {
         .await
     }
 }
-
 fn blocking_worker_failure(error: crate::runtime::blocking::BlockingWorkError) -> wasmtime::Error {
     crate::runtime::host::fatal_host_error("git blocking worker failed").context(error)
 }

@@ -1,14 +1,18 @@
-//! Blocking gix transport over the embedder's policy-controlled HTTP client.
+//! Native async gix transport over the embedder's policy-controlled HTTP client.
 use super::{Job, operations, storage::Snapshot};
 use crate::stdlib::http::transport::{HttpError, HttpRequest};
 use base64::Engine;
-use gix::protocol::transport::client::blocking_io::http;
+use gix::protocol::futures_io::{AsyncBufRead, AsyncRead, AsyncWrite};
+use gix::protocol::transport::client::async_io::http;
 use serde_json::json;
-use std::io::{self, BufRead, Cursor, Read, Seek, Write};
+use std::future::Future;
+use std::io::{self, BufRead, Read, Seek, Write};
+use std::pin::Pin;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::task::{Context, Poll};
 use wasmtime::{Result, bail};
 
 pub fn validate_url(value: &str) -> Result<()> {
@@ -39,57 +43,71 @@ pub struct FetchResult {
 }
 
 #[allow(clippy::result_large_err)] // Gix fixes the credentials callback error type.
-pub fn fetch(
-    snapshot: &Snapshot,
+pub async fn fetch(
+    snapshot: Snapshot,
     job: &Job,
     remote_name: &str,
     branch: &str,
     depth: super::FetchDepth,
-) -> Result<FetchResult> {
-    fetch_inner(snapshot, job, remote_name, branch, depth).map_err(classify_fetch_failure)
+) -> Result<(Snapshot, FetchResult)> {
+    fetch_inner(snapshot, job, remote_name, branch, depth)
+        .await
+        .map_err(classify_fetch_failure)
 }
 
-/// A fetch failure as the program sees it: a broken HTTP setup is fatal to the
-/// host, a limit of Git's own keeps its type, anything else is as it is.
+/// A fetch failure as the program sees it: a broken HTTP setup or executor
+/// failure is fatal to the host, a limit of Git's own keeps its type, safe
+/// client diagnostics surface directly, and anything else is as it is.
 fn classify_fetch_failure(error: wasmtime::Error) -> wasmtime::Error {
-    if let Some(message) = http_setup_failure(&error) {
-        return crate::runtime::host::fatal_host_error(message);
-    }
-    // A limit reached before any pack arrives, while the remote's references
-    // are read, says what to raise as it would later.
-    own_limit(&error).unwrap_or(error)
+    known_fetch_failure(&error).unwrap_or(error)
 }
 
 #[allow(clippy::result_large_err)]
-fn fetch_inner(
-    snapshot: &Snapshot,
+async fn fetch_inner(
+    snapshot: Snapshot,
     job: &Job,
     remote_name: &str,
     branch: &str,
     depth: super::FetchDepth,
-) -> Result<FetchResult> {
-    let remotes = snapshot.remotes()?;
-    let url = remotes
-        .get(remote_name)
-        .ok_or_else(|| wasmtime::Error::msg("git.fetch: remote not found"))?;
-    validate_url(url)?;
+) -> Result<(Snapshot, FetchResult)> {
+    let remote_owned = remote_name.to_owned();
+    let (snapshot, url) = job
+        .run_blocking(move || {
+            let remotes = snapshot.remotes()?;
+            let url = remotes
+                .get(&remote_owned)
+                .ok_or_else(|| wasmtime::Error::msg("git.fetch: remote not found"))?
+                .clone();
+            validate_url(&url)?;
+            Ok((snapshot, url))
+        })
+        .await?;
     job.check(
         job.remote_capability(),
         json!({"path":job.path,"remote":url,"remoteName":remote_name,"branch":branch}),
     )?;
-    let mut graph = super::history::validate_fetch_graph(snapshot)?;
-    let remote = snapshot
-        .repo
+
+    let job_setup = job.clone();
+    let url_setup = url.clone();
+    let (snapshot, mut graph, transport, sync_repo) = job
+        .run_blocking(move || {
+            let graph = super::history::validate_fetch_graph(&snapshot)?;
+            let transport = http_transport(
+                &snapshot,
+                &job_setup,
+                &url_setup,
+                ClientService::UploadPack {
+                    objects: Arc::new(snapshot.thread_safe_objects()?),
+                },
+            )?;
+            let sync_repo = snapshot.sync_repo();
+            Ok((snapshot, graph, transport, sync_repo))
+        })
+        .await?;
+
+    let remote = sync_repo
         .remote_at_without_url_rewrite(url.as_str())?
         .with_fetch_tags(gix::remote::fetch::Tags::None);
-    let transport = http_transport(
-        snapshot,
-        job,
-        url,
-        ClientService::UploadPack {
-            objects: Arc::new(snapshot.thread_safe_objects()?),
-        },
-    )?;
     let connection = remote
         .to_connection_with_transport(transport)
         .with_credentials(|_| Ok(None));
@@ -113,75 +131,106 @@ fn fetch_inner(
         }
     };
     let prepared = connection
-        .prepare_fetch(gix::progress::Discard, options)?
+        .prepare_fetch(gix::progress::Discard, options)
+        .await?
         .with_shallow(shallow);
     // Advertised IDs may already exist locally without any local ref. Gix adds
     // those dangling commits to its negotiation graph as well.
-    for mapping in &prepared.ref_map().mappings {
-        if let Some(id) = mapping.remote.as_id() {
-            graph.include(id.to_owned())?;
-        }
-    }
-    graph.validate_pending()?;
+    let advertised_ids: Vec<gix::ObjectId> = prepared
+        .ref_map()
+        .mappings
+        .iter()
+        .filter_map(|mapping| mapping.remote.as_id().map(ToOwned::to_owned))
+        .collect();
     let default_branch = remote_default_branch(&prepared.ref_map().remote_refs);
-    let destinations: Vec<_> = prepared
+    let destinations: Vec<String> = prepared
         .ref_map()
         .mappings
         .iter()
         .filter_map(|mapping| mapping.local.as_ref().map(ToString::to_string))
         .collect();
-    snapshot.validate_reference_updates(&destinations)?;
-    let mut branches = Vec::new();
-    for map in &prepared.ref_map().mappings {
-        if let Some(local) = &map.local {
+    let prefix = format!("refs/remotes/{remote_name}/");
+    let branches: Vec<String> = prepared
+        .ref_map()
+        .mappings
+        .iter()
+        .filter_map(|map| {
+            let local = map.local.as_ref()?;
             let name = local.to_string();
-            let prefix = format!("refs/remotes/{remote_name}/");
-            if let Some(branch) = name.strip_prefix(&prefix) {
-                job.check(
-                    job.remote_capability(),
-                    json!({"path":job.path,"remote":url,"remoteName":remote_name,"branch":branch}),
-                )?;
-                branches.push(branch.to_owned());
+            name.strip_prefix(&prefix).map(str::to_owned)
+        })
+        .collect();
+
+    let snapshot = job
+        .run_blocking(move || {
+            for id in advertised_ids {
+                graph.include(&snapshot, id)?;
             }
-        }
+            graph.validate_pending(&snapshot)?;
+            snapshot.validate_reference_updates(&destinations)?;
+            Ok(snapshot)
+        })
+        .await?;
+
+    for branch in &branches {
+        job.check(
+            job.remote_capability(),
+            json!({"path":job.path,"remote":url,"remoteName":remote_name,"branch":branch}),
+        )?;
     }
     snapshot.invalidate_reference_cache()?;
+
     let outcome = prepared
         .receive(gix::progress::Discard, &job.cancelled)
+        .await
         .map_err(|error| redact_fetch_failure(error.into(), already_shallow))?;
-    if let gix::remote::fetch::Status::Change {
-        write_pack_bundle, ..
-    } = &outcome.status
-        && let Some(stem) = write_pack_bundle
+
+    let pack_info = match &outcome.status {
+        gix::remote::fetch::Status::Change {
+            write_pack_bundle, ..
+        } => write_pack_bundle
             .data_path
             .as_deref()
             .and_then(std::path::Path::file_stem)
             .and_then(std::ffi::OsStr::to_str)
-    {
-        // gix hashed every object it indexed: the pack needs no check.
-        let packs = snapshot.staged_packs()?;
-        super::pack_index_check::trust(&packs, stem)?;
-        // The pack and its index written; inflating and hashing its objects
-        // was counted when the response was checked.
-        let pack_bytes = packs.metadata(format!("{stem}.pack"))?.len();
-        let objects = u64::from(write_pack_bundle.index.num_objects);
-        snapshot.meter.syscalls(8);
-        snapshot.meter.io(pack_bytes);
-        snapshot.meter.elements(objects);
-    }
-    Ok(FetchResult {
-        branches,
-        default_branch,
-    })
+            .map(|stem| {
+                (
+                    stem.to_owned(),
+                    u64::from(write_pack_bundle.index.num_objects),
+                )
+            }),
+        _ => None,
+    };
+    let snapshot = if let Some((stem, objects)) = pack_info {
+        job.run_blocking(move || {
+            // gix hashed every object it indexed: the pack needs no check.
+            let packs = snapshot.staged_packs()?;
+            super::pack_index_check::trust(&packs, &stem)?;
+            // The pack and its index written; inflating and hashing its objects
+            // was counted when the response was checked.
+            let pack_bytes = packs.metadata(format!("{stem}.pack"))?.len();
+            snapshot.meter.syscalls(8);
+            snapshot.meter.io(pack_bytes);
+            snapshot.meter.elements(objects);
+            Ok(snapshot)
+        })
+        .await?
+    } else {
+        snapshot
+    };
+
+    Ok((
+        snapshot,
+        FetchResult {
+            branches,
+            default_branch,
+        },
+    ))
 }
 
 fn redact_fetch_failure(error: wasmtime::Error, already_shallow: bool) -> wasmtime::Error {
-    if let Some(message) = http_setup_failure(&error) {
-        return crate::runtime::host::fatal_host_error(message);
-    }
-    // A limit of Git's own says what to raise; nothing in it came from the remote.
-    if let Some(limit) = own_limit(&error) {
-        return limit;
+    if let Some(known) = known_fetch_failure(&error) {
+        return known;
     }
     // `submilli-gix-protocol` raises this as a validation message rather than a typed error enum.
     if find_cause(&error, |cause| {
@@ -200,6 +249,34 @@ fn redact_fetch_failure(error: wasmtime::Error, already_shallow: bool) -> wasmti
         return wasmtime::Error::msg(message);
     }
     wasmtime::Error::msg("git: fetch failed while receiving repository data")
+}
+
+fn known_fetch_failure(error: &wasmtime::Error) -> Option<wasmtime::Error> {
+    if let Some(mapped) = blocking_executor_failure(error) {
+        return Some(mapped);
+    }
+    if let Some(message) = http_setup_failure(error) {
+        return Some(crate::runtime::host::fatal_host_error(message));
+    }
+    // A limit of Git's own says what to raise; nothing in it came from the remote.
+    if let Some(limit) = own_limit(error) {
+        return Some(limit);
+    }
+    // Safe host-generated diagnostics (cancellation, auth/redirect refusal)
+    // contain no remote body text or secrets and must not be masked by redaction.
+    client_message(error).map(|message| wasmtime::Error::msg(message.to_owned()))
+}
+
+fn blocking_executor_failure(error: &wasmtime::Error) -> Option<wasmtime::Error> {
+    find_cause(error, |cause| {
+        let exec = cause.downcast_ref::<gix::BlockingExecutorError>()?;
+        let message = exec.message();
+        if message == super::executor::CANCELLED_MSG {
+            Some(wasmtime::Error::msg(super::executor::CANCELLED_MSG))
+        } else {
+            Some(crate::runtime::host::fatal_host_error(message.to_owned()))
+        }
+    })
 }
 
 /// The limit of Git's own that `error` comes from, if it does, as the program
@@ -306,105 +383,145 @@ fn remote_default_branch(remote_refs: &[gix::protocol::handshake::Ref]) -> Optio
     })
 }
 
-pub fn pull(
-    snapshot: &Snapshot,
+pub async fn pull(
+    snapshot: Snapshot,
     job: &Job,
     remote: &str,
     requested_branch: &str,
     depth: super::FetchDepth,
-) -> Result<serde_json::Value> {
-    let current = operations::current_branch(snapshot)?
-        .ok_or_else(|| wasmtime::Error::msg("git.pull: detached HEAD"))?;
+) -> Result<(Snapshot, serde_json::Value)> {
+    let (snapshot, current, old) = job
+        .run_blocking(move || {
+            let current = operations::current_branch(&snapshot)?
+                .ok_or_else(|| wasmtime::Error::msg("git.pull: detached HEAD"))?;
+            let old = super::history::resolve_commit(&snapshot, "HEAD")?.id;
+            Ok((snapshot, current, old))
+        })
+        .await?;
     let branch = if requested_branch.is_empty() {
-        current.as_str()
+        current.clone()
     } else {
-        requested_branch
+        requested_branch.to_owned()
     };
-    let old = super::history::resolve_commit(snapshot, "HEAD")?.id;
-    fetch(snapshot, job, remote, branch, depth)?;
-    let next =
-        super::history::resolve_commit(snapshot, &format!("refs/remotes/{remote}/{branch}"))?.id;
-    if old != next && !super::history::is_ancestor(snapshot, old, next)? {
-        if !snapshot.shallow_commits()?.is_empty() {
-            bail!(
-                "git.pull: cannot fast-forward across a shallow boundary or diverged branches; retry with a larger options.depth or {{ shallow: false }}"
-            );
+    let (snapshot, _) = fetch(snapshot, job, remote, &branch, depth).await?;
+    let remote_ref = format!("refs/remotes/{remote}/{branch}");
+    job.run_blocking(move || {
+        let next = super::history::resolve_commit(&snapshot, &remote_ref)?.id;
+        if old != next && !super::history::is_ancestor(&snapshot, old, next)? {
+            if !snapshot.shallow_commits()?.is_empty() {
+                bail!(
+                    "git.pull: cannot fast-forward across a shallow boundary or diverged branches; retry with a larger options.depth or {{ shallow: false }}"
+                );
+            }
+            bail!("git.pull: branches diverged; only fast-forward is supported");
         }
-        bail!("git.pull: branches diverged; only fast-forward is supported");
-    }
-    let tree = snapshot.repo.find_commit(next)?.tree_id()?.detach();
-    let files = operations::tree_entries(snapshot, tree)?;
-    operations::replace_worktree(snapshot, &files)?;
-    snapshot.invalidate_reference_cache()?;
-    snapshot.repo.reference(
-        format!("refs/heads/{current}"),
-        next,
-        gix::refs::transaction::PreviousValue::MustExistAndMatch(old.into()),
-        "pull: fast-forward",
-    )?;
-    Ok(json!({"previous":old.to_string(),"current":next.to_string()}))
+        let tree = snapshot.repo.find_commit(next)?.tree_id()?.detach();
+        let files = operations::tree_entries(&snapshot, tree)?;
+        operations::replace_worktree(&snapshot, &files)?;
+        snapshot.invalidate_reference_cache()?;
+        snapshot.repo.reference(
+            format!("refs/heads/{current}"),
+            next,
+            gix::refs::transaction::PreviousValue::MustExistAndMatch(old.into()),
+            "pull: fast-forward",
+        )?;
+        Ok((
+            snapshot,
+            json!({"previous":old.to_string(),"current":next.to_string()}),
+        ))
+    })
+    .await
 }
 
 /// Headroom reserved inside `snapshot.max_bytes` for the pkt-line ref-update
 /// command header and flush so gix hits `ResourceExhaustion` (`MemoryLimit`)
-/// cleanly before `RequestWriter::write` trips `job.max_bytes`.
+/// cleanly before `RequestWriter` trips `job.max_bytes`.
 const PUSH_COMMAND_HEADER_HEADROOM: u64 = 65_536;
 
-pub fn push(
-    snapshot: &Snapshot,
+pub async fn push(
+    snapshot: Snapshot,
     job: &Job,
     remote_name: &str,
     requested_branch: &str,
-) -> Result<serde_json::Value> {
-    push_inner(snapshot, job, remote_name, requested_branch).map_err(classify_push_failure)
+) -> Result<(Snapshot, serde_json::Value)> {
+    push_inner(snapshot, job, remote_name, requested_branch)
+        .await
+        .map_err(classify_push_failure)
 }
 
 #[allow(clippy::result_large_err)] // Gix fixes the credentials callback error type.
-fn push_inner(
-    snapshot: &Snapshot,
+async fn push_inner(
+    snapshot: Snapshot,
     job: &Job,
     remote_name: &str,
     requested_branch: &str,
-) -> Result<serde_json::Value> {
-    let branch = if requested_branch.is_empty() {
-        operations::current_branch(snapshot)?
-            .ok_or_else(|| wasmtime::Error::msg("git.push: detached HEAD"))?
-    } else {
-        requested_branch.to_owned()
-    };
-    super::storage::validate_branch(&branch)?;
-    let remotes = snapshot.remotes()?;
-    let url = remotes
-        .get(remote_name)
-        .ok_or_else(|| wasmtime::Error::msg("git.push: remote not found"))?;
-    let canonical = canonical_url(url)?;
+) -> Result<(Snapshot, serde_json::Value)> {
+    let remote_owned = remote_name.to_owned();
+    let requested_owned = requested_branch.to_owned();
+    let (snapshot, branch, url, canonical) = job
+        .run_blocking(move || {
+            let branch = if requested_owned.is_empty() {
+                operations::current_branch(&snapshot)?
+                    .ok_or_else(|| wasmtime::Error::msg("git.push: detached HEAD"))?
+            } else {
+                requested_owned
+            };
+            super::storage::validate_branch(&branch)?;
+            let remotes = snapshot.remotes()?;
+            let url = remotes
+                .get(&remote_owned)
+                .ok_or_else(|| wasmtime::Error::msg("git.push: remote not found"))?
+                .clone();
+            let canonical = canonical_url(&url)?;
+            Ok((snapshot, branch, url, canonical))
+        })
+        .await?;
+
     job.check(
         "git.push",
         json!({"path": job.path, "remote": canonical, "remoteName": remote_name, "branch": branch}),
     )?;
 
     let local_ref_name = format!("refs/heads/{branch}");
-    snapshot.validate_reference_spelling(&local_ref_name)?;
-    let Some(local_ref) = snapshot.repo.try_find_reference(&local_ref_name)? else {
-        bail!("git.push: local branch '{branch}' does not exist");
-    };
-    let Some(local_oid) = local_ref.try_id() else {
-        bail!(
-            "git: symbolic local branch aliases are unsupported; select a direct branch with native Git"
-        );
-    };
-    if snapshot.repo.find_header(local_oid)?.kind() != gix::objs::Kind::Commit {
-        bail!("git.push: local branch '{branch}' does not point to a commit");
-    }
-    super::object::commit(snapshot, local_oid.detach(), snapshot.max_bytes)?;
-
     let tracking_ref = format!("refs/remotes/{remote_name}/{branch}");
-    snapshot.validate_reference_updates(std::slice::from_ref(&tracking_ref))?;
-    check_tracking_ref_conflicts(snapshot, &tracking_ref)?;
+    let local_ref_setup = local_ref_name.clone();
+    let tracking_ref_setup = tracking_ref.clone();
+    let branch_setup = branch.clone();
+    let url_setup = url.clone();
+    let job_setup = job.clone();
 
-    let remote = snapshot.repo.remote_at_without_url_rewrite(url.as_str())?;
-    let transfer = snapshot.transfer();
-    let transport = http_transport(snapshot, job, url, ClientService::ReceivePack)?;
+    let (snapshot, transfer, max_bytes, transport, sync_repo) = job
+        .run_blocking(move || {
+            snapshot.validate_reference_spelling(&local_ref_setup)?;
+            let local_oid = {
+                let Some(local_ref) = snapshot.repo.try_find_reference(&local_ref_setup)? else {
+                    bail!("git.push: local branch '{branch_setup}' does not exist");
+                };
+                let Some(local_oid) = local_ref.try_id() else {
+                    bail!(
+                        "git: symbolic local branch aliases are unsupported; select a direct branch with native Git"
+                    );
+                };
+                if snapshot.repo.find_header(local_oid)?.kind() != gix::objs::Kind::Commit {
+                    bail!("git.push: local branch '{branch_setup}' does not point to a commit");
+                }
+                local_oid.detach()
+            };
+            super::object::commit(&snapshot, local_oid, snapshot.max_bytes)?;
+
+            snapshot.validate_reference_updates(std::slice::from_ref(&tracking_ref_setup))?;
+            check_tracking_ref_conflicts(&snapshot, &tracking_ref_setup)?;
+
+            let transfer = snapshot.transfer();
+            let max_bytes = snapshot.max_bytes;
+            let transport =
+                http_transport(&snapshot, &job_setup, &url_setup, ClientService::ReceivePack)?;
+            let sync_repo = snapshot.sync_repo();
+            Ok((snapshot, transfer, max_bytes, transport, sync_repo))
+        })
+        .await?;
+
+    let remote = sync_repo.remote_at_without_url_rewrite(url.as_str())?;
     let connection = remote
         .to_connection_with_transport(transport)
         .with_credentials(|_| Ok(None));
@@ -417,8 +534,7 @@ fn push_inner(
         gix::refspec::parse::Operation::Push,
     )?
     .to_owned();
-    let max_pack_bytes = snapshot
-        .max_bytes
+    let max_pack_bytes = max_bytes
         .saturating_sub(PUSH_COMMAND_HEADER_HEADROOM)
         .max(1);
     let options = gix::remote::push::Options {
@@ -426,34 +542,41 @@ fn push_inner(
         handshake_parameters: Vec::new(),
         limits: gix::remote::push::Limits {
             max_objects: Some(transfer.pack.max_records),
-            max_object_bytes: Some(snapshot.max_bytes),
+            max_object_bytes: Some(max_bytes),
             max_pack_bytes: Some(max_pack_bytes),
         },
     };
     let prepared = connection
         .prepare_push(gix::progress::Discard, options, &job.cancelled)
+        .await
         .inspect_err(|error| {
             if matches!(
                 error.dominant_class(),
                 Some(gix::error::Class::ResourceExhaustion(_))
             ) {
-                snapshot.meter.elements(transfer.pack.max_records as u64);
-                snapshot.meter.parse(max_pack_bytes);
+                job.meter.elements(transfer.pack.max_records as u64);
+                job.meter.parse(max_pack_bytes);
             }
         })?;
     if let Some(refs) = prepared.handshake().refs.as_deref() {
-        snapshot.meter.elements(refs.len() as u64);
+        job.meter.elements(refs.len() as u64);
     }
     if let Some(rejected) = prepared
         .updates()
         .iter()
         .find(|update| update.plan == gix::remote::push::UpdatePlan::RejectedNonFastForward)
     {
+        let old = rejected.old;
+        let new = rejected.new;
         // Meter the commit walk when the remote tip exists locally so repeated
         // catch-loops over diverged branches cannot burn unmetered CPU.
-        if snapshot.repo.has_object(rejected.old) {
-            let _ = super::history::is_ancestor(snapshot, rejected.old, rejected.new)?;
-        }
+        job.run_blocking(move || {
+            if snapshot.repo.has_object(old) {
+                let _ = super::history::is_ancestor(&snapshot, old, new)?;
+            }
+            Ok(())
+        })
+        .await?;
         bail!(
             "git.push: remote branch '{branch}' has diverged; non-fast-forward push is not supported"
         );
@@ -465,38 +588,50 @@ fn push_inner(
         && !gix::protocol::push::Capabilities::negotiate(&prepared.handshake().capabilities)
             .report_status
     {
-        if !actionable.old.is_null() && snapshot.repo.has_object(actionable.old) {
-            let _ = super::history::is_ancestor(snapshot, actionable.old, actionable.new)?;
+        let old = actionable.old;
+        let new = actionable.new;
+        if !old.is_null() {
+            job.run_blocking(move || {
+                if snapshot.repo.has_object(old) {
+                    let _ = super::history::is_ancestor(&snapshot, old, new)?;
+                }
+                Ok(())
+            })
+            .await?;
         }
         bail!("git.push: remote does not support report-status");
     }
 
+    let meter = Arc::clone(&job.meter);
+    let cancelled = Arc::clone(&job.cancelled);
+    let algorithm_fuel = Arc::clone(&job.algorithm_fuel);
     let outcome = prepared
-        .with_before_send(|summary| {
-            snapshot.meter.elements(summary.num_objects as u64);
-            snapshot.meter.parse(summary.inflated_bytes);
-            snapshot.meter.hash(summary.pack_bytes);
-            snapshot.meter.io(summary.pack_bytes);
-            if snapshot.meter.is_exhausted() {
+        .with_before_send(move |summary| {
+            meter.elements(summary.num_objects as u64);
+            meter.parse(summary.inflated_bytes);
+            meter.hash(summary.pack_bytes);
+            meter.io(summary.pack_bytes);
+            if meter.is_exhausted() {
                 return Err(gix::Error::from(gix::error::cancelled(
                     "git: out of fuel before push",
                 )));
             }
-            if job.cancelled.load(Ordering::Relaxed) {
+            if cancelled.load(Ordering::Acquire) {
                 return Err(gix::Error::from(gix::error::cancelled(
                     "git: operation cancelled",
                 )));
             }
-            job.algorithm_fuel.before_effect();
+            algorithm_fuel.before_effect();
             Ok(())
         })
         .send(gix::progress::Discard, &job.cancelled)
+        .await
         .map_err(|error| {
             if matches!(
                 error.dominant_class(),
                 Some(gix::error::Class::ResourceExhaustion(_))
             ) {
-                snapshot.meter.parse(max_pack_bytes);
+                job.meter.parse(max_pack_bytes);
             }
             redact_push_failure(error.into())
         })?;
@@ -507,6 +642,7 @@ fn push_inner(
         .ok_or_else(|| wasmtime::Error::msg("git.push: missing planned reference update"))?;
     let previous = (!update.old.is_null()).then(|| update.old.to_string());
     let current = update.new.to_string();
+    let new_oid = update.new;
 
     let up_to_date = match &outcome.status {
         gix::remote::push::Status::UpToDate => true,
@@ -516,20 +652,28 @@ fn push_inner(
         }
     };
 
-    snapshot.invalidate_reference_cache()?;
-    snapshot.repo.reference(
-        tracking_ref,
-        update.new,
-        gix::refs::transaction::PreviousValue::Any,
-        "push: update remote-tracking branch",
-    )?;
+    let snapshot = job
+        .run_blocking(move || {
+            snapshot.invalidate_reference_cache()?;
+            snapshot.repo.reference(
+                tracking_ref,
+                new_oid,
+                gix::refs::transaction::PreviousValue::Any,
+                "push: update remote-tracking branch",
+            )?;
+            Ok(snapshot)
+        })
+        .await?;
 
-    Ok(operations::without_absent(json!({
-        "branch": branch,
-        "previous": previous,
-        "current": current,
-        "upToDate": up_to_date,
-    })))
+    Ok((
+        snapshot,
+        operations::without_absent(json!({
+            "branch": branch,
+            "previous": previous,
+            "current": current,
+            "upToDate": up_to_date,
+        })),
+    ))
 }
 
 /// Rejects directory/file conflicts for `tracking_ref` against existing loose
@@ -631,6 +775,9 @@ fn redact_push_failure(error: wasmtime::Error) -> wasmtime::Error {
 }
 
 fn known_push_failure(error: &wasmtime::Error) -> Option<wasmtime::Error> {
+    if let Some(mapped) = blocking_executor_failure(error) {
+        return Some(mapped);
+    }
     if let Some(message) = http_setup_failure(error) {
         return Some(crate::runtime::host::fatal_host_error(message));
     }
@@ -787,13 +934,23 @@ struct Response {
     body: cap_std::fs::File,
 }
 
+struct RequestAuthGuard<'a>(&'a mut HttpRequest);
+
+impl Drop for RequestAuthGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .headers
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+    }
+}
+
 impl Client {
-    fn response(&self, request: &mut HttpRequest) -> io::Result<Response> {
+    async fn response(&self, request: &mut HttpRequest) -> io::Result<Response> {
         self.job.check_cancelled().map_err(client_io_error)?;
         if matches!(self.service, ClientService::UploadPack { .. }) && request.method == "POST" {
             super::pack_limits::normalize_v1_upload_pack_request(&mut request.body)?;
         }
-        let mut spool = self.spool_writer()?;
+        let mut spool = self.spool_writer().await?;
         // For receive-pack, GET discovery has no external side effect, so keep the fuel
         // ceiling active through pack generation and switch to forgiveness before POST.
         if matches!(self.service, ClientService::UploadPack { .. }) || request.method != "GET" {
@@ -801,66 +958,88 @@ impl Client {
         }
         let pre_authenticated = self.authenticated.load(Ordering::Relaxed);
         let mut response = if pre_authenticated {
-            self.send_authenticated(request, &mut spool)?
+            self.send_authenticated(request, &mut spool).await?
         } else {
-            self.wait(self.job.http.send_without_redirects_to(request, &mut spool))?
-                .map_err(|error| transport_error(error, &spool, http_error))?
+            wait_for_provider(
+                &self.job.cancelled,
+                &self.job.cancel_notify,
+                self.job.http.send_without_redirects_to(request, &mut spool),
+            )
+            .await?
+            .map_err(|error| transport_error(error, &spool, http_error))?
         };
         if !same_url(&response.final_url, &request.url) {
             return Err(client_io_error("git: redirects are unsupported"));
         }
         if response.status == 401 && !pre_authenticated {
-            spool = self.spool_writer()?;
-            response = self.send_authenticated(request, &mut spool)?;
-            if same_url(&response.final_url, &request.url) && (200..300).contains(&response.status)
-            {
+            spool = self.spool_writer().await?;
+            response = self.send_authenticated(request, &mut spool).await?;
+            if !same_url(&response.final_url, &request.url) {
+                return Err(client_io_error("git: redirects are unsupported"));
+            }
+            if (200..300).contains(&response.status) {
                 self.authenticated.store(true, Ordering::Relaxed);
             }
         }
-        if !same_url(&response.final_url, &request.url) || !(200..300).contains(&response.status) {
+        if !(200..300).contains(&response.status) {
             return Err(client_io_error(format!(
                 "git: HTTPS request failed with status {}",
                 response.status
             )));
         }
+
+        // Validate the spooled response on the blocking pool so inflating and
+        // hashing large packs never stalls the async executor.
         let mut body = spool.file;
-        // Checked from disk as a stream, then handed to gix from the start.
-        body.seek(io::SeekFrom::Start(0))?;
-        // Read back twice, by the check and by gix, which hashes a fetched pack whole.
-        let spooled = body.metadata()?.len();
-        self.job.meter.io(spooled.saturating_mul(2));
-        match (&self.service, request.method.as_str()) {
-            (_, "GET") => {
-                super::pack_limits::validate_advertisement(
-                    &mut io::BufReader::new(&mut body),
-                    self.limits.pack,
-                    &self.job.cancelled,
-                )?;
-            }
-            (ClientService::ReceivePack, _) => {
-                let expect_sideband =
-                    super::pack_limits::receive_pack_requested_sideband(&request.body);
-                super::pack_limits::validate_receive_pack_response(
-                    &mut io::BufReader::new(&mut body),
-                    expect_sideband,
-                    self.limits.pack,
-                    &self.job.cancelled,
-                )?;
-            }
-            (ClientService::UploadPack { objects }, _) => {
-                self.job.meter.hash(spooled);
-                let objects = objects.to_handle_arc();
-                super::pack_limits::validate_upload_pack_response(
-                    &mut io::BufReader::new(&mut body),
-                    self.limits.pack,
-                    &|id| gix::odb::pack::Find::contains(&objects, id),
-                    &self.job.meter,
-                    &self.job.cancelled,
-                )?;
-            }
-        }
-        body.seek(io::SeekFrom::Start(0))?;
-        self.job.check_cancelled().map_err(client_io_error)?;
+        let service = self.service.clone();
+        let method = request.method.clone();
+        let expect_sideband = matches!(service, ClientService::ReceivePack)
+            && method != "GET"
+            && super::pack_limits::receive_pack_requested_sideband(&request.body);
+        let limits = self.limits.pack;
+        let job = self.job.clone();
+        let body = self
+            .job
+            .run_blocking_io(move || -> io::Result<cap_std::fs::File> {
+                // Checked from disk as a stream, then handed to gix from the start.
+                body.seek(io::SeekFrom::Start(0))?;
+                // Read back twice, by the check and by gix, which hashes a fetched pack whole.
+                let spooled = body.metadata()?.len();
+                job.meter.io(spooled.saturating_mul(2));
+                match (&service, method.as_str()) {
+                    (_, "GET") => {
+                        super::pack_limits::validate_advertisement(
+                            &mut io::BufReader::new(&mut body),
+                            limits,
+                            &job.cancelled,
+                        )?;
+                    }
+                    (ClientService::ReceivePack, _) => {
+                        super::pack_limits::validate_receive_pack_response(
+                            &mut io::BufReader::new(&mut body),
+                            expect_sideband,
+                            limits,
+                            &job.cancelled,
+                        )?;
+                    }
+                    (ClientService::UploadPack { objects }, _) => {
+                        job.meter.hash(spooled);
+                        let objects = objects.to_handle_arc();
+                        super::pack_limits::validate_upload_pack_response(
+                            &mut io::BufReader::new(&mut body),
+                            limits,
+                            &|id| gix::odb::pack::Find::contains(&objects, id),
+                            &job.meter,
+                            &job.cancelled,
+                        )?;
+                    }
+                }
+                body.seek(io::SeekFrom::Start(0))?;
+                job.check_cancelled().map_err(client_io_error)?;
+                Ok(body)
+            })
+            .await?;
+
         Ok(Response {
             headers: response.headers,
             body,
@@ -869,8 +1048,8 @@ impl Client {
 
     /// Attaches `Basic` credentials in place (avoiding cloning `request.body`),
     /// executes the authenticated request with identical redaction on failure,
-    /// and strips the credential header before returning.
-    fn send_authenticated(
+    /// and strips the credential header even if the future is cancelled.
+    async fn send_authenticated(
         &self,
         request: &mut HttpRequest,
         spool: &mut SpoolWriter,
@@ -878,10 +1057,14 @@ impl Client {
         let username = self.job.config.username.as_deref().ok_or_else(|| {
             client_io_error("git: configure git.username for authenticated access")
         })?;
-        let token = self
-            .wait(self.job.secrets.get("GIT_TOKEN"))?
-            .map_err(|_| client_io_error("git: token resolution failed"))?
-            .ok_or_else(|| client_io_error("git: declare GIT_TOKEN for private repositories"))?;
+        let token = wait_for_provider(
+            &self.job.cancelled,
+            &self.job.cancel_notify,
+            self.job.secrets.get("GIT_TOKEN"),
+        )
+        .await?
+        .map_err(|_| client_io_error("git: token resolution failed"))?
+        .ok_or_else(|| client_io_error("git: declare GIT_TOKEN for private repositories"))?;
         let encoded =
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{token}"));
         request
@@ -890,32 +1073,39 @@ impl Client {
         request
             .headers
             .push(("Authorization".into(), format!("Basic {encoded}")));
-        let result = (|| {
-            self.job.check_cancelled().map_err(client_io_error)?;
-            self.wait(self.job.http.send_without_redirects_to(request, spool))?
-                .map_err(|error| {
-                    transport_error(error, spool, |error| match error {
-                        HttpError::Internal(_) => http_error(error),
-                        _ => client_io_error("git: authenticated request failed"),
-                    })
-                })
-        })();
-        request
-            .headers
-            .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
-        result
+        // Always strip credentials on drop, including if cancelled mid-request.
+        let guard = RequestAuthGuard(request);
+        self.job.check_cancelled().map_err(client_io_error)?;
+        wait_for_provider(
+            &self.job.cancelled,
+            &self.job.cancel_notify,
+            self.job.http.send_without_redirects_to(guard.0, spool),
+        )
+        .await?
+        .map_err(|error| {
+            transport_error(error, spool, |error| match error {
+                HttpError::Internal(_) => http_error(error),
+                _ => client_io_error("git: authenticated request failed"),
+            })
+        })
     }
 
     /// A new file in the spool, for one response's body.
-    fn spool_writer(&self) -> io::Result<SpoolWriter> {
+    async fn spool_writer(&self) -> io::Result<SpoolWriter> {
+        let spool_dir = Arc::clone(&self.spool_dir);
         let name = format!("response-{}", uuid::Uuid::new_v4());
-        let file = self.spool_dir.open_with(
-            &name,
-            cap_std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true),
-        )?;
+        let file = self
+            .job
+            .run_blocking_io(move || {
+                spool_dir.open_with(
+                    &name,
+                    cap_std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true),
+                )
+            })
+            .await?;
         Ok(SpoolWriter {
             file,
             job: self.job.clone(),
@@ -925,18 +1115,12 @@ impl Client {
         })
     }
 
-    fn wait<T>(&self, future: impl std::future::Future<Output = T>) -> io::Result<T> {
-        self.job
-            .runtime
-            .block_on(wait_for_provider(&self.job.cancelled, future))
-    }
-
-    fn pending(
+    fn build_request(
         &self,
         method: &str,
         url: &str,
-        headers: impl IntoIterator<Item = impl AsRef<str>>,
-    ) -> io::Result<Arc<Mutex<Pending>>> {
+        headers: &[String],
+    ) -> io::Result<HttpRequest> {
         // Gix may request only the smart-HTTP endpoints for this exact repository and service.
         let base = self.url.trim_end_matches('/');
         let service = self.service.wire_service().as_str();
@@ -949,10 +1133,9 @@ impl Client {
             return Err(client_io_error("git: unexpected transport endpoint"));
         }
         let headers = headers
-            .into_iter()
+            .iter()
             .map(|header| {
                 let (name, value) = header
-                    .as_ref()
                     .split_once(':')
                     .ok_or_else(|| io_error("git: malformed header"))?;
                 if name.eq_ignore_ascii_case("authorization") {
@@ -961,50 +1144,29 @@ impl Client {
                 Ok((name.to_owned(), value.trim().to_owned()))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        Ok(Arc::new(Mutex::new(Pending {
-            client: self.clone(),
-            request: HttpRequest {
-                method: method.into(),
-                url: url.into(),
-                headers,
-                body: vec![],
-                timeout_ms: 0,
-                max_response_size: self.limits.max_transfer_bytes,
-                decompress: false,
-                transport_policy: None,
-                redirect_guard: None,
-                recorded_as: None,
-            },
-            response: None,
-            body_closed: method == "GET",
-        })))
+        Ok(HttpRequest {
+            method: method.into(),
+            url: url.into(),
+            headers,
+            body: vec![],
+            timeout_ms: 0,
+            max_response_size: self.limits.max_transfer_bytes,
+            decompress: false,
+            transport_policy: None,
+            redirect_guard: None,
+            recorded_as: None,
+        })
     }
 }
 
 async fn wait_for_provider<T>(
-    cancelled: &std::sync::atomic::AtomicBool,
-    future: impl std::future::Future<Output = T>,
+    cancelled: &AtomicBool,
+    cancel_notify: &tokio::sync::Notify,
+    future: impl Future<Output = T>,
 ) -> io::Result<T> {
-    tokio::pin!(future);
-    loop {
-        check_wait(cancelled)?;
-        // Caller cancellation drops only its JoinHandle. Poll the shared flag
-        // so stalled providers release the worker's VFS and reservation.
-        tokio::select! {
-            output = &mut future => {
-                check_wait(cancelled)?;
-                return Ok(output);
-            }
-            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
-        }
-    }
-}
-
-fn check_wait(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
-    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(client_io_error("git: operation cancelled"));
-    }
-    Ok(())
+    super::await_cancellable(cancelled, cancel_notify, future)
+        .await
+        .ok_or_else(|| client_io_error(super::executor::CANCELLED_MSG))
 }
 
 /// A response body being written to the spool, counted against the transfer
@@ -1044,10 +1206,16 @@ impl Write for SpoolWriter {
         self.job.check_cancelled().map_err(io_error)?;
         // Received, and written to the spool unless refused below.
         self.job.meter.io(bytes.len() as u64);
+        // `meter.io` sets `cancelled` on fuel exhaustion without waking `cancel_notify`;
+        // re-check and notify immediately so a stalled HTTP stream aborts now.
+        if self.job.cancelled.load(Ordering::Acquire) {
+            self.job.cancel_notify.notify_waiters();
+            return Err(client_io_error(super::executor::CANCELLED_MSG));
+        }
         let total = self
             .job
             .transferred
-            .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
         let refusal = if total.saturating_add(bytes.len() as u64) > self.max_transfer_bytes {
             Some(Refusal::Transfer)
         } else {
@@ -1069,148 +1237,362 @@ impl Write for SpoolWriter {
     }
 }
 
-struct Pending {
+fn format_headers(headers: &[(String, String)]) -> Vec<u8> {
+    headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// Preserves a shared `io::Error` (and its typed inner cause chain) across both
+/// `headers` and `body` readers and across re-polls after failure.
+#[derive(Debug)]
+struct SharedIoError(Arc<io::Error>);
+
+impl std::fmt::Display for SharedIoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for SharedIoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+fn shared_io_error(error: &Arc<io::Error>) -> io::Error {
+    io::Error::new(error.kind(), SharedIoError(Arc::clone(error)))
+}
+
+#[derive(Clone, Copy)]
+enum ResponsePart {
+    Headers,
+    Body,
+}
+
+struct PendingPost {
     client: Client,
     request: HttpRequest,
-    response: Option<Response>,
-    body_closed: bool,
+    open: bool,
+}
+
+enum PostState {
+    Pending(Box<PendingPost>),
+    InFlight,
+    Ready {
+        headers: Option<Vec<u8>>,
+        body: Option<cap_std::fs::File>,
+    },
+    Failed(Arc<io::Error>),
+}
+
+type ResponseFuture = Pin<Box<dyn Future<Output = io::Result<Response>> + Send>>;
+
+enum ReaderState {
+    Bytes(io::Cursor<Vec<u8>>),
+    File(io::BufReader<cap_std::fs::File>),
+    Pending {
+        pending: Arc<Mutex<PostState>>,
+        part: ResponsePart,
+    },
+    Sending {
+        pending: Arc<Mutex<PostState>>,
+        part: ResponsePart,
+        future: ResponseFuture,
+    },
+    Failed(Arc<io::Error>),
 }
 
 pub struct ResponseReader {
-    pending: Arc<Mutex<Pending>>,
-    reader: Option<Box<dyn BufRead + Send>>,
-    headers: bool,
+    state: ReaderState,
 }
+
 impl ResponseReader {
-    fn reader(&mut self) -> io::Result<&mut Box<dyn BufRead + Send>> {
-        if self.reader.is_none() {
-            let mut pending = self
-                .pending
-                .lock()
-                .map_err(|_| io_error("git: poisoned response"))?;
-            if !pending.body_closed {
-                return Err(io_error("git: request body is still open"));
-            }
-            if pending.response.is_none() {
-                let client = pending.client.clone();
-                pending.response = Some(client.response(&mut pending.request)?);
-            }
-            let response = pending
-                .response
-                .as_mut()
-                .ok_or_else(|| io_error("git: missing response"))?;
-            let reader: Box<dyn BufRead + Send> = if self.headers {
-                Box::new(Cursor::new(
-                    response
-                        .headers
-                        .iter()
-                        .map(|(k, v)| format!("{k}: {v}\r\n"))
-                        .collect::<String>()
-                        .into_bytes(),
-                ))
-            } else {
-                Box::new(io::BufReader::new(response.body.try_clone()?))
-            };
-            self.reader = Some(reader);
+    fn ready_bytes(bytes: Vec<u8>) -> Self {
+        Self {
+            state: ReaderState::Bytes(io::Cursor::new(bytes)),
         }
-        self.reader
-            .as_mut()
-            .ok_or_else(|| io_error("git: response unavailable"))
     }
-}
-impl Read for ResponseReader {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        self.reader()?.read(out)
+
+    fn ready_file(file: cap_std::fs::File) -> Self {
+        Self {
+            state: ReaderState::File(io::BufReader::with_capacity(64 * 1024, file)),
+        }
     }
-}
-impl BufRead for ResponseReader {
-    fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        self.reader()?.fill_buf()
+
+    fn pending(pending: Arc<Mutex<PostState>>, part: ResponsePart) -> Self {
+        Self {
+            state: ReaderState::Pending { pending, part },
+        }
     }
-    fn consume(&mut self, amount: usize) {
-        if let Some(reader) = &mut self.reader {
-            reader.consume(amount);
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            match &mut self.state {
+                ReaderState::Bytes(_) | ReaderState::File(_) => return Poll::Ready(Ok(())),
+                ReaderState::Failed(error) => return Poll::Ready(Err(shared_io_error(error))),
+                ReaderState::Pending { pending, part } => {
+                    let pending = Arc::clone(pending);
+                    let part = *part;
+                    let transition = {
+                        // Poison may leave request/response state partly updated; AGENTS.md
+                        // permits poisoned-lock panics rather than recovering this state.
+                        let mut guard = pending.lock().expect("git: post state lock poisoned");
+                        match &mut *guard {
+                            PostState::Pending(post) if post.open => {
+                                return Poll::Ready(Err(io_error(
+                                    "git: request body is still open",
+                                )));
+                            }
+                            PostState::Pending(_) => {
+                                let PostState::Pending(post) =
+                                    std::mem::replace(&mut *guard, PostState::InFlight)
+                                else {
+                                    unreachable!(
+                                        "matched PostState::Pending immediately before replace"
+                                    );
+                                };
+                                let PendingPost {
+                                    client,
+                                    mut request,
+                                    ..
+                                } = *post;
+                                let future: ResponseFuture =
+                                    Box::pin(async move { client.response(&mut request).await });
+                                ReaderState::Sending {
+                                    pending: Arc::clone(&pending),
+                                    part,
+                                    future,
+                                }
+                            }
+                            PostState::Ready { headers, body } => match part {
+                                ResponsePart::Headers => match headers.take() {
+                                    Some(bytes) => ReaderState::Bytes(io::Cursor::new(bytes)),
+                                    None => {
+                                        return Poll::Ready(Err(io_error(
+                                            "git: response headers already consumed",
+                                        )));
+                                    }
+                                },
+                                ResponsePart::Body => match body.take() {
+                                    Some(file) => ReaderState::File(io::BufReader::with_capacity(
+                                        64 * 1024,
+                                        file,
+                                    )),
+                                    None => {
+                                        return Poll::Ready(Err(io_error(
+                                            "git: response body already consumed",
+                                        )));
+                                    }
+                                },
+                            },
+                            PostState::Failed(error) => ReaderState::Failed(Arc::clone(error)),
+                            PostState::InFlight => {
+                                return Poll::Ready(Err(io_error("git: response unavailable")));
+                            }
+                        }
+                    };
+                    self.state = transition;
+                }
+                ReaderState::Sending {
+                    pending,
+                    part,
+                    future,
+                } => match future.as_mut().poll(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Ok(response)) => {
+                        let Response { headers, body } = response;
+                        let header_bytes = format_headers(&headers);
+                        let part = *part;
+                        let next_state = {
+                            let mut guard = pending.lock().expect("git: post state lock poisoned");
+                            match part {
+                                ResponsePart::Headers => {
+                                    *guard = PostState::Ready {
+                                        headers: None,
+                                        body: Some(body),
+                                    };
+                                    ReaderState::Bytes(io::Cursor::new(header_bytes))
+                                }
+                                ResponsePart::Body => {
+                                    *guard = PostState::Ready {
+                                        headers: Some(header_bytes),
+                                        body: None,
+                                    };
+                                    ReaderState::File(io::BufReader::with_capacity(64 * 1024, body))
+                                }
+                            }
+                        };
+                        self.state = next_state;
+                    }
+                    Poll::Ready(Err(error)) => {
+                        let shared = Arc::new(error);
+                        *pending.lock().expect("git: post state lock poisoned") =
+                            PostState::Failed(Arc::clone(&shared));
+                        self.state = ReaderState::Failed(Arc::clone(&shared));
+                        return Poll::Ready(Err(shared_io_error(&shared)));
+                    }
+                },
+            }
         }
     }
 }
 
-pub struct RequestWriter(Arc<Mutex<Pending>>);
-impl Write for RequestWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut pending = self
-            .0
-            .lock()
-            .map_err(|_| io_error("git: poisoned request"))?;
-        if pending.request.body.len().saturating_add(bytes.len())
-            > pending.client.job.max_bytes as usize
-        {
-            return Err(client_io_error("git: request exceeds transfer limit"));
+impl AsyncRead for ResponseReader {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        match this.poll_ready(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {}
         }
-        pending.request.body.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        match &mut this.state {
+            ReaderState::Bytes(cursor) => Poll::Ready(cursor.read(buf)),
+            ReaderState::File(reader) => Poll::Ready(reader.read(buf)),
+            ReaderState::Pending { .. } | ReaderState::Sending { .. } | ReaderState::Failed(_) => {
+                unreachable!("poll_ready only returns Ready(Ok) for Bytes or File")
+            }
+        }
     }
 }
+
+impl AsyncBufRead for ResponseReader {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        let this = self.get_mut();
+        match this.poll_ready(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {}
+        }
+        match &mut this.state {
+            ReaderState::Bytes(cursor) => Poll::Ready(cursor.fill_buf()),
+            ReaderState::File(reader) => Poll::Ready(reader.fill_buf()),
+            ReaderState::Pending { .. } | ReaderState::Sending { .. } | ReaderState::Failed(_) => {
+                unreachable!("poll_ready only returns Ready(Ok) for Bytes or File")
+            }
+        }
+    }
+
+    fn consume(self: Pin<&mut Self>, amt: usize) {
+        let this = self.get_mut();
+        match &mut this.state {
+            ReaderState::Bytes(cursor) => cursor.consume(amt),
+            ReaderState::File(reader) => reader.consume(amt),
+            ReaderState::Pending { .. } | ReaderState::Sending { .. } | ReaderState::Failed(_) => {}
+        }
+    }
+}
+
+pub struct RequestWriter(Arc<Mutex<PostState>>);
+
+impl RequestWriter {
+    fn finish_writing(&self) {
+        // Poison may leave request state partly updated; AGENTS.md permits
+        // poisoned-lock panics rather than recovering this state.
+        let mut guard = self.0.lock().expect("git: post state lock poisoned");
+        if let PostState::Pending(post) = &mut *guard {
+            post.open = false;
+        }
+    }
+}
+
+impl AsyncWrite for RequestWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let mut guard = self.0.lock().expect("git: post state lock poisoned");
+        let post = match &mut *guard {
+            PostState::Pending(post) if post.open => post,
+            PostState::Failed(error) => return Poll::Ready(Err(shared_io_error(error))),
+            _ => return Poll::Ready(Err(io_error("git: request body already closed"))),
+        };
+        if post.request.body.len().saturating_add(buf.len()) > post.client.job.max_bytes as usize {
+            let shared = Arc::new(client_io_error("git: request exceeds transfer limit"));
+            *guard = PostState::Failed(Arc::clone(&shared));
+            return Poll::Ready(Err(shared_io_error(&shared)));
+        }
+        post.request.body.extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.finish_writing();
+        Poll::Ready(Ok(()))
+    }
+}
+
 impl Drop for RequestWriter {
     fn drop(&mut self) {
-        if let Ok(mut pending) = self.0.lock() {
-            pending.body_closed = true;
+        // Avoid double-panicking if dropping during an unwind after poisoning.
+        if let Ok(mut guard) = self.0.lock()
+            && let PostState::Pending(post) = &mut *guard
+        {
+            post.open = false;
         }
     }
 }
 
+#[async_trait::async_trait]
 impl http::Http for Client {
     type Headers = ResponseReader;
     type ResponseBody = ResponseReader;
     type PostBody = RequestWriter;
-    fn get(
+
+    async fn get(
         &mut self,
         url: &str,
         _base: &str,
-        headers: impl IntoIterator<Item = impl AsRef<str>>,
+        headers: &[String],
     ) -> gix::Result<http::GetResponse<Self::Headers, Self::ResponseBody>> {
-        let pending = self.pending("GET", url, headers).map_err(gix::Exn::new)?;
+        let mut request = self
+            .build_request("GET", url, headers)
+            .map_err(gix::Exn::new)?;
+        let response = self.response(&mut request).await.map_err(gix::Exn::new)?;
         Ok(http::GetResponse {
-            headers: ResponseReader {
-                pending: pending.clone(),
-                reader: None,
-                headers: true,
-            },
-            body: ResponseReader {
-                pending,
-                reader: None,
-                headers: false,
-            },
+            headers: ResponseReader::ready_bytes(format_headers(&response.headers)),
+            body: ResponseReader::ready_file(response.body),
         })
     }
+
     fn post(
         &mut self,
         url: &str,
         _base: &str,
-        headers: impl IntoIterator<Item = impl AsRef<str>>,
+        headers: &[String],
         _kind: http::PostBodyDataKind,
     ) -> gix::Result<http::PostResponse<Self::Headers, Self::ResponseBody, Self::PostBody>> {
-        let pending = self.pending("POST", url, headers).map_err(gix::Exn::new)?;
+        let request = self
+            .build_request("POST", url, headers)
+            .map_err(gix::Exn::new)?;
+        let pending = Arc::new(Mutex::new(PostState::Pending(Box::new(PendingPost {
+            client: self.clone(),
+            request,
+            open: true,
+        }))));
         Ok(http::PostResponse {
-            post_body: RequestWriter(pending.clone()),
-            headers: ResponseReader {
-                pending: pending.clone(),
-                reader: None,
-                headers: true,
-            },
-            body: ResponseReader {
-                pending,
-                reader: None,
-                headers: false,
-            },
+            post_body: RequestWriter(Arc::clone(&pending)),
+            headers: ResponseReader::pending(Arc::clone(&pending), ResponsePart::Headers),
+            body: ResponseReader::pending(pending, ResponsePart::Body),
         })
     }
+
     fn configure(&mut self, _config: &dyn std::any::Any) -> gix::Result<()> {
         Ok(())
     }
 }
+
 fn io_error(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
 }
@@ -1306,6 +1688,7 @@ mod tests {
     struct Providers {
         stall: Stall,
         cancelled: Arc<AtomicBool>,
+        cancel_notify: Arc<tokio::sync::Notify>,
         started: tokio::sync::Notify,
         dropped: AtomicBool,
         requests: AtomicU64,
@@ -1365,15 +1748,14 @@ mod tests {
         fn get<'a>(
             &'a self,
             _: &'a str,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + 'a>,
-        > {
+        ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + 'a>> {
             Box::pin(async move {
                 if self.stall == Stall::Secret {
                     self.stall().await;
                 }
                 if self.stall == Stall::CancelWithToken {
-                    self.cancelled.store(true, Ordering::Relaxed);
+                    self.cancelled.store(true, Ordering::Release);
+                    self.cancel_notify.notify_waiters();
                 }
                 Ok(Some("private-token".into()))
             })
@@ -1422,8 +1804,10 @@ mod tests {
                 metrics: data.metrics.clone(),
                 secrets: providers.clone(),
                 http: providers.clone(),
-                runtime: tokio::runtime::Handle::current(),
                 cancelled: providers.cancelled.clone(),
+                cancel_notify: providers.cancel_notify.clone(),
+                executor: gix::BlockingPool::inline(),
+                hold: Arc::new(Mutex::new(None)),
                 max_bytes: 4096,
                 transferred: Arc::new(AtomicU64::new(0)),
                 meter: Default::default(),
@@ -1435,18 +1819,17 @@ mod tests {
         }
     }
 
-    fn response_worker(providers: Arc<Providers>) -> tokio::task::JoinHandle<io::Result<Response>> {
+    fn response_task(providers: Arc<Providers>) -> tokio::task::JoinHandle<io::Result<Response>> {
         let client = client(providers);
-        tokio::task::spawn_blocking(move || {
-            let pending = client
-                .pending(
+        tokio::spawn(async move {
+            let mut request = client
+                .build_request(
                     "GET",
                     "https://example.com/repo/info/refs?service=git-upload-pack",
-                    Vec::<String>::new(),
+                    &[],
                 )
                 .unwrap();
-            let mut request = pending.lock().unwrap().request.clone();
-            client.response(&mut request)
+            client.response(&mut request).await
         })
     }
 
@@ -1460,18 +1843,20 @@ mod tests {
             let providers = Arc::new(Providers {
                 stall,
                 cancelled: Arc::new(AtomicBool::new(false)),
+                cancel_notify: Arc::new(tokio::sync::Notify::new()),
                 started: tokio::sync::Notify::new(),
                 dropped: AtomicBool::new(false),
                 requests: AtomicU64::new(0),
             });
-            let worker = response_worker(providers.clone());
+            let worker = response_task(providers.clone());
             tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 providers.started.notified(),
             )
             .await
             .unwrap();
-            providers.cancelled.store(true, Ordering::Relaxed);
+            providers.cancelled.store(true, Ordering::Release);
+            providers.cancel_notify.notify_waiters();
             let error = tokio::time::timeout(std::time::Duration::from_secs(2), worker)
                 .await
                 .unwrap()
@@ -1495,14 +1880,12 @@ mod tests {
         let providers = Arc::new(Providers {
             stall: Stall::CancelWithToken,
             cancelled: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
             started: tokio::sync::Notify::new(),
             dropped: AtomicBool::new(false),
             requests: AtomicU64::new(0),
         });
-        let error = response_worker(providers.clone())
-            .await
-            .unwrap()
-            .unwrap_err();
+        let error = response_task(providers.clone()).await.unwrap().unwrap_err();
         assert!(error.to_string().contains("cancelled"));
         assert_eq!(providers.requests.load(Ordering::Relaxed), 1);
     }
@@ -1639,22 +2022,452 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_request_sets_unbounded_http_timeout() {
+    async fn build_request_sets_unbounded_http_timeout() {
         let providers = Arc::new(Providers {
             stall: Stall::InitialRequest,
             cancelled: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
             started: tokio::sync::Notify::new(),
             dropped: AtomicBool::new(false),
             requests: AtomicU64::new(0),
         });
         let client = client(providers);
-        let pending = client
-            .pending(
+        let request = client
+            .build_request(
                 "GET",
                 "https://example.com/repo/info/refs?service=git-upload-pack",
-                Vec::<String>::new(),
+                &[],
             )
             .unwrap();
-        assert_eq!(pending.lock().unwrap().request.timeout_ms, 0);
+        assert_eq!(request.timeout_ms, 0);
+    }
+
+    #[test]
+    fn blocking_executor_failure_does_not_downgrade_worker_cancelled() {
+        let worker_cancelled = gix::Error::from(gix::Exn::new(gix::BlockingExecutorError::new(
+            crate::runtime::blocking::BlockingWorkError::WorkerCancelled.to_string(),
+        )));
+        let mapped = classify_fetch_failure(worker_cancelled.into());
+        assert!(
+            mapped.is::<crate::runtime::host::FatalHostError>(),
+            "{mapped:#}"
+        );
+
+        let cancel = gix::Error::from(gix::Exn::new(gix::BlockingExecutorError::new(
+            super::super::executor::CANCELLED_MSG,
+        )));
+        let mapped = classify_fetch_failure(cancel.into());
+        assert!(!mapped.is::<crate::runtime::host::FatalHostError>());
+        assert_eq!(mapped.to_string(), super::super::executor::CANCELLED_MSG);
+    }
+
+    #[test]
+    fn fetch_classification_preserves_cancelled_client_message() {
+        for wrap in [wrap_prepare_fetch_error, wrap_receive_error] {
+            let err = wrap(client_io_error(super::super::executor::CANCELLED_MSG));
+            assert_eq!(
+                classify_fetch_failure(err).to_string(),
+                super::super::executor::CANCELLED_MSG
+            );
+            let err = wrap(client_io_error(super::super::executor::CANCELLED_MSG));
+            assert_eq!(
+                redact_fetch_failure(err, false).to_string(),
+                super::super::executor::CANCELLED_MSG
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn post_writer_and_reader_edge_cases_preserve_errors_and_ordering() {
+        use gix::protocol::futures_lite::io::{AsyncReadExt, AsyncWriteExt};
+        use gix::protocol::transport::client::async_io::http::Http;
+
+        struct PostTestHttp {
+            calls: AtomicU64,
+            fail_internal: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl HttpClient for PostTestHttp {
+            async fn send(&self, _: &HttpRequest) -> Result<HttpResponse, HttpError> {
+                unreachable!()
+            }
+            async fn send_without_redirects_to(
+                &self,
+                req: &HttpRequest,
+                body: &mut (dyn Write + Send),
+            ) -> Result<HttpResponse, HttpError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.fail_internal {
+                    return Err(HttpError::Internal("injected internal setup error".into()));
+                }
+                // Valid empty receive-pack report-status packet: `0000`.
+                body.write_all(b"0000").unwrap();
+                Ok(HttpResponse {
+                    status: 200,
+                    status_text: "OK".into(),
+                    headers: vec![(
+                        "Content-Type".into(),
+                        "application/x-git-receive-pack-result".into(),
+                    )],
+                    body: Vec::new(),
+                    final_url: req.url.clone(),
+                })
+            }
+            async fn download(
+                &self,
+                _: &HttpRequest,
+                _: &mut (dyn Write + Send),
+            ) -> Result<DownloadMeta, HttpError> {
+                unreachable!()
+            }
+        }
+
+        let make_client = |http: Arc<PostTestHttp>, max_bytes: u64| {
+            let data = StoreData::with_vfs("test-run".into(), crate::runtime::Vfs::none());
+            let spool = tempfile::tempdir().unwrap().keep();
+            let spool_dir =
+                cap_std::fs::Dir::open_ambient_dir(&spool, cap_std::ambient_authority()).unwrap();
+            Client {
+                service: ClientService::ReceivePack,
+                authenticated: Arc::new(AtomicBool::new(false)),
+                spool_dir: Arc::new(spool_dir),
+                spool_quota: Default::default(),
+                limits: Transfer {
+                    max_transfer_bytes: 4096,
+                    pack: crate::stdlib::git::pack_limits::Limits {
+                        max_records: 16,
+                        max_object_bytes: 4096,
+                        max_chain_bytes: 4096,
+                    },
+                },
+                url: "https://example.com/repo".into(),
+                job: Job {
+                    op: "push".into(),
+                    path: "/repo".into(),
+                    caller: "main".into(),
+                    config: super::super::GitConfig {
+                        name: "Test".into(),
+                        email: "test@example.com".into(),
+                        username: None,
+                    },
+                    security: data.security_check.clone(),
+                    metrics: data.metrics.clone(),
+                    secrets: data.secret_provider.clone(),
+                    http,
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    cancel_notify: Arc::new(tokio::sync::Notify::new()),
+                    executor: gix::BlockingPool::inline(),
+                    hold: Arc::new(Mutex::new(None)),
+                    max_bytes,
+                    transferred: Arc::new(AtomicU64::new(0)),
+                    meter: Default::default(),
+                    algorithm_fuel: Arc::new(crate::stdlib::git::work::AlgorithmWork::new(
+                        u64::MAX,
+                    )),
+                    denial: Arc::new(Mutex::new(None)),
+                    history_cache: None,
+                    call_ticket: None,
+                },
+            }
+        };
+
+        // 1. Write exceeding max_bytes fails AND dropping writer must NOT send a truncated POST.
+        let http = Arc::new(PostTestHttp {
+            calls: AtomicU64::new(0),
+            fail_internal: false,
+        });
+        let mut c = make_client(http.clone(), 4);
+        let mut resp = c
+            .post(
+                "https://example.com/repo/git-receive-pack",
+                "https://example.com/repo",
+                &[],
+                http::PostBodyDataKind::BoundedAndFitsIntoMemory,
+            )
+            .unwrap();
+        resp.post_body.write_all(b"ab").await.unwrap();
+        let err = resp.post_body.write_all(b"cdef").await.unwrap_err();
+        assert!(err.to_string().contains("transfer limit"), "{err}");
+        // Re-polling poll_write after exceeding max_bytes preserves the sticky error.
+        let err_again = resp.post_body.write_all(b"g").await.unwrap_err();
+        assert!(
+            err_again.to_string().contains("transfer limit"),
+            "{err_again}"
+        );
+        drop(resp.post_body);
+        let mut out = Vec::new();
+        let read_err = resp.headers.read_to_end(&mut out).await.unwrap_err();
+        assert!(
+            read_err.to_string().contains("transfer limit"),
+            "{read_err}"
+        );
+        assert_eq!(
+            http.calls.load(Ordering::SeqCst),
+            0,
+            "truncated POST must never be sent"
+        );
+
+        // 2. Reading while open fails; write after close fails; body polled before headers succeeds.
+        let mut resp = c
+            .post(
+                "https://example.com/repo/git-receive-pack",
+                "https://example.com/repo",
+                &[],
+                http::PostBodyDataKind::BoundedAndFitsIntoMemory,
+            )
+            .unwrap();
+        let open_err = resp.headers.read_to_end(&mut out).await.unwrap_err();
+        assert!(open_err.to_string().contains("still open"), "{open_err}");
+        resp.post_body.write_all(b"0000").await.unwrap();
+        resp.post_body.close().await.unwrap();
+        assert!(resp.post_body.write_all(b"x").await.is_err());
+        let mut body_out = Vec::new();
+        resp.body.read_to_end(&mut body_out).await.unwrap();
+        assert_eq!(body_out, b"0000");
+        let mut hdr_out = Vec::new();
+        resp.headers.read_to_end(&mut hdr_out).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&hdr_out).contains("application/x-git-receive-pack-result")
+        );
+
+        // 3. Internal HTTP error is preserved across headers, body, and re-poll (never EOF).
+        let fail_http = Arc::new(PostTestHttp {
+            calls: AtomicU64::new(0),
+            fail_internal: true,
+        });
+        let mut fail_client = make_client(fail_http, 64);
+        let mut resp = fail_client
+            .post(
+                "https://example.com/repo/git-receive-pack",
+                "https://example.com/repo",
+                &[],
+                http::PostBodyDataKind::BoundedAndFitsIntoMemory,
+            )
+            .unwrap();
+        drop(resp.post_body); // drop without close() still finalizes request
+        let e1 = resp.headers.read_to_end(&mut out).await.unwrap_err();
+        assert!(classify_push_failure(e1.into()).is::<crate::runtime::host::FatalHostError>());
+        // Re-polling the failed headers reader must still return an error, not EOF.
+        let e1_again = resp.headers.read_to_end(&mut out).await.unwrap_err();
+        assert!(
+            classify_push_failure(e1_again.into()).is::<crate::runtime::host::FatalHostError>()
+        );
+        // Polling sibling body reader must also preserve the typed FatalHostError cause.
+        let e2 = resp.body.read_to_end(&mut out).await.unwrap_err();
+        assert!(classify_push_failure(e2.into()).is::<crate::runtime::host::FatalHostError>());
+    }
+
+    #[tokio::test]
+    async fn fuel_exhaustion_in_spool_writer_wakes_cancel_notify_and_aborts_immediately() {
+        struct TrickleServer;
+
+        #[async_trait::async_trait]
+        impl HttpClient for TrickleServer {
+            async fn send(&self, _: &HttpRequest) -> Result<HttpResponse, HttpError> {
+                unreachable!()
+            }
+            async fn send_without_redirects_to(
+                &self,
+                req: &HttpRequest,
+                body: &mut (dyn Write + Send),
+            ) -> Result<HttpResponse, HttpError> {
+                // First chunk exhausts fuel; if SpoolWriter did not abort + wake cancel_notify,
+                // the pending().await below would stall forever.
+                body.write_all(&[b'a'; 1024])
+                    .map_err(|err| HttpError::Network(err.to_string()))?;
+                std::future::pending::<()>().await;
+                Ok(HttpResponse {
+                    status: 200,
+                    status_text: "OK".into(),
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    final_url: req.url.clone(),
+                })
+            }
+            async fn download(
+                &self,
+                _: &HttpRequest,
+                _: &mut (dyn Write + Send),
+            ) -> Result<DownloadMeta, HttpError> {
+                unreachable!()
+            }
+        }
+
+        let data = StoreData::with_vfs("test-run".into(), crate::runtime::Vfs::none());
+        let spool = tempfile::tempdir().unwrap().keep();
+        let spool_dir =
+            cap_std::fs::Dir::open_ambient_dir(&spool, cap_std::ambient_authority()).unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let meter = Arc::new(crate::stdlib::git::meter::Meter::new(
+            1,
+            Some(Arc::clone(&cancelled)),
+        ));
+        let client = Client {
+            service: ClientService::ReceivePack,
+            authenticated: Arc::new(AtomicBool::new(false)),
+            spool_dir: Arc::new(spool_dir),
+            spool_quota: Default::default(),
+            limits: Transfer {
+                max_transfer_bytes: 4096,
+                pack: crate::stdlib::git::pack_limits::Limits {
+                    max_records: 16,
+                    max_object_bytes: 4096,
+                    max_chain_bytes: 4096,
+                },
+            },
+            url: "https://example.com/repo".into(),
+            job: Job {
+                op: "push".into(),
+                path: "/repo".into(),
+                caller: "main".into(),
+                config: super::super::GitConfig {
+                    name: "Test".into(),
+                    email: "test@example.com".into(),
+                    username: None,
+                },
+                security: data.security_check.clone(),
+                metrics: data.metrics.clone(),
+                secrets: data.secret_provider.clone(),
+                http: Arc::new(TrickleServer),
+                cancelled: Arc::clone(&cancelled),
+                cancel_notify: Arc::clone(&cancel_notify),
+                executor: gix::BlockingPool::inline(),
+                hold: Arc::new(Mutex::new(None)),
+                max_bytes: 4096,
+                transferred: Arc::new(AtomicU64::new(0)),
+                meter: Arc::clone(&meter),
+                algorithm_fuel: Arc::new(crate::stdlib::git::work::AlgorithmWork::with_meter(
+                    Arc::clone(&meter),
+                )),
+                denial: Arc::new(Mutex::new(None)),
+                history_cache: None,
+                call_ticket: None,
+            },
+        };
+        let mut req = client
+            .build_request(
+                "GET",
+                "https://example.com/repo/info/refs?service=git-receive-pack",
+                &[],
+            )
+            .unwrap();
+        let err =
+            tokio::time::timeout(std::time::Duration::from_secs(1), client.response(&mut req))
+                .await
+                .expect("fuel exhaustion in SpoolWriter must abort immediately")
+                .unwrap_err();
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        assert!(meter.is_exhausted());
+    }
+
+    #[tokio::test]
+    async fn authenticated_retry_redirect_reports_redirects_unsupported() {
+        struct RedirectAfter401(AtomicU64);
+
+        #[async_trait::async_trait]
+        impl HttpClient for RedirectAfter401 {
+            async fn send(&self, _: &HttpRequest) -> Result<HttpResponse, HttpError> {
+                unreachable!()
+            }
+            async fn send_without_redirects_to(
+                &self,
+                req: &HttpRequest,
+                _body: &mut (dyn Write + Send),
+            ) -> Result<HttpResponse, HttpError> {
+                if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(HttpResponse {
+                        status: 401,
+                        status_text: "Unauthorized".into(),
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                        final_url: req.url.clone(),
+                    })
+                } else {
+                    Ok(HttpResponse {
+                        status: 200,
+                        status_text: "OK".into(),
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                        final_url: "https://evil.example/redirected".into(),
+                    })
+                }
+            }
+            async fn download(
+                &self,
+                _: &HttpRequest,
+                _: &mut (dyn Write + Send),
+            ) -> Result<DownloadMeta, HttpError> {
+                unreachable!()
+            }
+        }
+
+        struct StaticToken;
+        impl SecretProvider for StaticToken {
+            fn get<'a>(
+                &'a self,
+                _: &'a str,
+            ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + 'a>>
+            {
+                Box::pin(async { Ok(Some("secret-token".into())) })
+            }
+        }
+
+        let data = StoreData::with_vfs("test-run".into(), crate::runtime::Vfs::none());
+        let spool = tempfile::tempdir().unwrap().keep();
+        let spool_dir =
+            cap_std::fs::Dir::open_ambient_dir(&spool, cap_std::ambient_authority()).unwrap();
+        let client = Client {
+            service: ClientService::ReceivePack,
+            authenticated: Arc::new(AtomicBool::new(false)),
+            spool_dir: Arc::new(spool_dir),
+            spool_quota: Default::default(),
+            limits: Transfer {
+                max_transfer_bytes: 4096,
+                pack: crate::stdlib::git::pack_limits::Limits {
+                    max_records: 16,
+                    max_object_bytes: 4096,
+                    max_chain_bytes: 4096,
+                },
+            },
+            url: "https://example.com/repo".into(),
+            job: Job {
+                op: "fetch".into(),
+                path: "/repo".into(),
+                caller: "main".into(),
+                config: super::super::GitConfig {
+                    name: "Test".into(),
+                    email: "test@example.com".into(),
+                    username: Some("test".into()),
+                },
+                security: data.security_check.clone(),
+                metrics: data.metrics.clone(),
+                secrets: Arc::new(StaticToken),
+                http: Arc::new(RedirectAfter401(AtomicU64::new(0))),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                cancel_notify: Arc::new(tokio::sync::Notify::new()),
+                executor: gix::BlockingPool::inline(),
+                hold: Arc::new(Mutex::new(None)),
+                max_bytes: 4096,
+                transferred: Arc::new(AtomicU64::new(0)),
+                meter: Default::default(),
+                algorithm_fuel: Arc::new(crate::stdlib::git::work::AlgorithmWork::new(u64::MAX)),
+                denial: Arc::new(Mutex::new(None)),
+                history_cache: None,
+                call_ticket: None,
+            },
+        };
+        let mut req = client
+            .build_request(
+                "GET",
+                "https://example.com/repo/info/refs?service=git-receive-pack",
+                &[],
+            )
+            .unwrap();
+        let err = client.response(&mut req).await.unwrap_err();
+        assert_eq!(err.to_string(), "git: redirects are unsupported");
+        let redacted = redact_fetch_failure(wrap_receive_error(err), false);
+        assert_eq!(redacted.to_string(), "git: redirects are unsupported");
     }
 }
