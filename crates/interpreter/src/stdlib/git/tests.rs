@@ -3229,6 +3229,113 @@ async fn git_operations_record_call_log_results_without_effects_or_secrets() {
         }
     }
 
+    type WireExchange = (
+        String,
+        String,
+        Vec<u8>,
+        crate::stdlib::http::transport::HttpResponse,
+        Vec<u8>,
+    );
+    struct RecordGitHttp {
+        inner: PushServer,
+        exchanges: Arc<Mutex<Vec<WireExchange>>>,
+    }
+    struct ReplayGitHttp {
+        exchanges: Arc<Mutex<Vec<WireExchange>>>,
+        cursor: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for RecordGitHttp {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            panic!("Git must not use a redirect-following transport")
+        }
+
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            let mut captured = Vec::new();
+            let response = self
+                .inner
+                .send_without_redirects_to(request, &mut captured)
+                .await?;
+            body_out.write_all(&captured).unwrap();
+            self.exchanges.lock().unwrap().push((
+                request.method.clone(),
+                request.url.clone(),
+                request.body.clone(),
+                response.clone(),
+                captured,
+            ));
+            Ok(response)
+        }
+
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for ReplayGitHttp {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            panic!("Git must not use a redirect-following transport")
+        }
+
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            let index = self.cursor.fetch_add(1, Ordering::SeqCst);
+            let entries = self.exchanges.lock().unwrap();
+            let (method, url, req_body, response, body) = &entries[index];
+            assert_eq!(
+                (&request.method, &request.url, &request.body),
+                (method, url, req_body)
+            );
+            body_out.write_all(body).unwrap();
+            Ok(response.clone())
+        }
+
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
     let script = r#"
         import { Repository } from "submilli:git";
         import * as fs from "submilli:fs";
@@ -3317,8 +3424,9 @@ async fn git_operations_record_call_log_results_without_effects_or_secrets() {
     }))
     .await;
 
-    // Commits stamp the wall clock, which varies zlib pack sizes by a few bytes across
-    // runs; verify exact fuel parity against one deterministic upstream repository.
+    // `git upload-pack` sideband progress and multi-threaded pack compression vary wire
+    // byte counts across subprocess spawns under CI load; record the first run's wire
+    // exchanges and replay those exact bytes so fuel parity isolates `DecisionLog`.
     let parity_upstream = tempfile::tempdir().unwrap();
     native(parity_upstream.path(), &["init", "-b", "main"]);
     native(parity_upstream.path(), &["config", "user.name", "Upstream"]);
@@ -3343,19 +3451,29 @@ async fn git_operations_record_call_log_results_without_effects_or_secrets() {
             assert(repo.remotes().length === 1);
         }
     "#;
-    let run_parity = |record: bool| {
-        let upstream_path = parity_upstream.path().to_owned();
-        async move {
-            let mut data = test_data(Vfs::tempdir().unwrap());
-            data.http_client = Arc::new(PushServer::new(upstream_path, PushAuthMode::None));
-            data.security_check = Arc::new(AllowExceptDeniedPath);
-            if record {
-                let _ = DecisionLog::install(&mut data, DecisionLogConfig::default());
-            }
-            host_fuel_of(parity_script, data).await
-        }
-    };
-    assert_eq!(run_parity(true).await, run_parity(false).await);
+    let exchanges = Arc::new(Mutex::new(Vec::new()));
+    let mut unrecorded_data = test_data(Vfs::tempdir().unwrap());
+    unrecorded_data.http_client = Arc::new(RecordGitHttp {
+        inner: PushServer::new(parity_upstream.path().to_owned(), PushAuthMode::None),
+        exchanges: Arc::clone(&exchanges),
+    });
+    unrecorded_data.security_check = Arc::new(AllowExceptDeniedPath);
+    let unrecorded_fuel = host_fuel_of(parity_script, unrecorded_data).await;
+
+    let replay_http = Arc::new(ReplayGitHttp {
+        exchanges: Arc::clone(&exchanges),
+        cursor: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut recorded_data = test_data(Vfs::tempdir().unwrap());
+    recorded_data.http_client = replay_http.clone();
+    recorded_data.security_check = Arc::new(AllowExceptDeniedPath);
+    let _ = DecisionLog::install(&mut recorded_data, DecisionLogConfig::default());
+    let recorded_fuel = host_fuel_of(parity_script, recorded_data).await;
+    assert_eq!(
+        replay_http.cursor.load(Ordering::SeqCst),
+        exchanges.lock().unwrap().len()
+    );
+    assert_eq!(recorded_fuel, unrecorded_fuel);
 
     let log = log.expect("recorded output");
     let capped_log = capped_log.expect("capped output");
