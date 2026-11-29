@@ -66,6 +66,7 @@ signal-hook = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+interpreter = { workspace = true, features = ["test-support"] }
 submilli-durable = { path = "../submilli-durable", features = ["test-support"] }
 reqwest = { workspace = true }
 insta = { workspace = true }

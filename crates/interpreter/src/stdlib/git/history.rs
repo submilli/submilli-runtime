@@ -58,15 +58,28 @@ pub(super) fn follow_reference(
     bail!("git: symbolic reference nesting limit exceeded")
 }
 
-pub(super) struct FetchGraph<'a> {
-    ancestors: Ancestors<'a>,
+pub(super) struct FetchGraph {
+    pending: VecDeque<gix::ObjectId>,
+    seen: HashSet<gix::ObjectId>,
+    is_shallow: bool,
     has_refs: bool,
+    bytes: u64,
 }
 
-pub(super) fn validate_fetch_graph(snapshot: &Snapshot) -> Result<FetchGraph<'_>> {
+pub(super) fn validate_fetch_graph(snapshot: &Snapshot) -> Result<FetchGraph> {
+    snapshot.check_cancelled()?;
+    let shallow = snapshot.shallow_commits()?;
+    let bytes = (shallow.len() as u64).saturating_mul(128);
+    if bytes > snapshot.max_bytes {
+        return Err(super::storage::memory_limit("history resource"));
+    }
+    let is_shallow = !shallow.is_empty();
     let mut graph = FetchGraph {
-        ancestors: Ancestors::empty(snapshot)?,
+        pending: VecDeque::new(),
+        seen: HashSet::new(),
+        is_shallow,
         has_refs: false,
+        bytes,
     };
     snapshot.meter_packed_references()?;
     for reference in snapshot.repo.references()?.all()? {
@@ -75,57 +88,86 @@ pub(super) fn validate_fetch_graph(snapshot: &Snapshot) -> Result<FetchGraph<'_>
         snapshot.meter.elements(1);
         let reference = reference.map_err(|error| wasmtime::Error::msg(error.to_string()))?;
         graph.has_refs = true;
-        graph
-            .ancestors
-            .charge(reference.name().as_bstr().len() as u64 + 128)?;
+        graph.charge(snapshot, reference.name().as_bstr().len() as u64 + 128)?;
         let id = follow_reference(snapshot, reference)?;
-        graph.include(id)?;
+        graph.include(snapshot, id)?;
     }
-    graph.validate_pending()?;
+    graph.validate_pending(snapshot)?;
     Ok(graph)
 }
 
-impl FetchGraph<'_> {
+impl FetchGraph {
     pub(super) fn has_refs(&self) -> bool {
         self.has_refs
     }
 
     pub(super) fn is_shallow(&self) -> bool {
-        !self.ancestors.shallow.is_empty()
+        self.is_shallow
     }
 
-    pub(super) fn include(&mut self, mut id: gix::ObjectId) -> Result<()> {
-        self.ancestors.snapshot.check_cancelled()?;
-        if !self.ancestors.snapshot.repo.has_object(id) {
+    pub(super) fn include(&mut self, snapshot: &Snapshot, mut id: gix::ObjectId) -> Result<()> {
+        snapshot.check_cancelled()?;
+        if !snapshot.repo.has_object(id) {
             return Ok(());
         }
         // Gix peels local annotated tags itself. Bound every root's chain,
         // including cycles in corrupt native objects, before it can do so.
         for _ in 0..64 {
-            self.ancestors.snapshot.check_cancelled()?;
-            let object = self.ancestors.snapshot.repo.find_object(id)?;
-            self.ancestors.charge(object.data.len() as u64)?;
+            snapshot.check_cancelled()?;
+            let object = snapshot.repo.find_object(id)?;
+            self.charge(snapshot, object.data.len() as u64)?;
             if object.kind != gix::objs::Kind::Tag {
-                return self.ancestors.enqueue(id);
+                return self.enqueue(snapshot, id);
             }
             id = object.into_tag().target_id()?.detach();
         }
         bail!("git: annotated tag nesting limit exceeded")
     }
 
-    pub(super) fn validate_pending(&mut self) -> Result<()> {
-        while let Some(id) = self.ancestors.pending.pop_front() {
-            self.ancestors.snapshot.check_cancelled()?;
-            if !self.ancestors.snapshot.repo.has_object(id) {
+    pub(super) fn validate_pending(&mut self, snapshot: &Snapshot) -> Result<()> {
+        while let Some(id) = self.pending.pop_front() {
+            snapshot.check_cancelled()?;
+            if !snapshot.repo.has_object(id) {
                 continue;
             }
-            let object = self.ancestors.snapshot.repo.find_object(id)?;
-            self.ancestors.charge(object.data.len() as u64)?;
+            let object = snapshot.repo.find_object(id)?;
+            self.charge(snapshot, object.data.len() as u64)?;
             match object.kind {
-                gix::objs::Kind::Commit => self.ancestors.enqueue_parents(&object.into_commit())?,
+                gix::objs::Kind::Commit => {
+                    for token in object.into_commit().iter() {
+                        snapshot.check_cancelled()?;
+                        match token? {
+                            gix::objs::commit::ref_iter::Token::Tree { .. } => {}
+                            gix::objs::commit::ref_iter::Token::Parent { id } => {
+                                self.enqueue(snapshot, id)?;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
                 gix::objs::Kind::Tag => bail!("git: commit parent must identify a commit"),
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    fn enqueue(&mut self, snapshot: &Snapshot, id: gix::ObjectId) -> Result<()> {
+        if self.seen.contains(&id) {
+            return Ok(());
+        }
+        // Cover the hash set, its spare capacity, and the queue before growing.
+        self.charge(snapshot, 128)?;
+        self.seen.insert(id);
+        self.pending.push_back(id);
+        Ok(())
+    }
+
+    fn charge(&mut self, snapshot: &Snapshot, bytes: u64) -> Result<()> {
+        snapshot.meter.parse(bytes);
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > snapshot.max_bytes {
+            return Err(super::storage::memory_limit("history resource"));
         }
         Ok(())
     }
@@ -806,12 +848,12 @@ mod tests {
         }
         let mut graph = validate_fetch_graph(&snapshot).unwrap();
         graph
-            .include(gix::ObjectId::null(gix::hash::Kind::Sha1))
+            .include(&snapshot, gix::ObjectId::null(gix::hash::Kind::Sha1))
             .unwrap();
-        graph.include(head).unwrap();
+        graph.include(&snapshot, head).unwrap();
         assert!(
             graph
-                .validate_pending()
+                .validate_pending(&snapshot)
                 .unwrap_err()
                 .to_string()
                 .contains("history resource limit")

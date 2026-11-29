@@ -106,8 +106,10 @@ fn job(vfs: &Vfs, op: &str) -> Job {
         metrics: data.metrics.clone(),
         secrets: data.secret_provider.clone(),
         http: data.http_client.clone(),
-        runtime: tokio::runtime::Handle::current(),
         cancelled: Arc::new(AtomicBool::new(false)),
+        cancel_notify: Arc::new(tokio::sync::Notify::new()),
+        executor: gix::BlockingPool::inline(),
+        hold: Arc::new(Mutex::new(None)),
         max_bytes: storage::MAX_WORKING_BYTES,
         transferred: Arc::new(AtomicU64::new(0)),
         meter: Default::default(),
@@ -140,7 +142,7 @@ async fn native_merge_in_progress_refuses_mutations_without_changing_history() {
         ("commit", vec![json!("incorrect merge")]),
         ("add", vec![json!(["."])]),
     ] {
-        let result = worker::run(&vfs, &job(&vfs, op), op, &args);
+        let result = worker::run(&vfs, &job(&vfs, op), op, &args).await;
         assert!(
             result
                 .err()
@@ -171,7 +173,8 @@ async fn empty_native_state_directories_also_prevent_mutations() {
             &job(&vfs, "createBranch"),
             "createBranch",
             &[json!("topic"), json!("HEAD")],
-        );
+        )
+        .await;
         assert!(
             result
                 .err()
@@ -226,7 +229,9 @@ async fn remote_grants_check_canonical_paths_before_creation_or_network() {
         let mut request = job(&vfs, configure);
         request.security = Arc::new(RemotePrefix);
         // Configuring a URL does not authorize contacting it.
-        worker::run(&vfs, &request, configure, &[json!("origin"), json!(url)]).unwrap();
+        worker::run(&vfs, &request, configure, &[json!("origin"), json!(url)])
+            .await
+            .unwrap();
         for op in ["fetch", "push", "clone"] {
             let mut request = job(&vfs, op);
             request.security = Arc::new(RemotePrefix);
@@ -236,7 +241,7 @@ async fn remote_grants_check_canonical_paths_before_creation_or_network() {
             } else {
                 vec![json!("origin"), json!("main")]
             };
-            let error = worker::run(&vfs, &request, op, &args).err().unwrap();
+            let error = worker::run(&vfs, &request, op, &args).await.err().unwrap();
             assert!(
                 error.to_string().contains("remote outside allowed prefix"),
                 "{error}"
@@ -255,6 +260,7 @@ async fn remote_grants_check_canonical_paths_before_creation_or_network() {
             json!("https://EXAMPLE.com:443/allowed/repo"),
         ],
     )
+    .await
     .unwrap();
     assert_eq!(
         snapshot(root.path()).remotes().unwrap()["origin"],
@@ -277,6 +283,7 @@ async fn commit_rejects_symbolic_branch_alias_and_nonbranch_head() {
         native(root.path(), &["add", "base"]);
         let vfs = Vfs::external(root.path().to_owned()).unwrap();
         let error = worker::run(&vfs, &job(&vfs, "commit"), "commit", &[json!("forbidden")])
+            .await
             .err()
             .unwrap();
         assert!(
@@ -306,7 +313,9 @@ async fn dangling_multi_hop_head_alias_is_not_treated_as_unborn() {
     native(root.path(), &["symbolic-ref", "HEAD", "refs/heads/alias"]);
     let vfs = Vfs::external(root.path().to_owned()).unwrap();
     assert!(
-        worker::run(&vfs, &job(&vfs, "log"), "log", &[json!({})]).is_err(),
+        worker::run(&vfs, &job(&vfs, "log"), "log", &[json!({})])
+            .await
+            .is_err(),
         "log must fail on a dangling symbolic branch alias"
     );
     assert!(
@@ -316,6 +325,7 @@ async fn dangling_multi_hop_head_alias_is_not_treated_as_unborn() {
             "diff",
             &[json!({"mode": "staged"})]
         )
+        .await
         .is_err(),
         "staged diff must fail on a dangling symbolic branch alias"
     );
@@ -326,6 +336,7 @@ async fn dangling_multi_hop_head_alias_is_not_treated_as_unborn() {
             "switchBranch",
             &[json!("main")]
         )
+        .await
         .is_err(),
         "switchBranch must fail when HEAD targets a dangling symbolic alias"
     );
@@ -384,6 +395,7 @@ async fn filesystem_ref_aliases_cannot_bypass_branch_grants() {
             "forbidden update"
         };
         let error = worker::run(&vfs, &request, operation, &[json!(argument)])
+            .await
             .expect_err("filesystem alias must not use MAIN's branch grant");
         assert!(error.to_string().contains("reference spelling"), "{error}");
         let after = storage::read_files(
@@ -441,6 +453,7 @@ async fn init_is_counted_against_the_size_limit_and_bounds_branch_names() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .unwrap();
     assert!(quota.used() > 0, "the new repository counts");
     assert_eq!(quota.used(), vfs.measure_usage().unwrap());
@@ -451,7 +464,9 @@ async fn init_is_counted_against_the_size_limit_and_bounds_branch_names() {
         &job(&vfs, "init"),
         "init",
         &[json!({ "branch": long })],
-    ) else {
+    )
+    .await
+    else {
         panic!("a 300-byte branch name was accepted");
     };
     let error = error.to_string();
@@ -470,24 +485,32 @@ async fn a_branch_name_of_250_bytes_works_end_to_end() {
         "init",
         &[json!({ "branch": longest })],
     )
+    .await
     .unwrap();
     std::fs::write(vfs.root().join("notes.txt"), b"notes").unwrap();
     vfs.quota().unwrap().record(5);
-    worker::run(&vfs, &job(&vfs, "add"), "add", &[json!(["notes.txt"])]).unwrap();
-    worker::run(&vfs, &job(&vfs, "commit"), "commit", &[json!("add notes")]).unwrap();
+    worker::run(&vfs, &job(&vfs, "add"), "add", &[json!(["notes.txt"])])
+        .await
+        .unwrap();
+    worker::run(&vfs, &job(&vfs, "commit"), "commit", &[json!("add notes")])
+        .await
+        .unwrap();
     worker::run(
         &vfs,
         &job(&vfs, "createBranch"),
         "createBranch",
         &[json!("b".repeat(250)), json!(longest)],
     )
+    .await
     .unwrap();
     let Err(error) = worker::run(
         &vfs,
         &job(&vfs, "createBranch"),
         "createBranch",
         &[json!("c".repeat(251)), json!(longest)],
-    ) else {
+    )
+    .await
+    else {
         panic!("a 251-byte branch name was accepted");
     };
     let error = error.to_string();
@@ -505,11 +528,16 @@ async fn a_commit_is_counted_against_the_size_limit() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .unwrap();
     std::fs::write(vfs.root().join("notes.txt"), vec![b'x'; 5000]).unwrap();
     quota.record(5000);
-    worker::run(&vfs, &job(&vfs, "add"), "add", &[json!(["notes.txt"])]).unwrap();
-    worker::run(&vfs, &job(&vfs, "commit"), "commit", &[json!("add notes")]).unwrap();
+    worker::run(&vfs, &job(&vfs, "add"), "add", &[json!(["notes.txt"])])
+        .await
+        .unwrap();
+    worker::run(&vfs, &job(&vfs, "commit"), "commit", &[json!("add notes")])
+        .await
+        .unwrap();
     assert_eq!(quota.used(), vfs.measure_usage().unwrap());
 }
 
@@ -523,7 +551,9 @@ async fn git_refuses_to_write_in_an_unmeasured_vfs() {
         &job(&vfs, "init"),
         "init",
         &[json!({ "branch": "main" })],
-    ) else {
+    )
+    .await
+    else {
         panic!("init wrote in an unmeasured VFS");
     };
     assert!(
@@ -545,23 +575,49 @@ async fn git_refuses_to_write_in_an_unmeasured_vfs() {
 async fn a_switch_that_replaces_a_held_file_counts_it_until_released() {
     let vfs = Vfs::tempdir().unwrap().with_size_limit(1 << 20);
     let quota = vfs.quota().unwrap().clone();
-    let run = |op: &str, args: &[serde_json::Value]| {
-        worker::run(&vfs, &job(&vfs, op), op, args).unwrap();
-    };
     let write = |bytes: &[u8]| {
         std::fs::write(vfs.root().join("big.bin"), bytes).unwrap();
         quota.record(bytes.len() as u64);
     };
-    run("init", &[json!({ "branch": "main" })]);
+    worker::run(
+        &vfs,
+        &job(&vfs, "init"),
+        "init",
+        &[json!({ "branch": "main" })],
+    )
+    .await
+    .unwrap();
     write(&[b'm'; 5000]);
-    run("add", &[json!(["big.bin"])]);
-    run("commit", &[json!("main")]);
-    run("createBranch", &[json!("other"), json!("HEAD")]);
-    run("switchBranch", &[json!("other")]);
+    worker::run(&vfs, &job(&vfs, "add"), "add", &[json!(["big.bin"])])
+        .await
+        .unwrap();
+    worker::run(&vfs, &job(&vfs, "commit"), "commit", &[json!("main")])
+        .await
+        .unwrap();
+    worker::run(
+        &vfs,
+        &job(&vfs, "createBranch"),
+        "createBranch",
+        &[json!("other"), json!("HEAD")],
+    )
+    .await
+    .unwrap();
+    worker::run(
+        &vfs,
+        &job(&vfs, "switchBranch"),
+        "switchBranch",
+        &[json!("other")],
+    )
+    .await
+    .unwrap();
     quota.release(5000);
     write(&[b'o'; 5000]);
-    run("add", &[json!(["big.bin"])]);
-    run("commit", &[json!("other")]);
+    worker::run(&vfs, &job(&vfs, "add"), "add", &[json!(["big.bin"])])
+        .await
+        .unwrap();
+    worker::run(&vfs, &job(&vfs, "commit"), "commit", &[json!("other")])
+        .await
+        .unwrap();
     assert_eq!(quota.used(), vfs.measure_usage().unwrap());
 
     let held = vfs.dir().unwrap().symlink_metadata("big.bin").unwrap();
@@ -569,7 +625,14 @@ async fn a_switch_that_replaces_a_held_file_counts_it_until_released() {
         crate::runtime::fs::FileIdentity::of(&held).unwrap(),
         crate::runtime::Holder::Reader,
     );
-    run("switchBranch", &[json!("main")]);
+    worker::run(
+        &vfs,
+        &job(&vfs, "switchBranch"),
+        "switchBranch",
+        &[json!("main")],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         quota.used(),
         vfs.measure_usage().unwrap() + 5000,
@@ -588,22 +651,49 @@ async fn a_switch_over_a_held_file_needs_room_for_both_copies() {
         .unwrap()
         .with_size_limit(1 << 20);
     let quota = roomy.quota().unwrap().clone();
-    let run =
-        |vfs: &Vfs, op: &str, args: &[serde_json::Value]| worker::run(vfs, &job(vfs, op), op, args);
     let write = |bytes: &[u8]| {
         std::fs::write(dir.path().join("big.bin"), bytes).unwrap();
         quota.record(bytes.len() as u64);
     };
-    run(&roomy, "init", &[json!({ "branch": "main" })]).unwrap();
+    worker::run(
+        &roomy,
+        &job(&roomy, "init"),
+        "init",
+        &[json!({ "branch": "main" })],
+    )
+    .await
+    .unwrap();
     write(&[b'm'; 5000]);
-    run(&roomy, "add", &[json!(["big.bin"])]).unwrap();
-    run(&roomy, "commit", &[json!("main")]).unwrap();
-    run(&roomy, "createBranch", &[json!("other"), json!("HEAD")]).unwrap();
-    run(&roomy, "switchBranch", &[json!("other")]).unwrap();
+    worker::run(&roomy, &job(&roomy, "add"), "add", &[json!(["big.bin"])])
+        .await
+        .unwrap();
+    worker::run(&roomy, &job(&roomy, "commit"), "commit", &[json!("main")])
+        .await
+        .unwrap();
+    worker::run(
+        &roomy,
+        &job(&roomy, "createBranch"),
+        "createBranch",
+        &[json!("other"), json!("HEAD")],
+    )
+    .await
+    .unwrap();
+    worker::run(
+        &roomy,
+        &job(&roomy, "switchBranch"),
+        "switchBranch",
+        &[json!("other")],
+    )
+    .await
+    .unwrap();
     quota.release(5000);
     write(&[b'o'; 5000]);
-    run(&roomy, "add", &[json!(["big.bin"])]).unwrap();
-    run(&roomy, "commit", &[json!("other")]).unwrap();
+    worker::run(&roomy, &job(&roomy, "add"), "add", &[json!(["big.bin"])])
+        .await
+        .unwrap();
+    worker::run(&roomy, &job(&roomy, "commit"), "commit", &[json!("other")])
+        .await
+        .unwrap();
 
     let used = roomy.measure_usage().unwrap();
     let tight = Vfs::external(dir.path().to_path_buf())
@@ -615,7 +705,14 @@ async fn a_switch_over_a_held_file_needs_room_for_both_copies() {
         crate::runtime::fs::FileIdentity::of(&held).unwrap(),
         crate::runtime::Holder::Reader,
     );
-    let Err(error) = run(&tight, "switchBranch", &[json!("main")]) else {
+    let Err(error) = worker::run(
+        &tight,
+        &job(&tight, "switchBranch"),
+        "switchBranch",
+        &[json!("main")],
+    )
+    .await
+    else {
         panic!("a switch over a held file fit without room for its old copy");
     };
     assert!(
@@ -625,7 +722,14 @@ async fn a_switch_over_a_held_file_needs_room_for_both_copies() {
         "{error}"
     );
     drop(guard);
-    run(&tight, "switchBranch", &[json!("main")]).unwrap();
+    worker::run(
+        &tight,
+        &job(&tight, "switchBranch"),
+        "switchBranch",
+        &[json!("main")],
+    )
+    .await
+    .unwrap();
     assert_eq!(tight_quota.used(), tight.measure_usage().unwrap());
 }
 
@@ -643,6 +747,7 @@ async fn git_refuses_a_change_that_does_not_grow_an_unmeasured_vfs() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .unwrap();
     let long_url = format!("https://example.com/{}.git", "r".repeat(200));
     worker::run(
@@ -651,6 +756,7 @@ async fn git_refuses_a_change_that_does_not_grow_an_unmeasured_vfs() {
         "addRemote",
         &[json!("origin"), json!(long_url)],
     )
+    .await
     .unwrap();
     let unmeasured = Vfs::external(dir.path().to_path_buf())
         .unwrap()
@@ -660,7 +766,9 @@ async fn git_refuses_a_change_that_does_not_grow_an_unmeasured_vfs() {
         &job(&unmeasured, "setRemoteUrl"),
         "setRemoteUrl",
         &[json!("origin"), json!("https://example.com/r.git")],
-    ) else {
+    )
+    .await
+    else {
         panic!("a git change went through in an unmeasured VFS");
     };
     assert!(
@@ -704,6 +812,7 @@ async fn mount_repository_lives_in_the_volume_and_charges_it() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .unwrap();
     assert!(volume.path().join("repo/.git/HEAD").is_file());
     assert!(mount_quota.used() > 0, "the volume is charged");
@@ -724,6 +833,7 @@ async fn mount_point_inside_a_repository_is_refused() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .err()
     .unwrap()
     .to_string();
@@ -765,6 +875,7 @@ async fn root_volume_alias_preserves_guest_mount_placeholders() {
             "init",
             &[json!({ "branch": "main" })],
         )
+        .await
         .err()
         .unwrap()
         .to_string();
@@ -778,6 +889,7 @@ async fn root_volume_alias_preserves_guest_mount_placeholders() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .unwrap();
 }
 
@@ -795,6 +907,7 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .unwrap();
     std::fs::write(volume.path().join("note.txt"), "note").unwrap();
     worker::run(
@@ -803,6 +916,7 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
         "add",
         &[json!(["note.txt"])],
     )
+    .await
     .unwrap();
     native(volume.path(), &["config", "user.name", "Agent"]);
     native(
@@ -829,6 +943,7 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
         ("push", vec![json!("origin"), json!("")]),
     ] {
         let error = worker::run(&vfs, &job_at(&vfs, op, "/memory"), op, &args)
+            .await
             .err()
             .unwrap();
         let denied = error
@@ -842,6 +957,7 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .err()
     .unwrap();
     assert!(
@@ -850,13 +966,16 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
             .is_some()
     );
     assert!(!volume.path().join("nested").exists());
-    worker::run(&vfs, &job_at(&vfs, "status", "/memory"), "status", &[]).unwrap();
+    worker::run(&vfs, &job_at(&vfs, "status", "/memory"), "status", &[])
+        .await
+        .unwrap();
     worker::run(
         &vfs,
         &job_at(&vfs, "ls", "/memory"),
         "ls",
         &[json!("HEAD"), json!("")],
     )
+    .await
     .unwrap();
     worker::run(
         &vfs,
@@ -864,6 +983,7 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
         "log",
         &[json!({"path": "note.txt", "ref": "HEAD", "limit": 1})],
     )
+    .await
     .unwrap();
     let after = storage::read_files(
         &Dir::open_ambient_dir(volume.path(), cap_std::ambient_authority()).unwrap(),
@@ -896,6 +1016,7 @@ async fn mount_non_ascii_alias_cannot_host_a_repository() {
         "init",
         &[json!({ "branch": "main" })],
     )
+    .await
     .err()
     .unwrap()
     .to_string();
@@ -924,11 +1045,13 @@ fn packed_repository(bytes: usize) -> tempfile::TempDir {
 }
 
 /// The fuel `op` costs on the repository at `root`, its packs already checked.
-fn fuel_of(root: &Path, op: &str, args: &[serde_json::Value]) -> u64 {
+async fn fuel_of(root: &Path, op: &str, args: &[serde_json::Value]) -> u64 {
     let vfs = Vfs::external(root.to_path_buf()).unwrap();
-    worker::run(&vfs, &job(&vfs, "branches"), "branches", &[]).unwrap();
+    worker::run(&vfs, &job(&vfs, "branches"), "branches", &[])
+        .await
+        .unwrap();
     let job = job(&vfs, op);
-    worker::run(&vfs, &job, op, args).unwrap();
+    worker::run(&vfs, &job, op, args).await.unwrap();
     job.meter.fuel()
 }
 
@@ -946,8 +1069,8 @@ async fn fuel_does_not_grow_with_pack_size() {
             vec![json!("origin"), json!("https://example.com/repo.git")],
         ),
     ] {
-        let small_fuel = fuel_of(small.path(), op, &args);
-        let large_fuel = fuel_of(large.path(), op, &args);
+        let small_fuel = fuel_of(small.path(), op, &args).await;
+        let large_fuel = fuel_of(large.path(), op, &args).await;
         assert!(
             large_fuel < small_fuel + small_fuel / 2,
             "{op}: {small_fuel} fuel on a small pack, {large_fuel} on a 4 MB one"
@@ -1190,10 +1313,10 @@ async fn the_worker_stops_at_its_fuel_ceiling() {
     let root = wide_repository(2_000);
     let vfs = Vfs::external(root.path().to_path_buf()).unwrap();
     let full = job(&vfs, "status");
-    worker::run(&vfs, &full, "status", &[]).unwrap();
+    worker::run(&vfs, &full, "status", &[]).await.unwrap();
     let needed = full.meter.fuel();
     let short = job_with_ceiling(&vfs, "status", needed / 10);
-    assert!(worker::run(&vfs, &short, "status", &[]).is_err());
+    assert!(worker::run(&vfs, &short, "status", &[]).await.is_err());
     assert!(short.meter.is_exhausted());
     assert!(
         short.meter.fuel() < needed / 2,
@@ -1236,10 +1359,16 @@ async fn a_change_stopped_for_fuel_leaves_the_repository_as_it_was() {
     }
     let probe_vfs = Vfs::external(probe.path().to_path_buf()).unwrap();
     let measured = job(&probe_vfs, "add");
-    worker::run(&probe_vfs, &measured, "add", &[json!(["."])]).unwrap();
+    worker::run(&probe_vfs, &measured, "add", &[json!(["."])])
+        .await
+        .unwrap();
     let vfs = Vfs::external(root.path().to_path_buf()).unwrap();
     let short = job_with_ceiling(&vfs, "add", measured.meter.fuel() / 4);
-    assert!(worker::run(&vfs, &short, "add", &[json!(["."])]).is_err());
+    assert!(
+        worker::run(&vfs, &short, "add", &[json!(["."])])
+            .await
+            .is_err()
+    );
     assert!(short.meter.is_exhausted());
     assert_eq!(digest(root.path()), before);
 }
@@ -1247,13 +1376,20 @@ async fn a_change_stopped_for_fuel_leaves_the_repository_as_it_was() {
 #[tokio::test]
 async fn missing_add_worker_arguments_fail_without_stranding_repository_lock() {
     let vfs = Vfs::tempdir().unwrap();
-    super::worker::run(&vfs, &job(&vfs, "init"), "init", &[]).unwrap();
+    super::worker::run(&vfs, &job(&vfs, "init"), "init", &[])
+        .await
+        .unwrap();
     let error = super::worker::run(&vfs, &job(&vfs, "add"), "add", &[])
+        .await
         .err()
         .unwrap();
     assert!(error.is::<crate::runtime::host::FatalHostError>());
     assert!(error.to_string().contains("missing decoded paths"));
-    assert!(super::worker::run(&vfs, &job(&vfs, "status"), "status", &[]).is_ok());
+    assert!(
+        super::worker::run(&vfs, &job(&vfs, "status"), "status", &[])
+            .await
+            .is_ok()
+    );
 }
 
 #[test]

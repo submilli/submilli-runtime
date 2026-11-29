@@ -12,6 +12,10 @@ publish = true
 # Tests and their snapshots stay in the repository; the package is the library.
 exclude = ["tests/**", "**/snapshots/**"]
 
+[features]
+# Enables test-only fault-injection hooks for workspace integration tests; stays off in shipping builds.
+test-support = []
+
 [lints]
 workspace = true
 
@@ -63,7 +67,7 @@ getrandom = "0.2"
 # footprint small.
 sha2 = "0.10"
 hmac = "0.12"
-gix = { package = "submilli-gix", version = "0.2.0", default-features = false, features = ["sha1", "basic", "revision", "index", "blocking-network-client", "blocking-http-transport-reqwest-rust-tls"] }
+gix = { package = "submilli-gix", version = "0.3.1", default-features = false, features = ["sha1", "basic", "revision", "index", "async-network-client", "async-http-transport"] }
 # The timestamp gix-index decodes an index with; already in the tree through gix.
 filetime = "0.2"
 # Warnings for the embedder's operator, such as a call refused because it needed an

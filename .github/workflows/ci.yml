@@ -53,11 +53,13 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # The workspace gate builds submilli-front-end with the engine's
-      # `test-support` feature on; lint the configuration that ships too.
-      - name: Clippy (submilli-front-end as published)
+      # The workspace gate builds submilli-front-end and submilli-engine with
+      # their `test-support` features on; lint the configurations that ship too.
+      - name: Clippy (published feature sets)
         if: steps.changes.outputs.run == 'true'
-        run: cargo clippy --locked -p submilli-front-end --lib -- -D warnings
+        run: |
+          cargo clippy --locked -p submilli-front-end --lib -- -D warnings
+          cargo clippy --locked -p submilli-engine --lib -- -D warnings
 
       # The front-end contract, engine, policy, build, blueprint, shared and durable
       # crates go to crates.io.

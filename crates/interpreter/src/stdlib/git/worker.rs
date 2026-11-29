@@ -1,6 +1,6 @@
-//! Repository jobs run on the blocking pool and retain their VFS through cleanup.
-//! Acquire each repository lock before a worker permit, so calls waiting for one
-//! busy repository do not occupy workers needed by other repositories.
+//! Async repository preparation and lock acquisition; blocking filesystem and
+//! `gix` work offloads through the job's injectable `BlockingPool` while lock
+//! and network waits remain natively asynchronous.
 use super::{Job, location::Location, lock::RepositoryLock, operations, storage, transport};
 
 use crate::runtime::fs::{ContainError, check_repository_clear_of_mounts};
@@ -11,86 +11,138 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use wasmtime::{Result, bail};
 
-pub(super) fn open_repository(
+pub(super) async fn open_repository(
     vfs: &crate::runtime::Vfs,
     job: &Job,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, storage::Snapshot)> {
-    let (root, relative, placement) = locate_repository(vfs, job)?;
-    reject_symlink_components(&root, &relative)?;
-    let location = open_directory(&root, &relative, &placement)?;
-    let lock = RepositoryLock::acquire(location.identity, &job.cancelled)?;
-    let permit = job.worker_permit()?;
-    let mut snapshot = storage::Snapshot::open(&location, lock, opening(job, &placement), false)?;
-    snapshot.algorithm_fuel = Arc::clone(&job.algorithm_fuel);
-    snapshot.history_cache = job.history_cache.clone();
-    Ok((permit, snapshot))
+) -> Result<storage::Snapshot> {
+    let vfs_clone = vfs.clone();
+    let job_locate = job.clone();
+    let (location, placement) = job
+        .run_blocking(move || {
+            let (root, relative, placement) = locate_repository(&vfs_clone, &job_locate)?;
+            reject_symlink_components(&root, &relative)?;
+            let location = open_directory(&root, &relative, &placement)?;
+            Ok((location, placement))
+        })
+        .await?;
+    let lock =
+        RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
+    let job_open = job.clone();
+    let snapshot = job
+        .run_blocking(move || {
+            let mut snapshot =
+                storage::Snapshot::open(&location, lock, opening(&job_open, &placement), false)?;
+            snapshot.algorithm_fuel = Arc::clone(&job_open.algorithm_fuel);
+            snapshot.history_cache = job_open.history_cache.clone();
+            Ok(snapshot)
+        })
+        .await?;
+    job.attach_hold(snapshot.hold_weak());
+    Ok(snapshot)
 }
 
-pub(super) fn open_repository_for_write(
+pub(super) async fn open_repository_for_write(
     vfs: &crate::runtime::Vfs,
     job: &Job,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, storage::Snapshot)> {
-    let (root, relative, placement) = locate_repository(vfs, job)?;
-    refuse_read_only_repository(job, &job.op, &placement)?;
-    reject_symlink_components(&root, &relative)?;
-    let location = open_directory(&root, &relative, &placement)?;
-    storage::reject_in_progress(&location.dir)?;
-    let lock = RepositoryLock::acquire(location.identity, &job.cancelled)?;
-    let permit = job.worker_permit()?;
-    let mut snapshot = storage::Snapshot::open(&location, lock, opening(job, &placement), true)?;
-    snapshot.algorithm_fuel = Arc::clone(&job.algorithm_fuel);
-    snapshot.history_cache = job.history_cache.clone();
-    Ok((permit, snapshot))
+) -> Result<storage::Snapshot> {
+    let vfs_clone = vfs.clone();
+    let job_locate = job.clone();
+    let (location, placement) = job
+        .run_blocking(move || {
+            let (root, relative, placement) = locate_repository(&vfs_clone, &job_locate)?;
+            refuse_read_only_repository(&job_locate, &job_locate.op, &placement)?;
+            reject_symlink_components(&root, &relative)?;
+            let location = open_directory(&root, &relative, &placement)?;
+            storage::reject_in_progress(&location.dir)?;
+            Ok((location, placement))
+        })
+        .await?;
+    let lock =
+        RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
+    let job_open = job.clone();
+    let snapshot = job
+        .run_blocking(move || {
+            let mut snapshot =
+                storage::Snapshot::open(&location, lock, opening(&job_open, &placement), true)?;
+            snapshot.algorithm_fuel = Arc::clone(&job_open.algorithm_fuel);
+            snapshot.history_cache = job_open.history_cache.clone();
+            Ok(snapshot)
+        })
+        .await?;
+    job.attach_hold(snapshot.hold_weak());
+    Ok(snapshot)
 }
 
-pub(super) fn create_repository(
+pub(super) async fn create_repository(
     vfs: &crate::runtime::Vfs,
     job: &Job,
     branch: &str,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, storage::Snapshot)> {
-    let (root, relative, placement) = locate_repository(vfs, job)?;
-    refuse_read_only_repository(job, &job.op, &placement)?;
-    job.algorithm_fuel.before_effect();
-    reject_symlink_components(&root, &relative)?;
-    root.create_dir_all(&relative)?;
-    let location = open_directory(&root, &relative, &placement)?;
-    initialize_repository(&location, &placement, job, branch)
+) -> Result<storage::Snapshot> {
+    let vfs_clone = vfs.clone();
+    let job_locate = job.clone();
+    let (location, placement) = job
+        .run_blocking(move || {
+            let (root, relative, placement) = locate_repository(&vfs_clone, &job_locate)?;
+            refuse_read_only_repository(&job_locate, &job_locate.op, &placement)?;
+            job_locate.algorithm_fuel.before_effect();
+            reject_symlink_components(&root, &relative)?;
+            root.create_dir_all(&relative)?;
+            let location = open_directory(&root, &relative, &placement)?;
+            Ok((location, placement))
+        })
+        .await?;
+    initialize_repository(location, placement, job, branch).await
 }
 
-pub(super) fn create_clone_repository(
+pub(super) async fn create_clone_repository(
     vfs: &crate::runtime::Vfs,
     job: &Job,
     branch: &str,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, storage::Snapshot)> {
-    let (root, relative, placement) = locate_repository(vfs, job)?;
-    refuse_read_only_repository(job, &job.op, &placement)?;
-    job.algorithm_fuel.before_effect();
-    reject_symlink_components(&root, &relative)?;
-    root.create_dir_all(&relative)?;
-    let location = open_directory(&root, &relative, &placement)?;
-    if location.dir.entries()?.next().is_some() {
-        bail!("git.clone: destination must be empty");
-    }
-    initialize_repository(&location, &placement, job, branch)
+) -> Result<storage::Snapshot> {
+    let vfs_clone = vfs.clone();
+    let job_locate = job.clone();
+    let (location, placement) = job
+        .run_blocking(move || {
+            let (root, relative, placement) = locate_repository(&vfs_clone, &job_locate)?;
+            refuse_read_only_repository(&job_locate, &job_locate.op, &placement)?;
+            job_locate.algorithm_fuel.before_effect();
+            reject_symlink_components(&root, &relative)?;
+            root.create_dir_all(&relative)?;
+            let location = open_directory(&root, &relative, &placement)?;
+            if location.dir.entries()?.next().is_some() {
+                bail!("git.clone: destination must be empty");
+            }
+            Ok((location, placement))
+        })
+        .await?;
+    initialize_repository(location, placement, job, branch).await
 }
 
-fn initialize_repository(
-    location: &Location,
-    placement: &crate::runtime::vfs::Placement,
+async fn initialize_repository(
+    location: Location,
+    placement: crate::runtime::vfs::Placement,
     job: &Job,
     branch: &str,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, storage::Snapshot)> {
-    let lock = RepositoryLock::acquire(location.identity, &job.cancelled)?;
-    let permit = job.worker_permit()?;
-    let mut snapshot = storage::Snapshot::init(
-        location,
-        lock,
-        if branch.is_empty() { "main" } else { branch },
-        opening(job, placement),
-    )?;
-    snapshot.algorithm_fuel = Arc::clone(&job.algorithm_fuel);
-    snapshot.history_cache = job.history_cache.clone();
-    Ok((permit, snapshot))
+) -> Result<storage::Snapshot> {
+    let lock =
+        RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
+    let job_init = job.clone();
+    let branch = if branch.is_empty() {
+        "main".to_owned()
+    } else {
+        branch.to_owned()
+    };
+    let snapshot = job
+        .run_blocking(move || {
+            let mut snapshot =
+                storage::Snapshot::init(&location, lock, &branch, opening(&job_init, &placement))?;
+            snapshot.algorithm_fuel = Arc::clone(&job_init.algorithm_fuel);
+            snapshot.history_cache = job_init.history_cache.clone();
+            Ok(snapshot)
+        })
+        .await?;
+    job.attach_hold(snapshot.hold_weak());
+    Ok(snapshot)
 }
 
 fn opening(job: &Job, placement: &crate::runtime::vfs::Placement) -> storage::Opening {
@@ -99,6 +151,7 @@ fn opening(job: &Job, placement: &crate::runtime::vfs::Placement) -> storage::Op
         max_bytes: job.max_bytes,
         quota: placement.quota().cloned(),
         meter: Arc::clone(&job.meter),
+        blocking_executor: job.blocking_executor(),
     }
 }
 
@@ -197,57 +250,75 @@ fn open_directory(
     Location::new(dir, placement, relative)
 }
 
-pub(super) fn clone_repository(
-    snapshot: &mut storage::Snapshot,
+pub(super) async fn clone_repository(
+    mut snapshot: storage::Snapshot,
     job: &Job,
     url: &str,
     branch: &str,
     depth: super::FetchDepth,
-) -> Result<()> {
-    operations::add_remote(snapshot, "origin", url)?;
+) -> Result<storage::Snapshot> {
+    operations::add_remote(&mut snapshot, "origin", url)?;
     let depth = match depth {
         super::FetchDepth::Default => super::FetchDepth::Shallow(super::DEFAULT_SHALLOW_DEPTH),
         explicit => explicit,
     };
-    let fetched = transport::fetch(snapshot, job, "origin", branch, depth)?;
+    let (snapshot, fetched) = transport::fetch(snapshot, job, "origin", branch, depth).await?;
     let branch = if branch.is_empty() {
-        fetched.default_branch.as_deref().ok_or_else(|| {
+        fetched.default_branch.ok_or_else(|| {
             wasmtime::Error::msg(
                 "git.clone: remote HEAD does not identify a branch; specify options.branch",
             )
         })?
     } else {
-        branch
+        branch.to_owned()
     };
     job.check(
         "git.clone",
         json!({"path":job.path,"remote":transport::canonical_url(url)?,"remoteName":"origin","branch":branch}),
     )?;
-    let next = operations::resolve_tree(snapshot, &format!("refs/remotes/origin/{branch}"))?;
-    operations::replace_worktree(snapshot, &next)?;
-    operations::create_branch(snapshot, branch, &format!("refs/remotes/origin/{branch}"))?;
-    snapshot.write_head(branch)
+    job.run_blocking(move || {
+        let next = operations::resolve_tree(&snapshot, &format!("refs/remotes/origin/{branch}"))?;
+        operations::replace_worktree(&snapshot, &next)?;
+        operations::create_branch(&snapshot, &branch, &format!("refs/remotes/origin/{branch}"))?;
+        snapshot.write_head(&branch)?;
+        Ok(snapshot)
+    })
+    .await
 }
 
 #[cfg(test)]
-pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]) -> Result<()> {
+pub(super) async fn run(
+    vfs: &crate::runtime::Vfs,
+    job: &Job,
+    op: &str,
+    args: &[Value],
+) -> Result<()> {
     let text = |index| operations::text_arg(args, index).map(str::to_owned);
+    let vfs = vfs.clone();
+    let job = job.clone();
     match op {
-        "open" => super::open(vfs, job, ()),
-        "init" => super::init(vfs, job, args.last().cloned().unwrap_or(Value::Null)),
-        "clone" => super::clone_repository(
-            vfs,
-            job,
-            super::CloneArguments {
-                url: text(0)?,
-                options: args.last().cloned().unwrap_or(Value::Null),
-            },
-        ),
-        "status" => super::status(vfs, job, ()).map(|_| ()),
-        "branches" => super::branches(vfs, job, ()).map(|_| ()),
-        "remotes" => super::remotes(vfs, job, ()).map(|_| ()),
-        "log" => super::log(vfs, job, args.first().cloned().unwrap_or(Value::Null)).map(|_| ()),
-        "diff" => super::diff(vfs, job, args.first().cloned().unwrap_or(Value::Null)).map(|_| ()),
+        "open" => super::open(vfs, job, ()).await,
+        "init" => super::init(vfs, job, args.last().cloned().unwrap_or(Value::Null)).await,
+        "clone" => {
+            super::clone_repository(
+                vfs,
+                job,
+                super::CloneArguments {
+                    url: text(0)?,
+                    options: args.last().cloned().unwrap_or(Value::Null),
+                },
+            )
+            .await
+        }
+        "status" => super::status(vfs, job, ()).await.map(|_| ()),
+        "branches" => super::branches(vfs, job, ()).await.map(|_| ()),
+        "remotes" => super::remotes(vfs, job, ()).await.map(|_| ()),
+        "log" => super::log(vfs, job, args.first().cloned().unwrap_or(Value::Null))
+            .await
+            .map(|_| ()),
+        "diff" => super::diff(vfs, job, args.first().cloned().unwrap_or(Value::Null))
+            .await
+            .map(|_| ()),
         "ls" => super::ls(
             vfs,
             job,
@@ -256,6 +327,7 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
                 path: args.get(1).and_then(Value::as_str).unwrap_or("").to_owned(),
             },
         )
+        .await
         .map(|_| ()),
         "show" => super::show(
             vfs,
@@ -265,12 +337,13 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
                 path: text(1)?,
             },
         )
+        .await
         .map(|_| ()),
         "add" => {
             let paths = args.first().ok_or_else(|| {
                 crate::runtime::host::fatal_host_error("git.add worker is missing decoded paths")
             })?;
-            super::add(vfs, job, serde_json::from_value(paths.clone())?)
+            super::add(vfs, job, serde_json::from_value(paths.clone())?).await
         }
         "commit" => super::commit(
             vfs,
@@ -280,32 +353,42 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
                 allow_empty: super::allow_empty(args.get(1).unwrap_or(&Value::Null))?,
             },
         )
+        .await
         .map(|_| ()),
-        "createBranch" => super::create_branch(
-            vfs,
-            job,
-            super::BranchArguments {
-                name: text(0)?,
-                start: text(1)?,
-            },
-        ),
-        "switchBranch" => super::switch_branch(vfs, job, text(0)?),
-        "addRemote" => super::add_remote(
-            vfs,
-            job,
-            super::RemoteArguments {
-                name: text(0)?,
-                url: text(1)?,
-            },
-        ),
-        "setRemoteUrl" => super::set_remote_url(
-            vfs,
-            job,
-            super::RemoteArguments {
-                name: text(0)?,
-                url: text(1)?,
-            },
-        ),
+        "createBranch" => {
+            super::create_branch(
+                vfs,
+                job,
+                super::BranchArguments {
+                    name: text(0)?,
+                    start: text(1)?,
+                },
+            )
+            .await
+        }
+        "switchBranch" => super::switch_branch(vfs, job, text(0)?).await,
+        "addRemote" => {
+            super::add_remote(
+                vfs,
+                job,
+                super::RemoteArguments {
+                    name: text(0)?,
+                    url: text(1)?,
+                },
+            )
+            .await
+        }
+        "setRemoteUrl" => {
+            super::set_remote_url(
+                vfs,
+                job,
+                super::RemoteArguments {
+                    name: text(0)?,
+                    url: text(1)?,
+                },
+            )
+            .await
+        }
         "fetch" => super::fetch(
             vfs,
             job,
@@ -315,6 +398,7 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
                 depth: super::fetch_depth("fetch", args.get(2).unwrap_or(&Value::Null))?,
             },
         )
+        .await
         .map(|_| ()),
         "pull" => super::pull(
             vfs,
@@ -325,6 +409,7 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
                 depth: super::fetch_depth("pull", args.get(2).unwrap_or(&Value::Null))?,
             },
         )
+        .await
         .map(|_| ()),
         "push" => super::push(
             vfs,
@@ -334,6 +419,7 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
                 branch: text(1)?,
             },
         )
+        .await
         .map(|_| ()),
         _ => panic!("unknown test operation {op}"),
     }

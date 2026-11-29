@@ -89,6 +89,9 @@ pub struct Opening {
     pub quota: Option<Arc<DiskQuota>>,
     /// The work the operation does, counted for fuel.
     pub meter: Arc<Meter>,
+    /// Blocking executor handed to `gix` so `gix` owns offloading CPU- and
+    /// disk-intensive work (`None` runs inline).
+    pub blocking_executor: Option<Arc<dyn gix::BlockingExecutor>>,
 }
 
 #[cfg(test)]
@@ -100,6 +103,40 @@ impl Opening {
             max_bytes,
             quota: None,
             meter: Default::default(),
+            blocking_executor: None,
+        }
+    }
+}
+
+/// Shared ownership of a repository's lock, stage, and uncommitted `.git`
+/// cleanup. Cloned into blocking workers spawned via `GitBlockingExecutor` so
+/// external cancellation cannot remove the stage or release the repository lock
+/// while an abandoned `gix` or validation thread is still reading/writing it.
+pub(super) struct RepositoryHold {
+    dir: Arc<Dir>,
+    state: std::sync::Mutex<HoldState>,
+    // Dropped last: the repository stays locked until stage and created `.git` cleanup finish.
+    _lock: RepositoryLock,
+}
+
+struct HoldState {
+    stage: Option<Stage>,
+    /// Bytes written to `.git` if this operation created it and has not yet
+    /// published (or handed it to host recovery). Cleared once `.git` should stay.
+    created: Option<u64>,
+}
+
+impl Drop for RepositoryHold {
+    fn drop(&mut self) {
+        // Poison may leave stage or `.git` cleanup state partly updated; AGENTS.md
+        // permits poisoned-lock panics rather than recovering this ownership state.
+        let state = self
+            .state
+            .get_mut()
+            .expect("git repository hold lock poisoned");
+        drop(state.stage.take());
+        if state.created.is_some() {
+            let _ = self.dir.remove_dir_all(".git");
         }
     }
 }
@@ -117,19 +154,12 @@ pub struct Snapshot {
     config_changed: bool,
     pub cancelled: Arc<AtomicBool>,
     pub pending_worktree: std::cell::RefCell<Option<WorktreeChange>>,
-    /// Where an operation that changes the repository writes; `None` for one
-    /// that only reads.
-    stage: Option<Stage>,
     quota: Option<Arc<DiskQuota>>,
-    /// Whether this operation created `.git`, and the bytes it wrote there.
-    created: Option<u64>,
-    /// Whether a `.git` this operation created stays when this is dropped:
-    /// published, or holding what a publication that needs host recovery kept.
-    keep_git: bool,
     /// The work this operation does, counted for fuel.
     pub meter: Arc<Meter>,
-    // Dropped last: the repository stays held until everything above is gone.
-    _lock: RepositoryLock,
+    // Dropped last: the repository stays held until everything above is gone
+    // AND every blocking worker cloned from this hold has exited.
+    hold: Arc<RepositoryHold>,
 }
 
 #[derive(Default)]
@@ -158,7 +188,7 @@ impl Snapshot {
         max_bytes: u64,
         writes: bool,
     ) -> Result<Self> {
-        let lock = RepositoryLock::acquire(location.identity, &cancelled)?;
+        let lock = RepositoryLock::acquire_sync(location.identity, &cancelled)?;
         Self::open(
             location,
             lock,
@@ -183,7 +213,7 @@ impl Snapshot {
         }
         dir.create_dir(".git")?;
         let head = format!("ref: refs/heads/{branch}\n");
-        let result = (|| {
+        let setup = (|| {
             dir.create_dir_all(".git/objects/pack")?;
             dir.create_dir_all(".git/objects/info")?;
             dir.create_dir_all(".git/refs/heads")?;
@@ -192,12 +222,17 @@ impl Snapshot {
             let written = (head.len() + SKELETON_CONFIG.len()) as u64;
             opening.meter.syscalls(6);
             opening.meter.io(written);
-            Self::open_locked(location, lock, opening, true, Some(written))
+            Ok(written)
         })();
-        if result.is_err() {
-            let _ = dir.remove_dir_all(".git");
-        }
-        result
+        let written = match setup {
+            Ok(written) => written,
+            Err(error) => {
+                // Remove `.git` while `lock` is still held.
+                let _ = dir.remove_dir_all(".git");
+                return Err(error);
+            }
+        };
+        Self::open_locked(location, lock, opening, true, Some(written))
     }
 
     /// [`init`](Self::init), taking the lock: for tests.
@@ -208,7 +243,7 @@ impl Snapshot {
         cancelled: Arc<AtomicBool>,
         max_bytes: u64,
     ) -> Result<Self> {
-        let lock = RepositoryLock::acquire(location.identity, &cancelled)?;
+        let lock = RepositoryLock::acquire_sync(location.identity, &cancelled)?;
         Self::init(
             location,
             lock,
@@ -229,13 +264,22 @@ impl Snapshot {
             max_bytes,
             quota,
             meter,
+            blocking_executor,
         } = opening;
         let dir = Arc::clone(&location.dir);
+        let hold = Arc::new(RepositoryHold {
+            dir: Arc::clone(&dir),
+            state: std::sync::Mutex::new(HoldState {
+                stage: None,
+                created,
+            }),
+            _lock: lock,
+        });
         let git = dir.open_dir(".git")?;
         let config = check_metadata(&dir, &git, writes, max_bytes, &cancelled, &meter)?;
-        let mut repo = open_in_place(&location.git_dir()?, max_bytes)?;
-        let stage = if writes {
-            Some(attach_stage(
+        let mut repo = open_in_place(&location.git_dir()?, max_bytes, blocking_executor)?;
+        if writes {
+            let stage = attach_stage(
                 &mut repo,
                 location,
                 &git,
@@ -243,10 +287,15 @@ impl Snapshot {
                 &cancelled,
                 &meter,
                 quota.clone(),
-            )?)
-        } else {
-            None
-        };
+            )?;
+            // Poison may leave stage or `.git` cleanup state partly updated; AGENTS.md
+            // permits poisoned-lock panics rather than recovering this ownership state.
+            hold.state
+                .lock()
+                .expect("git repository hold lock poisoned")
+                .stage = Some(stage);
+        }
+        drop(git);
         let snapshot = Self {
             max_bytes,
             algorithm_fuel: Arc::new(super::work::AlgorithmWork::new(u64::MAX)),
@@ -258,15 +307,24 @@ impl Snapshot {
             config_changed: false,
             cancelled,
             pending_worktree: Default::default(),
-            stage,
             quota,
-            created,
-            keep_git: false,
             meter,
-            _lock: lock,
+            hold,
         };
         snapshot.remotes()?;
         Ok(snapshot)
+    }
+
+    /// Returns a weak reference to this snapshot's hold guard so blocking workers
+    /// spawned while the snapshot is live can upgrade it without creating a cycle.
+    pub(super) fn hold_weak(&self) -> std::sync::Weak<RepositoryHold> {
+        Arc::downgrade(&self.hold)
+    }
+
+    /// Returns a `Send + Sync` handle sharing this snapshot's staged object store,
+    /// references, fixed configuration, and blocking executor.
+    pub fn sync_repo(&self) -> gix::ThreadSafeRepository {
+        self.repo.clone().into_sync()
     }
 
     pub fn check_cancelled(&self) -> Result<()> {
@@ -276,10 +334,18 @@ impl Snapshot {
         Ok(())
     }
 
-    fn stage(&self) -> Result<&Stage> {
-        self.stage.as_ref().ok_or_else(|| {
+    fn with_stage<T>(&self, f: impl FnOnce(&Stage) -> Result<T>) -> Result<T> {
+        // Poison may leave stage state partly updated; AGENTS.md permits
+        // poisoned-lock panics rather than recovering this ownership state.
+        let guard = self
+            .hold
+            .state
+            .lock()
+            .expect("git repository hold lock poisoned");
+        let stage = guard.stage.as_ref().ok_or_else(|| {
             wasmtime::Error::msg("git: this operation may not change the repository")
-        })
+        })?;
+        f(stage)
     }
 
     /// What a fetch may bring, on disk and in gix's memory: each of the
@@ -301,13 +367,20 @@ impl Snapshot {
 
     /// The index: the one this operation staged, or the repository's.
     pub fn index(&self) -> Result<gix::index::State> {
-        let staged = match &self.stage {
-            Some(stage) if stage.has_metadata("index")? => read_bounded(
-                &stage.dir,
-                &Stage::metadata_relative("index"),
-                self.max_bytes,
-            )?,
-            _ => None,
+        let staged = {
+            let guard = self
+                .hold
+                .state
+                .lock()
+                .expect("git repository hold lock poisoned");
+            match &guard.stage {
+                Some(stage) if stage.has_metadata("index")? => read_bounded(
+                    &stage.dir,
+                    &Stage::metadata_relative("index"),
+                    self.max_bytes,
+                )?,
+                _ => None,
+            }
         };
         let bytes = match staged {
             Some(bytes) => bytes,
@@ -337,18 +410,19 @@ impl Snapshot {
 
     /// Stages `state` as the index.
     pub fn write_index(&self, state: gix::index::State) -> Result<()> {
-        let stage = self.stage()?;
-        self.meter.syscalls(3);
-        self.meter.elements(state.entries().len() as u64);
-        gix::index::File::from_state(state, stage.metadata_path("index"))
-            .write(Default::default(), Default::default())?;
-        Ok(())
+        self.with_stage(|stage| {
+            self.meter.syscalls(3);
+            self.meter.elements(state.entries().len() as u64);
+            gix::index::File::from_state(state, stage.metadata_path("index"))
+                .write(Default::default(), Default::default())?;
+            Ok(())
+        })
     }
 
     /// Points `HEAD` at the local branch `branch`.
     pub fn write_head(&self, branch: &str) -> Result<()> {
         self.invalidate_reference_cache()?;
-        self.stage()?;
+        self.with_stage(|_| Ok(()))?;
         std::fs::write(
             self.repo.refs.git_dir().join("HEAD"),
             format!("ref: refs/heads/{branch}\n"),
@@ -358,7 +432,7 @@ impl Snapshot {
 
     /// Replaces the repository's configuration, at publication.
     pub fn set_config(&mut self, config: Vec<u8>) -> Result<()> {
-        self.stage()?;
+        self.with_stage(|_| Ok(()))?;
         self.config = config;
         self.config_changed = true;
         Ok(())
@@ -366,18 +440,19 @@ impl Snapshot {
 
     /// Stages a checked-out file; see [`Stage::write_worktree_file`].
     pub fn stage_worktree_file(&self, path: &str, mode: u32, contents: &[u8]) -> Result<()> {
-        self.stage()?.write_worktree_file(path, mode, contents)
+        self.with_stage(|stage| stage.write_worktree_file(path, mode, contents))
     }
 
     /// A directory in the stage for fetched responses, which are never published.
     pub fn spool(&self) -> Result<Dir> {
-        let stage = self.stage()?;
-        match stage.dir.create_dir("spool") {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        Ok(stage.dir.open_dir("spool")?)
+        self.with_stage(|stage| {
+            match stage.dir.create_dir("spool") {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(stage.dir.open_dir("spool")?)
+        })
     }
 
     /// Counts reading and parsing `packed-refs`, which listing references
@@ -398,26 +473,28 @@ impl Snapshot {
     /// The stage's object store, and the repository's through it, opened to
     /// be shared with the fetch transport, which gix moves between threads.
     pub fn thread_safe_objects(&self) -> Result<gix::odb::Store> {
-        Ok(gix::odb::Store::at_opts(
-            self.stage()?.host.join(super::stage::OBJECTS),
-            gix::hash::Kind::Sha1,
-            &mut std::iter::empty(),
-            gix::odb::store::init::Options {
-                use_multi_pack_index: false,
-                alloc_limit_bytes: Some(self.max_bytes as usize),
-                ..Default::default()
-            },
-        )?)
+        self.with_stage(|stage| {
+            Ok(gix::odb::Store::at_opts(
+                stage.host.join(super::stage::OBJECTS),
+                gix::hash::Kind::Sha1,
+                &mut std::iter::empty(),
+                gix::odb::store::init::Options {
+                    use_multi_pack_index: false,
+                    alloc_limit_bytes: Some(self.max_bytes as usize),
+                    ..Default::default()
+                },
+            )?)
+        })
     }
 
     /// The size limit, and what the stage holds against it, for a fetch's spool.
     pub fn staged_quota(&self) -> Result<super::stage::StagedQuota> {
-        Ok(self.stage()?.staged_quota())
+        self.with_stage(|stage| Ok(stage.staged_quota()))
     }
 
     /// The pack directory of the stage's object store, where fetch writes.
     pub fn staged_packs(&self) -> Result<Dir> {
-        Ok(self.stage()?.dir.open_dir("objects/pack")?)
+        self.with_stage(|stage| Ok(stage.dir.open_dir("objects/pack")?))
     }
 
     pub fn record_algorithm_fuel(&self, units: u64) -> Result<()> {
@@ -563,46 +640,55 @@ impl Snapshot {
     }
 
     pub fn validate_reference_updates(&self, names: &[String]) -> Result<()> {
-        let stage = self.stage()?;
-        let probe_name = format!("probe-{}", uuid::Uuid::new_v4());
-        stage.dir.create_dir(&probe_name)?;
-        let probe = stage.dir.open_dir(&probe_name)?;
-        let result = (|| {
-            let mut references = std::collections::HashSet::new();
-            for name in names {
-                self.validate_reference_spelling(name)?;
-                if !references.insert(name) {
-                    continue;
+        self.with_stage(|stage| {
+            let probe_name = format!("probe-{}", uuid::Uuid::new_v4());
+            stage.dir.create_dir(&probe_name)?;
+            let probe = stage.dir.open_dir(&probe_name)?;
+            let result = (|| {
+                let mut references = std::collections::HashSet::new();
+                for name in names {
+                    self.validate_reference_spelling(name)?;
+                    if !references.insert(name) {
+                        continue;
+                    }
+                    let path = Path::new(name);
+                    if let Some(parent) = path.parent() {
+                        create_probe_directories(&probe, parent)?;
+                    }
+                    // Check the complete batch on the volume's filesystem before
+                    // gix creates any refs; two new destinations can alias each other.
+                    probe.open_with(
+                        path,
+                        cap_std::fs::OpenOptions::new().write(true).create_new(true),
+                    )?;
                 }
-                let path = Path::new(name);
-                if let Some(parent) = path.parent() {
-                    create_probe_directories(&probe, parent)?;
-                }
-                // Check the complete batch on the volume's filesystem before
-                // gix creates any refs; two new destinations can alias each other.
-                probe.open_with(
-                    path,
-                    cap_std::fs::OpenOptions::new().write(true).create_new(true),
-                )?;
-            }
-            Ok(())
-        })();
-        let _ = stage.dir.remove_dir_all(&probe_name);
-        result
+                Ok(())
+            })();
+            let _ = stage.dir.remove_dir_all(&probe_name);
+            result
+        })
     }
 
     /// Publishes everything staged, counting it against the size limit.
     pub fn publish(mut self) -> Result<()> {
-        let stage = self
-            .stage
-            .take()
-            .ok_or_else(|| wasmtime::Error::msg("git: nothing to publish"))?;
+        let (stage, created_bytes) = {
+            let mut guard = self
+                .hold
+                .state
+                .lock()
+                .expect("git repository hold lock poisoned");
+            let stage = guard
+                .stage
+                .take()
+                .ok_or_else(|| wasmtime::Error::msg("git: nothing to publish"))?;
+            (stage, guard.created)
+        };
         if self.config_changed {
             stage.write_metadata("config", &self.config)?;
         }
         let worktree = self.pending_worktree.get_mut().take();
         // A repository this operation created also counts the `.git` it began with.
-        let created = match (&self.quota, self.created) {
+        let created = match (&self.quota, created_bytes) {
             (Some(quota), Some(written)) => {
                 quota.reserve(written).map_err(|exceeded| {
                     crate::runtime::host::quota_exceeded_error(format!("git: {exceeded}"))
@@ -614,13 +700,21 @@ impl Snapshot {
         if let Err(error) = stage.publish(worktree.as_ref(), &self.cancelled) {
             if error.is::<super::stage::NeedsHostRecovery>() {
                 // What the stage kept belongs to this `.git`: keep it, counted.
-                self.keep_git = true;
+                self.hold
+                    .state
+                    .lock()
+                    .expect("git repository hold lock poisoned")
+                    .created = None;
             } else if let Some(quota) = &self.quota {
                 quota.release(created);
             }
             return Err(error);
         }
-        self.keep_git = true;
+        self.hold
+            .state
+            .lock()
+            .expect("git repository hold lock poisoned")
+            .created = None;
         Ok(())
     }
 
@@ -749,17 +843,6 @@ impl Snapshot {
     }
 }
 
-impl Drop for Snapshot {
-    fn drop(&mut self) {
-        // The stage goes first, then a repository this operation created and
-        // didn't publish; the lock is released last.
-        drop(self.stage.take());
-        if self.created.is_some() && !self.keep_git {
-            let _ = self.dir.remove_dir_all(".git");
-        }
-    }
-}
-
 /// Everything that must hold before gix opens `.git`, the repository directory
 /// `dir`'s, for an operation that `writes` or doesn't: no stage left by an
 /// unfinished publication (a change clears any other stage left behind);
@@ -859,7 +942,7 @@ fn create_probe_directories(probe: &Dir, parent: &Path) -> Result<()> {
 /// (section, subsection, key, value).
 fn fixed_configuration(
     max_bytes: u64,
-) -> [(&'static str, Option<&'static str>, &'static str, String); 9] {
+) -> [(&'static str, Option<&'static str>, &'static str, String); 10] {
     [
         (
             "gitoxide",
@@ -869,6 +952,10 @@ fn fixed_configuration(
         ),
         ("core", None, "logAllRefUpdates", "false".into()),
         ("index", None, "threads", "1".into()),
+        // `async-network-client` enables `gix/parallel`; keep pack indexing and
+        // generation single-threaded so gix stays within memory limits and never
+        // spawns unmanaged worker threads.
+        ("pack", None, "threads", "1".into()),
         ("core", None, "commitGraph", "false".into()),
         ("core", None, "multiPackIndex", "false".into()),
         ("core", None, "useReplaceRefs", "false".into()),
@@ -884,7 +971,11 @@ fn fixed_configuration(
 /// own is read for nothing but locating the repository. Paths, helpers,
 /// includes, filters, hooks and external configuration are absent; remotes
 /// are parsed separately, without includes.
-fn open_in_place(git_dir: &Path, max_bytes: u64) -> Result<gix::Repository> {
+fn open_in_place(
+    git_dir: &Path,
+    max_bytes: u64,
+    blocking_executor: Option<Arc<dyn gix::BlockingExecutor>>,
+) -> Result<gix::Repository> {
     let fixed = fixed_configuration(max_bytes);
     let overrides: Vec<String> = fixed
         .iter()
@@ -898,6 +989,7 @@ fn open_in_place(git_dir: &Path, max_bytes: u64) -> Result<gix::Repository> {
         gix::open::Options::isolated()
             .open_path_as_is(true)
             .with_enforced_trust(gix::sec::Trust::Reduced)
+            .blocking_executor(blocking_executor)
             .filter_config_section(|meta| {
                 !matches!(
                     meta.source,
@@ -1443,7 +1535,7 @@ mod tests {
     ) -> Result<Snapshot> {
         let location = Location::of_vfs(vfs);
         let cancelled = Arc::new(AtomicBool::new(false));
-        let lock = RepositoryLock::acquire(location.identity, &cancelled)?;
+        let lock = RepositoryLock::acquire_sync(location.identity, &cancelled)?;
         let opening = Opening {
             quota: Some(Arc::clone(quota)),
             ..Opening::unmetered(cancelled, 4096)

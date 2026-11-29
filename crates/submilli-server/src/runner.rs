@@ -1048,29 +1048,15 @@ mod tests {
         assert_eq!(keys(true), vec!["code", "response"]);
     }
 
-    struct PausedGit {
-        panic_after_resume: bool,
-        started: tokio::sync::Notify,
+    struct ResumeTrackingPolicy {
         resumed: std::sync::atomic::AtomicBool,
-        finish: Mutex<std::sync::mpsc::Receiver<()>>,
     }
 
-    impl SecurityCheck for PausedGit {
+    impl SecurityCheck for ResumeTrackingPolicy {
         fn check(&self, _: &str, capability: &str, _: &serde_json::Value) -> CheckOutcome {
             if capability == "fs.write" {
                 self.resumed
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            if capability == "git.init" {
-                self.started.notify_one();
-                self.finish
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap();
-                if self.panic_after_resume {
-                    panic!("injected cancelled worker failure");
-                }
             }
             CheckOutcome::Allow { rule: None }
         }
@@ -1093,24 +1079,34 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_request_waits_for_git_before_releasing_store_and_vfs() {
-        cancelled_git_owner_retains_resources(false).await;
+        cancelled_git_owner_retains_resources(false, "/repo-cancel-drain").await;
     }
 
     #[tokio::test]
     async fn cancelled_request_drains_panicking_git_worker() {
-        cancelled_git_owner_retains_resources(true).await;
+        cancelled_git_owner_retains_resources(true, "/repo-cancel-panic").await;
     }
 
-    async fn cancelled_git_owner_retains_resources(panic_after_resume: bool) {
+    async fn cancelled_git_owner_retains_resources(panic_after_resume: bool, repo_path: &str) {
+        // Policy Arc references retained while the blocking worker runs after cancellation:
+        // test local, store inside runner owner, and active blocking worker closure.
+        const RETAINED_POLICY_REFS: usize = 3;
+
         let vfs = Vfs::tempdir().unwrap();
         let root = vfs.root().to_owned();
         let defaults = StoreData::with_vfs("test-run".into(), Vfs::none());
         let (finish, cleanup) = std::sync::mpsc::channel();
-        let security = Arc::new(PausedGit {
-            panic_after_resume,
-            started: tokio::sync::Notify::new(),
+        let started = Arc::new(tokio::sync::Notify::new());
+        let hook_started = Arc::clone(&started);
+        let _hook = interpreter::stdlib::git::inject_worker_hook_for_path(repo_path, move || {
+            hook_started.notify_one();
+            cleanup.recv_timeout(Duration::from_secs(5)).unwrap();
+            if panic_after_resume {
+                panic!("injected cancelled worker failure");
+            }
+        });
+        let security = Arc::new(ResumeTrackingPolicy {
             resumed: std::sync::atomic::AtomicBool::new(false),
-            finish: Mutex::new(cleanup),
         });
         let services = HostServices {
             effects: None,
@@ -1151,18 +1147,20 @@ mod tests {
             ..Default::default()
         });
         let mcps = Arc::new(McpCatalog::empty());
-        let code = r#"
-            import { Repository } from "submilli:git";
+        let code = format!(
+            r#"
+            import {{ Repository }} from "submilli:git";
             import * as fs from "submilli:fs";
-            function main(): void {
-                try { Repository.init("/repo"); } catch (error) {}
+            function main(): void {{
+                try {{ Repository.init("{repo_path}"); }} catch (error) {{}}
                 fs.writeText("/continued", "must not run");
-            }
-        "#;
+            }}
+        "#
+        );
         let run_id = "test-run".into();
         let mut request = Box::pin(run(
-            code,
-            parse(&interpreter::EngineFrontEnd, code).unwrap(),
+            &code,
+            parse(&interpreter::EngineFrontEnd, &code).unwrap(),
             RunnerRuntime {
                 run_id: &run_id,
                 blueprint: "test",
@@ -1181,22 +1179,32 @@ mod tests {
             },
         ));
         tokio::select! {
-            _ = security.started.notified() => {},
+            _ = started.notified() => {},
             outcome = &mut request => panic!("worker never started: {:?}", outcome.error),
             _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("worker never started"),
         }
+        // Before cancelling, the suspended async Git frame holds one additional policy clone
+        // (`RETAINED_POLICY_REFS + 1`); dropping `request` must drop that frame while keeping
+        // the store and active blocking worker alive (`RETAINED_POLICY_REFS`).
+        assert_eq!(Arc::strong_count(&security), RETAINED_POLICY_REFS + 1);
         drop(request);
-        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while Arc::strong_count(&security) > RETAINED_POLICY_REFS {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("cancelled execution future must drop while worker stays paused");
         assert!(root.exists(), "VFS must survive while the worker is active");
         assert!(!root.join("continued").exists());
         assert_eq!(
             Arc::strong_count(&security),
-            3,
+            RETAINED_POLICY_REFS,
             "test, store, and worker must retain the policy until cleanup completes"
         );
         finish.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while root.exists() {
+            while root.exists() || Arc::strong_count(&security) > 1 {
                 assert!(!root.join("continued").exists(), "cancelled guest resumed");
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }

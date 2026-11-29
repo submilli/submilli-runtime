@@ -1,6 +1,10 @@
 //! Blocking work whose cleanup belongs to an execution, not its request.
 
 use std::fmt;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 // Match Tokio’s default blocking admission bound. Repository-lock waiters
 // must not consume Git’s smaller active-operation limit before taking the lock.
@@ -58,67 +62,15 @@ impl fmt::Display for BlockingWorkDrainError {
 
 impl std::error::Error for BlockingWorkDrainError {}
 
-/// Embedders must finish draining before releasing execution resources.
-/// Dropping a waiter leaves its actual blocking worker registered here.
 #[derive(Default)]
-pub struct BlockingWork {
-    pending: Vec<Worker>,
+struct BlockingWorkState {
+    next_id: u64,
+    pending: Vec<(u64, Worker)>,
     drain_failures: Vec<BlockingWorkError>,
+    draining: bool,
 }
 
-impl BlockingWork {
-    /// Run a synchronous closure on an owned native thread and await its result.
-    /// At most 512 such threads are admitted across executions, independently
-    /// of the Tokio runtime’s blocking-pool configuration.
-    /// Cancellation leaves the join registered until another finish call drains it.
-    pub async fn spawn<T: Send + 'static>(
-        &mut self,
-        work: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<T, BlockingWorkError> {
-        self.spawn_with_slots(work, &WORKER_SLOTS).await
-    }
-
-    async fn spawn_with_slots<T: Send + 'static>(
-        &mut self,
-        work: impl FnOnce() -> T + Send + 'static,
-        slots: &'static tokio::sync::Semaphore,
-    ) -> Result<T, BlockingWorkError> {
-        tokio::runtime::Handle::try_current().map_err(|_| BlockingWorkError::RuntimeUnavailable)?;
-        let permit = slots
-            .acquire()
-            .await
-            .map_err(|_| BlockingWorkError::WorkerCancelled)?;
-        self.reserve_worker()?;
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let worker = Worker::start(
-            move || {
-                // Undelivered results are destroyed before the worker completes.
-                let _ = sender.send(work());
-            },
-            Some(permit),
-        )?;
-        self.pending.push(worker);
-        self.join_last().await?;
-        receive_result(receiver).await
-    }
-
-    /// Drain all owned work, even when one worker fails. Cancelling this future
-    /// retains unfinished joins and failures already observed for a later call.
-    pub async fn finish(&mut self) -> Result<(), BlockingWorkDrainError> {
-        while !self.pending.is_empty() {
-            if let Err(error) = self.join_last().await {
-                // spawn reserved space for every outstanding worker's failure.
-                self.drain_failures.push(error);
-            }
-        }
-        if self.drain_failures.is_empty() {
-            return Ok(());
-        }
-        Err(BlockingWorkDrainError {
-            errors: std::mem::take(&mut self.drain_failures),
-        })
-    }
-
+impl BlockingWorkState {
     fn reserve_worker(&mut self) -> Result<(), BlockingWorkError> {
         let outstanding = self
             .pending
@@ -134,23 +86,215 @@ impl BlockingWork {
         Ok(())
     }
 
-    async fn join_last(&mut self) -> Result<(), BlockingWorkError> {
-        let worker = self
-            .pending
-            .last_mut()
-            .ok_or(BlockingWorkError::ResultChannelClosed)?;
-        worker.wait().await;
-        let worker = self
-            .pending
-            .pop()
-            .ok_or(BlockingWorkError::ResultChannelClosed)?;
-        worker.join()
+    fn alloc_id(&mut self) -> Result<u64, BlockingWorkError> {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or(BlockingWorkError::AllocationFailed)?;
+        Ok(id)
     }
+}
+
+/// Embedders must finish draining before releasing execution resources.
+/// Dropping a waiter leaves its actual blocking worker registered here.
+#[derive(Default)]
+pub struct BlockingWork {
+    state: Arc<Mutex<BlockingWorkState>>,
+}
+
+/// Cloneable handle that registers blocking workers with the owning [`BlockingWork`].
+#[derive(Clone)]
+pub struct BlockingWorkHandle {
+    state: Arc<Mutex<BlockingWorkState>>,
+}
+
+struct DrainGuard<'a> {
+    state: &'a Arc<Mutex<BlockingWorkState>>,
+}
+
+impl Drop for DrainGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.draining = false;
+        }
+    }
+}
+
+impl BlockingWork {
+    /// Returns a cloneable handle that schedules work owned by this tracker.
+    pub fn handle(&self) -> BlockingWorkHandle {
+        BlockingWorkHandle {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// Run a synchronous closure on an owned native thread and await its result.
+    /// At most 512 such threads are admitted across executions, independently
+    /// of the Tokio runtime’s blocking-pool configuration.
+    /// Cancellation leaves the join registered until another finish call drains it.
+    pub async fn spawn<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, BlockingWorkError> {
+        self.handle().spawn(work).await
+    }
+
+    #[cfg(test)]
+    async fn spawn_with_slots<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        slots: &'static tokio::sync::Semaphore,
+    ) -> Result<T, BlockingWorkError> {
+        self.handle().spawn_with_slots(work, slots).await
+    }
+
+    /// Drain all owned work, even when one worker fails. Cancelling this future
+    /// retains unfinished joins and failures already observed for a later call.
+    pub async fn finish(&mut self) -> Result<(), BlockingWorkDrainError> {
+        {
+            // Poison may leave worker ownership records partly updated. AGENTS.md
+            // permits poisoned-lock panics rather than recovering this state.
+            let mut guard = self
+                .state
+                .lock()
+                .expect("blocking work state lock poisoned");
+            guard.draining = true;
+        }
+        let _drain_guard = DrainGuard { state: &self.state };
+        loop {
+            let next_id = {
+                let guard = self
+                    .state
+                    .lock()
+                    .expect("blocking work state lock poisoned");
+                guard.pending.last().map(|(id, _)| *id)
+            };
+            let Some(id) = next_id else {
+                break;
+            };
+            let Some(worker) = wait_and_remove_worker(&self.state, id).await else {
+                // Another live `BlockingWorkHandle::spawn` waiter already removed and joined it.
+                continue;
+            };
+            if let Err(error) = worker.join() {
+                let mut guard = self
+                    .state
+                    .lock()
+                    .expect("blocking work state lock poisoned");
+                // spawn reserved space for every outstanding worker's failure.
+                guard.drain_failures.push(error);
+            }
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .expect("blocking work state lock poisoned");
+        if guard.drain_failures.is_empty() {
+            return Ok(());
+        }
+        Err(BlockingWorkDrainError {
+            errors: std::mem::take(&mut guard.drain_failures),
+        })
+    }
+}
+
+impl BlockingWorkHandle {
+    /// Run a synchronous closure on an owned native thread and await its result.
+    /// At most 512 such threads are admitted across executions, independently
+    /// of the Tokio runtime’s blocking-pool configuration.
+    /// Cancellation leaves the join registered until the owning [`BlockingWork::finish`] drains it.
+    pub async fn spawn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, BlockingWorkError> {
+        self.spawn_with_slots(work, &WORKER_SLOTS).await
+    }
+
+    async fn spawn_with_slots<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        slots: &'static tokio::sync::Semaphore,
+    ) -> Result<T, BlockingWorkError> {
+        tokio::runtime::Handle::try_current().map_err(|_| BlockingWorkError::RuntimeUnavailable)?;
+        let permit = slots
+            .acquire()
+            .await
+            .map_err(|_| BlockingWorkError::WorkerCancelled)?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let id = {
+            // Poison may leave worker ownership records partly updated. AGENTS.md
+            // permits poisoned-lock panics rather than recovering this state.
+            let mut guard = self
+                .state
+                .lock()
+                .expect("blocking work state lock poisoned");
+            if guard.draining {
+                return Err(BlockingWorkError::WorkerCancelled);
+            }
+            guard.reserve_worker()?;
+            let id = guard.alloc_id()?;
+            let worker = Worker::start(
+                move || {
+                    // Undelivered results are destroyed before the worker completes.
+                    let _ = sender.send(work());
+                },
+                Some(permit),
+            )?;
+            guard.pending.push((id, worker));
+            id
+        };
+        let worker = wait_and_remove_worker(&self.state, id)
+            .await
+            .ok_or(BlockingWorkError::WorkerCancelled)?;
+        worker.join()?;
+        receive_result(receiver).await
+    }
+}
+
+async fn wait_and_remove_worker(state: &Arc<Mutex<BlockingWorkState>>, id: u64) -> Option<Worker> {
+    let signal = {
+        let guard = state.lock().expect("blocking work state lock poisoned");
+        guard
+            .pending
+            .iter()
+            .find(|(entry_id, _)| *entry_id == id)
+            .map(|(_, worker)| Arc::clone(&worker.signal))?
+    };
+    while !signal.done.load(Ordering::Acquire) {
+        let notified = signal.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if signal.done.load(Ordering::Acquire) {
+            break;
+        }
+        notified.await;
+    }
+    // Completion wakes the owner during thread teardown. Never synchronously
+    // join a thread whose remaining teardown could still block the executor.
+    loop {
+        {
+            let mut guard = state.lock().expect("blocking work state lock poisoned");
+            let pos = guard
+                .pending
+                .iter()
+                .position(|(entry_id, _)| *entry_id == id)?;
+            if guard.pending[pos].1.thread.is_finished() {
+                return Some(guard.pending.swap_remove(pos).1);
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+struct CompletionSignal {
+    done: AtomicBool,
+    notify: tokio::sync::Notify,
 }
 
 struct Worker {
     thread: std::thread::JoinHandle<Result<(), BlockingWorkError>>,
-    completed: Option<tokio::sync::oneshot::Receiver<()>>,
+    signal: Arc<CompletionSignal>,
 }
 
 impl Worker {
@@ -168,11 +312,15 @@ impl Worker {
     ) -> Result<Self, BlockingWorkError> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| BlockingWorkError::RuntimeUnavailable)?;
-        let (sender, completed) = tokio::sync::oneshot::channel();
+        let signal = Arc::new(CompletionSignal {
+            done: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        });
+        let completion = Completion(Arc::clone(&signal));
         let thread = builder
             .spawn(move || {
                 let _permit = permit;
-                let _completion = Completion(Some(sender));
+                let _completion = completion;
                 let _runtime = runtime.enter();
                 // This is the worker panic boundary, equivalent to the pool’s
                 // boundary. Payload cleanup stays on this owned thread.
@@ -185,22 +333,7 @@ impl Worker {
                 }
             })
             .map_err(|_| BlockingWorkError::ThreadSpawnFailed)?;
-        Ok(Self {
-            thread,
-            completed: Some(completed),
-        })
-    }
-
-    async fn wait(&mut self) {
-        if let Some(completed) = self.completed.as_mut() {
-            let _ = completed.await;
-            self.completed = None;
-        }
-        // Completion wakes the owner during thread teardown. Never synchronously
-        // join a thread whose remaining teardown could still block the executor.
-        while !self.thread.is_finished() {
-            tokio::task::yield_now().await;
-        }
+        Ok(Self { thread, signal })
     }
 
     fn join(self) -> Result<(), BlockingWorkError> {
@@ -214,13 +347,12 @@ impl Worker {
     }
 }
 
-struct Completion(Option<tokio::sync::oneshot::Sender<()>>);
+struct Completion(Arc<CompletionSignal>);
 
 impl Drop for Completion {
     fn drop(&mut self) {
-        if let Some(sender) = self.0.take() {
-            let _ = sender.send(());
-        }
+        self.0.done.store(true, Ordering::Release);
+        self.0.notify.notify_waiters();
     }
 }
 
@@ -278,7 +410,7 @@ mod tests {
             std::task::Poll::Ready(Err(BlockingWorkError::RuntimeUnavailable))
         ));
         drop(future);
-        assert!(workers.pending.is_empty());
+        assert!(workers.state.lock().unwrap().pending.is_empty());
     }
 
     #[tokio::test]
@@ -372,7 +504,7 @@ mod tests {
             .await
             .is_err()
         );
-        assert!(second.pending.is_empty());
+        assert!(second.state.lock().unwrap().pending.is_empty());
         assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
         release.send(()).unwrap();
         first.finish().await.unwrap();
@@ -408,7 +540,7 @@ mod tests {
             .unwrap(),
             Ok(42)
         );
-        assert_eq!(workers.pending.len(), 1);
+        assert_eq!(workers.state.lock().unwrap().pending.len(), 1);
         assert_eq!(
             workers.finish().await.unwrap_err().errors(),
             &[BlockingWorkError::WorkerPanicked]
@@ -447,7 +579,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(workers.pending.len(), 1);
+        assert_eq!(workers.state.lock().unwrap().pending.len(), 1);
         release.send(()).unwrap();
         let failures = workers.finish().await.unwrap_err();
         assert_eq!(failures.errors(), &[BlockingWorkError::WorkerPanicked]);
@@ -478,7 +610,7 @@ mod tests {
         }
         drop(waiter);
         assert_eq!(workers.spawn(|| 42).await, Ok(42));
-        assert_eq!(workers.pending.len(), 1);
+        assert_eq!(workers.state.lock().unwrap().pending.len(), 1);
         let mut finish = Box::pin(workers.finish());
         assert!(
             tokio::time::timeout(Duration::from_millis(20), &mut finish)
@@ -495,39 +627,114 @@ mod tests {
     async fn cancelled_drain_retains_handles_and_every_observed_failure() {
         let mut workers = BlockingWork::default();
         let (release, gate) = std::sync::mpsc::channel();
-        workers.reserve_worker().unwrap();
-        workers.pending.push(
-            Worker::start(
-                move || {
-                    gate.recv_timeout(Duration::from_secs(5)).unwrap();
-                    panic!("late failure");
-                },
-                None,
-            )
-            .unwrap(),
-        );
+        {
+            let mut state = workers.state.lock().unwrap();
+            state.reserve_worker().unwrap();
+            let id = state.alloc_id().unwrap();
+            state.pending.push((
+                id,
+                Worker::start(
+                    move || {
+                        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                        panic!("late failure");
+                    },
+                    None,
+                )
+                .unwrap(),
+            ));
+        }
         for _ in 0..2 {
-            workers.reserve_worker().unwrap();
             let task = Worker::start(|| panic!("early failure"), None).unwrap();
             while !task.thread.is_finished() {
                 tokio::task::yield_now().await;
             }
-            workers.pending.push(task);
+            let mut state = workers.state.lock().unwrap();
+            state.reserve_worker().unwrap();
+            let id = state.alloc_id().unwrap();
+            state.pending.push((id, task));
         }
         assert!(
             tokio::time::timeout(Duration::from_millis(20), workers.finish())
                 .await
                 .is_err()
         );
-        assert_eq!(workers.pending.len(), 1);
-        assert_eq!(
-            workers.drain_failures,
-            vec![BlockingWorkError::WorkerPanicked; 2]
-        );
+        {
+            let state = workers.state.lock().unwrap();
+            assert_eq!(state.pending.len(), 1);
+            assert_eq!(
+                state.drain_failures,
+                vec![BlockingWorkError::WorkerPanicked; 2]
+            );
+        }
         release.send(()).unwrap();
         let errors = workers.finish().await.unwrap_err();
         assert_eq!(errors.errors(), &[BlockingWorkError::WorkerPanicked; 3]);
-        assert!(workers.pending.is_empty());
+        assert!(workers.state.lock().unwrap().pending.is_empty());
         assert!(workers.finish().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn handle_supports_concurrent_out_of_order_workers() {
+        let mut workers = BlockingWork::default();
+        let handle = workers.handle();
+        let (release_first, gate_first) = std::sync::mpsc::channel();
+        let (first_started, first_ready) = tokio::sync::oneshot::channel();
+        let first_handle = handle.clone();
+        let first = tokio::spawn(async move {
+            first_handle
+                .spawn(move || {
+                    first_started.send(()).unwrap();
+                    gate_first.recv_timeout(Duration::from_secs(5)).unwrap();
+                    1_u32
+                })
+                .await
+        });
+        first_ready.await.unwrap();
+        let second = handle.spawn(|| 2_u32).await;
+        assert_eq!(second, Ok(2));
+        release_first.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), Ok(1));
+        assert!(workers.state.lock().unwrap().pending.is_empty());
+        workers.finish().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_handle_spawn_is_drained_by_finish_and_concurrent_finish_is_safe() {
+        let mut workers = BlockingWork::default();
+        let handle = workers.handle();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let mut waiter = Box::pin(handle.spawn(move || {
+            started.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            7_u32
+        }));
+        tokio::select! {
+            res = &mut waiter => panic!("worker ended early: {res:?}"),
+            res = ready => res.unwrap(),
+        }
+        // Start finish() while a live handle.spawn() waiter is still awaiting the same worker.
+        let mut finish = Box::pin(workers.finish());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut finish)
+                .await
+                .is_err()
+        );
+        // New spawns via handle are rejected while draining.
+        assert_eq!(
+            handle.spawn(|| 1).await,
+            Err(BlockingWorkError::WorkerCancelled)
+        );
+        release.send(()).unwrap();
+        let (spawn_res, finish_res) = tokio::join!(waiter, finish);
+        // Whichever removed the worker first succeeds cleanly; finish never reports a false error.
+        assert!(finish_res.is_ok(), "{finish_res:?}");
+        assert!(matches!(
+            spawn_res,
+            Ok(7) | Err(BlockingWorkError::WorkerCancelled)
+        ));
+        // After finish completes, handle can spawn again cleanly.
+        assert_eq!(handle.spawn(|| 9).await, Ok(9));
+        workers.finish().await.unwrap();
     }
 }
