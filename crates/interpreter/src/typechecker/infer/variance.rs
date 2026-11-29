@@ -447,7 +447,7 @@ impl VarianceWalk<'_, '_> {
             }
             Type::Array(inner) | Type::Readonly(inner) => self.walk(inner, polarity),
             Type::Tuple(tuple) => {
-                for item in &tuple.elements {
+                for item in tuple.all_types() {
                     self.walk(item, polarity);
                 }
             }

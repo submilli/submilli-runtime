@@ -107,6 +107,7 @@ fn type_depth_boundary_and_wide_types_abbreviate() {
     let wide = Type::Tuple(submilli_engine::TupleType {
         elements: vec![Type::Number; 100_000],
         optional: 0,
+        variadic: None,
     });
     let rendered = wide.render_checked(RenderLimits::default()).unwrap();
     assert!(rendered.truncated);

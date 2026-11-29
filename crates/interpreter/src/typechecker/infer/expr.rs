@@ -554,7 +554,7 @@ pub(super) fn spread_element_type(peeled_source: &Type) -> Option<Type> {
     match peeled_source {
         ty if ty.is_regexp_match_array() => Some(Type::regexp_element()),
         Type::Array(elem) => Some((**elem).clone()),
-        Type::Tuple(elements) => Some(Type::union(elements.to_vec())),
+        Type::Tuple(elements) => Some(elements.element_union()),
         Type::Union(_) => peeled_source.array_like_union_element(),
         _ => None,
     }
@@ -632,7 +632,7 @@ fn mentions_type_var_where(ty: &Type, wanted: &dyn Fn(&str) -> bool) -> bool {
         Type::TypeVar(name) => wanted(name),
         Type::Array(elem) | Type::Readonly(elem) | Type::KeyOf(elem) => recurse(elem),
         Type::IndexedAccess { object, index } => recurse(object) || recurse(index),
-        Type::Tuple(elems) => elems.iter().any(recurse),
+        Type::Tuple(elems) => elems.all_types().any(recurse),
         // A generic function type's own type parameters are bound inside it.
         Type::Function {
             generics,
@@ -1872,8 +1872,7 @@ impl Inferer<'_> {
                 .any(|member| self.holds_host_type(member, seen)),
             Type::Array(element) => self.holds_host_type(element, seen),
             Type::Tuple(tuple) => tuple
-                .elements
-                .iter()
+                .all_types()
                 .any(|element| self.holds_host_type(element, seen)),
             Type::Object {
                 fields,
@@ -3600,7 +3599,9 @@ impl Inferer<'_> {
             let i = typed_args.len();
             if (i < fixed_count || !has_rest) && self.ast.call_spread_args.contains(&arg_id) {
                 let (source, source_ty) = self.infer_expr(arg_id, None)?;
-                if let Type::Tuple(tuple) = source_ty.peel() {
+                if let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
                     spread_sources.push(crate::TypedArrayElement::Spread(source));
                     dynamic_tuple = true;
                     typed_args.extend(
@@ -5349,7 +5350,9 @@ impl Inferer<'_> {
             let i = typed_args.len();
             if (i < fixed_count || !has_rest) && self.ast.call_spread_args.contains(&arg_id) {
                 let (source, source_ty) = self.infer_expr(arg_id, None)?;
-                if let Type::Tuple(tuple) = source_ty.peel() {
+                if let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
                     spread_sources.push(crate::TypedArrayElement::Spread(source));
                     dynamic_tuple = true;
                     let fixed = params
@@ -5630,7 +5633,9 @@ impl Inferer<'_> {
             if self.ast.call_spread_args.contains(&arg) {
                 let (source, source_ty) = self.infer_expr(arg, None)?;
                 sources.push(crate::TypedArrayElement::Spread(source));
-                if let Type::Tuple(tuple) = source_ty.peel() {
+                if let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
                     dynamic_tuple = true;
                     typed.extend(self.project_checked_tuple_call_spread(
                         source, tuple, hints, None, position, span,
@@ -8999,11 +9004,11 @@ impl Inferer<'_> {
                 crate::ArrayLiteralElement::Spread { value, span } => {
                     let (id, ty) = self.infer_expr(*value, None)?;
                     match ty.peel() {
-                        Type::Tuple(types) => {
+                        Type::Tuple(types) if !types.is_variadic() => {
                             slots = append_tuple_literal_types(slots, types, &self.type_limits)
                                 .map_err(super::type_limit_at(*span))?;
                             diagnosed.resize(slots.len(), false);
-                        },
+                        }
                         Type::Error => {},
                         _ => self.error_with_help(*span,
                             format!("tuple literal spread requires a fixed-length tuple, got `{ty}`"),
@@ -9113,10 +9118,10 @@ impl Inferer<'_> {
                         .ty
                         .clone();
                     match ty.peel() {
-                        Type::Tuple(types) => {
+                        Type::Tuple(types) if !types.is_variadic() => {
                             slots = append_tuple_literal_types(slots, types, &self.type_limits)
                                 .map_err(super::type_limit_at(span))?;
-                        },
+                        }
                         Type::Array(element) if allows_array => {
                             has_array_spread = true;
                             slots = append_tuple_literal_types(slots, &vec![(**element).clone()].into(), &self.type_limits)
@@ -10648,56 +10653,65 @@ impl Inferer<'_> {
                     }
                     _ => None,
                 };
-                match literal_idx {
-                    Some(idx) if idx < elements.len() => elements[idx].clone(),
-                    Some(_)
-                        if pattern_origin
-                            .as_ref()
-                            .is_some_and(|origin| origin.defaulted) =>
-                    {
-                        Type::Undefined
+                if elements.is_variadic() {
+                    match literal_idx {
+                        Some(idx) => elements
+                            .element_at(idx)
+                            .unwrap_or_else(|| elements.element_union()),
+                        None => elements.element_union(),
                     }
-                    Some(idx) => {
-                        if let Some(origin) = &pattern_origin {
-                            let message = format!(
-                                "destructuring pattern has {} element{}, but right-hand side tuple has {} element{}",
-                                origin.slot_arity,
-                                if origin.slot_arity == 1 { "" } else { "s" },
-                                elements.len(),
-                                if elements.len() == 1 { "" } else { "s" },
-                            );
-                            // Every slot past the end reads out of range; the
-                            // pattern is reported once.
-                            let reported = self.diagnostics.iter().any(|diagnostic| {
-                                diagnostic.span == origin.pattern_span
-                                    && diagnostic.message == message
-                            });
-                            if !reported {
-                                self.error(origin.pattern_span, message);
+                } else {
+                    match literal_idx {
+                        Some(idx) if idx < elements.len() => elements[idx].clone(),
+                        Some(_)
+                            if pattern_origin
+                                .as_ref()
+                                .is_some_and(|origin| origin.defaulted) =>
+                        {
+                            Type::Undefined
+                        }
+                        Some(idx) => {
+                            if let Some(origin) = &pattern_origin {
+                                let message = format!(
+                                    "destructuring pattern has {} element{}, but right-hand side tuple has {} element{}",
+                                    origin.slot_arity,
+                                    if origin.slot_arity == 1 { "" } else { "s" },
+                                    elements.len(),
+                                    if elements.len() == 1 { "" } else { "s" },
+                                );
+                                // Every slot past the end reads out of range; the
+                                // pattern is reported once.
+                                let reported = self.diagnostics.iter().any(|diagnostic| {
+                                    diagnostic.span == origin.pattern_span
+                                        && diagnostic.message == message
+                                });
+                                if !reported {
+                                    self.error(origin.pattern_span, message);
+                                }
+                            } else {
+                                self.error(
+                                    index_expr.span,
+                                    format!(
+                                        "tuple index {} out of bounds; tuple has {} element{}",
+                                        idx,
+                                        elements.len(),
+                                        if elements.len() == 1 { "" } else { "s" },
+                                    ),
+                                );
                             }
-                        } else {
+                            Type::Error
+                        }
+                        None => {
                             self.error(
                                 index_expr.span,
                                 format!(
-                                    "tuple index {} out of bounds; tuple has {} element{}",
-                                    idx,
+                                    "tuple index must be a non-negative integer literal; tuple has {} element{}",
                                     elements.len(),
                                     if elements.len() == 1 { "" } else { "s" },
                                 ),
                             );
+                            Type::Error
                         }
-                        Type::Error
-                    }
-                    None => {
-                        self.error(
-                            index_expr.span,
-                            format!(
-                                "tuple index must be a non-negative integer literal; tuple has {} element{}",
-                                elements.len(),
-                                if elements.len() == 1 { "" } else { "s" },
-                            ),
-                        );
-                        Type::Error
                     }
                 }
             }
@@ -10845,6 +10859,15 @@ impl Inferer<'_> {
         for member in members {
             match member.peel() {
                 Type::Array(element) => elements.push((**element).clone()),
+                Type::Tuple(positions) if positions.is_variadic() => {
+                    let elem = match literal_idx {
+                        Some(idx) => positions
+                            .element_at(idx)
+                            .unwrap_or_else(|| positions.element_union()),
+                        None => positions.element_union(),
+                    };
+                    elements.push(elem);
+                }
                 Type::Tuple(positions) => {
                     min_tuple_arity =
                         Some(min_tuple_arity.map_or(positions.len(), |m| m.min(positions.len())));
@@ -13627,28 +13650,39 @@ impl Inferer<'_> {
                     Type::Array(elem) => *elem.clone(),
                     Type::Uint8Array => Type::Number,
                     Type::Tuple(elements) => {
-                        match &self.ast.try_expr(idx).map_err(super::arena_failure)?.kind {
-                            ExprKind::Number(n)
-                                if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 =>
-                            {
-                                elements.get(*n as usize).cloned().unwrap_or_else(|| {
-                                    self.error(
-                                        idx_span,
-                                        format!(
-                                            "tuple index {n} out of bounds; tuple has {} elements",
-                                            elements.len()
-                                        ),
-                                    );
-                                    Type::Error
-                                })
+                        let literal_idx =
+                            match &self.ast.try_expr(idx).map_err(super::arena_failure)?.kind {
+                                ExprKind::Number(n)
+                                    if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 =>
+                                {
+                                    Some(*n as usize)
+                                }
+                                _ => None,
+                            };
+                        if elements.is_variadic() {
+                            match literal_idx {
+                                Some(slot) => elements
+                                    .element_at(slot)
+                                    .unwrap_or_else(|| elements.element_union()),
+                                None => elements.element_union(),
                             }
-                            _ => {
+                        } else if let Some(slot) = literal_idx {
+                            elements.get(slot).cloned().unwrap_or_else(|| {
                                 self.error(
                                     idx_span,
-                                    "tuple index must be a non-negative integer literal".into(),
+                                    format!(
+                                        "tuple index {slot} out of bounds; tuple has {} elements",
+                                        elements.len()
+                                    ),
                                 );
                                 Type::Error
-                            }
+                            })
+                        } else {
+                            self.error(
+                                idx_span,
+                                "tuple index must be a non-negative integer literal".into(),
+                            );
+                            Type::Error
                         }
                     }
                     Type::Union(members) if receiver_ty.is_array_like_union() => {
@@ -16029,8 +16063,16 @@ fn unsupported_cast_target_reason(
             .find_map(|ty| unsupported_cast_target_reason(ty, types, seen)),
         Type::Array(elem) => unsupported_cast_target_reason(elem, types, seen),
         Type::Tuple(elems) => elems
+            .elements
             .iter()
-            .find_map(|e| unsupported_cast_target_reason(e, types, seen)),
+            .find_map(|e| unsupported_cast_target_reason(e, types, seen))
+            .or_else(|| {
+                let variadic = elems.variadic.as_ref()?;
+                match variadic.ty.peel() {
+                    Type::Array(elem) => unsupported_cast_target_reason(elem, types, seen),
+                    _ => Some("variadic tuple casts require an array spread element"),
+                }
+            }),
         Type::Union(members) => members
             .iter()
             .find_map(|m| unsupported_cast_target_reason(m, types, seen)),
@@ -16196,9 +16238,9 @@ fn admits_literal_of(context: &Type, literal: &Type) -> bool {
 /// (`"-1"`, `"1.5"`, `"NaN"`) any element, its number index.
 fn tuple_key_element(tuple: &crate::types::TupleType, slot: Option<usize>) -> Option<Type> {
     if let Some(slot) = slot {
-        return tuple.elements.get(slot).cloned();
+        return tuple.element_at(slot);
     }
-    let mut elements = tuple.elements.clone();
+    let mut elements = vec![tuple.element_union()];
     if tuple.optional > 0 {
         elements.push(Type::Undefined);
     }
@@ -16225,9 +16267,23 @@ fn index_read_may_miss(
     }
     Ok(match receiver {
         Type::Array(_) | Type::Uint8Array => true,
-        Type::Union(members) => members
-            .iter()
-            .any(|member| matches!(member.peel(), Type::Array(_))),
+        Type::Union(members) => members.iter().any(|member| {
+            matches!(member.peel(), Type::Array(_))
+                || matches!(member.peel(), Type::Tuple(tuple) if tuple.is_variadic())
+        }),
+        Type::Tuple(tuple) if tuple.is_variadic() => {
+            let guaranteed_prefix = tuple.required_prefix_len();
+            !matches!(
+                ast.try_expr(peel_parens(ast, index)?)
+                    .map_err(super::arena_failure)?
+                    .kind,
+                ExprKind::Number(n)
+                    if n.is_finite()
+                        && n.fract() == 0.0
+                        && n >= 0.0
+                        && (n as usize) < guaranteed_prefix
+            )
+        }
         Type::Tuple(_) => false,
         other => other.is_string_shaped(),
     })
@@ -16238,10 +16294,18 @@ fn index_read_may_miss(
 fn numeric_key_may_miss(receiver: &Type, index: f64) -> bool {
     match receiver.peel() {
         ty if ty.is_regexp_match_array() => index != 0.0,
+        Type::Tuple(tuple) if tuple.is_variadic() => {
+            let guaranteed_prefix = tuple.required_prefix_len();
+            !(index.is_finite()
+                && index.fract() == 0.0
+                && index >= 0.0
+                && (index as usize) < guaranteed_prefix)
+        }
         Type::Tuple(_) => false,
-        Type::Union(members) => members
-            .iter()
-            .any(|member| matches!(member.peel(), Type::Array(_))),
+        Type::Union(members) => members.iter().any(|member| {
+            matches!(member.peel(), Type::Array(_))
+                || matches!(member.peel(), Type::Tuple(tuple) if tuple.is_variadic())
+        }),
         _ => true,
     }
 }
@@ -16255,7 +16319,7 @@ fn numeric_key_element(receiver_ty: &Type, index: f64) -> Option<Type> {
         Type::Uint8Array => Type::Number,
         // A tuple has no element at a key that names no slot, as tsc
         // reports.
-        Type::Tuple(tuple) => slot.and_then(|slot| tuple.elements.get(slot))?.clone(),
+        Type::Tuple(tuple) => tuple.element_at(slot?)?,
         // A union of arrays and tuples reads each member's element, as
         // `infer_index_access` does with a numeric literal. With an
         // array among them, a key that names no slot reads the number
@@ -16831,6 +16895,9 @@ pub(super) fn tuple_receiver_length_type(receiver: &Type) -> Option<Type> {
 }
 
 fn tuple_length_type(tuple: &crate::types::TupleType) -> Type {
+    if tuple.is_variadic() {
+        return Type::Number;
+    }
     Type::union(
         (tuple.required_len()..=tuple.len())
             .map(|length| Type::NumberLiteral(crate::types::LiteralF64(length as f64)))
@@ -16893,6 +16960,7 @@ fn append_tuple_literal_types(
     Ok(crate::types::TupleType {
         elements,
         optional: length.saturating_sub(required),
+        variadic: None,
     })
 }
 
@@ -20380,7 +20448,7 @@ fn has_error_component(ty: &Type) -> bool {
     match ty.peel() {
         Type::Error => true,
         Type::Array(inner) => has_error_component(inner),
-        Type::Tuple(members) => members.iter().any(has_error_component),
+        Type::Tuple(members) => members.all_types().any(has_error_component),
         Type::Union(members) => members.iter().any(has_error_component),
         _ => false,
     }

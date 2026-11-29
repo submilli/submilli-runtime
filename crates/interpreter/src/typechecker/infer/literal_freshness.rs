@@ -1363,7 +1363,7 @@ fn tuple_part_positions(
     }
     let slot = |index: usize| {
         union_of(param_members.iter().filter_map(move |member| match member {
-            Type::Tuple(slots) => slots.get(index),
+            Type::Tuple(slots) => slots.fixed_element(index),
             other => array_element(other),
         }))
     };
@@ -1455,18 +1455,21 @@ fn deep_literals_bound_to(
     }
     match (param.peel(), ty.peel()) {
         (Type::TypeVar(_), _) => deep_literals(ty),
-        (Type::Tuple(params), Type::Tuple(parts)) if params.len() == parts.len() => params
-            .iter()
-            .zip(parts)
-            .flat_map(|(param, part)| deep_literals_bound_to(param, part, is_counted))
-            .collect(),
+        (Type::Tuple(params), Type::Tuple(parts))
+            if !params.is_variadic() && !parts.is_variadic() && params.len() == parts.len() =>
+        {
+            params
+                .iter()
+                .zip(parts)
+                .flat_map(|(param, part)| deep_literals_bound_to(param, part, is_counted))
+                .collect()
+        }
         (Type::Array(param), Type::Array(element)) => {
             deep_literals_bound_to(param, element, is_counted)
         }
-        (Type::Array(param), Type::Tuple(parts)) => parts
-            .iter()
-            .flat_map(|part| deep_literals_bound_to(param, part, is_counted))
-            .collect(),
+        (Type::Array(param), Type::Tuple(parts)) => {
+            deep_literals_bound_to(param, &parts.element_union(), is_counted)
+        }
         (Type::Object { fields: params, .. }, Type::Object { fields: parts, .. }) => parts
             .iter()
             .filter_map(|(name, part)| Some((params.get(name)?, part)))
@@ -1556,7 +1559,7 @@ fn deep_literals(ty: &Type) -> BTreeSet<Type> {
                 literals.insert(literal.clone());
             }
             Type::Union(members) => pending.extend(members),
-            Type::Tuple(tuple) => pending.extend(&tuple.elements),
+            Type::Tuple(tuple) => pending.extend(tuple.all_types()),
             Type::Array(inner) | Type::Readonly(inner) => pending.push(inner),
             Type::Refined { ty, .. } => pending.push(ty),
             Type::Function { params, ret, .. } => {

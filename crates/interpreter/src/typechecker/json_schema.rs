@@ -178,12 +178,53 @@ fn walk(
             Ok(json!({ "type": "array", "items": items }))
         }
         Type::Tuple(elems) => {
+            let rest_schema = if let Some(variadic) = &elems.variadic {
+                if elems.has_suffix() {
+                    return Err(reject(
+                        path,
+                        "variadic tuples with trailing elements cannot be expressed in JSON Schema",
+                    ));
+                }
+                let expanded_spread = match variadic.ty.peel() {
+                    Type::AliasRef { .. } => expand(&variadic.ty),
+                    _ => variadic.ty.as_ref().clone(),
+                };
+                let Type::Array(rest_elem) = expanded_spread.peel() else {
+                    return Err(reject(
+                        path,
+                        "variadic tuple with unresolved spread type cannot be expressed in JSON Schema",
+                    ));
+                };
+                let restore = path.len();
+                path.push_str("[]");
+                let schema = walk(rest_elem, expand, path, seen)?;
+                path.truncate(restore);
+                Some(schema)
+            } else {
+                None
+            };
+            if elems.elements.is_empty()
+                && let Some(rest_schema) = rest_schema
+            {
+                return Ok(json!({
+                    "type": "array",
+                    "items": rest_schema,
+                }));
+            }
             let mut items = Vec::with_capacity(elems.len());
             for (i, elem) in elems.iter().enumerate() {
                 let restore = path.len();
                 path.push_str(&format!("[{i}]"));
                 items.push(walk(elem, expand, path, seen)?);
                 path.truncate(restore);
+            }
+            if let Some(rest_schema) = rest_schema {
+                return Ok(json!({
+                    "type": "array",
+                    "prefixItems": Value::Array(items),
+                    "items": rest_schema,
+                    "minItems": elems.required_len(),
+                }));
             }
             let len = elems.len();
             Ok(json!({
@@ -538,12 +579,62 @@ mod tests {
                 Type::union(vec![Type::String, Type::Undefined]),
             ],
             optional: 1,
+            variadic: None,
         });
         let schema = json_schema(&tuple).expect("optional tuple schema");
         assert_eq!(schema["minItems"], json!(1));
         assert_eq!(schema["maxItems"], json!(2));
         assert_eq!(schema["prefixItems"][1], json!({"type":"string"}));
         assert_eq!(schema["items"], json!(false));
+    }
+
+    #[test]
+    fn variadic_tuple_schema_handles_prefix_and_rejects_suffix_or_unresolved() {
+        let with_prefix = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let schema = json_schema(&with_prefix).expect("variadic tuple with prefix");
+        assert_eq!(schema["minItems"], json!(1));
+        assert_eq!(schema["prefixItems"], json!([{"type": "string"}]));
+        assert_eq!(schema["items"], json!({"type": "number"}));
+        assert!(schema.get("maxItems").is_none());
+
+        let only_rest = Type::Tuple(crate::types::TupleType {
+            elements: vec![],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 0,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let rest_schema = json_schema(&only_rest).expect("unnormalized rest-only tuple");
+        assert!(rest_schema.get("prefixItems").is_none());
+        assert_eq!(rest_schema["items"], json!({"type": "number"}));
+
+        let with_suffix = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        assert!(json_schema(&with_suffix).is_err());
+
+        let unresolved = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        assert!(json_schema(&unresolved).is_err());
     }
 
     #[test]

@@ -265,7 +265,10 @@ impl Inferer<'_> {
                             .map_err(type_limit_at(span))?;
                         }
                     } else if let Type::Tuple(slots) = ty.peel() {
-                        for (item, slot) in elements.iter().zip(slots.iter()) {
+                        for (item, slot) in elements
+                            .iter()
+                            .zip(slots.elements[..slots.fixed_prefix_len()].iter())
+                        {
                             let ArrayLiteralElement::Value(value) = item else {
                                 break;
                             };

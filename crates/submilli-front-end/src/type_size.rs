@@ -412,7 +412,10 @@ pub fn child_count(ty: &Type) -> usize {
             2_usize.saturating_mul(usize::from(index.is_some()).saturating_add(more_indexes.len())),
         ),
         Type::Array(_) | Type::Readonly(_) => 1,
-        Type::Tuple(tuple) => tuple.elements.len(),
+        Type::Tuple(tuple) => tuple
+            .elements
+            .len()
+            .saturating_add(usize::from(tuple.variadic.is_some())),
         Type::TemplateLiteral {
             substitutions: members,
             ..
@@ -599,7 +602,12 @@ pub fn for_each_child<'t>(ty: &'t Type, mut visit: impl FnMut(&'t Type)) {
             visit(true_ty);
             visit(false_ty);
         }
-        Type::Tuple(members) => members.iter().for_each(visit),
+        Type::Tuple(members) => {
+            members.elements.iter().for_each(&mut visit);
+            if let Some(variadic) = &members.variadic {
+                visit(&variadic.ty);
+            }
+        }
         Type::TemplateLiteral {
             substitutions: members,
             ..
@@ -762,8 +770,18 @@ pub fn map_children<E>(
         },
         Type::Intersection(members) => Type::intersection(map_all(members)?),
         Type::Tuple(members) => Type::Tuple(crate::types::TupleType {
-            elements: map_all(members)?,
+            elements: map_all(&members.elements)?,
             optional: members.optional,
+            variadic: members
+                .variadic
+                .as_ref()
+                .map(|variadic| {
+                    Ok(crate::types::Variadic {
+                        at: variadic.at,
+                        ty: Box::new(map(&variadic.ty)?),
+                    })
+                })
+                .transpose()?,
         }),
         Type::TemplateLiteral {
             parts,
@@ -886,8 +904,173 @@ pub fn substitute_type_vars(ty: &Type, lookup: &dyn Fn(&str) -> Option<Type>) ->
     match map_children(ty, |child| {
         Ok::<_, std::convert::Infallible>(substitute_type_vars(child, &inner))
     }) {
+        Ok(Type::Tuple(tuple)) => tuple.normalize(),
         Ok(ty) => ty,
         Err(never) => match never {},
+    }
+}
+
+/// Normalizes a variadic [`Type::Tuple`] while charging `budget` for union
+/// distribution and tuple splicing, matching TypeScript's
+/// `createNormalizedTupleType`.
+pub fn normalize_tuple(ty: Type, budget: &mut TypeBudget<'_>) -> Result<Type, TypeTooLarge> {
+    let Type::Tuple(tuple) = ty else {
+        return Ok(ty);
+    };
+    normalize_tuple_with(tuple, 1, budget)
+}
+
+/// Normalizes a variadic [`crate::types::TupleType`] with a fixed depth cap.
+pub(crate) fn normalize_tuple_unbudgeted(tuple: crate::types::TupleType) -> Type {
+    match normalize_tuple_with(tuple, 1, &mut DepthLimit) {
+        Ok(ty) => ty,
+        Err(never) => match never {},
+    }
+}
+
+trait NormalizeGuard {
+    type Error;
+    fn enter(&mut self, depth: u32) -> Result<bool, Self::Error>;
+    fn copy(&mut self, ty: &Type, depth: u32) -> Result<(), Self::Error>;
+    fn splice(&mut self, a: usize, b: usize) -> Result<usize, Self::Error>;
+}
+
+impl NormalizeGuard for TypeBudget<'_> {
+    type Error = TypeTooLarge;
+    fn enter(&mut self, depth: u32) -> Result<bool, TypeTooLarge> {
+        self.charge(depth)?;
+        Ok(true)
+    }
+    fn copy(&mut self, ty: &Type, depth: u32) -> Result<(), TypeTooLarge> {
+        self.charge_copy(ty, depth)
+    }
+    fn splice(&mut self, a: usize, b: usize) -> Result<usize, TypeTooLarge> {
+        let total = a.checked_add(b).ok_or(TypeTooLarge::Nodes)?;
+        self.charge_work(total as u64)?;
+        Ok(total)
+    }
+}
+
+struct DepthLimit;
+
+impl NormalizeGuard for DepthLimit {
+    type Error = std::convert::Infallible;
+    fn enter(&mut self, depth: u32) -> Result<bool, Self::Error> {
+        Ok(depth <= 32)
+    }
+    fn copy(&mut self, _ty: &Type, _depth: u32) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn splice(&mut self, a: usize, b: usize) -> Result<usize, Self::Error> {
+        Ok(a.saturating_add(b))
+    }
+}
+
+fn normalize_tuple_with<G: NormalizeGuard>(
+    tuple: crate::types::TupleType,
+    depth: u32,
+    guard: &mut G,
+) -> Result<Type, G::Error> {
+    let at = tuple.fixed_prefix_len();
+    let suffix_len = tuple.suffix_len();
+    let prefix_optional = if suffix_len == 0 {
+        tuple.optional.min(at)
+    } else {
+        0
+    };
+    let Some(variadic) = tuple.variadic else {
+        return Ok(Type::Tuple(tuple));
+    };
+    if !guard.enter(depth)? {
+        return Ok(Type::Tuple(crate::types::TupleType {
+            elements: tuple.elements,
+            optional: prefix_optional,
+            variadic: Some(variadic),
+        }));
+    }
+    match variadic.ty.peel() {
+        Type::Never => Ok(Type::Never),
+        Type::Union(members) => {
+            let mut distributed = Vec::with_capacity(members.len());
+            for member in members {
+                for element in &tuple.elements {
+                    guard.copy(element, depth.saturating_add(1))?;
+                }
+                distributed.push(normalize_tuple_with(
+                    crate::types::TupleType {
+                        elements: tuple.elements.clone(),
+                        optional: prefix_optional,
+                        variadic: Some(crate::types::Variadic {
+                            at,
+                            ty: Box::new(member.clone()),
+                        }),
+                    },
+                    depth.saturating_add(1),
+                    guard,
+                )?);
+            }
+            Ok(Type::union(distributed))
+        }
+        Type::Array(elem) => {
+            if tuple.elements.is_empty() {
+                Ok(Type::Array(elem.clone()))
+            } else {
+                Ok(Type::Tuple(crate::types::TupleType {
+                    elements: tuple.elements,
+                    optional: prefix_optional,
+                    variadic: Some(crate::types::Variadic {
+                        at,
+                        ty: Box::new(Type::Array(elem.clone())),
+                    }),
+                }))
+            }
+        }
+        Type::Tuple(inner) => {
+            let total = guard.splice(tuple.elements.len(), inner.elements.len())?;
+            let inner_at = inner.fixed_prefix_len();
+            let inner_has_suffix = inner.has_suffix();
+            let inner_optional = inner.optional.min(inner.elements.len());
+            let mut elements = Vec::with_capacity(total);
+            if let Some(prefix) = tuple.elements.get(..at) {
+                elements.extend(prefix.iter().cloned());
+            }
+            elements.extend(inner.elements.iter().cloned());
+            if let Some(suffix) = tuple.elements.get(at..) {
+                elements.extend(suffix.iter().cloned());
+            }
+            let optional = if suffix_len > 0 || inner_has_suffix {
+                0
+            } else if inner.required_len() == 0 {
+                prefix_optional.saturating_add(inner_optional)
+            } else {
+                inner_optional
+            };
+            let next_variadic = inner
+                .variadic
+                .as_ref()
+                .map(|inner_v| crate::types::Variadic {
+                    at: at.saturating_add(inner_at),
+                    ty: inner_v.ty.clone(),
+                });
+            let merged = crate::types::TupleType {
+                elements,
+                optional,
+                variadic: next_variadic,
+            };
+            if merged.variadic.is_some() {
+                normalize_tuple_with(merged, depth.saturating_add(1), guard)
+            } else {
+                Ok(Type::Tuple(merged))
+            }
+        }
+        _ => Ok(Type::Tuple(crate::types::TupleType {
+            elements: tuple.elements,
+            optional: prefix_optional,
+            variadic: Some(crate::types::Variadic {
+                at,
+                ty: variadic.ty,
+            }),
+        })),
     }
 }
 
@@ -964,7 +1147,10 @@ impl<'a> TypeChildren<'a> {
             } => {
                 children.trailing = [Some(check), Some(extends), Some(true_ty), Some(false_ty)];
             }
-            Type::Tuple(tuple) => children.members = tuple.elements.iter(),
+            Type::Tuple(tuple) => {
+                children.members = tuple.elements.iter();
+                children.trailing[0] = tuple.variadic.as_ref().map(|variadic| variadic.ty.as_ref());
+            }
             Type::TemplateLiteral {
                 substitutions: members,
                 ..
@@ -1138,6 +1324,7 @@ pub mod tests {
         let ty = Type::Tuple(crate::types::TupleType {
             elements: vec![nested(6), nodes(100_001), nested(3)],
             optional: 0,
+            variadic: None,
         });
         let (extent, observed) = crate::type_walk::test_support::observe(None, || {
             measure(&ty, u64::MAX, u32::MAX).unwrap()
@@ -1295,12 +1482,20 @@ pub mod tests {
                     false_ty: Box::new(Type::Never),
                 },
                 Type::intersection(vec![Type::TypeVar("U".into()), Type::TypeVar("T".into())]),
+                Type::Tuple(crate::types::TupleType {
+                    elements: vec![Type::String, Type::Boolean],
+                    optional: 0,
+                    variadic: Some(crate::types::Variadic {
+                        at: 1,
+                        ty: Box::new(Type::TypeVar("U".into())),
+                    }),
+                }),
             ]
             .into(),
         );
         let mut visited = 0;
         for_each_child(&ty, |_| visited += 1);
-        assert_eq!(visited, 12);
+        assert_eq!(visited, 13);
         check_type_child_order(&ty);
         let rebuilt = map_children(&ty, |child| {
             map_children(child, |grandchild| Ok::<_, ()>(grandchild.clone()))
@@ -1318,5 +1513,39 @@ pub mod tests {
         for child in actual {
             check_type_child_order(child);
         }
+    }
+
+    #[test]
+    fn substitute_type_vars_normalizes_variadic_tuples() {
+        let spread_u = Type::Tuple(crate::types::TupleType {
+            elements: vec![],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 0,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let wrapped_u = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let num_arr = Type::Array(Box::new(Type::Number));
+        assert_eq!(
+            substitute_type_vars(&spread_u, &|name| (name == "U").then(|| num_arr.clone())),
+            num_arr
+        );
+        let pair = Type::Tuple(vec![Type::Number, Type::String].into());
+        assert_eq!(
+            substitute_type_vars(&spread_u, &|name| (name == "U").then(|| pair.clone())),
+            pair
+        );
+        assert_eq!(
+            substitute_type_vars(&wrapped_u, &|name| (name == "U").then(|| pair.clone())),
+            Type::Tuple(vec![Type::String, Type::Number, Type::String, Type::Boolean].into())
+        );
     }
 }

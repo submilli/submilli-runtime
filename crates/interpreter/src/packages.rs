@@ -2528,20 +2528,28 @@ fn ts_type(ty: &Type) -> String {
             }
         }
         Type::Array(elem) => format!("{}[]", ts_type_array_element(elem)),
-        Type::Tuple(elements) => {
-            let elements = elements
-                .iter()
-                .enumerate()
-                .map(|(index, ty)| {
-                    if index >= elements.len().saturating_sub(elements.optional) {
-                        format!("({})?", ts_type(ty))
-                    } else {
-                        ts_type(ty)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("[{elements}]")
+        Type::Tuple(tuple) => {
+            let prefix_len = tuple.fixed_prefix_len();
+            let mut rendered = Vec::with_capacity(
+                tuple
+                    .elements
+                    .len()
+                    .saturating_add(usize::from(tuple.variadic.is_some())),
+            );
+            for (index, ty) in tuple.elements[..prefix_len].iter().enumerate() {
+                if tuple.is_optional_prefix(index) {
+                    rendered.push(format!("({})?", ts_type(ty)));
+                } else {
+                    rendered.push(ts_type(ty));
+                }
+            }
+            if let Some(variadic) = &tuple.variadic {
+                rendered.push(format!("...{}", ts_type(&variadic.ty)));
+            }
+            for ty in &tuple.elements[prefix_len..] {
+                rendered.push(ts_type(ty));
+            }
+            format!("[{}]", rendered.join(", "))
         }
         Type::Readonly(inner) if matches!(inner.as_ref(), Type::InterfaceRef { .. }) => {
             format!("Readonly{}", ts_type(inner))

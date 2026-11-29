@@ -235,7 +235,7 @@ impl Inferer<'_> {
                     return None;
                 };
                 let position = narrowing::tuple_position(n.0)?;
-                Some(elements.get(position).cloned().unwrap_or(Type::Undefined))
+                Some(elements.element_at(position).unwrap_or(Type::Undefined))
             }
             _ => None,
         }
@@ -469,7 +469,7 @@ fn readonly_element_type(receiver: &Type, index: &narrowing::LiteralValue) -> Op
     };
     match (inner.peel(), index) {
         (Type::Tuple(elements), narrowing::LiteralValue::Number(n)) => {
-            elements.get(narrowing::tuple_position(n.0)?).cloned()
+            elements.element_at(narrowing::tuple_position(n.0)?)
         }
         (Type::Array(element), narrowing::LiteralValue::Number(_)) => Some((**element).clone()),
         _ => None,

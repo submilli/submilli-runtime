@@ -565,7 +565,7 @@ impl<'a> Inferer<'a> {
                     && fields.values().all(|f| self.name_resolves_here(&f.ty))
             }
             Type::Array(elem) => self.name_resolves_here(elem),
-            Type::Tuple(elements) => elements.iter().all(|e| self.name_resolves_here(e)),
+            Type::Tuple(elements) => elements.all_types().all(|e| self.name_resolves_here(e)),
             Type::Union(elements) => elements.iter().all(|e| self.name_resolves_here(e)),
             Type::Function { params, ret, .. } => {
                 params.iter().all(|p| self.name_resolves_here(p)) && self.name_resolves_here(ret)
@@ -966,8 +966,7 @@ fn generic_flows_in(ty: &Type, generics: &[String]) -> bool {
         Type::Function { ret, .. } => generic_flows_in(ret, generics),
         Type::Array(element) | Type::Readonly(element) => generic_flows_in(element, generics),
         Type::Tuple(tuple) => tuple
-            .elements
-            .iter()
+            .all_types()
             .any(|element| generic_flows_in(element, generics)),
         Type::Union(elements) => elements
             .iter()

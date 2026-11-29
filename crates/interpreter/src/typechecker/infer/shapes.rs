@@ -111,7 +111,7 @@ impl<'a> ShapeCollector<'a> {
                 {
                     self.shapes.push(shape);
                 }
-                for inner in elements {
+                for inner in elements.all_types() {
                     self.collect(inner);
                 }
             }

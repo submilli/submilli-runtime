@@ -888,10 +888,19 @@ impl<'a> Inferer<'a> {
             }
             (Type::Tuple(cs), Type::Tuple(os)) => {
                 cs.len() == os.len()
+                    && cs.is_variadic() == os.is_variadic()
                     && cs
                         .iter()
                         .zip(os.iter())
                         .all(|(c, o)| self.fields_within_compared(c, o, comparison))
+                    && cs
+                        .variadic
+                        .as_ref()
+                        .zip(os.variadic.as_ref())
+                        .is_none_or(|(cv, ov)| {
+                            cv.at == ov.at
+                                && self.fields_within_compared(&cv.ty, &ov.ty, comparison)
+                        })
             }
             _ => match (self.member_shape(candidate), self.member_shape(other)) {
                 (Some(candidate_fields), Some(other_fields)) => {
@@ -961,10 +970,19 @@ impl<'a> Inferer<'a> {
             (_, Type::Readonly(m)) => self.may_lose_readonly_within(&part, m, compared),
             (Type::Tuple(ps), Type::Tuple(ms)) => {
                 ps.len() != ms.len()
+                    || ps.is_variadic() != ms.is_variadic()
                     || ps
                         .iter()
                         .zip(ms.iter())
                         .any(|(p, m)| self.may_lose_readonly_within(p, m, compared))
+                    || ps
+                        .variadic
+                        .as_ref()
+                        .zip(ms.variadic.as_ref())
+                        .is_some_and(|(pv, mv)| {
+                            pv.at != mv.at
+                                || self.may_lose_readonly_within(&pv.ty, &mv.ty, compared)
+                        })
             }
             (Type::Function { ret: p, .. }, Type::Function { ret: m, .. }) => {
                 self.may_lose_readonly_within(p, m, compared)
@@ -1007,11 +1025,12 @@ impl<'a> Inferer<'a> {
         match ty.peel_preserving_readonly() {
             Type::Readonly(_) => true,
             Type::Array(element) => self.declares_readonly_within(element, opened),
-            Type::Tuple(crate::types::TupleType { elements, .. }) | Type::Union(elements) => {
-                elements
-                    .iter()
-                    .any(|element| self.declares_readonly_within(element, opened))
-            }
+            Type::Tuple(tuple) => tuple
+                .all_types()
+                .any(|element| self.declares_readonly_within(element, opened)),
+            Type::Union(elements) => elements
+                .iter()
+                .any(|element| self.declares_readonly_within(element, opened)),
             Type::Object {
                 fields,
                 index,
@@ -1903,7 +1922,7 @@ impl<'a> Inferer<'a> {
         };
         let element_at = |member: &Type| match (member.peel(), position) {
             (Type::Array(element), _) => Some((**element).clone()),
-            (Type::Tuple(elements), Some(position)) => elements.get(position).cloned(),
+            (Type::Tuple(elements), Some(position)) => elements.element_at(position),
             _ => None,
         };
         match receiver_ty.peel() {
@@ -2120,7 +2139,7 @@ fn has_function_part(ty: &Type) -> bool {
     match ty.peel() {
         Type::Function { .. } => true,
         Type::Union(members) => members.iter().any(has_function_part),
-        Type::Tuple(members) => members.iter().any(has_function_part),
+        Type::Tuple(members) => members.all_types().any(has_function_part),
         Type::Array(elem) => has_function_part(elem),
         Type::Object {
             fields,

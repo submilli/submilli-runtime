@@ -469,7 +469,7 @@ impl CodegenAnalysis {
             }
             Type::Array(elem) => self.note_shape_member_names(elem),
             Type::Tuple(elems) => {
-                for e in elems {
+                for e in elems.all_types() {
                     self.note_shape_member_names(e);
                 }
             }

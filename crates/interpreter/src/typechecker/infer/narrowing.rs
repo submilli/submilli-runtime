@@ -436,10 +436,12 @@ pub fn tuple_position_discriminant(members: &[Type], position: usize) -> Option<
         let Type::Tuple(elements) = member.peel() else {
             return None;
         };
-        let lit = if position >= elements.len() {
+        let lit = if elements.is_variadic() && position >= elements.fixed_prefix_len() {
+            return None;
+        } else if position >= elements.len() {
             LiteralValue::Undefined
-        } else if position < elements.required_len() {
-            elements.get(position).and_then(unit_value)?
+        } else if position < elements.required_prefix_len() {
+            elements.fixed_element(position).and_then(unit_value)?
         } else {
             return None;
         };

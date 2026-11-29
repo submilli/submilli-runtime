@@ -167,6 +167,7 @@ fn substitute_at(
     budget.charge(depth)?;
     let child = depth.saturating_add(1);
     let result = map_children(ty, |inner| substitute_at(inner, bindings, child, budget))?;
+    let result = crate::type_size::normalize_tuple(result, budget)?;
     crate::property_keys::normalize_template(result, budget)
 }
 
@@ -1934,7 +1935,7 @@ impl Inferer<'_> {
         let Type::Tuple(slots) = super::expr::array_literal_hint_shape(param_ty) else {
             return Ok(None);
         };
-        if slots.len() != elements.len() {
+        if slots.is_variadic() || slots.len() != elements.len() {
             return Ok(None);
         }
         let mut has_context_sensitive_element = false;
@@ -2282,7 +2283,9 @@ impl Inferer<'_> {
             if self.ast.call_spread_args.contains(&arg) {
                 let source = self.infer_expr(arg, None)?;
                 let width = match source.1.peel() {
-                    Type::Tuple(tuple) if next_position < fixed_count || !has_rest => {
+                    Type::Tuple(tuple)
+                        if !tuple.is_variadic() && (next_position < fixed_count || !has_rest) =>
+                    {
                         tuple.elements.len()
                     }
                     _ => 1,
@@ -2316,36 +2319,35 @@ impl Inferer<'_> {
                 spread_sources.push(None);
             }
         }
-        let args_with_param_types: Vec<(ExprId, Type)> = args
-            .iter()
-            .enumerate()
-            .map(|(i, &arg_id)| {
-                let position = positions[i];
-                let param_ty = match params.get(position) {
-                    // An omittable parameter takes an explicit `undefined` too.
-                    Some(param) if position < fixed_count => {
-                        super::expr::callable_parameter_type(param)
-                    }
-                    _ if has_rest => rest_elem_ty.clone(),
-                    _ => Type::Error,
-                };
-                let param_ty = if spread_sources[i]
-                    .as_ref()
-                    .is_some_and(|(_, ty)| matches!(ty.peel(), Type::Tuple(_)))
-                    && position < fixed_count
-                {
-                    Type::Error
-                } else if self.ast.call_spread_args.contains(&arg_id)
-                    && position >= fixed_count
-                    && has_rest
-                {
-                    Type::Array(Box::new(param_ty))
-                } else {
-                    param_ty
-                };
-                (arg_id, param_ty)
-            })
-            .collect();
+        let args_with_param_types: Vec<(ExprId, Type)> =
+            args.iter()
+                .enumerate()
+                .map(|(i, &arg_id)| {
+                    let position = positions[i];
+                    let param_ty = match params.get(position) {
+                        // An omittable parameter takes an explicit `undefined` too.
+                        Some(param) if position < fixed_count => {
+                            super::expr::callable_parameter_type(param)
+                        }
+                        _ if has_rest => rest_elem_ty.clone(),
+                        _ => Type::Error,
+                    };
+                    let param_ty = if spread_sources[i].as_ref().is_some_and(
+                        |(_, ty)| matches!(ty.peel(), Type::Tuple(t) if !t.is_variadic()),
+                    ) && position < fixed_count
+                    {
+                        Type::Error
+                    } else if self.ast.call_spread_args.contains(&arg_id)
+                        && position >= fixed_count
+                        && has_rest
+                    {
+                        Type::Array(Box::new(param_ty))
+                    } else {
+                        param_ty
+                    };
+                    (arg_id, param_ty)
+                })
+                .collect();
         let (fixed_by_callbacks, callback_params) =
             self.type_params_fixed_by_callbacks(&args_with_param_types, inferred_generics)?;
         let arguments = GenericArguments {
@@ -2375,6 +2377,7 @@ impl Inferer<'_> {
                 if (position < fixed_count || !has_rest)
                     && let Some((source, source_ty)) = &spread_sources[i]
                     && let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
                 {
                     let projected = self.project_tuple_call_spread(
                         *source,
@@ -2548,7 +2551,7 @@ impl Inferer<'_> {
                 && (positions[i] < fixed_count || !has_rest)
                 && spread_sources[i]
                     .as_ref()
-                    .is_some_and(|(_, ty)| matches!(ty.peel(), Type::Tuple(_)))
+                    .is_some_and(|(_, ty)| matches!(ty.peel(), Type::Tuple(t) if !t.is_variadic()))
         });
         let raw_elements = if dynamic_tuple || has_rest || has_call_spread {
             Some(

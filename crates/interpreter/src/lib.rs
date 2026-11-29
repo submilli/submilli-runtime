@@ -118,6 +118,6 @@ pub use typed_ast::{
     TypedTypeAliasDecl, TypedTypeDecl, TypeofTagKind, UnmatchedCases,
 };
 pub use types::{
-    IndexSignature, ObjectField, Package, PredicateKind, TupleType, Type, TypePredicate,
+    IndexSignature, ObjectField, Package, PredicateKind, TupleType, Type, TypePredicate, Variadic,
     split_index_signatures, stored_index_signatures,
 };

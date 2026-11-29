@@ -447,7 +447,7 @@ fn collect_shapes(ty: &Type, out: &mut Vec<Shape>) {
         }
         Type::Array(elem) | Type::Readonly(elem) => collect_shapes(elem, out),
         Type::Tuple(elements) => {
-            for elem in elements {
+            for elem in elements.all_types() {
                 collect_shapes(elem, out);
             }
         }

@@ -4137,8 +4137,10 @@ fn emit_chain_access(
                         .map_err(crate::codegen::arena_failure)?
                         .kind
                     {
-                        TypedExprKind::Number(index) => {
-                            elements.get(*index as usize).unwrap_or(result_ty)
+                        TypedExprKind::Number(index)
+                            if index.is_finite() && index.fract() == 0.0 && *index >= 0.0 =>
+                        {
+                            elements.fixed_element(*index as usize).unwrap_or(check_ty)
                         }
                         _ => check_ty,
                     },
@@ -5955,7 +5957,13 @@ fn is_optional_tuple_position(
 /// Inference rejects any other read past a tuple's end.
 fn tuple_permits_missing_index(receiver: &Type, index: f64) -> bool {
     match receiver.lowered() {
-        Type::Tuple(elements) => index >= elements.required_len() as f64,
+        Type::Tuple(elements) => match &elements.variadic {
+            Some(_) => {
+                index >= elements.required_prefix_len() as f64
+                    && index < elements.fixed_prefix_len() as f64
+            }
+            None => index >= elements.required_len() as f64,
+        },
         Type::Union(members) => members
             .iter()
             .any(|member| tuple_permits_missing_index(member, index)),

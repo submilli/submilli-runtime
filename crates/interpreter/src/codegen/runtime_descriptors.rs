@@ -48,10 +48,12 @@ fn collect_parameters(ty: &Type, names: &mut BTreeSet<String>) {
             names.insert(name.clone());
         }
         Type::Array(element) => collect_parameters(element, names),
-        Type::Tuple(crate::types::TupleType {
-            elements: types, ..
-        })
-        | Type::Union(types) => {
+        Type::Tuple(tuple) => {
+            for ty in tuple.all_types() {
+                collect_parameters(ty, names);
+            }
+        }
+        Type::Union(types) => {
             for ty in types {
                 collect_parameters(ty, names);
             }

@@ -44,7 +44,7 @@ fn walk_alias_refs(ty: &Type, visit: &mut dyn FnMut(&MangledName)) {
     match ty {
         Type::AliasRef { mangled, .. } => visit(mangled),
         Type::Tuple(ms) => {
-            for m in ms {
+            for m in ms.all_types() {
                 walk_alias_refs(m, visit);
             }
         }

@@ -404,7 +404,7 @@ pub(crate) fn walk_type(
         }
         Type::Array(elem) => walk_type(elem, out)?,
         Type::Tuple(elements) => {
-            for e in elements {
+            for e in elements.all_types() {
                 walk_type(e, out)?;
             }
         }

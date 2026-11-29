@@ -1675,8 +1675,15 @@ fn runtime_type_is_testable_inner(ty: &Type, allow_recursive_ref: bool) -> bool 
         Type::AliasRef { .. } | Type::InterfaceRef { .. } => allow_recursive_ref,
         Type::Array(elem) => runtime_type_is_testable_inner(elem, allow_recursive_ref),
         Type::Tuple(elems) => elems
+            .elements
             .iter()
-            .all(|elem| runtime_type_is_testable_inner(elem, allow_recursive_ref)),
+            .all(|elem| runtime_type_is_testable_inner(elem, allow_recursive_ref))
+            && elems.variadic.as_ref().is_none_or(|variadic| {
+                matches!(
+                    variadic.ty.peel(),
+                    Type::Array(elem) if runtime_type_is_testable_inner(elem, allow_recursive_ref)
+                )
+            }),
         Type::Union(elems) => elems
             .iter()
             .all(|elem| runtime_type_is_testable_inner(elem, allow_recursive_ref)),

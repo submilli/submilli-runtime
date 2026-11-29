@@ -757,7 +757,7 @@ impl PackageShapeCollector {
             }
             Type::Tuple(elements) => {
                 self.collect_shape(ty);
-                for elem in elements {
+                for elem in elements.all_types() {
                     self.collect_type(elem);
                 }
             }

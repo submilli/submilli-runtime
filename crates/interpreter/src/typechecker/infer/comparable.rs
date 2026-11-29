@@ -126,17 +126,21 @@ impl Proof<'_> {
             | (_, Type::GenericParam { .. } | Type::TypeVar(_)) => true,
             (Type::Array(source), Type::Array(target)) => self.comparable_to(source, target),
             (Type::Tuple(source), Type::Tuple(target)) => {
-                source.len() == target.len()
-                    && source
-                        .iter()
-                        .zip(target)
-                        .all(|(source, target)| self.comparable_to(source, target))
+                if source.is_variadic() || target.is_variadic() {
+                    self.comparable_to(&source.element_union(), &target.element_union())
+                } else {
+                    source.len() == target.len()
+                        && source
+                            .iter()
+                            .zip(target)
+                            .all(|(source, target)| self.comparable_to(source, target))
+                }
             }
             // A tuple's elements read as the union of its positions, and a union
             // source overlaps when any member does.
-            (Type::Tuple(source), Type::Array(target)) => source
-                .iter()
-                .any(|source| self.comparable_to(source, target)),
+            (Type::Tuple(source), Type::Array(target)) => {
+                self.comparable_to(&source.element_union(), target)
+            }
             (Type::Function { .. }, Type::Function { .. }) => {
                 self.comparable_functions(source, target, ParameterVariance::Contravariant)
             }
