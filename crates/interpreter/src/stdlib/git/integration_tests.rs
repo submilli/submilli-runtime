@@ -107,7 +107,6 @@ fn job(vfs: &Vfs, op: &str) -> Job {
         secrets: data.secret_provider.clone(),
         http: data.http_client.clone(),
         runtime: tokio::runtime::Handle::current(),
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
         cancelled: Arc::new(AtomicBool::new(false)),
         max_bytes: storage::MAX_WORKING_BYTES,
         transferred: Arc::new(AtomicU64::new(0)),

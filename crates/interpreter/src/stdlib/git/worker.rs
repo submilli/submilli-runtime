@@ -202,9 +202,14 @@ pub(super) fn clone_repository(
     job: &Job,
     url: &str,
     branch: &str,
+    depth: super::FetchDepth,
 ) -> Result<()> {
     operations::add_remote(snapshot, "origin", url)?;
-    let fetched = transport::fetch(snapshot, job, "origin", branch)?;
+    let depth = match depth {
+        super::FetchDepth::Default => super::FetchDepth::Shallow(super::DEFAULT_SHALLOW_DEPTH),
+        explicit => explicit,
+    };
+    let fetched = transport::fetch(snapshot, job, "origin", branch, depth)?;
     let branch = if branch.is_empty() {
         fetched.default_branch.as_deref().ok_or_else(|| {
             wasmtime::Error::msg(
@@ -307,6 +312,7 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
             super::FetchArguments {
                 remote: text(0)?,
                 branch: text(1)?,
+                depth: super::fetch_depth("fetch", args.get(2).unwrap_or(&Value::Null))?,
             },
         )
         .map(|_| ()),
@@ -316,6 +322,7 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
             super::FetchArguments {
                 remote: text(0)?,
                 branch: text(1)?,
+                depth: super::fetch_depth("pull", args.get(2).unwrap_or(&Value::Null))?,
             },
         )
         .map(|_| ()),

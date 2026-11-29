@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "49e42576d304292aea83dbb4818b947631d81b842ce1d7f3250690a7a6c3b899"
+  contentHash: "b12c1c220e1bedb7224f4ee2f75eb44d4fa1a76b890a644fb90dd9d4910acd0d"
   confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
@@ -94,7 +94,7 @@ submilli docs submilli:git
 submilli:git — Capability-controlled Git repositories in the VFS, with HTTPS remotes.
 …
 class Repository {
-  static clone(url: string, path: string, options?: { branch?: string }): Repository;
+  static clone(url: string, path: string, options?: { branch?: string; depth?: number; shallow?: boolean }): Repository;
   static init(path: string, options?: { branch?: string }): Repository;
   static open(path: string): Repository;
   add(paths: string[]): void;
@@ -102,12 +102,14 @@ class Repository {
   status(): { branch?: string; clean: boolean; entries: { … }[] };
   log(options?: { limit?: number; offset?: number }): { commits: { … }[]; nextOffset?: number };
   diff(options?: { from?: string; mode?: string; to?: string }): { binaryPaths: string[]; patch: string };
-  fetch(remote?: string, branch?: string): { branches: string[] };
-  pull(remote?: string, branch?: string): { current: string; previous: string };
+  fetch(remote?: string, branch?: string, options?: { depth?: number; shallow?: boolean }): { branches: string[] };
+  pull(remote?: string, branch?: string, options?: { depth?: number; shallow?: boolean }): { current: string; previous: string };
   push(remote?: string, branch?: string): { branch: string; current: string; previous?: string; upToDate: boolean };
   …
 }
 ```
+
+`clone` and an initial `fetch` into an empty repository default to shallow history (50 commits). Later `fetch` and `pull` calls keep the repository's existing shallow or full history unless you pass `{ depth }`, `{ shallow: true }`, or `{ shallow: false }` to deepen, re-shallow, or unshallow.
 
 Git has eight capabilities:
 

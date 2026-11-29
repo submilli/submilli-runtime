@@ -505,6 +505,63 @@ impl Snapshot {
         Ok(())
     }
 
+    /// Reads the repository's current shallow boundary commits directly from
+    /// disk (sorted for binary search), bypassing `gix`'s mtime-cached snapshot
+    /// which can remain stale when a fetch rewrites `shallow` within one
+    /// filesystem timestamp tick.
+    pub fn shallow_commits(&self) -> Result<Vec<gix::ObjectId>> {
+        use std::io::Read as _;
+        self.check_cancelled()?;
+        self.record_algorithm_fuel(crate::runtime::fuel::SYSCALL.cost(2))?;
+        let path = self.repo.shallow_file()?;
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            bail!("git: invalid shallow file");
+        }
+        let declared = meta.len();
+        if declared > self.max_bytes {
+            return Err(memory_limit("shallow history resource"));
+        }
+        self.record_algorithm_fuel(
+            crate::runtime::fuel::IO
+                .cost(declared)
+                .saturating_add(crate::runtime::fuel::PARSE.cost(declared)),
+        )?;
+        let mut contents = Vec::new();
+        contents
+            .try_reserve_exact(declared as usize)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        file.take(self.max_bytes.saturating_add(1))
+            .read_to_end(&mut contents)?;
+        if contents.len() as u64 > self.max_bytes {
+            return Err(memory_limit("shallow history resource"));
+        }
+        let mut ids = Vec::new();
+        for line in contents.lines() {
+            self.check_cancelled()?;
+            let id = gix::ObjectId::from_hex(line)
+                .map_err(|_| wasmtime::Error::msg("git: invalid shallow boundary entry"))?;
+            if id.kind() != gix::hash::Kind::Sha1 {
+                bail!("git: unsupported shallow object hash");
+            }
+            if (ids.len() as u64).saturating_add(1).saturating_mul(128) > self.max_bytes {
+                return Err(memory_limit("shallow history resource"));
+            }
+            ids.try_reserve(1)
+                .map_err(crate::runtime::host::fatal_host_error)?;
+            ids.push(id);
+        }
+        self.record_algorithm_fuel(crate::runtime::fuel::sort_cost(ids.len() as u64))?;
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
     pub fn validate_reference_updates(&self, names: &[String]) -> Result<()> {
         let stage = self.stage()?;
         let probe_name = format!("probe-{}", uuid::Uuid::new_v4());

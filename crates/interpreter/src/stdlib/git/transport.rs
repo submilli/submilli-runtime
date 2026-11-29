@@ -44,8 +44,9 @@ pub fn fetch(
     job: &Job,
     remote_name: &str,
     branch: &str,
+    depth: super::FetchDepth,
 ) -> Result<FetchResult> {
-    fetch_inner(snapshot, job, remote_name, branch).map_err(classify_fetch_failure)
+    fetch_inner(snapshot, job, remote_name, branch, depth).map_err(classify_fetch_failure)
 }
 
 /// A fetch failure as the program sees it: a broken HTTP setup is fatal to the
@@ -65,6 +66,7 @@ fn fetch_inner(
     job: &Job,
     remote_name: &str,
     branch: &str,
+    depth: super::FetchDepth,
 ) -> Result<FetchResult> {
     let remotes = snapshot.remotes()?;
     let url = remotes
@@ -92,7 +94,27 @@ fn fetch_inner(
         .to_connection_with_transport(transport)
         .with_credentials(|_| Ok(None));
     let options = fetch_options(remote_name, branch)?;
-    let prepared = connection.prepare_fetch(gix::progress::Discard, options)?;
+    let already_shallow = graph.is_shallow();
+    let shallow = match depth {
+        super::FetchDepth::Default => {
+            if graph.has_refs() {
+                gix::remote::fetch::Shallow::NoChange
+            } else {
+                gix::remote::fetch::Shallow::DepthAtRemote(super::DEFAULT_SHALLOW_DEPTH)
+            }
+        }
+        super::FetchDepth::Shallow(commits) => gix::remote::fetch::Shallow::DepthAtRemote(commits),
+        super::FetchDepth::Full => {
+            if already_shallow {
+                gix::remote::fetch::Shallow::undo()
+            } else {
+                gix::remote::fetch::Shallow::NoChange
+            }
+        }
+    };
+    let prepared = connection
+        .prepare_fetch(gix::progress::Discard, options)?
+        .with_shallow(shallow);
     // Advertised IDs may already exist locally without any local ref. Gix adds
     // those dangling commits to its negotiation graph as well.
     for mapping in &prepared.ref_map().mappings {
@@ -126,7 +148,7 @@ fn fetch_inner(
     snapshot.invalidate_reference_cache()?;
     let outcome = prepared
         .receive(gix::progress::Discard, &job.cancelled)
-        .map_err(|error| redact_fetch_failure(error.into()))?;
+        .map_err(|error| redact_fetch_failure(error.into(), already_shallow))?;
     if let gix::remote::fetch::Status::Change {
         write_pack_bundle, ..
     } = &outcome.status
@@ -153,13 +175,29 @@ fn fetch_inner(
     })
 }
 
-fn redact_fetch_failure(error: wasmtime::Error) -> wasmtime::Error {
+fn redact_fetch_failure(error: wasmtime::Error, already_shallow: bool) -> wasmtime::Error {
     if let Some(message) = http_setup_failure(&error) {
         return crate::runtime::host::fatal_host_error(message);
     }
     // A limit of Git's own says what to raise; nothing in it came from the remote.
     if let Some(limit) = own_limit(&error) {
         return limit;
+    }
+    // `submilli-gix-protocol` raises this as a validation message rather than a typed error enum.
+    if find_cause(&error, |cause| {
+        cause
+            .to_string()
+            .contains("Server lack feature \"shallow\"")
+            .then_some(())
+    })
+    .is_some()
+    {
+        let message = if already_shallow {
+            "git.fetch: remote does not support shallow repositories; cannot fetch into or unshallow an existing shallow clone"
+        } else {
+            "git.fetch: remote does not support shallow fetch; retry with { shallow: false }"
+        };
+        return wasmtime::Error::msg(message);
     }
     wasmtime::Error::msg("git: fetch failed while receiving repository data")
 }
@@ -273,6 +311,7 @@ pub fn pull(
     job: &Job,
     remote: &str,
     requested_branch: &str,
+    depth: super::FetchDepth,
 ) -> Result<serde_json::Value> {
     let current = operations::current_branch(snapshot)?
         .ok_or_else(|| wasmtime::Error::msg("git.pull: detached HEAD"))?;
@@ -282,10 +321,15 @@ pub fn pull(
         requested_branch
     };
     let old = super::history::resolve_commit(snapshot, "HEAD")?.id;
-    fetch(snapshot, job, remote, branch)?;
+    fetch(snapshot, job, remote, branch, depth)?;
     let next =
         super::history::resolve_commit(snapshot, &format!("refs/remotes/{remote}/{branch}"))?.id;
     if old != next && !super::history::is_ancestor(snapshot, old, next)? {
+        if !snapshot.shallow_commits()?.is_empty() {
+            bail!(
+                "git.pull: cannot fast-forward across a shallow boundary or diverged branches; retry with a larger options.depth or {{ shallow: false }}"
+            );
+        }
         bail!("git.pull: branches diverged; only fast-forward is supported");
     }
     let tree = snapshot.repo.find_commit(next)?.tree_id()?.detach();
@@ -746,7 +790,9 @@ struct Response {
 impl Client {
     fn response(&self, request: &mut HttpRequest) -> io::Result<Response> {
         self.job.check_cancelled().map_err(client_io_error)?;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        if matches!(self.service, ClientService::UploadPack { .. }) && request.method == "POST" {
+            super::pack_limits::normalize_v1_upload_pack_request(&mut request.body)?;
+        }
         let mut spool = self.spool_writer()?;
         // For receive-pack, GET discovery has no external side effect, so keep the fuel
         // ceiling active through pack generation and switch to forgiveness before POST.
@@ -755,20 +801,17 @@ impl Client {
         }
         let pre_authenticated = self.authenticated.load(Ordering::Relaxed);
         let mut response = if pre_authenticated {
-            self.send_authenticated(request, deadline, &mut spool)?
+            self.send_authenticated(request, &mut spool)?
         } else {
-            self.wait(
-                deadline,
-                self.job.http.send_without_redirects_to(request, &mut spool),
-            )?
-            .map_err(|error| transport_error(error, &spool, http_error))?
+            self.wait(self.job.http.send_without_redirects_to(request, &mut spool))?
+                .map_err(|error| transport_error(error, &spool, http_error))?
         };
         if !same_url(&response.final_url, &request.url) {
             return Err(client_io_error("git: redirects are unsupported"));
         }
         if response.status == 401 && !pre_authenticated {
             spool = self.spool_writer()?;
-            response = self.send_authenticated(request, deadline, &mut spool)?;
+            response = self.send_authenticated(request, &mut spool)?;
             if same_url(&response.final_url, &request.url) && (200..300).contains(&response.status)
             {
                 self.authenticated.store(true, Ordering::Relaxed);
@@ -830,14 +873,13 @@ impl Client {
     fn send_authenticated(
         &self,
         request: &mut HttpRequest,
-        deadline: tokio::time::Instant,
         spool: &mut SpoolWriter,
     ) -> io::Result<crate::stdlib::http::transport::HttpResponse> {
         let username = self.job.config.username.as_deref().ok_or_else(|| {
             client_io_error("git: configure git.username for authenticated access")
         })?;
         let token = self
-            .wait(deadline, self.job.secrets.get("GIT_TOKEN"))?
+            .wait(self.job.secrets.get("GIT_TOKEN"))?
             .map_err(|_| client_io_error("git: token resolution failed"))?
             .ok_or_else(|| client_io_error("git: declare GIT_TOKEN for private repositories"))?;
         let encoded =
@@ -850,16 +892,13 @@ impl Client {
             .push(("Authorization".into(), format!("Basic {encoded}")));
         let result = (|| {
             self.job.check_cancelled().map_err(client_io_error)?;
-            self.wait(
-                deadline,
-                self.job.http.send_without_redirects_to(request, spool),
-            )?
-            .map_err(|error| {
-                transport_error(error, spool, |error| match error {
-                    HttpError::Internal(_) => http_error(error),
-                    _ => client_io_error("git: authenticated request failed"),
+            self.wait(self.job.http.send_without_redirects_to(request, spool))?
+                .map_err(|error| {
+                    transport_error(error, spool, |error| match error {
+                        HttpError::Internal(_) => http_error(error),
+                        _ => client_io_error("git: authenticated request failed"),
+                    })
                 })
-            })
         })();
         request
             .headers
@@ -886,14 +925,10 @@ impl Client {
         })
     }
 
-    fn wait<T>(
-        &self,
-        deadline: tokio::time::Instant,
-        future: impl std::future::Future<Output = T>,
-    ) -> io::Result<T> {
+    fn wait<T>(&self, future: impl std::future::Future<Output = T>) -> io::Result<T> {
         self.job
             .runtime
-            .block_on(wait_for_provider(&self.job.cancelled, deadline, future))
+            .block_on(wait_for_provider(&self.job.cancelled, future))
     }
 
     fn pending(
@@ -933,7 +968,7 @@ impl Client {
                 url: url.into(),
                 headers,
                 body: vec![],
-                timeout_ms: 60_000,
+                timeout_ms: 0,
                 max_response_size: self.limits.max_transfer_bytes,
                 decompress: false,
                 transport_policy: None,
@@ -948,35 +983,26 @@ impl Client {
 
 async fn wait_for_provider<T>(
     cancelled: &std::sync::atomic::AtomicBool,
-    deadline: tokio::time::Instant,
     future: impl std::future::Future<Output = T>,
 ) -> io::Result<T> {
     tokio::pin!(future);
     loop {
-        check_wait(cancelled, deadline)?;
+        check_wait(cancelled)?;
         // Caller cancellation drops only its JoinHandle. Poll the shared flag
         // so stalled providers release the worker's VFS and reservation.
-        let next_check =
-            (tokio::time::Instant::now() + std::time::Duration::from_millis(10)).min(deadline);
         tokio::select! {
             output = &mut future => {
-                check_wait(cancelled, deadline)?;
+                check_wait(cancelled)?;
                 return Ok(output);
             }
-            _ = tokio::time::sleep_until(next_check) => {}
+            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
         }
     }
 }
 
-fn check_wait(
-    cancelled: &std::sync::atomic::AtomicBool,
-    deadline: tokio::time::Instant,
-) -> io::Result<()> {
+fn check_wait(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
     if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(client_io_error("git: operation cancelled"));
-    }
-    if tokio::time::Instant::now() >= deadline {
-        return Err(client_io_error("git: operation timed out"));
     }
     Ok(())
 }
@@ -1257,9 +1283,12 @@ mod tests {
                 "{error:?}"
             );
         }
-        let redacted = redact_fetch_failure(wrap_multi_branch_error(http_error(
-            HttpError::Internal("injected setup failure".into()),
-        )));
+        let redacted = redact_fetch_failure(
+            wrap_multi_branch_error(http_error(HttpError::Internal(
+                "injected setup failure".into(),
+            ))),
+            false,
+        );
         assert!(
             format!("{redacted:?}").contains("internal host error"),
             "{redacted:?}"
@@ -1394,7 +1423,6 @@ mod tests {
                 secrets: providers.clone(),
                 http: providers.clone(),
                 runtime: tokio::runtime::Handle::current(),
-                deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
                 cancelled: providers.cancelled.clone(),
                 max_bytes: 4096,
                 transferred: Arc::new(AtomicU64::new(0)),
@@ -1479,22 +1507,6 @@ mod tests {
         assert_eq!(providers.requests.load(Ordering::Relaxed), 1);
     }
 
-    #[tokio::test]
-    async fn provider_wait_enforces_deadline_without_caller_cancellation() {
-        let cancelled = AtomicBool::new(false);
-        let dropped = AtomicBool::new(false);
-        let future = async {
-            let _guard = MarkDropped(&dropped);
-            std::future::pending::<()>().await;
-        };
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
-        let error = wait_for_provider(&cancelled, deadline, future)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("timed out"));
-        assert!(dropped.load(Ordering::Relaxed));
-    }
-
     #[test]
     fn redaction_keeps_git_limit_errors() {
         for wrap in [
@@ -1503,7 +1515,7 @@ mod tests {
             wrap_receive_error,
             wrap_multi_branch_error,
         ] {
-            let limit = |error: io::Error| redact_fetch_failure(wrap(error)).to_string();
+            let limit = |error: io::Error| redact_fetch_failure(wrap(error), false).to_string();
             assert!(limit(TransferLimit::io()).contains("transfer limit exceeded"));
             assert!(
                 limit(crate::stdlib::git::storage::memory_limit_io(
@@ -1516,7 +1528,7 @@ mod tests {
                 "git: fetch failed while receiving repository data"
             );
             let full = Refusal::Quota("the size limit would be exceeded".into()).io();
-            let error = redact_fetch_failure(wrap(full));
+            let error = redact_fetch_failure(wrap(full), false);
             assert!(
                 error
                     .downcast_ref::<crate::runtime::host::QuotaExceededError>()
@@ -1624,5 +1636,25 @@ mod tests {
         let err =
             verify_push_response(&handshake, &empty_ok, "refs/heads/main", "main").unwrap_err();
         assert!(err.to_string().contains("did not report status"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn pending_request_sets_unbounded_http_timeout() {
+        let providers = Arc::new(Providers {
+            stall: Stall::InitialRequest,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            started: tokio::sync::Notify::new(),
+            dropped: AtomicBool::new(false),
+            requests: AtomicU64::new(0),
+        });
+        let client = client(providers);
+        let pending = client
+            .pending(
+                "GET",
+                "https://example.com/repo/info/refs?service=git-upload-pack",
+                Vec::<String>::new(),
+            )
+            .unwrap();
+        assert_eq!(pending.lock().unwrap().request.timeout_ms, 0);
     }
 }

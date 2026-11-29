@@ -374,24 +374,19 @@ fn install_repository_writes(
         crate::mangle::extend(&repository, "fetch"),
         FuncType::new(
             engine,
-            [receiver.clone(), argument.clone(), argument.clone()],
+            [
+                receiver.clone(),
+                argument.clone(),
+                argument.clone(),
+                argument.clone(),
+            ],
             [object.clone()],
         ),
         |caller, params| {
             Box::pin(async move {
                 invalidate_history_cache(caller)?;
                 let call = GitCall::new(caller, "fetch")?;
-                let arguments = super::FetchArguments {
-                    remote: read_argument(
-                        caller,
-                        abi_arg(params, 1)?,
-                        Some(String::from("origin")),
-                        &call,
-                    )
-                    .await?,
-                    branch: read_argument(caller, abi_arg(params, 2)?, Some(String::new()), &call)
-                        .await?,
-                };
+                let arguments = read_fetch_arguments(caller, params, &call).await?;
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
                 let result = call.execute(caller, path, arguments, super::fetch).await?;
                 encode_json(caller, &result, call.max_bytes)
@@ -404,24 +399,19 @@ fn install_repository_writes(
         crate::mangle::extend(&repository, "pull"),
         FuncType::new(
             engine,
-            [receiver.clone(), argument.clone(), argument.clone()],
+            [
+                receiver.clone(),
+                argument.clone(),
+                argument.clone(),
+                argument.clone(),
+            ],
             [object.clone()],
         ),
         |caller, params| {
             Box::pin(async move {
                 invalidate_history_cache(caller)?;
                 let call = GitCall::new(caller, "pull")?;
-                let arguments = super::FetchArguments {
-                    remote: read_argument(
-                        caller,
-                        abi_arg(params, 1)?,
-                        Some(String::from("origin")),
-                        &call,
-                    )
-                    .await?,
-                    branch: read_argument(caller, abi_arg(params, 2)?, Some(String::new()), &call)
-                        .await?,
-                };
+                let arguments = read_fetch_arguments(caller, params, &call).await?;
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
                 let result = call.execute(caller, path, arguments, super::pull).await?;
                 encode_json(caller, &result, call.max_bytes)
@@ -525,6 +515,33 @@ pub(super) async fn clone_repository(
     )))
 }
 
+async fn read_fetch_arguments(
+    caller: &mut Caller<'_, StoreData>,
+    params: &[Val],
+    call: &GitCall,
+) -> Result<super::FetchArguments> {
+    let remote = read_argument(
+        caller,
+        abi_arg(params, 1)?,
+        Some(String::from("origin")),
+        call,
+    )
+    .await?;
+    let branch = read_argument(caller, abi_arg(params, 2)?, Some(String::new()), call).await?;
+    let options = read_argument(
+        caller,
+        abi_arg(params, 3)?,
+        Some(serde_json::json!({})),
+        call,
+    )
+    .await?;
+    Ok(super::FetchArguments {
+        remote,
+        branch,
+        depth: super::fetch_depth(call.operation, &options)?,
+    })
+}
+
 async fn read_argument<T: DeserializeOwned>(
     caller: &mut Caller<'_, StoreData>,
     argument: &Val,
@@ -539,9 +556,8 @@ async fn read_argument<T: DeserializeOwned>(
             ))
         });
     }
-    // Serializing a guest value may run callbacks. Keep that work outside the effect
-    // and within the same deadline as the worker it will start.
-    let units = super::before_deadline(call.deadline, value::serialize(caller, argument)).await??;
+    // Serializing a guest value may run callbacks; keep that work outside the effect.
+    let units = value::serialize(caller, argument).await?;
     if units.len() as u64 * 2 > call.max_bytes {
         bail!("git: argument size limit exceeded");
     }

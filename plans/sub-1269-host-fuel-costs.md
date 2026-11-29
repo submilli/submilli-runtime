@@ -1671,7 +1671,7 @@ SUB-1129 has landed on the integration base: repository copies and whole-directo
 
 Each method is registered explicitly in `stdlib/git/install.rs` and supplies its
 named native function from `mod.rs` to `GitCall::execute`. That shared runner
-handles effect recording, memory ownership, deadlines, worker cleanup and fuel
+handles effect recording, memory ownership, worker cleanup and fuel
 settlement; it does not select an operation by name. Three phases:
 
 1. **Store thread, before dispatch.** Reserve memory, then `install.rs::read_argument`: each argument is serialized by calling the guest value's `toJSON` vtable slot (`stdlib/session/value.rs:32`; this re-enters guest code, which pays its own fuel), converted UTF-16 to UTF-8 and parsed with `serde_json`. Cost: `PARSE(len(args))`. Argument charges occur here; the remaining fuel is handed to the worker for admission of selected algorithm steps.
@@ -1721,6 +1721,7 @@ Other counted work:
 - a checked-out file staged: `SYSCALL(3 + depth) + IO(len)`;
 - ignore matching: `SCAN(units)`, as `remove_ignored` counts them (patterns times path bytes);
 - references listed: `SYSCALL(1) + ELEM(1)` each, plus `SYSCALL(2) + IO(pr) + PARSE(pr)` for `packed-refs` of `pr` bytes;
+- shallow boundaries read (`Snapshot::shallow_commits`): `SYSCALL(2) + IO(sh) + PARSE(sh) + SORT(entries)` for `.git/shallow` of `sh` bytes;
 - a diff pair: `SCAN(len(a) + len(b))`.
 
 **Fetch** (`transport.rs`, `pack_limits.rs`): each response is written to the stage's spool, `IO(N)` as received; it is read back by the check and by gix, and hashed whole by gix, `IO(2N) + HASH(N)`, for every response but the reference listing. The check counts each entry as it goes, so the ceiling stops it part way and a fetch that fails later still pays: an entry of `raw` inflated bytes is inflated by the check and by gix, `PARSE(2 raw)`, and a whole object hashed by both, `HASH(2 raw)`, the check's half before the entry is inflated and gix's once it inflates as declared; for a delta, once its chain is within limits, gix builds and hashes the object it describes, `PARSE(result) + HASH(result)`; for a base a thin pack takes from the repository, gix reads, writes and hashes it, `PARSE(base) + HASH(base)` at the size the delta declares. The pack written: `SYSCALL(8) + IO(pack) + ELEM(objects)`. `N` = spooled bytes.
@@ -1751,7 +1752,7 @@ Other counted work:
 **Known gaps, accepted:**
 
 - Work counted only once it is done is lost if it is interrupted: gix's `receive` past the check, a worktree file read. Each is bounded by `max_bytes` or the response. A pack entry is charged its check's share before it is inflated, and gix's share once it inflates as declared; a delta's result once its chain is within limits.
-- A timed-out or cancelled worker runs on to its next check; that work is charged, since the store thread waits for the worker before settling.
+- A cancelled worker runs on to its next check; that work is charged, since the store thread waits for the worker before settling.
 - Request bodies sent while fetching are not metered: they are small, bounded by the references the repository has.
 - A call the program abandons (its future dropped) is not settled: the worker is cancelled and its work counted, but nothing charges it.
 - Pack-set verification is cached process-wide: the first run to see a pack set pays for checking it, later runs pay `SYSCALL(2p)`.
@@ -1892,7 +1893,7 @@ Timeline: everything up to and including the first `IO(B + hu + u)` is charged b
 | Function | What the host does | Formula | Charge point | Notes |
 |---|---|---|---|---|
 | `submilli:http#delete` | `perform_request`, no body (`stdlib/http/mod.rs:135`) | `VERB` with `B = 0` | before + output | See the common notes after this table. |
-| `submilli:http#download` | validate bounded options, policy checks, admit filesystem-owned bounded staging, stream, publish and marshal result | `CALL + gates + argument/options marshalling + request fingerprint + filesystem.path_cost(path) + SYSCALL × 8 + backend validation work + IO(request bytes) + IO(W) + IO(D) + result marshalling` | request before; received/written bytes settle after effect on success or failure; result marshalling charges normally | `W` is observed wire bytes (including rejected chunks); `D` actual disk writes. Filesystem fixed overhead and admission validation are admitted before the request; variable recovery-tree validation is charged per entry through WorkBudget, with publication validation settled after the request; streaming settles on success and failure. Durable staging excludes public quota and publication accounts public bytes. Checked admission is the only filesystem database commit; effect history owns completion. Previous code charged `IO(2D)` on success only, not the more elaborate formula formerly listed here. `maxBytes` cannot exceed the operator response limit; timeout cannot exceed `http_max_download_timeout_ms` (default 60 s). Fractional/non-finite options throw RangeError before request. The built-in transport reports wire bytes before decoding; legacy embedded clients default to bytes accepted by the destination and can override `download_with_progress` for wire accuracy. |
+| `submilli:http#download` | validate bounded options, policy checks, admit filesystem-owned bounded staging, stream, publish and marshal result | `CALL + gates + argument/options marshalling + request fingerprint + filesystem.path_cost(path) + SYSCALL × 8 + backend validation work + IO(request bytes) + IO(W) + IO(D) + result marshalling` | request before; received/written bytes settle after effect on success or failure; result marshalling charges normally | `W` is observed wire bytes (including rejected chunks); `D` actual disk writes. Filesystem fixed overhead and admission validation are admitted before the request; variable recovery-tree validation is charged per entry through WorkBudget, with publication validation settled after the request; streaming settles on success and failure. Durable staging excludes public quota and publication accounts public bytes. Checked admission is the only filesystem database commit; effect history owns completion. Previous code charged `IO(2D)` on success only, not the more elaborate formula formerly listed here. `maxBytes` cannot exceed the operator response limit; `timeout` must be between 1 ms and `http_max_download_timeout_ms` (default 60 s). Fractional/non-finite options throw RangeError before request. The built-in transport reports wire bytes before decoding; legacy embedded clients default to bytes accepted by the destination and can override `download_with_progress` for wire accuracy. |
 | `submilli:http#DownloadResult#bytesWritten` | Field read | `CALL` | before | |
 | `submilli:http#DownloadResult#contentType` | Field read | `CALL` | before | |
 | `submilli:http#DownloadResult#duration_ms` | Field read | `CALL` | before | |

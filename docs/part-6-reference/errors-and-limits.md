@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "33435212e9236110673ea509e714f1d8fd086cdcda1f7780d295e35b72ec8347"
+  contentHash: "459fd30d839961c38b160c9a39f97998d7d2e6af548801c6be2f61d12d860229"
   confirmedAt: "2026-10-15T18:31:05.000Z"
 ---
 
@@ -159,7 +159,8 @@ counts against the filesystem's `size_limit`, not against memory.
 | Directory nesting | 64 levels | Error |
 | A new branch or remote name | 250 bytes | Error |
 | A history page | 1 to 1,000 commits, 50 by default | Error |
-| One operation | 60 seconds, including waits for another operation on the same repository and for one of the 4 Git workers a server shares among all programs | Error |
+| Clone, fetch, and pull history | `clone` and an empty-repository `fetch` default to 50 commits. Later `fetch` and `pull` calls preserve existing shallow or full history. Pass `{ depth }`, `{ shallow: true }`, or `{ shallow: false }` to override | Stops history at the shallow boundary until deepened or unshallowed |
+| Concurrent Git workers | 4 per server, shared among all programs. Operations have no fixed per-call timeout and stop on caller cancellation (`max_execution_time` ends the run after the call returns) | Waits for a worker until cancelled |
 | A fetch | Half of what the `size_limit` leaves, or 4 GiB without one | Error |
 
 An operation that passes a limit fails with an error naming it and leaves
@@ -238,7 +239,7 @@ refused, and the session keeps what it held.
 | An HTTP request | 30 seconds |
 | `http.download` | 60 seconds, or its `timeout` option |
 | An MCP tool call | 60 seconds |
-| A Git operation | 60 seconds |
+| A Git operation | No fixed per-call timeout (stops on caller cancellation) |
 | A model call | 10 minutes |
 
 ## Catchable errors

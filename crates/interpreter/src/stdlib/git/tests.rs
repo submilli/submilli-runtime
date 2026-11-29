@@ -1227,63 +1227,6 @@ fn metadata_writes_through_aliases_and_hardlinks_are_refused() {
 }
 
 #[tokio::test]
-async fn expired_deadline_does_not_start_ready_work() {
-    let polled = AtomicBool::new(false);
-    let result = before_deadline(tokio::time::Instant::now(), async {
-        polled.store(true, Ordering::Relaxed);
-    })
-    .await;
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("operation timed out")
-    );
-    assert!(!polled.load(Ordering::Relaxed));
-}
-
-#[tokio::test]
-async fn timeout_waits_for_worker_cleanup_and_resource_release() {
-    let vfs = Vfs::tempdir().unwrap();
-    let data = test_data(vfs.clone());
-    let budget = WorkingBudget::reserve(&data.tenant_limits, "status").unwrap();
-    let cancelled = AtomicBool::new(false);
-    let (started, ready) = tokio::sync::oneshot::channel();
-    let (finish, cleanup) = std::sync::mpsc::channel();
-    let mut workers = crate::runtime::blocking::BlockingWork::default();
-    let mut worker = Box::pin(workers.spawn(move || {
-        started.send(()).unwrap();
-        // Hold resources until the test permits cleanup, even after timeout.
-        cleanup
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        Ok(((), budget))
-    }));
-    tokio::select! {
-        _ = &mut worker => panic!("worker finished before cleanup"),
-        result = ready => result.unwrap(),
-    }
-
-    let worker = async { worker.await.map_err(blocking_worker_failure)? };
-    let result = finish_worker(worker, &cancelled, tokio::time::Instant::now());
-    tokio::pin!(result);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), &mut result)
-            .await
-            .is_err(),
-        "the timeout must not return before worker cleanup"
-    );
-    assert!(cancelled.load(Ordering::Relaxed));
-    assert!(data.tenant_limits.host_attached_bytes() > 0);
-    finish.send(()).unwrap();
-    let Err(error) = result.await else {
-        panic!("expected timeout");
-    };
-    assert!(error.to_string().contains("operation timed out"));
-    assert_eq!(data.tenant_limits.host_attached_bytes(), 0);
-}
-
-#[tokio::test]
 async fn cancellation_keeps_resources_until_worker_cleanup() {
     let vfs = Vfs::tempdir().unwrap();
     let root = vfs.root().to_owned();
@@ -1453,32 +1396,6 @@ async fn fetch_fuel_follows_what_the_pack_inflates_to() {
 }
 
 #[tokio::test]
-async fn timeout_drains_worker_and_preserves_invariant_trap() {
-    let cancelled = AtomicBool::new(false);
-    let cleaned = AtomicBool::new(false);
-    let worker = async {
-        tokio::task::yield_now().await;
-        cleaned.store(true, Ordering::Relaxed);
-        Err::<(), _>(crate::runtime::host::invariant_trap(
-            "git: injected worker invariant",
-        ))
-    };
-    let error = finish_worker(worker, &cancelled, tokio::time::Instant::now())
-        .await
-        .unwrap_err();
-    assert!(error.is::<wasmtime::Trap>());
-    assert!(cancelled.load(Ordering::Relaxed));
-    assert!(cleaned.load(Ordering::Relaxed));
-    finish_worker(
-        async { Ok(()) },
-        &AtomicBool::new(false),
-        tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-    )
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
 async fn worker_panic_bypasses_guest_catch_and_allows_same_store_follow_up() {
     use crate::runtime::security::{CheckOutcome, SecurityCheck};
     struct PanicOnce(AtomicBool);
@@ -1534,45 +1451,6 @@ async fn worker_panic_bypasses_guest_catch_and_allows_same_store_follow_up() {
         Some("42".into())
     );
     assert!(!vfs.root().join("caught").exists());
-}
-
-#[tokio::test]
-async fn worker_panic_after_deadline_remains_fatal() {
-    let mut workers = crate::runtime::blocking::BlockingWork::default();
-    let (started, ready) = tokio::sync::oneshot::channel();
-    let (release, gate) = std::sync::mpsc::channel();
-    let mut worker = Box::pin(async {
-        workers
-            .spawn(move || -> Result<()> {
-                started.send(()).unwrap();
-                gate.recv_timeout(std::time::Duration::from_secs(5))
-                    .unwrap();
-                panic!("worker failed during timeout cleanup");
-            })
-            .await
-            .map_err(blocking_worker_failure)?
-    });
-    tokio::select! {
-        _ = &mut worker => panic!("worker ended early"),
-        result = ready => result.unwrap(),
-    }
-    let cancelled = AtomicBool::new(false);
-    let mut result = Box::pin(finish_worker(
-        worker,
-        &cancelled,
-        tokio::time::Instant::now(),
-    ));
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), &mut result)
-            .await
-            .is_err()
-    );
-    assert!(cancelled.load(Ordering::Relaxed));
-    release.send(()).unwrap();
-    let error = result.await.unwrap_err();
-    assert!(crate::runtime::host::ends_the_run(&error));
-    assert!(error.is::<crate::runtime::blocking::BlockingWorkError>());
-    assert_eq!(workers.spawn(|| 42).await.unwrap(), 42);
 }
 
 #[tokio::test]
@@ -2652,5 +2530,683 @@ async fn push_settles_result_when_fuel_runs_out_after_post() {
                 .unwrap_err()
                 .downcast_ref::<wasmtime::Trap>()
                 == Some(&wasmtime::Trap::OutOfFuel)
+    );
+}
+
+fn run_fast_import(repo: &std::path::Path, script: &str) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .arg("fast-import")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "fast-import failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn bare_upstream_with_commits(count: usize) -> tempfile::TempDir {
+    let dir = bare_upstream();
+    let mut script = String::new();
+    for i in 1..=count {
+        let msg = format!("c{i}\n");
+        let body = format!("v{i}\n");
+        script.push_str(&format!(
+            "commit refs/heads/main\nmark :{i}\ncommitter Upstream <upstream@example.com> {} +0000\ndata {}\n{msg}",
+            1_700_000_000 + i,
+            msg.len(),
+        ));
+        if i > 1 {
+            script.push_str(&format!("from :{}\n", i - 1));
+        }
+        script.push_str(&format!(
+            "M 100644 inline count.txt\ndata {}\n{body}",
+            body.len(),
+        ));
+    }
+    run_fast_import(dir.path(), &script);
+    dir
+}
+
+fn append_upstream_commits(bare: &std::path::Path, extra: usize) {
+    let parent = String::from_utf8(native(bare, &["rev-parse", "refs/heads/main"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let mut script = String::new();
+    for i in 1..=extra {
+        let msg = format!("extra-{i}\n");
+        let body = format!("extra-v{i}\n");
+        script.push_str(&format!(
+            "commit refs/heads/main\nmark :{i}\ncommitter Upstream <upstream@example.com> {} +0000\ndata {}\n{msg}",
+            1_700_010_000 + i,
+            msg.len(),
+        ));
+        if i == 1 {
+            script.push_str(&format!("from {parent}\n"));
+        } else {
+            script.push_str(&format!("from :{}\n", i - 1));
+        }
+        script.push_str(&format!(
+            "M 100644 inline count.txt\ndata {}\n{body}",
+            body.len(),
+        ));
+    }
+    run_fast_import(bare, &script);
+}
+
+#[tokio::test]
+async fn shallow_clone_fetch_pull_unshallow_and_push() {
+    let upstream = bare_upstream_with_commits(60);
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+
+    // 1. Default clone uses depth 50; `{ depth: 5 }` caps to 5; `{ shallow: false }` fetches all 60.
+    // 2. `fetch(..., { shallow: false })` unshallows an existing shallow clone even with no new commits.
+    // 3. `fetch(..., { depth: 15 })` deepens a shallow clone from 5 to 15.
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const defRepo = Repository.clone("https://example.com/repo.git", "/default");
+            assert(defRepo.log({ limit: 100 }).commits.length === 50);
+            assert(defRepo.log({ limit: 1 }).commits[0].message === "c60\n");
+
+            defRepo.fetch("origin", "main", { shallow: false });
+            assert(defRepo.log({ limit: 100 }).commits.length === 60);
+
+            const small = Repository.clone("https://example.com/repo.git", "/small", { depth: 5 });
+            assert(small.log({ limit: 100 }).commits.length === 5);
+            small.fetch("origin", "main", { depth: 15 });
+            assert(small.log({ limit: 100 }).commits.length === 15);
+
+            const full = Repository.clone("https://example.com/repo.git", "/full", { shallow: false });
+            assert(full.log({ limit: 100 }).commits.length === 60);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(
+        !vfs.root().join("default/.git/shallow").exists(),
+        "unshallow must remove .git/shallow"
+    );
+    assert!(
+        vfs.root().join("small/.git/shallow").exists(),
+        "shallow clone must retain .git/shallow"
+    );
+    assert!(
+        !vfs.root().join("full/.git/shallow").exists(),
+        "non-shallow clone must not create .git/shallow"
+    );
+
+    // 4. Advance upstream by 2 commits, pull into shallow `/small`, then commit & push from shallow clone.
+    append_upstream_commits(upstream.path(), 2);
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const small = Repository.open("/small");
+            const pulled = small.pull("origin", "main", { depth: 15 });
+            assert(pulled.previous !== pulled.current);
+            assert(small.log({ limit: 1 }).commits[0].message === "extra-2\n");
+
+            fs.writeText("/small/count.txt", "from-shallow\n");
+            small.add(["count.txt"]);
+            const pushedId = small.commit("shallow push");
+            const pushed = small.push("origin", "main");
+            assert(pushed.current === pushedId);
+            assert(!pushed.upToDate);
+        }
+    "#,
+        data,
+    )
+    .await;
+    let tip_msg = String::from_utf8(native(
+        upstream.path(),
+        &["log", "-1", "--format=%s", "refs/heads/main"],
+    ))
+    .unwrap();
+    assert_eq!(tip_msg.trim(), "shallow push");
+    native(&vfs.root().join("default"), &["fsck", "--full"]);
+    native(&vfs.root().join("full"), &["fsck", "--full"]);
+}
+
+#[tokio::test]
+async fn shallow_pull_across_boundary_suggests_deeper_or_non_shallow_fetch() {
+    let upstream = bare_upstream_with_commits(10);
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/repo", { depth: 2 });
+            assert(repo.log({ limit: 20 }).commits.length === 2);
+        }
+    "#,
+        data,
+    )
+    .await;
+
+    // Advance upstream further than `depth: 2` so pulling with `depth: 2` disconnects history.
+    append_upstream_commits(upstream.path(), 5);
+    let mut data = test_data(vfs.clone());
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.open("/repo");
+            let caught = "";
+            try {
+                repo.pull("origin", "main", { depth: 2 });
+            } catch (e) {
+                caught = (e as Error).message;
+            }
+            assert(caught.includes("shallow boundary"));
+            assert(caught.includes("shallow: false"));
+
+            const pulled = repo.pull("origin", "main", { depth: 10 });
+            assert(pulled.previous !== pulled.current);
+            assert(repo.log({ limit: 1 }).commits[0].message === "extra-5\n");
+        }
+    "#,
+        data,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn shallow_and_depth_options_validate_inputs() {
+    assert_eq!(
+        fetch_depth("clone", &serde_json::json!({})).unwrap(),
+        FetchDepth::Default
+    );
+    assert_eq!(
+        fetch_depth("clone", &serde_json::json!({"shallow": true})).unwrap(),
+        FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
+    );
+    assert_eq!(
+        fetch_depth("clone", &serde_json::json!({"shallow": true, "depth": 3})).unwrap(),
+        FetchDepth::Shallow(std::num::NonZeroU32::new(3).unwrap())
+    );
+    assert_eq!(
+        fetch_depth("clone", &serde_json::json!({"depth": 50.0})).unwrap(),
+        FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
+    );
+    assert_eq!(
+        fetch_depth("fetch", &serde_json::json!({"shallow": false})).unwrap(),
+        FetchDepth::Full
+    );
+    for invalid in [
+        serde_json::json!({"depth": 0}),
+        serde_json::json!({"depth": -1}),
+        serde_json::json!({"depth": 1.5}),
+        serde_json::json!({"depth": i32::MAX}),
+        serde_json::json!({"depth": null}),
+        serde_json::json!({"shallow": false, "depth": 5}),
+        serde_json::json!({"shallow": "false"}),
+        serde_json::json!(42),
+    ] {
+        assert!(
+            fetch_depth("clone", &invalid).is_err(),
+            "expected error for {invalid}"
+        );
+    }
+
+    // Invalid clone options (including JS non-finite numbers) fail before creating destination.
+    let vfs = Vfs::tempdir().unwrap();
+    let data = test_data(vfs.clone());
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            for (const bad of [{ depth: 0 }, { depth: Infinity }, { depth: NaN }, { depth: 1.5 }]) {
+                let err = "";
+                try {
+                    Repository.clone("https://example.com/repo.git", "/bad", bad);
+                } catch (e) {
+                    err = (e as Error).message;
+                }
+                assert(err.includes("options.depth"), err);
+            }
+
+            let err2 = "";
+            try {
+                Repository.clone("https://example.com/repo.git", "/bad", { shallow: false, depth: 5 });
+            } catch (e) {
+                err2 = (e as Error).message;
+            }
+            assert(err2.includes("cannot be combined"), err2);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(
+        !vfs.root().join("bad").exists(),
+        "invalid clone options must fail before creating destination directory"
+    );
+}
+
+#[tokio::test]
+async fn default_fetch_and_pull_preserve_existing_repo_history_mode() {
+    let upstream = bare_upstream_with_commits(60);
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            // Full clone + plain fetch stays full.
+            const full = Repository.clone("https://example.com/repo.git", "/full", { shallow: false });
+            assert(full.log({ limit: 100 }).commits.length === 60);
+            full.fetch();
+            assert(full.log({ limit: 100 }).commits.length === 60);
+
+            // Empty init + plain fetch uses default shallow depth (50).
+            const empty = Repository.init("/empty");
+            empty.addRemote("origin", "https://example.com/repo.git");
+            empty.fetch();
+            assert(empty.log({ ref: "refs/remotes/origin/main", limit: 100 }).commits.length === 50);
+
+            // Explicit shallow clone with depth 5.
+            const shallow = Repository.clone("https://example.com/repo.git", "/shallow", { depth: 5 });
+            assert(shallow.log({ limit: 100 }).commits.length === 5);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("full/.git/shallow").exists());
+    assert!(vfs.root().join("empty/.git/shallow").exists());
+    assert!(vfs.root().join("shallow/.git/shallow").exists());
+
+    // Advance upstream by 10 commits: plain pull on full stays full, and plain pull on shallow
+    // preserves the existing shallow boundary so fast-forward succeeds without cutting history.
+    append_upstream_commits(upstream.path(), 10);
+    let mut data = test_data(vfs.clone());
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const full = Repository.open("/full");
+            full.pull();
+            assert(full.log({ limit: 100 }).commits.length === 70);
+
+            const shallow = Repository.open("/shallow");
+            const pulled = shallow.pull();
+            assert(pulled.previous !== pulled.current);
+            assert(shallow.log({ limit: 100 }).commits.length === 15);
+            assert(shallow.log({ limit: 1 }).commits[0].message === "extra-10\n");
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("full/.git/shallow").exists());
+    assert!(vfs.root().join("shallow/.git/shallow").exists());
+    native(&vfs.root().join("full"), &["fsck", "--full"]);
+}
+
+#[tokio::test]
+async fn multi_branch_shallow_clone_fetch_deepen_and_unshallow() {
+    let upstream = bare_upstream_with_commits(12);
+    // Add a second branch diverging from main~4 with 4 commits of its own.
+    let base = String::from_utf8(native(upstream.path(), &["rev-parse", "refs/heads/main~4"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let mut script = String::new();
+    for i in 1..=4 {
+        let msg = format!("feat-{i}\n");
+        let body = format!("feat-v{i}\n");
+        script.push_str(&format!(
+            "commit refs/heads/feature\nmark :{i}\ncommitter Upstream <upstream@example.com> {} +0000\ndata {}\n{msg}",
+            1_700_020_000 + i,
+            msg.len(),
+        ));
+        if i == 1 {
+            script.push_str(&format!("from {base}\n"));
+        } else {
+            script.push_str(&format!("from :{}\n", i - 1));
+        }
+        script.push_str(&format!(
+            "M 100644 inline feat.txt\ndata {}\n{body}",
+            body.len(),
+        ));
+    }
+    run_fast_import(upstream.path(), &script);
+
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/multi", { depth: 2 });
+            assert(repo.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
+            assert(repo.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 2);
+
+            repo.fetch("origin", undefined, { depth: 5 });
+            assert(repo.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 5);
+            assert(repo.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 5);
+
+            repo.fetch("origin", undefined, { shallow: false });
+            assert(repo.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
+            assert(repo.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("multi/.git/shallow").exists());
+    native(&vfs.root().join("multi"), &["fsck", "--full"]);
+}
+
+#[tokio::test]
+async fn shallow_fetch_surfaces_actionable_error_when_remote_lacks_shallow_capability() {
+    struct NoShallowServer {
+        repo: std::path::PathBuf,
+    }
+    #[async_trait::async_trait]
+    impl HttpClient for NoShallowServer {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            use std::io::Write as _;
+            let (body, content_type) = if request.method == "GET" {
+                let raw = native(
+                    &self.repo,
+                    &["upload-pack", "--stateless-rpc", "--advertise-refs", "."],
+                );
+                // Strip `shallow` and `deepen*` capability tokens from the first ref pkt-line.
+                let mut cursor = std::io::Cursor::new(raw.as_slice());
+                let mut rebuilt = b"001e# service=git-upload-pack\n0000".to_vec();
+                let mut first = true;
+                loop {
+                    let mut len_buf = [0u8; 4];
+                    if std::io::Read::read_exact(&mut cursor, &mut len_buf).is_err() {
+                        break;
+                    }
+                    let len =
+                        usize::from_str_radix(std::str::from_utf8(&len_buf).unwrap(), 16).unwrap();
+                    if len == 0 {
+                        rebuilt.extend_from_slice(b"0000");
+                        continue;
+                    }
+                    let mut payload = vec![0u8; len - 4];
+                    std::io::Read::read_exact(&mut cursor, &mut payload).unwrap();
+                    if first {
+                        first = false;
+                        if let Some(nul) = payload.iter().position(|&b| b == 0) {
+                            let head = &payload[..=nul];
+                            let caps = payload[nul + 1..]
+                                .strip_suffix(b"\n")
+                                .unwrap_or(&payload[nul + 1..]);
+                            let filtered: Vec<&[u8]> = caps
+                                .split(|&b| b == b' ')
+                                .filter(|cap| *cap != b"shallow" && !cap.starts_with(b"deepen"))
+                                .collect();
+                            let mut line = head.to_vec();
+                            line.extend_from_slice(&filtered.join(&b' '));
+                            line.push(b'\n');
+                            payload = line;
+                        }
+                    }
+                    rebuilt.extend_from_slice(format!("{:04x}", payload.len() + 4).as_bytes());
+                    rebuilt.extend_from_slice(&payload);
+                }
+                (rebuilt, "application/x-git-upload-pack-advertisement")
+            } else {
+                let mut child = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&self.repo)
+                    .args(["upload-pack", "--stateless-rpc", "."])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(&request.body)
+                    .unwrap();
+                let output = child.wait_with_output().unwrap();
+                assert!(output.status.success());
+                (output.stdout, "application/x-git-upload-pack-result")
+            };
+            body_out.write_all(&body).unwrap();
+            Ok(crate::stdlib::http::transport::HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![("content-type".into(), content_type.into())],
+                body: Vec::new(),
+                final_url: request.url.clone(),
+            })
+        }
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    let upstream = bare_upstream_with_commits(3);
+    let http = Arc::new(NoShallowServer {
+        repo: upstream.path().to_owned(),
+    });
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs);
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let caught = "";
+            try {
+                Repository.clone("https://example.com/repo.git", "/repo");
+            } catch (e) {
+                caught = (e as Error).message;
+            }
+            assert(caught.includes("does not support shallow fetch"), caught);
+            assert(caught.includes("shallow: false"), caught);
+
+            const repo = Repository.clone("https://example.com/repo.git", "/repo", { shallow: false });
+            assert(repo.log({ limit: 10 }).commits.length === 3);
+        }
+    "#,
+        data,
+    )
+    .await;
+
+    // An already-shallow repo fetching from a remote without `shallow` support must NOT
+    // suggest `{ shallow: false }` (which fails the same way).
+    let shallow_vfs = Vfs::tempdir().unwrap();
+    let mut shallow_data = test_data(shallow_vfs.clone());
+    shallow_data.http_client = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            Repository.clone("https://example.com/repo.git", "/repo", { depth: 1 });
+        }
+    "#,
+        shallow_data,
+    )
+    .await;
+    let mut no_shallow_data = test_data(shallow_vfs);
+    no_shallow_data.http_client = Arc::new(NoShallowServer {
+        repo: upstream.path().to_owned(),
+    });
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let caught = "";
+            try {
+                Repository.open("/repo").fetch("origin", "main", { shallow: false });
+            } catch (e) {
+                caught = (e as Error).message;
+            }
+            assert(caught.includes("does not support shallow repositories"), caught);
+            assert(!caught.includes("retry with { shallow: false }"), caught);
+        }
+    "#,
+        no_shallow_data,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn shallow_clone_of_empty_bare_remote_fails_cleanly() {
+    let upstream = bare_upstream();
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let caught = "";
+            try {
+                Repository.clone("https://example.com/repo.git", "/empty");
+            } catch (e) {
+                caught = (e as Error).message;
+            }
+            assert(
+                caught.includes("remote HEAD does not identify a branch"),
+                caught
+            );
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("empty/.git").exists());
+}
+
+#[test]
+fn default_fetch_arguments_preserve_legacy_serialization_shape() {
+    let default_args = serde_json::to_value(FetchArguments {
+        remote: "origin".into(),
+        branch: "main".into(),
+        depth: FetchDepth::Default,
+    })
+    .unwrap();
+    assert_eq!(default_args, json!({"remote": "origin", "branch": "main"}));
+
+    let shallow_args = serde_json::to_value(FetchArguments {
+        remote: "origin".into(),
+        branch: "main".into(),
+        depth: FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH),
+    })
+    .unwrap();
+    assert_eq!(
+        shallow_args,
+        json!({"remote": "origin", "branch": "main", "depth": {"Shallow": 50}})
+    );
+
+    let full_args = serde_json::to_value(FetchArguments {
+        remote: "origin".into(),
+        branch: "main".into(),
+        depth: FetchDepth::Full,
+    })
+    .unwrap();
+    assert_eq!(
+        full_args,
+        json!({"remote": "origin", "branch": "main", "depth": "Full"})
+    );
+}
+
+#[test]
+fn shallow_commits_rejects_blank_lines_and_directory_shallow_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    native(repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join(".git/shallow"), "\n").unwrap();
+    let snapshot = storage::Snapshot::open_unmetered(
+        &location::Location::at(repo),
+        Arc::new(AtomicBool::new(false)),
+        storage::MAX_WORKING_BYTES,
+        false,
+    )
+    .unwrap();
+    assert!(snapshot.shallow_commits().is_err());
+
+    std::fs::remove_file(repo.join(".git/shallow")).unwrap();
+    std::fs::create_dir(repo.join(".git/shallow")).unwrap();
+    assert!(
+        snapshot
+            .shallow_commits()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid shallow file")
     );
 }
