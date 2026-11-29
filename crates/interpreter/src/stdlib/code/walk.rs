@@ -894,6 +894,24 @@ impl Options {
             exclude: patterns(caller, budget, val, "exclude")?,
         })
     }
+
+    pub(super) fn request_meta(&self, pattern: &str) -> Value {
+        let mode = match self.mode {
+            SearchMode::Matches => "matches",
+            SearchMode::Files => "files",
+            SearchMode::Counts => "counts",
+        };
+        json!({
+            "pattern": pattern,
+            "path": self.path,
+            "mode": mode,
+            "caseSensitive": self.sensitive,
+            "context": self.context,
+            "limit": self.limit,
+            "include": self.include,
+            "exclude": self.exclude,
+        })
+    }
 }
 fn present(caller: &mut Caller<'_, StoreData>, obj: &Val, field: &str) -> Result<Option<Val>> {
     let Some(value) = object_field(caller, obj, field)? else {

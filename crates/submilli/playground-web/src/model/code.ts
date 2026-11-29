@@ -109,7 +109,7 @@ export function codePane(f: Frame): CodePane {
   if (ui.sel && ui.sel.startsWith("d") && picked !== null) {
     // A link to a repeated check lights the line of the one it names, not the first.
     const ref = ui.asked && ui.asked.sel === ui.sel ? ui.asked.ref : ui.sel.slice(1);
-    const c = (f.session.calls[picked] || []).find((x) => x.check?.ref === ref);
+    const c = (f.session.calls[picked] || []).find((x) => x.checks.some((k) => k.ref === ref));
     active = c ? c.line : null;
   }
   if (ui.sel && ui.sel.startsWith("f") && picked !== null) active = data.runs[picked]?.test?.stopped?.line ?? null;

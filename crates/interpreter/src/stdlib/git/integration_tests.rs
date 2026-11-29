@@ -115,7 +115,7 @@ fn job(vfs: &Vfs, op: &str) -> Job {
         denial: Arc::new(Mutex::new(None)),
         history_cache: (op == "log")
             .then(|| Arc::new(super::log_cache::Cache::new(&data.tenant_limits).unwrap())),
-        origin: Default::default(),
+        call_ticket: None,
     }
 }
 

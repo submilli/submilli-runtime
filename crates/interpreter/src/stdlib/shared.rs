@@ -249,6 +249,25 @@ pub(crate) fn begin_recorded_call(
     Some(recorder.begin_call(caller, capability, call_origin(store)))
 }
 
+/// Begins the recorder's call for a host operation whose policy gates, if any, run
+/// separately. `Ok(None)` when no recorder is installed, so unrecorded runs do no
+/// attribution or backtrace work; fatal principal-attribution errors terminate execution.
+pub(crate) fn begin_operation_call(
+    store: &impl wasmtime::AsContext<Data = StoreData>,
+    capability: &str,
+) -> wasmtime::Result<Option<CallTicket>> {
+    let Some(recorder) = store.as_context().data().security_check.recorder() else {
+        return Ok(None);
+    };
+    let caller = running_package(store).or_else(PrincipalError::label_or_error)?;
+    let origin = if recorder.wants_operation_line() {
+        capture_origin(store, recorder)
+    } else {
+        CallOrigin::default()
+    };
+    Ok(Some(recorder.begin_operation(&caller, capability, origin)))
+}
+
 /// Where the running call came from: the line in the submitted program, and the line
 /// inside a package when the program reached the call through one. Each is `None` when
 /// its lookup fails.
@@ -264,6 +283,13 @@ pub(crate) fn call_origin(store: &impl wasmtime::AsContext<Data = StoreData>) ->
     if !recorder.wants_line() {
         return CallOrigin::default();
     }
+    capture_origin(store, recorder)
+}
+
+pub(crate) fn capture_origin(
+    store: &impl wasmtime::AsContext<Data = StoreData>,
+    recorder: &dyn crate::runtime::decision::DecisionRecorder,
+) -> CallOrigin {
     let backtrace = wasmtime::WasmBacktrace::force_capture(store);
     recorder.note_line_capture(backtrace.frames().len());
     let frames = backtrace.frames();

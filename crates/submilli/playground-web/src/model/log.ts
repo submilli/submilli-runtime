@@ -301,8 +301,8 @@ function decisionRow(f: Frame, r: Show, d: ShowDecision): DecisionRow {
   const ref = d.refs[0];
   const id = "d" + ref;
   const ex = f.data.explains[ref];
-  const calls = (f.session.calls[r.run] || []).filter((c) => c.check && d.refs.includes(c.check.ref));
-  const call = calls.find((c) => c.check?.ref === ref);
+  const calls = (f.session.calls[r.run] || []).filter((c) => c.checks.some((k) => d.refs.includes(k.ref)));
+  const call = calls.find((c) => c.checks.some((k) => k.ref === ref));
   // A repeated check names each line that asked, as the code pane's steps do.
   const lines = [...new Set(calls.map((c) => c.line).filter((l): l is number => !!l))];
   const bytes = calls.reduce((sum, c) => sum + (c.bytes || 0), 0);

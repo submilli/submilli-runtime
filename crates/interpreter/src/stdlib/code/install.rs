@@ -1,14 +1,17 @@
 //! Wasm registrations, argument decoding and effect boundaries for `submilli:code`.
 use super::{MODULE_NAME, budget::Budget, walk};
 use crate::runtime::StoreData;
+use crate::runtime::call_log::{Payload, Side, record_payload};
+use crate::runtime::decision::CallTicket;
 use crate::runtime::effects;
 use crate::runtime::host::{
     abi_arg, invariant_trap, register_host_value_async, write_submilli_string_struct_units,
 };
 use crate::runtime::intrinsic_types::build_intrinsic_types;
 use crate::runtime::prelude::vtable::read_string_units;
+use crate::stdlib::shared::begin_operation_call;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use wasmtime::{Caller, FuncType, HeapType, Linker, RefType, Result, Val, ValType, bail};
 
 pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
@@ -34,11 +37,18 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
             Box::pin(async move {
                 let mut budget = Budget::new(caller);
                 let path = argument(caller, &mut budget, abi_arg(params, 0)?)?;
+                let offset = integer(abi_arg(params, 1)?, "offset", 1)?;
+                let limit = integer(abi_arg(params, 2)?, "limit", 1)?;
                 let request = ReadArguments {
                     path: super::normalize(caller.data().filesystem.cwd(), &path)?,
-                    start: integer(abi_arg(params, 1)?, "offset", 1)? - 1,
-                    limit: integer(abi_arg(params, 2)?, "limit", 1)?,
+                    start: offset - 1,
+                    limit,
                 };
+                let ticket = begin_code_call(
+                    caller,
+                    "code.read",
+                    || json!({ "path": request.path, "offset": offset, "limit": request.limit }),
+                )?;
                 let result =
                     effects::execute(caller, "code.read", request, move |caller, _, request| {
                         Box::pin(async move {
@@ -57,7 +67,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                         })
                     })
                     .await?;
-                encode_json(caller, &result.value)
+                encode_json(caller, ticket, &result.value)
             })
         },
     )?;
@@ -74,6 +84,9 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     pattern: argument(caller, &mut budget, abi_arg(params, 0)?)?,
                     options: walk::Options::read(caller, &mut budget, abi_arg(params, 1)?)?,
                 };
+                let ticket = begin_code_call(caller, "code.search", || {
+                    request.options.request_meta(&request.pattern)
+                })?;
                 let result =
                     effects::execute(caller, "code.search", request, move |caller, _, request| {
                         Box::pin(async move {
@@ -91,7 +104,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                         })
                     })
                     .await?;
-                encode_json(caller, &result.value)
+                encode_json(caller, ticket, &result.value)
             })
         },
     )?;
@@ -105,6 +118,8 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
             Box::pin(async move {
                 let mut budget = Budget::new(caller);
                 let request = argument(caller, &mut budget, abi_arg(params, 0)?)?;
+                let ticket =
+                    begin_code_call(caller, "code.glob", || json!({ "pattern": request }))?;
                 let result =
                     effects::execute(caller, "code.glob", request, move |caller, _, request| {
                         Box::pin(async move {
@@ -116,7 +131,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                         })
                     })
                     .await?;
-                encode_json(caller, &result.value)
+                encode_json(caller, ticket, &result.value)
             })
         },
     )?;
@@ -134,6 +149,11 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     path: super::normalize(caller.data().filesystem.cwd(), &path)?,
                     depth: integer(abi_arg(params, 1)?, "depth", 0)?,
                 };
+                let ticket = begin_code_call(
+                    caller,
+                    "code.tree",
+                    || json!({ "path": request.path, "depth": request.depth }),
+                )?;
                 let result =
                     effects::execute(caller, "code.tree", request, move |caller, _, request| {
                         Box::pin(async move {
@@ -147,7 +167,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                         })
                     })
                     .await?;
-                encode_json(caller, &result.value)
+                encode_json(caller, ticket, &result.value)
             })
         },
     )?;
@@ -184,6 +204,13 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     replace_all: *replace_all != 0,
                     near_line,
                 };
+                let ticket = begin_code_call(caller, "code.edit", || {
+                    json!({
+                        "path": request.path,
+                        "replaceAll": request.replace_all,
+                        "nearLine": request.near_line,
+                    })
+                })?;
                 let result = effects::execute(
                     caller,
                     "code.edit",
@@ -218,7 +245,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     },
                 )
                 .await?;
-                encode_json(caller, &result.value)
+                encode_json(caller, ticket, &result.value)
             })
         },
     )?;
@@ -243,6 +270,11 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     line,
                     text,
                 };
+                let ticket = begin_code_call(
+                    caller,
+                    "code.insertAt",
+                    || json!({ "path": request.path, "line": request.line }),
+                )?;
                 let result = effects::execute(
                     caller,
                     "code.insertAt",
@@ -275,7 +307,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     },
                 )
                 .await?;
-                encode_json(caller, &result.value)
+                encode_json(caller, ticket, &result.value)
             })
         },
     )?;
@@ -290,10 +322,13 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                 let mut budget = Budget::new(caller);
                 let first = units(caller, &mut budget, abi_arg(params, 0)?)?;
                 let second = units(caller, &mut budget, abi_arg(params, 1)?)?;
+                let ticket = begin_code_call(
+                    caller,
+                    "code.diffText",
+                    || json!({ "aLength": first.len(), "bLength": second.len() }),
+                )?;
                 let result = super::diff_text(caller, &mut budget, &first, &second)?;
-                Ok(Val::AnyRef(Some(
-                    write_submilli_string_struct_units(caller, &result)?.to_anyref(),
-                )))
+                encode_units(caller, ticket, &result)
             })
         },
     )?;
@@ -312,6 +347,11 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     first: super::normalize(caller.data().filesystem.cwd(), &first)?,
                     second: super::normalize(caller.data().filesystem.cwd(), &second)?,
                 };
+                let ticket = begin_code_call(
+                    caller,
+                    "code.diffFiles",
+                    || json!({ "a": request.first, "b": request.second }),
+                )?;
                 let result = effects::execute(
                     caller,
                     "code.diffFiles",
@@ -333,9 +373,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     },
                 )
                 .await?;
-                Ok(Val::AnyRef(Some(
-                    write_submilli_string_struct_units(caller, &result.value)?.to_anyref(),
-                )))
+                encode_units(caller, ticket, &result.value)
             })
         },
     )?;
@@ -354,6 +392,11 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     path: super::normalize(caller.data().filesystem.cwd(), &path)?,
                     patch,
                 };
+                let ticket = begin_code_call(
+                    caller,
+                    "code.applyPatch",
+                    || json!({ "path": request.path }),
+                )?;
                 let result = effects::execute(
                     caller,
                     "code.applyPatch",
@@ -385,7 +428,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> Result<()> {
                     },
                 )
                 .await?;
-                encode_json(caller, &result.value)
+                encode_json(caller, ticket, &result.value)
             })
         },
     )?;
@@ -447,12 +490,48 @@ struct CodeResult<T> {
     _budget: Option<Budget>,
 }
 
-fn encode_json(caller: &mut Caller<'_, StoreData>, result: &Value) -> Result<Val> {
+fn begin_code_call(
+    caller: &Caller<'_, StoreData>,
+    capability: &str,
+    meta: impl FnOnce() -> Value,
+) -> Result<Option<CallTicket>> {
+    let ticket = begin_operation_call(caller, capability)?;
+    record_payload(caller, ticket, Side::Request, || Payload::meta(meta()));
+    Ok(ticket)
+}
+
+fn encode_json(
+    caller: &mut Caller<'_, StoreData>,
+    ticket: Option<CallTicket>,
+    result: &Value,
+) -> Result<Val> {
     let mut budget = Budget::new(caller);
     let encoded = serde_json::to_string(result)?;
     budget.check_size(encoded.len())?;
     budget.charge(caller, encoded.len().saturating_mul(4))?;
-    crate::stdlib::session::value::deserialize(caller, &encoded.encode_utf16().collect::<Vec<_>>())
+    let value = crate::stdlib::session::value::deserialize(
+        caller,
+        &encoded.encode_utf16().collect::<Vec<_>>(),
+    )?;
+    record_payload(&*caller, ticket, Side::Response, || {
+        Payload::meta(Value::Null).with_body(encoded.as_bytes())
+    });
+    Ok(value)
+}
+
+fn encode_units(
+    caller: &mut Caller<'_, StoreData>,
+    ticket: Option<CallTicket>,
+    units: &[u16],
+) -> Result<Val> {
+    let value = Val::AnyRef(Some(
+        write_submilli_string_struct_units(caller, units)?.to_anyref(),
+    ));
+    record_payload(&*caller, ticket, Side::Response, || {
+        let text = String::from_utf16(units).unwrap_or_else(|_| String::from_utf16_lossy(units));
+        Payload::meta(Value::Null).with_owned_body(text.into_bytes())
+    });
+    Ok(value)
 }
 
 pub(super) fn argument(
