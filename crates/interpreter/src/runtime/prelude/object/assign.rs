@@ -58,7 +58,14 @@ pub(super) async fn assign(
             if target_array {
                 set_array(caller, target, &key, value).await?;
             } else {
-                super::dynamic::set(caller, target, &key, &value).await?;
+                super::dynamic::set_property(
+                    caller,
+                    target,
+                    &key,
+                    &value,
+                    super::dynamic::Visibility::IncludePrivate,
+                )
+                .await?;
             }
         }
     }
@@ -172,18 +179,19 @@ fn own_keys(caller: &mut Caller<'_, StoreData>, source: &Val) -> wasmtime::Resul
     for slot in 0..count {
         let name = names.get(&mut *caller, slot)?;
         let value = values.get(&mut *caller, slot)?;
+        let is_method = super::is_method_slot(caller, &name)?;
         if hidden.as_ref().is_some_and(|hidden| hidden.hides(slot))
-            || super::field_is_private(caller, &name)?
+            || (is_method && super::field_is_private(caller, &name)?)
             || super::is_accessor_slot(caller, &name)?
             || super::is_protocol_slot(caller, &name)?
             || !super::field_is_present(caller, &name, &value)?
         {
             continue;
         }
-        if super::is_method_slot(caller, &name)? {
+        if is_method {
             let units = read_string_units(caller, &name, "Object.assign source key")?;
             if let Some((_, true)) =
-                super::index::lookup_own_data(caller, &source_struct, &units, true)?
+                super::index::lookup_own_data(caller, &source_struct, &units, false)?
             {
                 continue;
             }
@@ -275,7 +283,14 @@ async fn source_value(
     if !super::dynamic::has(caller, source, key)? {
         return Ok(None);
     }
-    super::dynamic::get(caller, source, key).await.map(Some)
+    super::dynamic::get_property(
+        caller,
+        source,
+        key,
+        super::dynamic::Visibility::IncludePrivate,
+    )
+    .await
+    .map(Some)
 }
 
 async fn set_array(

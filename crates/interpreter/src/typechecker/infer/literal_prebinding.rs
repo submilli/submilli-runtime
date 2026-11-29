@@ -48,9 +48,11 @@ impl Inferer<'_> {
             self.type_params_bindable_by_later_arguments(args, arguments.inferred_generics)?;
         let diagnostics_before = self.diagnostics.len();
         let close_matches_before = sub.close_match_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         self.prebinding = true;
         let prebound = self.prebind_arguments(from_literal, arguments, &bindable, sub);
         self.prebinding = false;
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         prebound?;
         // A close match is checked where its argument is inferred for real.
         sub.forget_close_matches_after(close_matches_before);

@@ -1197,6 +1197,9 @@ pub struct TypedAst {
     pub placeholder_closures: std::collections::BTreeSet<ExprId>,
     /// Arguments before omitted defaults and rest packing, keyed by call span.
     pub authored_arguments: std::collections::BTreeMap<(u32, u32, u32), Vec<TypedArrayElement>>,
+    /// Call spans whose trailing arguments were pre-packed into a rest array
+    /// slot by the typechecker.
+    pub rest_packed_calls: std::collections::BTreeSet<(u32, u32, u32)>,
     /// Parameter declaration types before optional/default ABI input widening.
     pub authored_parameter_types: std::collections::BTreeMap<(u32, u32, u32), Type>,
     /// The type a binding's postfix `++`/`--` reads it at, keyed by the name's
@@ -1863,6 +1866,16 @@ impl TypedAst {
         self.authored_arguments
             .get(&(span.file.0, span.start, span.end))
             .map(Vec::as_slice)
+    }
+
+    pub fn record_rest_packed_call(&mut self, span: Span) {
+        self.rest_packed_calls
+            .insert((span.file.0, span.start, span.end));
+    }
+
+    pub fn is_rest_packed_call(&self, span: Span) -> bool {
+        self.rest_packed_calls
+            .contains(&(span.file.0, span.start, span.end))
     }
 
     /// Checked allocation; failure leaves the arena unchanged.

@@ -1,6 +1,5 @@
-// A function with a rest parameter stands for a fixed-arity function type only
-// when the two take a different number of parameters (spec §1.4), so a cast from
-// `unknown` rejects it at the same count and packs the rest arguments otherwise.
+// A function with a rest parameter stands for a fixed-arity function type at
+// any parameter count (including equal count), packing its rest arguments.
 // A cast to a rest function type rejects a fixed-arity function, even where the
 // Wasm arities match; JavaScript would call it. A cast of a rest function to a
 // rest type, and casts of functions with defaults or captures, still succeed.
@@ -34,7 +33,7 @@ class Counter {
 
 function main(): void {
   const rest: unknown = count;
-  assert(rejects(() => { const f = rest as (x: number) => number; }), "rest to one parameter");
+  assert((rest as (x: number) => number)(1) === 1, "rest to one parameter");
   assert((rest as (x: number, y: number) => number)(1, 2) === 2, "rest to two");
   assert((rest as (...xs: number[]) => number)(1, 2, 3) === 3, "rest to rest");
 
@@ -44,7 +43,7 @@ function main(): void {
   assert(rejects(() => { const f = defaultedToRest as (...xs: number[]) => number; }), "defaults to rest");
 
   const arrow: unknown = (...xs: string[]): number => xs.length;
-  assert(rejects(() => { const f = arrow as (s: string) => number; }), "rest arrow");
+  assert((arrow as (s: string) => number)("a") === 1, "rest arrow");
 
   const defaulted: unknown = withDefault;
   assert((defaulted as (a: number, b: number) => number)(1, 2) === 3, "default supplied");

@@ -31,7 +31,7 @@ pub enum ReturnTarget {
     /// A *recorded* Wasm result: a closure's funcref result, or a class
     /// method's vtable slot, which this body's own annotation may lower either
     /// wider or narrower than.
-    Slot(ValType),
+    Slot { val: ValType, rest_function: bool },
     /// A top-level function, whose declared return type *is* its signature.
     Declared(Type),
 }
@@ -680,7 +680,7 @@ impl<'a> FunctionEmitter<'a> {
         ctx: &CodegenCtx,
     ) -> Result<Option<ValType>, crate::compiler_error::CompilerFailure> {
         Ok(match &self.return_target {
-            ReturnTarget::Slot(slot) => Some(*slot),
+            ReturnTarget::Slot { val, .. } => Some(*val),
             ReturnTarget::Declared(ret) => Some(ctx.symbols.value_type(ret)?),
             ReturnTarget::NoResult => None,
         })
@@ -1191,7 +1191,18 @@ pub fn emit_closure_function(
             field_index: 0,
         });
     }
-    if crate::codegen::call_arguments::typed_metadata(&meta.params).is_some() {
+    let closure_sig = ctx
+        .ta
+        .source_type(meta.expr_id)
+        .map_err(crate::codegen::arena_failure)?;
+    if crate::codegen::call_arguments::closure_metadata(
+        &meta.params,
+        closure_sig,
+        ctx.symbols.authored_closure_param_types(meta.expr_id),
+        Some(ctx.validator_bodies),
+    )?
+    .is_some()
+    {
         crate::codegen::call_arguments::unwrap(&mut emitter, ctx)?;
     }
     if !meta.generics.is_empty() {
@@ -1349,10 +1360,13 @@ fn closure_return_target(
         .symbols
         .intrinsic_type_indices()
         .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-    Ok(ReturnTarget::Slot(ValType::Ref(wasm_encoder::RefType {
-        nullable: true,
-        heap_type: wasm_encoder::HeapType::Concrete(intrinsics.object),
-    })))
+    Ok(ReturnTarget::Slot {
+        val: ValType::Ref(wasm_encoder::RefType {
+            nullable: true,
+            heap_type: wasm_encoder::HeapType::Concrete(intrinsics.object),
+        }),
+        rest_function: false,
+    })
 }
 
 /// Ends a block body that may produce a value. A body falling off its end

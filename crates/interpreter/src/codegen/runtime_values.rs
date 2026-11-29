@@ -121,12 +121,16 @@ pub(crate) fn deletable_match_metadata(iface: &MangledName, name: &str) -> bool 
 }
 
 /// Whether a method on `iface` called on `recv_ty` dispatches through the live
-/// member helpers: a union of primitives, or a wrapper-interface receiver.
+/// member helpers: a union of primitives, a wrapper-interface receiver, or
+/// `Iterable#iterator` (whose live receiver may be an array, string,
+/// `Uint8Array`, `Set`, `Map`, or user iterable behind a union, intersection,
+/// type variable, or mapped/conditional type).
 pub(crate) fn method_dispatches_live(recv_ty: &Type, iface: &MangledName) -> bool {
     crate::typechecker::infer::narrowing::strip_nullish(recv_ty)
         .primitive_union_members()
         .is_some()
         || is_wrapper_interface_receiver(recv_ty, iface)
+        || iface == &crate::mangle::prelude("Iterable")
 }
 
 /// Whether `iface` is a primitive wrapper interface (`Number`, `Boolean`,

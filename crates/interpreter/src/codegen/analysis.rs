@@ -1557,7 +1557,7 @@ impl CodegenAnalysis {
                 }
             }
         }
-        if crate::codegen::runtime_values::is_wrapper_interface_receiver(receiver_ty, iface) {
+        if crate::codegen::runtime_values::method_dispatches_live(receiver_ty, iface) {
             self.note_live_member_call("__value_member");
         }
         self.note_shape_dispatch(receiver_ty, arity, ret)?;
@@ -1764,10 +1764,11 @@ impl CodegenAnalysis {
                     }
                     self.dependency_usage.note_member(member.symbol(iface));
                     self.visit_type(result_ty)?;
-                    if crate::codegen::runtime_values::is_wrapper_interface_receiver(
-                        receiver_ty,
-                        iface,
-                    ) {
+                    if crate::codegen::runtime_values::method_dispatches_live(receiver_ty, iface) {
+                        self.string_pool.intern_text(iface.as_str());
+                        if let Some(name) = member.as_named() {
+                            self.string_pool.intern_text(&name.name);
+                        }
                         self.note_live_member_call(
                             crate::codegen::function_emitter::expr::live_member_helper(
                                 member.key(),

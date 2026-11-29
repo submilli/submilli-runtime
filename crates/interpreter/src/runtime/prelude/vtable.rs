@@ -949,13 +949,13 @@ fn json_property_slots(
             continue;
         }
         let name = names.get(&mut *caller, slot)?;
-        if super::object::field_is_private(caller, &name)?
+        let getter = super::object::is_accessor_slot(caller, &name)?;
+        if (getter && super::object::field_is_private(caller, &name)?)
             || super::object::is_method_slot(caller, &name)?
             || super::object::is_protocol_slot(caller, &name)?
         {
             continue;
         }
-        let getter = super::object::is_accessor_slot(caller, &name)?;
         let mut units = read_string_units(caller, &name, "JSON property name")?;
         if getter {
             let getter_prefix = [

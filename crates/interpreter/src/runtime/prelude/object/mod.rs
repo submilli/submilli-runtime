@@ -1060,7 +1060,13 @@ pub(crate) async fn read_property(
     name: &str,
 ) -> wasmtime::Result<Val> {
     let key = crate::runtime::host::write_submilli_string_struct(caller, name)?;
-    dynamic::get(caller, object, &Val::AnyRef(Some(key.to_anyref()))).await
+    dynamic::get_property(
+        caller,
+        object,
+        &Val::AnyRef(Some(key.to_anyref())),
+        dynamic::Visibility::IncludePrivate,
+    )
+    .await
 }
 
 pub(crate) fn field_was_inserted(

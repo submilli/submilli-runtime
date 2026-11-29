@@ -4087,6 +4087,7 @@ impl Inferer<'_> {
         span: Span,
         typed_args: &mut Vec<ExprId>,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        self.typed_ast.record_rest_packed_call(span);
         // The actual per-arg types ride through as elements; `element_ty`
         // carries the rest's declared element type for downstream consumers
         // (e.g. `PackageDeclaration::from_typed_ast`).
@@ -5593,6 +5594,7 @@ impl Inferer<'_> {
             arguments.push(read);
         }
         if let Some(rest_ty) = rest {
+            self.typed_ast.record_rest_packed_call(span);
             let start = self.push_synthetic_expr(
                 TypedExprKind::Number(fixed.len() as f64),
                 Type::Number,
@@ -8794,6 +8796,7 @@ impl Inferer<'_> {
     ) -> Result<R, CompilerFailure> {
         let diagnostics_before = self.diagnostics.len();
         let errors_before = self.error_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         // A discarded attempt must not leave the element's writes behind: a
         // read before a write would see the write's narrowing, and a read
         // before a `push` the array's wider type. An element that changes no
@@ -8809,6 +8812,7 @@ impl Inferer<'_> {
             return Ok(hinted);
         }
         self.diagnostics.truncate(diagnostics_before);
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         if let Some(flow) = flow {
             self.restore_flow(flow);
         }
@@ -11310,13 +11314,14 @@ impl Inferer<'_> {
                     .transpose()?
                     .or_else(|| {
                         hint.as_ref()
-                            .and_then(|(params, _)| params.get(index).cloned())
+                            .and_then(|hint| hint.params.get(index).cloned())
                     })
                     .unwrap_or(Type::Error);
-                Ok::<_, CompilerFailure>(crate::ObjectField::widen_optional(
-                    param.is_omittable(),
-                    resolved,
-                ))
+                let is_optional = param.is_omittable()
+                    || (param.ty.is_none()
+                        && !param.rest
+                        && hint.as_ref().is_some_and(|h| h.is_param_optional(index)));
+                Ok::<_, CompilerFailure>(crate::ObjectField::widen_optional(is_optional, resolved))
             })
             .collect::<Result<_, _>>()?;
         let predicate = type_predicate
@@ -11334,20 +11339,26 @@ impl Inferer<'_> {
         let ret = return_type
             .map(|ty| self.resolve_type(ty))
             .transpose()?
-            .or_else(|| hint.map(|(_, ret)| ret))
+            .or_else(|| hint.as_ref().map(|hint| hint.ret.clone()))
             .unwrap_or(Type::Unknown);
+        let optional = params
+            .iter()
+            .enumerate()
+            .rev()
+            .skip_while(|(_, p)| p.rest)
+            .take_while(|(index, p)| {
+                p.is_omittable()
+                    || (p.ty.is_none()
+                        && hint.as_ref().is_some_and(|h| h.is_param_optional(*index)))
+            })
+            .count();
         Ok(Type::Function {
             generics: Default::default(),
             params: param_types,
             ret: Box::new(type_predicate.map_or(ret, |pred| pred.kind().return_type())),
             predicate: predicate.map(Box::new),
             has_rest,
-            optional: params
-                .iter()
-                .rev()
-                .skip_while(|p| p.rest)
-                .take_while(|p| p.is_omittable())
-                .count(),
+            optional,
         })
     }
 
@@ -11360,12 +11371,21 @@ impl Inferer<'_> {
         expected: Option<&Type>,
         param_count: usize,
         has_rest: bool,
-    ) -> Option<(Vec<Type>, Type)> {
+    ) -> Option<ContextualFunctionHint> {
         let lines_up = |hint_params: &[Type], hint_rest: bool| {
             (hint_params.len() == param_count && has_rest == hint_rest) || !(has_rest || hint_rest)
         };
-        let leading =
-            |hint_params: &[Type]| hint_params[..param_count.min(hint_params.len())].to_vec();
+        let build = |hint_params: &[Type], hint_optional: usize, hint_rest: bool, ret: Type| {
+            let leading = hint_params[..param_count.min(hint_params.len())].to_vec();
+            let fixed = hint_params.len().saturating_sub(usize::from(hint_rest));
+            let optional_start = fixed.saturating_sub(hint_optional);
+            let optional_end = fixed.min(leading.len());
+            ContextualFunctionHint {
+                params: leading,
+                optional_range: optional_start..optional_end,
+                ret,
+            }
+        };
         match expected.map(crate::types::Type::peel) {
             Some(Type::Union(members)) => {
                 let functions: Vec<_> = members
@@ -11375,18 +11395,35 @@ impl Inferer<'_> {
                             params: hp,
                             ret,
                             has_rest: hint_rest,
+                            optional,
                             ..
-                        }) if lines_up(&hp, hint_rest) => Some((leading(&hp), (*ret).clone())),
+                        }) if lines_up(&hp, hint_rest) => {
+                            Some(build(&hp, optional, hint_rest, (*ret).clone()))
+                        }
                         _ => None,
                     })
                     .collect();
-                functions.first().and_then(|(params, _)| {
-                    functions.iter().all(|(other, _)| other == params).then(|| {
-                        (
-                            params.clone(),
-                            Type::union(functions.iter().map(|(_, ret)| ret.clone()).collect()),
-                        )
-                    })
+                functions.first().and_then(|first| {
+                    functions
+                        .iter()
+                        .all(|other| other.params == first.params)
+                        .then(|| {
+                            let optional_start = functions
+                                .iter()
+                                .map(|h| h.optional_range.start)
+                                .max()
+                                .unwrap_or(0);
+                            let optional_end = functions
+                                .iter()
+                                .map(|h| h.optional_range.end)
+                                .min()
+                                .unwrap_or(0);
+                            ContextualFunctionHint {
+                                params: first.params.clone(),
+                                optional_range: optional_start..optional_end,
+                                ret: Type::union(functions.iter().map(|h| h.ret.clone()).collect()),
+                            }
+                        })
                 })
             }
             Some(ty) => match self.contextual_call_signature(ty) {
@@ -11394,8 +11431,11 @@ impl Inferer<'_> {
                     params: hp,
                     ret: hr,
                     has_rest: hint_rest,
+                    optional,
                     ..
-                }) if lines_up(&hp, hint_rest) => Some((leading(&hp), (*hr).clone())),
+                }) if lines_up(&hp, hint_rest) => {
+                    Some(build(&hp, optional, hint_rest, (*hr).clone()))
+                }
                 _ => None,
             },
             None => None,
@@ -11576,7 +11616,8 @@ impl Inferer<'_> {
         for (i, p) in params.iter().enumerate() {
             let ann_ty = p.ty.as_ref().map(|t| self.resolve_type(t)).transpose()?;
             let ty = match (&ann_ty, hint_owned.as_ref()) {
-                (Some(t), Some((hp, _))) => {
+                (Some(t), Some(hint)) => {
+                    let hp = &hint.params;
                     // Parameters are **contravariant**: the call site
                     // will pass a value of type `hp[i]` into a slot
                     // declared as `t`, so we need `hp[i] ≤ t`. (Return
@@ -11617,7 +11658,8 @@ impl Inferer<'_> {
                     t.clone()
                 }
                 (Some(t), None) => t.clone(),
-                (None, Some((hp, _))) => {
+                (None, Some(hint)) => {
+                    let hp = &hint.params;
                     if let Some(h) = hp.get(i) {
                         h.clone()
                     } else {
@@ -11664,6 +11706,10 @@ impl Inferer<'_> {
                     Type::Error
                 }
             };
+            let contextual_optional = ann_ty.is_none()
+                && !p.rest
+                && hint_owned.as_ref().is_some_and(|h| h.is_param_optional(i));
+            let is_optional = p.is_omittable() || contextual_optional;
             self.record_authored_parameter_type(
                 p.name.span,
                 &crate::ObjectField::widen_optional(p.optional, ty.clone()),
@@ -11672,13 +11718,13 @@ impl Inferer<'_> {
                 .insert(p.name.name.clone(), ty.clone(), false, p.name.span);
             typed_params.push(TypedParam {
                 name: p.name.clone(),
-                optional: p.is_omittable(),
-                ty: crate::ObjectField::widen_optional(p.is_omittable(), ty),
+                optional: is_optional,
+                ty: crate::ObjectField::widen_optional(is_optional, ty),
                 boxed: false,
                 // arrow rest flag rides from ParamDecl.rest
                 // (set by `parse_arrow_param_list` once that arm lands).
                 rest: p.rest,
-                default: p.is_omittable().then_some(crate::DefaultValue::Undefined),
+                default: is_optional.then_some(crate::DefaultValue::Undefined),
             });
         }
 
@@ -11714,7 +11760,8 @@ impl Inferer<'_> {
                 annotated_ret = Some(pred.kind().return_type());
                 Some(pred.kind().return_type())
             }
-            (Some(ann), Some((_, hr))) => {
+            (Some(ann), Some(hint)) => {
+                let hr = &hint.ret;
                 let t = self.resolve_type(ann)?;
                 // After a parameter that doesn't fit, the hint's return is
                 // moot: the whole function is already reported.
@@ -11744,14 +11791,14 @@ impl Inferer<'_> {
                 annotated_ret = Some(t.clone());
                 Some(t)
             }
-            (None, Some((_, hr)))
+            (None, Some(hint))
                 if params_reported
-                    || matches!(hr.peel(), Type::TypeVar(_) | Type::Void)
-                    || (is_cast_operand && !matches!(hr.peel(), Type::Unknown)) =>
+                    || matches!(hint.ret.peel(), Type::TypeVar(_) | Type::Void)
+                    || (is_cast_operand && !matches!(hint.ret.peel(), Type::Unknown)) =>
             {
                 None
             }
-            (None, Some((_, hr))) => Some(hr.clone()),
+            (None, Some(hint)) => Some(hint.ret.clone()),
             (None, None) => None,
         };
 
@@ -11759,7 +11806,7 @@ impl Inferer<'_> {
         // whenever there is one. A call's context is not a function's: what
         // a function called on the spot returns is the call's value.
         let contextual_ret_is_void =
-            !returns_into_call && hint_owned.as_ref().is_some_and(|(_, hr)| hr.is_void());
+            !returns_into_call && hint_owned.as_ref().is_some_and(|h| h.ret.is_void());
 
         // Push scope, bind params.
         self.scopes.push();
@@ -12960,6 +13007,7 @@ impl Inferer<'_> {
         };
         let diagnostics_before = self.diagnostics.len();
         let errors_before = self.error_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         let outermost = self.soft_context_function_spans.is_none();
         let spans_before = self
             .soft_context_function_spans
@@ -12986,6 +13034,7 @@ impl Inferer<'_> {
             return Ok(hinted);
         }
         self.diagnostics.truncate(diagnostics_before);
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         self.infer_expr_keeping_literals(expr, None, true)
     }
 
@@ -13883,7 +13932,7 @@ impl Inferer<'_> {
                                 optional: true,
                                 result_ty: ret_ty.clone(),
                                 union_signature: None,
-                                span,
+                                span: combined_span,
                             },
                             ret_ty,
                         ));
@@ -14014,10 +14063,28 @@ impl Inferer<'_> {
                     .with_span(span),
             );
         };
+        let combined_span = match typed_parts.last() {
+            Some(
+                TypedChainPart::InterfaceProperty {
+                    span: field_span, ..
+                }
+                | TypedChainPart::Field {
+                    span: field_span, ..
+                },
+            ) => Span {
+                file: span.file,
+                start: field_span.start.min(span.start),
+                end: field_span.end.max(span.end),
+            },
+            _ => span,
+        };
         // The synthetic receiver supplies only a type to call inference.
         // The chain retains and evaluates its real receiver.
-        let receiver =
-            self.push_synthetic_expr(TypedExprKind::Undefined, method.receiver_ty.clone(), span)?;
+        let receiver = self.push_synthetic_expr(
+            TypedExprKind::Undefined,
+            method.receiver_ty.clone(),
+            combined_span,
+        )?;
         let (call, ret_ty) = self.infer_generic_method_call(
             receiver,
             iface.clone(),
@@ -14030,8 +14097,9 @@ impl Inferer<'_> {
             type_args,
             args,
             expected,
-            span,
+            combined_span,
         )?;
+        let rest_packed = self.typed_ast.is_rest_packed_call(combined_span);
         let (args, type_args) = match call {
             TypedExprKind::MethodCall { args, .. } => (args, Vec::new()),
             TypedExprKind::GenericMethodCall {
@@ -14081,7 +14149,7 @@ impl Inferer<'_> {
                 params,
                 ret: Box::new(ret_ty.clone()),
                 predicate: None,
-                has_rest: false,
+                has_rest: rest_packed,
                 optional: 0,
             };
             typed_parts.push(TypedChainPart::Field {
@@ -14096,7 +14164,7 @@ impl Inferer<'_> {
                     optional: true,
                     result_ty: ret_ty.clone(),
                     union_signature: None,
-                    span,
+                    span: combined_span,
                 },
                 ret_ty,
             ));
@@ -14109,11 +14177,7 @@ impl Inferer<'_> {
                 type_args,
                 optional: field_optional,
                 result_ty: ret_ty.clone(),
-                span: Span {
-                    file: span.file,
-                    start: field_span.start.min(span.start),
-                    end: field_span.end.max(span.end),
-                },
+                span: combined_span,
             },
             ret_ty,
         ))
@@ -16582,6 +16646,20 @@ struct ArrowContext {
     /// The function type standing for that context when `expected` gives
     /// none.
     own_expected: Option<Type>,
+}
+
+struct ContextualFunctionHint {
+    params: Vec<Type>,
+    /// Indices of trailing fixed parameters in `params` that the contextual
+    /// function signature marks optional.
+    optional_range: std::ops::Range<usize>,
+    ret: Type,
+}
+
+impl ContextualFunctionHint {
+    fn is_param_optional(&self, index: usize) -> bool {
+        self.optional_range.contains(&index)
+    }
 }
 
 #[derive(Clone, Copy)]

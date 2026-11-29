@@ -14,6 +14,18 @@ use crate::runtime::prelude::vtable::read_string_units;
 use crate::runtime::prelude::{MODULE_NAME, declare_method};
 use crate::{PackageDeclaration, Param, Type};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Visibility {
+    PublicOnly,
+    IncludePrivate,
+}
+
+impl Visibility {
+    fn public_only(self) -> bool {
+        matches!(self, Self::PublicOnly)
+    }
+}
+
 struct Property {
     slot: u32,
     name: Val,
@@ -25,6 +37,7 @@ fn find(
     object: &Val,
     key: &[u16],
     accessor: bool,
+    visibility: Visibility,
 ) -> wasmtime::Result<Option<Property>> {
     let Some((names, values)) = shape_arrays(caller, object)? else {
         return Err(crate::runtime::host::throw_host_error(
@@ -33,7 +46,9 @@ fn find(
         ));
     };
     let object = super::super::iterator::as_struct(caller, object, "property receiver")?;
-    let Some(slot) = super::index::lookup(caller, &object, key, accessor, true)? else {
+    let Some(slot) =
+        super::index::lookup(caller, &object, key, accessor, visibility.public_only())?
+    else {
         return Ok(None);
     };
     Ok(Some(Property {
@@ -62,6 +77,15 @@ pub(super) async fn get(
     object: &Val,
     name: &Val,
 ) -> wasmtime::Result<Val> {
+    get_property(caller, object, name, Visibility::PublicOnly).await
+}
+
+pub(super) async fn get_property(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    name: &Val,
+    visibility: Visibility,
+) -> wasmtime::Result<Val> {
     let key = read_string_units(caller, name, FIELD_NAME)?;
     // A generic `o[k]` whose `T` is a string, array or other built-in value.
     if shape_arrays(caller, object)?.is_none() {
@@ -70,7 +94,7 @@ pub(super) async fn get(
             .await
             .map_err(|error| crate::runtime::host::throw_host_error(caller, error));
     }
-    if let Some(property) = find(caller, object, &key, false)?
+    if let Some(property) = find(caller, object, &key, false, visibility)?
         && field_is_present(caller, &property.name, &property.value)?
     {
         let mut had_effect = false;
@@ -83,7 +107,13 @@ pub(super) async fn get(
         )
         .await;
     }
-    if let Some(property) = find(caller, object, &accessor_key("get ", &key)?, true)? {
+    if let Some(property) = find(
+        caller,
+        object,
+        &accessor_key("get ", &key)?,
+        true,
+        visibility,
+    )? {
         return super::super::closure::read(caller, &property.value, "property getter")?
             .call_with_receiver(caller, *object, &[])
             .await;
@@ -233,23 +263,48 @@ pub(super) async fn set(
     name: &Val,
     value: &Val,
 ) -> wasmtime::Result<()> {
+    set_property(caller, object, name, value, Visibility::PublicOnly).await
+}
+
+pub(super) async fn set_property(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    name: &Val,
+    value: &Val,
+    visibility: Visibility,
+) -> wasmtime::Result<()> {
     let key = read_string_units(caller, name, FIELD_NAME)?;
     if shape_arrays(caller, object)?.is_none() {
         return set_builtin_property(caller, object, &key, value);
     }
     let obj_struct = super::super::iterator::as_struct(caller, object, "property receiver")?;
     let incoming_method = super::is_method_slot(caller, name)?;
-    let own_data = super::index::lookup_own_data(caller, &obj_struct, &key, true)?;
+    let own_data =
+        super::index::lookup_own_data(caller, &obj_struct, &key, visibility.public_only())?;
     if let Some((slot, true)) = own_data {
         return write_own_slot(caller, &obj_struct, slot, value);
     }
-    if let Some(property) = find(caller, object, &accessor_key("set ", &key)?, true)? {
+    if let Some(property) = find(
+        caller,
+        object,
+        &accessor_key("set ", &key)?,
+        true,
+        visibility,
+    )? {
         super::super::closure::read(caller, &property.value, "property setter")?
             .call_with_receiver(caller, *object, &[*value])
             .await?;
         return Ok(());
     }
-    if find(caller, object, &accessor_key("get ", &key)?, true)?.is_some() {
+    if find(
+        caller,
+        object,
+        &accessor_key("get ", &key)?,
+        true,
+        visibility,
+    )?
+    .is_some()
+    {
         return Err(crate::runtime::host::throw_host_error(
             caller,
             crate::runtime::host::type_error("cannot write a getter-only property"),
@@ -260,7 +315,7 @@ pub(super) async fn set(
     if !incoming_method && let Some((slot, false)) = own_data {
         return write_own_slot(caller, &obj_struct, slot, value);
     }
-    if let Some(property) = find(caller, object, &key, false)? {
+    if let Some(property) = find(caller, object, &key, false, visibility)? {
         if super::is_protocol_slot(caller, &property.name)? {
             // Allocate the shadow marker before publishing either part of the write.
             // It retains the inherited member for a later deletion of the own field.
@@ -452,15 +507,27 @@ pub(super) fn has(
             &key,
         );
     }
-    if let Some(property) = find(caller, object, &key, false)?
+    if let Some(property) = find(caller, object, &key, false, Visibility::IncludePrivate)?
         && field_is_present(caller, &property.name, &property.value)?
     {
         return Ok(true);
     }
-    Ok(
-        find(caller, object, &accessor_key("get ", &key)?, true)?.is_some()
-            || find(caller, object, &accessor_key("set ", &key)?, true)?.is_some(),
-    )
+    Ok(find(
+        caller,
+        object,
+        &accessor_key("get ", &key)?,
+        true,
+        Visibility::IncludePrivate,
+    )?
+    .is_some()
+        || find(
+            caller,
+            object,
+            &accessor_key("set ", &key)?,
+            true,
+            Visibility::IncludePrivate,
+        )?
+        .is_some())
 }
 
 /// How a slot appears among a record's values; `None` when it has no entry

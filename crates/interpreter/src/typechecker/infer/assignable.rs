@@ -773,15 +773,10 @@ impl<'a> TypeResolver<'a> {
     }
 }
 
-/// Whether a function with a rest parameter, `actual`, accepts every argument
-/// list of a fixed-arity function, `expected`, as in tsc: each argument at a
-/// fixed position fits that parameter (`accepts(expected, actual)`), and each
-/// past them fits the rest parameter's element type.
-///
-/// Unlike tsc, the two must differ in parameter count: a rest function's
-/// closure has the same Wasm arity as a fixed function with as many
-/// parameters, so a cast from an erased slot could not tell it needs its
-/// arguments packed.
+/// Whether a function with a rest parameter (`actual`) can stand for a
+/// fixed-arity function (`expected`): every fixed parameter before the rest
+/// accepts the corresponding expected parameter, and every expected parameter
+/// past the fixed prefix accepts the rest element type.
 pub(crate) fn rest_function_accepts(
     actual: &[Type],
     actual_optional: usize,
@@ -800,11 +795,10 @@ pub(crate) fn rest_function_accepts(
         return false;
     }
     let past_fixed = expected.get(fixed.len()..).unwrap_or_default();
-    actual.len() != expected.len()
-        && fixed
-            .iter()
-            .zip(expected)
-            .all(|(declared, passed)| accepts(passed, declared))
+    fixed
+        .iter()
+        .zip(expected)
+        .all(|(declared, passed)| accepts(passed, declared))
         && past_fixed.iter().all(|passed| accepts(passed, element))
 }
 

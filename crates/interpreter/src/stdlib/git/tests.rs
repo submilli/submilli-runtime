@@ -379,8 +379,8 @@ async fn repository_class_construction_and_dispatch() {
             let rejected = false;
             try { new Repository("/missing"); } catch (error) { rejected = true; }
             assert(rejected);
-            assert(JSON.stringify(created) === "{}", "host repository omits private path");
-            assert(JSON.stringify(created) === JSON.stringify(checkout), "guest subclass preserves privacy");
+            assert(JSON.stringify(created) === '{"path":"/repo"}', "host repository serializes own path field");
+            assert(JSON.stringify(created) === JSON.stringify(checkout), "guest subclass matches host serialization");
             const restored: unknown = JSON.parse(JSON.stringify(created));
             assert(!(restored instanceof Repository));
             const forged: unknown = { path: "/repo" };

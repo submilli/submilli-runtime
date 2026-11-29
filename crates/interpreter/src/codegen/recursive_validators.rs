@@ -147,6 +147,39 @@ impl ValidatorBodies {
         })
     }
 
+    /// Record any remaining imported type aliases from `dependencies` so
+    /// codegen queries over pre-widening authored parameter types can still
+    /// expand an imported `Type::AliasRef` whose lowered parameter became
+    /// `Type::Unknown`.
+    pub fn register_imported_aliases(&mut self, dependencies: &[&crate::PackageDeclaration]) {
+        for package in dependencies {
+            for symbol in package.types.values().chain(package.runtime_types.values()) {
+                self.insert_imported_alias(symbol);
+            }
+            self.register_namespace_aliases(&package.namespaces);
+        }
+    }
+
+    fn register_namespace_aliases(
+        &mut self,
+        namespaces: &BTreeMap<String, crate::NamespaceSymbol>,
+    ) {
+        for namespace in namespaces.values() {
+            for symbol in namespace.types.values() {
+                self.insert_imported_alias(symbol);
+            }
+            self.register_namespace_aliases(&namespace.namespaces);
+        }
+    }
+
+    fn insert_imported_alias(&mut self, symbol: &crate::TypeSymbol) {
+        if let TypeKind::Alias { generics, ty, .. } = &symbol.kind {
+            self.imported_aliases
+                .entry(symbol.mangled_name.clone())
+                .or_insert_with(|| (generics.to_vec(), ty.clone()));
+        }
+    }
+
     /// One helper per generic declaration, with its arguments supplied as predicates.
     pub fn generic_key(&self, ty: &Type) -> Option<Type> {
         let generics = match ty.peel() {
