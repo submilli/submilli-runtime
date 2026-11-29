@@ -222,7 +222,8 @@ refused, and the session keeps what it held.
 
 | Limit | Value | When passed |
 | --- | --- | --- |
-| Results of `search`, `glob`, and `tree` | 1,000 | The result's `truncated` is `true` |
+| Traversal of `search`, `glob`, and `tree` | 20,000 entries | `Error` |
+| Result size of `search`, `glob`, and `tree` | `fs.maxReadSize()` (50 MiB by default) | The result's `truncated` is `true` |
 
 ### MCP servers
 

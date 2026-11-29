@@ -86,7 +86,7 @@ pub fn package_declaration() -> PackageDeclaration {
             ],
             false,
         ),
-        "/** Regex search, ignoring hidden and ignored paths. Modes: matches (default), files, counts. Root defaults to /; context 0; caseSensitive true; limit 1000. Requires fs.list, fs.stat and fs.read, including ignore files; those above the root are skipped where fs.read is denied. */",
+        "/** Regex search, ignoring hidden and ignored paths. Modes: matches (default), files, counts. Root defaults to /; context 0; caseSensitive true; limit unbounded (bounded by maxReadSize). Requires fs.list, fs.stat and fs.read, including ignore files; those above the root are skipped where fs.read is denied. */",
     );
     let entry = object(
         &[
@@ -106,14 +106,14 @@ pub fn package_declaration() -> PackageDeclaration {
         "glob",
         vec![string("pattern")],
         listing.clone(),
-        "/** Match file paths relative to /; newest modification first, path breaks ties. Maximum 1000 results. Requires fs.list, fs.stat and fs.read for ignore files. */",
+        "/** Match file paths relative to /; newest modification first, path breaks ties. Bounded by maxReadSize. Requires fs.list, fs.stat and fs.read for ignore files. */",
     );
     insert(
         &mut defs,
         "tree",
         vec![string("path"), number("depth", 3.0)],
         listing,
-        "/** Ignored/hidden paths omitted; symlinks listed but never traversed. Depth defaults to 3; maximum 1000 entries. Requires fs.list, fs.stat and fs.read for ignore files; those above the root are skipped where fs.read is denied. */",
+        "/** Ignored/hidden paths omitted; symlinks listed but never traversed. Depth defaults to 3; bounded by maxReadSize. Requires fs.list, fs.stat and fs.read for ignore files; those above the root are skipped where fs.read is denied. */",
     );
     insert(
         &mut defs,
