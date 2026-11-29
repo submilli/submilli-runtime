@@ -60,8 +60,6 @@ struct Job {
     secrets: Arc<dyn SecretProvider>,
     http: Arc<dyn HttpClient>,
     runtime: tokio::runtime::Handle,
-    /// When the operation times out, waits included.
-    deadline: tokio::time::Instant,
     cancelled: Arc<AtomicBool>,
     max_bytes: u64,
     transferred: Arc<AtomicU64>,
@@ -120,7 +118,7 @@ impl Job {
     }
 
     /// One of the workers Git shares across the process, waited for until
-    /// the operation's deadline or its cancellation.
+    /// cancelled.
     fn worker_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
         let workers = WORKERS
             .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
@@ -137,9 +135,6 @@ impl Job {
                 Err(tokio::sync::TryAcquireError::NoPermits) => {}
             }
             self.check_cancelled()?;
-            if tokio::time::Instant::now() >= self.deadline {
-                bail!("git: operation timed out");
-            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -220,13 +215,14 @@ fn init(vfs: &Vfs, job: &Job, arguments: Value) -> Result<()> {
 
 fn clone_repository(vfs: &Vfs, job: &Job, arguments: CloneArguments) -> Result<()> {
     let branch = worker::requested_branch(&arguments.options, "")?;
+    let depth = fetch_depth("clone", &arguments.options)?;
     let url = transport::canonical_url(&arguments.url)?;
     job.check(
         "git.clone",
         serde_json::json!({"path":job.path,"remote":url,"remoteName":"origin","branch":branch}),
     )?;
     let (_permit, mut snapshot) = worker::create_clone_repository(vfs, job, branch)?;
-    worker::clone_repository(&mut snapshot, job, &arguments.url, branch)?;
+    worker::clone_repository(&mut snapshot, job, &arguments.url, branch, depth)?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
@@ -310,9 +306,93 @@ fn set_remote_url(vfs: &Vfs, job: &Job, arguments: RemoteArguments) -> Result<()
     Ok(())
 }
 
+/// Default commit depth for shallow `clone` and initial `fetch`.
+const DEFAULT_SHALLOW_DEPTH: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(50).expect("50 is non-zero");
+
+/// Maximum accepted explicit shallow depth. Kept below `i32::MAX` because Git
+/// treats `i32::MAX` (`INFINITE_DEPTH`) as unshallowing.
+const MAX_SHALLOW_DEPTH: u32 = i32::MAX as u32 - 1;
+
+/// Shallow-history setting for `clone`, `fetch`, and `pull`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+enum FetchDepth {
+    /// Neither `depth` nor `shallow` was specified: `clone` and fetches into an
+    /// empty repository use [`DEFAULT_SHALLOW_DEPTH`]; fetches into an existing
+    /// repository preserve its current shallow or full history.
+    #[default]
+    Default,
+    /// Explicitly keep at most this many commits from each fetched remote tip.
+    Shallow(std::num::NonZeroU32),
+    /// Fetch full history (and unshallow an already-shallow repository).
+    Full,
+}
+
+impl FetchDepth {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::Default)
+    }
+}
+
+/// Parses `shallow` and `depth` from `clone`, `fetch`, or `pull` options.
+fn fetch_depth(op: &str, options: &Value) -> Result<FetchDepth> {
+    let map = match options {
+        Value::Null => return Ok(FetchDepth::Default),
+        Value::Object(map) => map,
+        _ => bail!("git.{op}: options must be an object"),
+    };
+    let shallow = match map.get("shallow") {
+        None => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => bail!("git.{op}: options.shallow must be a boolean"),
+    };
+    let depth = match map.get("depth") {
+        None => None,
+        Some(value) => {
+            let parsed = value
+                .as_u64()
+                .or_else(|| {
+                    value
+                        .as_f64()
+                        .filter(|f| {
+                            f.is_finite()
+                                && f.fract() == 0.0
+                                && *f >= 1.0
+                                && *f <= f64::from(MAX_SHALLOW_DEPTH)
+                        })
+                        .map(|f| f as u64)
+                })
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n <= MAX_SHALLOW_DEPTH)
+                .and_then(std::num::NonZeroU32::new)
+                .ok_or_else(|| {
+                    wasmtime::Error::msg(format!(
+                        "git.{op}: options.depth must be an integer between 1 and {MAX_SHALLOW_DEPTH} (pass {{ shallow: false }} for full history)"
+                    ))
+                })?;
+            Some(parsed)
+        }
+    };
+    match (shallow, depth) {
+        (Some(false), Some(_)) => {
+            bail!("git.{op}: options.depth cannot be combined with shallow: false")
+        }
+        (Some(false), None) => Ok(FetchDepth::Full),
+        (None | Some(true), Some(depth)) => Ok(FetchDepth::Shallow(depth)),
+        (Some(true), None) => Ok(FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)),
+        (None, None) => Ok(FetchDepth::Default),
+    }
+}
+
 fn fetch(vfs: &Vfs, job: &Job, arguments: FetchArguments) -> Result<Value> {
     let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    let branches = transport::fetch(&snapshot, job, &arguments.remote, &arguments.branch)?;
+    let branches = transport::fetch(
+        &snapshot,
+        job,
+        &arguments.remote,
+        &arguments.branch,
+        arguments.depth,
+    )?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
@@ -321,7 +401,13 @@ fn fetch(vfs: &Vfs, job: &Job, arguments: FetchArguments) -> Result<Value> {
 
 fn pull(vfs: &Vfs, job: &Job, arguments: FetchArguments) -> Result<Value> {
     let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    let result = transport::pull(&snapshot, job, &arguments.remote, &arguments.branch)?;
+    let result = transport::pull(
+        &snapshot,
+        job,
+        &arguments.remote,
+        &arguments.branch,
+        arguments.depth,
+    )?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
@@ -371,6 +457,8 @@ struct RemoteArguments {
 struct FetchArguments {
     remote: String,
     branch: String,
+    #[serde(skip_serializing_if = "FetchDepth::is_default")]
+    depth: FetchDepth,
 }
 #[derive(Serialize)]
 struct PushArguments {
@@ -385,22 +473,16 @@ struct GitRequest<A> {
     arguments: A,
 }
 
-/// A single call's deadline and native-memory reservation. The blocking worker
-/// retains the reservation if the awaiting guest is cancelled.
+/// A single call's native-memory reservation. The blocking worker retains the
+/// reservation if the awaiting guest is cancelled.
 struct GitCall {
     operation: &'static str,
     config: GitConfig,
-    deadline: tokio::time::Instant,
     budget: Arc<WorkingBudget>,
     max_bytes: u64,
 }
 impl GitCall {
     fn new(caller: &Caller<'_, StoreData>, operation: &'static str) -> Result<Self> {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(std::time::Duration::from_secs(60))
-            .ok_or_else(|| {
-                crate::runtime::host::fatal_host_error("git deadline is out of range")
-            })?;
         let config = caller.data().git.clone().ok_or_else(|| {
             wasmtime::Error::msg("submilli:git is disabled; configure the blueprint git block")
         })?;
@@ -412,7 +494,6 @@ impl GitCall {
         Ok(Self {
             operation,
             config,
-            deadline,
             budget,
             max_bytes,
         })
@@ -432,7 +513,6 @@ impl GitCall {
     {
         let op = self.operation;
         let config = self.config.clone();
-        let deadline = self.deadline;
         let max_bytes = self.max_bytes;
         let worker_budget = Arc::clone(&self.budget);
         let request = GitRequest {
@@ -469,7 +549,6 @@ impl GitCall {
                             "git worker requires a Tokio runtime",
                         )
                     })?,
-                    deadline,
                     cancelled,
                     max_bytes,
                     transferred: Arc::new(AtomicU64::new(0)),
@@ -482,19 +561,17 @@ impl GitCall {
                 let vfs = caller.data().vfs.clone();
                 let denial = job.denial.clone();
                 let principal = job.caller.clone();
-                let worker = async {
-                    caller
-                        .data_mut()
-                        .blocking_work
-                        .spawn(move || {
-                            job.check_cancelled()?;
-                            let _budget = budget;
-                            operation(&vfs, &job, args)
-                        })
-                        .await
-                        .map_err(blocking_worker_failure)?
-                };
-                let outcome = finish_worker(worker, &cancel_guard.0, deadline).await;
+                let outcome = caller
+                    .data_mut()
+                    .blocking_work
+                    .spawn(move || {
+                        job.check_cancelled()?;
+                        let _budget = budget;
+                        operation(&vfs, &job, args)
+                    })
+                    .await
+                    .map_err(blocking_worker_failure)
+                    .and_then(|result| result);
                 // The work is done, and may be published, whether or not it succeeded:
                 // it is settled, not refused.
                 meter.settle(&mut *caller)?;
@@ -533,42 +610,6 @@ impl GitCall {
             })
         })
         .await
-    }
-}
-async fn before_deadline<T>(
-    deadline: tokio::time::Instant,
-    future: impl std::future::Future<Output = T>,
-) -> Result<T> {
-    if tokio::time::Instant::now() >= deadline {
-        bail!("git: operation timed out");
-    }
-    tokio::time::timeout_at(deadline, future)
-        .await
-        .map_err(|_| wasmtime::Error::msg("git: operation timed out"))
-}
-
-async fn finish_worker<T>(
-    worker: impl std::future::Future<Output = Result<T>>,
-    cancelled: &AtomicBool,
-    deadline: tokio::time::Instant,
-) -> Result<T> {
-    tokio::pin!(worker);
-    match before_deadline(deadline, &mut worker).await {
-        Ok(result) => result,
-        Err(error) => {
-            cancelled.store(true, Ordering::Relaxed);
-            // A catchable timeout must not let guest code resume while the
-            // worker is still publishing or rolling back repository changes.
-            match worker.await {
-                Err(worker_error)
-                    if crate::runtime::host::ends_the_run(&worker_error)
-                        || worker_error.is::<stage::NeedsHostRecovery>() =>
-                {
-                    Err(worker_error)
-                }
-                _ => Err(error),
-            }
-        }
     }
 }
 

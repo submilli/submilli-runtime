@@ -32,10 +32,14 @@ pub fn package_declaration() -> PackageDeclaration {
         vec![
             string("url"),
             string("path"),
-            options(&[("branch", Type::String)]),
+            options(&[
+                ("branch", Type::String),
+                ("depth", Type::Number),
+                ("shallow", Type::Boolean),
+            ]),
         ],
         repository_type(),
-        "/** Clone HTTPS into an empty VFS directory, following remote HEAD unless branch is specified. Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.\n * @capability git.clone { path, remote: $url, remoteName: \"origin\", branch: string }\n */",
+        "/** Shallow-clone an HTTPS repository (default depth 50, pass { depth } to change it or { shallow: false } for full history) into an empty VFS directory, following remote HEAD unless branch is specified. Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.\n * @capability git.clone { path, remote: $url, remoteName: \"origin\", branch: string }\n */",
     );
     insert_repository_class(&mut defs, statics);
     defs
@@ -302,10 +306,11 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             params: vec![
                 default_string("remote", "origin"),
                 default_string("branch", ""),
+                options(&[("depth", Type::Number), ("shallow", Type::Boolean)]),
             ],
             ret: object(&[("branches", array(Type::String))], false),
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Fetch remote-tracking branches. Empty branch requests every remote branch; every selected branch must be authorized. GIT_TOKEN is optional for public repositories.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
+            doc: crate::doc(FileId::GIT, "/** Fetch remote-tracking branches, defaulting to shallow depth 50 in an empty repository and preserving existing shallow or full history otherwise; pass { depth } or { shallow: true } for a shallow fetch, or { shallow: false } for full history / unshallowing. Empty branch requests every remote branch; every selected branch must be authorized. GIT_TOKEN is optional for public repositories.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
         },
     );
     methods.insert(
@@ -316,13 +321,14 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             params: vec![
                 default_string("remote", "origin"),
                 default_string("branch", ""),
+                options(&[("depth", Type::Number), ("shallow", Type::Boolean)]),
             ],
             ret: object(
                 &[("previous", Type::String), ("current", Type::String)],
                 false,
             ),
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Fetch and fast-forward the current branch under git.fetch. Divergence and dirty worktrees are refused.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
+            doc: crate::doc(FileId::GIT, "/** Fetch and fast-forward the current branch under git.fetch, preserving existing shallow or full history by default; pass { depth } or { shallow: true } for a shallow fetch, or { shallow: false } for full history / unshallowing. Divergence and dirty worktrees are refused.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
         },
     );
     methods.insert(

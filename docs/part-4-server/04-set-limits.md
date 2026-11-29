@@ -10,7 +10,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "dd9a5646a65d27ad06dc7115c5569d5248cdae777673b13d71a0c15fd6e62801"
+  contentHash: "48022e54ce97ddc872ca5c547bc97062c7c0070d2f5ea4e47cb931cb8f610261"
   confirmedAt: "2026-10-06T10:27:39.000Z"
 ---
 
@@ -209,7 +209,7 @@ application's timeout as the same result for the agent:
 | An HTTP request | 30 seconds |
 | `http.download` | 60 seconds, or its `timeout` option |
 | An MCP tool call | 60 seconds |
-| A Git operation | 60 seconds |
+| A Git operation | No fixed per-call timeout (stops on caller cancellation) |
 | A model call | 10 minutes |
 
 ## Size memory and the container

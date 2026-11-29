@@ -185,6 +185,164 @@ pub(super) fn validate_receive_pack_response(
     Ok(())
 }
 
+/// Normalizes a V1 `POST /git-upload-pack` negotiation header (before the first
+/// `0000` flush) for shallow/deepen fetches:
+/// 1. Orders lines into the Git V1 pack-protocol grammar: `want*`, then
+///    `shallow*`, then `deepen*`, then any remaining lines (`gix-protocol`'s
+///    `prepare_v1` only swaps the first `want` into slot 0, leaving `shallow` /
+///    `deepen` ahead of subsequent `want` lines when fetching multiple refs).
+/// 2. Removes the `deepen-relative` capability token from the first `want` line
+///    (`gix-protocol`'s V1 `default_features` echoes `deepen-relative` even for
+///    absolute `Shallow::DepthAtRemote`, which makes `git upload-pack` interpret
+///    `deepen N` relative to existing shallow boundaries instead of remote tips).
+pub(super) fn normalize_v1_upload_pack_request(body: &mut Vec<u8>) -> io::Result<()> {
+    let mut rest = body.as_slice();
+    let mut first_want: Option<(&[u8], &[u8])> = None;
+    let mut extra_wants: Vec<&[u8]> = Vec::new();
+    let mut shallows: Vec<&[u8]> = Vec::new();
+    let mut deepens: Vec<&[u8]> = Vec::new();
+    let mut others: Vec<&[u8]> = Vec::new();
+    let mut max_section = 0u8;
+    let mut already_ordered = true;
+    loop {
+        let Some((raw, payload, next)) = next_v1_pkt_line(rest) else {
+            return Ok(());
+        };
+        rest = next;
+        if payload.is_empty() {
+            break;
+        }
+        let section = if payload.starts_with(b"want ") {
+            if first_want.is_none() {
+                first_want = Some((raw, payload));
+            } else {
+                extra_wants.push(raw);
+            }
+            0
+        } else if payload.starts_with(b"shallow ") {
+            shallows.push(raw);
+            1
+        } else if payload.starts_with(b"deepen") {
+            deepens.push(raw);
+            2
+        } else {
+            others.push(raw);
+            3
+        };
+        if section < max_section {
+            already_ordered = false;
+        } else {
+            max_section = section;
+        }
+    }
+    if shallows.is_empty() && deepens.is_empty() {
+        return Ok(());
+    }
+    let has_deepen_relative =
+        first_want.is_some_and(|(_, payload)| has_v1_want_capability(payload, b"deepen-relative"));
+    if already_ordered && !has_deepen_relative {
+        return Ok(());
+    }
+    let header_end = body.len().saturating_sub(rest.len());
+    let mut rebuilt = Vec::new();
+    rebuilt
+        .try_reserve_exact(header_end)
+        .map_err(|_| super::storage::memory_limit_io("upload-pack request"))?;
+    if let Some((raw, payload)) = first_want {
+        if has_deepen_relative {
+            let stripped = strip_v1_want_capability(payload, b"deepen-relative");
+            let Some(pkt_len) = stripped.len().checked_add(4) else {
+                return Ok(());
+            };
+            if pkt_len > 65_520 {
+                return Ok(());
+            }
+            rebuilt.extend_from_slice(&hex_pkt_len(pkt_len));
+            rebuilt.extend_from_slice(&stripped);
+        } else {
+            rebuilt.extend_from_slice(raw);
+        }
+    }
+    for slice in extra_wants
+        .into_iter()
+        .chain(shallows)
+        .chain(deepens)
+        .chain(others)
+    {
+        rebuilt.extend_from_slice(slice);
+    }
+    rebuilt.extend_from_slice(b"0000");
+    body.splice(..header_end, rebuilt);
+    Ok(())
+}
+
+/// Steps one V1 pkt-line from `input` without allocating, returning
+/// `(raw_pkt_line, payload, remaining)`. A flush packet (`0000`) returns an
+/// empty payload.
+fn next_v1_pkt_line(input: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let prefix = input.get(..4)?;
+    let length = prefix.iter().try_fold(0usize, |acc, &byte| {
+        let digit = (byte as char).to_digit(16)?;
+        Some(acc * 16 + digit as usize)
+    })?;
+    if length == 0 {
+        let (raw, rest) = input.split_at(4);
+        return Some((raw, &[], rest));
+    }
+    if !(5..=65_520).contains(&length) || input.len() < length {
+        return None;
+    }
+    let (raw, rest) = input.split_at(length);
+    Some((raw, &raw[4..], rest))
+}
+
+fn hex_pkt_len(len: usize) -> [u8; 4] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    [
+        HEX[(len >> 12) & 0xf],
+        HEX[(len >> 8) & 0xf],
+        HEX[(len >> 4) & 0xf],
+        HEX[len & 0xf],
+    ]
+}
+
+fn has_v1_want_capability(payload: &[u8], capability: &[u8]) -> bool {
+    let body = payload.strip_suffix(b"\n").unwrap_or(payload);
+    body.split(|&b| b == b' ')
+        .skip(2)
+        .any(|cap| cap == capability)
+}
+
+/// Removes a single space-delimited capability token from a V1 first `want`
+/// line (`want <oid> <cap1> <cap2>...\n`), preserving trailing newline.
+fn strip_v1_want_capability(payload: &[u8], capability: &[u8]) -> Vec<u8> {
+    let (body, had_lf) = match payload.strip_suffix(b"\n") {
+        Some(stripped) => (stripped, true),
+        None => (payload, false),
+    };
+    let mut parts = body.split(|&b| b == b' ');
+    let Some(want) = parts.next() else {
+        return payload.to_vec();
+    };
+    let Some(oid) = parts.next() else {
+        return payload.to_vec();
+    };
+    let mut out = Vec::with_capacity(payload.len());
+    out.extend_from_slice(want);
+    out.push(b' ');
+    out.extend_from_slice(oid);
+    for cap in parts {
+        if cap != capability {
+            out.push(b' ');
+            out.extend_from_slice(cap);
+        }
+    }
+    if had_lf {
+        out.push(b'\n');
+    }
+    out
+}
+
 /// Inspects the first pkt-line of a `POST /git-receive-pack` request body to
 /// determine whether the client requested `side-band-64k` or `side-band`.
 pub(super) fn receive_pack_requested_sideband(request_body: &[u8]) -> bool {
@@ -1119,5 +1277,87 @@ mod tests {
         let body = packet_line(b"NAK\n").repeat(3);
         assert!(validate(&body, true, 1024).is_err());
         validate(&packet_line(b"version 1\n"), true, BUDGET).unwrap();
+    }
+
+    #[test]
+    fn normalizes_v1_upload_pack_shallow_header_order_and_capabilities() {
+        let oid_a = "1111111111111111111111111111111111111111";
+        let oid_b = "2222222222222222222222222222222222222222";
+        let boundary = "3333333333333333333333333333333333333333";
+        let mut body = [
+            packet_line(
+                format!("want {oid_a} thin-pack shallow deepen-relative no-done\n").as_bytes(),
+            ),
+            packet_line(b"deepen 50\n"),
+            packet_line(format!("shallow {boundary}\n").as_bytes()),
+            packet_line(format!("want {oid_b}\n").as_bytes()),
+            b"0000".to_vec(),
+            packet_line(b"done\n"),
+        ]
+        .concat();
+        normalize_v1_upload_pack_request(&mut body).unwrap();
+        let expected = [
+            packet_line(format!("want {oid_a} thin-pack shallow no-done\n").as_bytes()),
+            packet_line(format!("want {oid_b}\n").as_bytes()),
+            packet_line(format!("shallow {boundary}\n").as_bytes()),
+            packet_line(b"deepen 50\n"),
+            b"0000".to_vec(),
+            packet_line(b"done\n"),
+        ]
+        .concat();
+        assert_eq!(body, expected);
+
+        // Requests without shallow/deepen lines are left untouched.
+        let non_shallow = [
+            packet_line(format!("want {oid_a} thin-pack deepen-relative\n").as_bytes()),
+            b"0000".to_vec(),
+            packet_line(b"done\n"),
+        ]
+        .concat();
+        let mut untouched = non_shallow.clone();
+        normalize_v1_upload_pack_request(&mut untouched).unwrap();
+        assert_eq!(untouched, non_shallow);
+
+        // `deepen-relative` as the only, first, or last capability, plus bare `want <oid>\n`
+        // and trailing `have` lines after the `0000` flush packet.
+        for (input_caps, expected_caps) in [
+            (" deepen-relative", ""),
+            (" deepen-relative shallow", " shallow"),
+            (" shallow deepen-relative", " shallow"),
+            ("", ""),
+        ] {
+            let mut body = [
+                packet_line(format!("want {oid_a}{input_caps}\n").as_bytes()),
+                packet_line(b"deepen 10\n"),
+                packet_line(format!("want {oid_b}\n").as_bytes()),
+                b"0000".to_vec(),
+                packet_line(format!("have {boundary}\n").as_bytes()),
+                packet_line(b"done\n"),
+            ]
+            .concat();
+            normalize_v1_upload_pack_request(&mut body).unwrap();
+            let expected = [
+                packet_line(format!("want {oid_a}{expected_caps}\n").as_bytes()),
+                packet_line(format!("want {oid_b}\n").as_bytes()),
+                packet_line(b"deepen 10\n"),
+                b"0000".to_vec(),
+                packet_line(format!("have {boundary}\n").as_bytes()),
+                packet_line(b"done\n"),
+            ]
+            .concat();
+            assert_eq!(body, expected, "caps={input_caps:?}");
+        }
+
+        // Malformed or truncated pkt-lines are left untouched.
+        for malformed in [
+            b"000".to_vec(),
+            b"zzzz".to_vec(),
+            b"0020short".to_vec(),
+            packet_line(b"deepen 5\n"),
+        ] {
+            let mut body = malformed.clone();
+            normalize_v1_upload_pack_request(&mut body).unwrap();
+            assert_eq!(body, malformed);
+        }
     }
 }

@@ -20,6 +20,7 @@ pub struct HttpRequest {
     /// Names as the guest supplied them; lookups downstream are case-insensitive.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Per-request timeout in milliseconds; `0` disables the per-request timeout.
     pub timeout_ms: u64,
     /// `HttpError::TooLarge` if exceeded.
     pub max_response_size: u64,
@@ -499,10 +500,10 @@ impl ReqwestHttpClient {
         hop: &Hop<'_>,
         deadline: &Deadline,
     ) -> Result<reqwest::Response, HttpError> {
-        let mut rb = self
-            .client()?
-            .request(hop.method.clone(), hop.url.clone())
-            .timeout(deadline.remaining()?);
+        let mut rb = self.client()?.request(hop.method.clone(), hop.url.clone());
+        if let Some(remaining) = deadline.remaining()? {
+            rb = rb.timeout(remaining);
+        }
         for (name, value) in &hop.headers {
             rb = rb.header(name.as_str(), value.as_str());
         }
@@ -596,30 +597,39 @@ fn parse_method(method: &str) -> Result<reqwest::Method, HttpError> {
 
 /// One timeout shared by every hop of a request, so the request timeout covers
 /// the whole redirect chain.
-struct Deadline {
-    /// `None` when the timeout is too large to represent as an instant.
-    at: Option<Instant>,
-    timeout: Duration,
+enum Deadline {
+    /// No per-request timeout (`timeout_ms == 0`).
+    Unbounded,
+    /// Finite deadline computed from `Instant::now() + timeout`.
+    At(Instant),
+    /// Timeout too large to represent as an `Instant`; pass directly to reqwest.
+    Duration(Duration),
 }
 
 impl Deadline {
     fn new(timeout_ms: u64) -> Self {
+        if timeout_ms == 0 {
+            return Self::Unbounded;
+        }
         let timeout = Duration::from_millis(timeout_ms);
-        Self {
-            at: Instant::now().checked_add(timeout),
-            timeout,
+        match Instant::now().checked_add(timeout) {
+            Some(at) => Self::At(at),
+            None => Self::Duration(timeout),
         }
     }
 
-    fn remaining(&self) -> Result<Duration, HttpError> {
-        let Some(at) = self.at else {
-            return Ok(self.timeout);
-        };
-        let remaining = at.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(HttpError::Timeout);
+    fn remaining(&self) -> Result<Option<Duration>, HttpError> {
+        match *self {
+            Self::Unbounded => Ok(None),
+            Self::Duration(timeout) => Ok(Some(timeout)),
+            Self::At(at) => {
+                let remaining = at.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(HttpError::Timeout);
+                }
+                Ok(Some(remaining))
+            }
         }
-        Ok(remaining)
     }
 }
 
@@ -1128,6 +1138,17 @@ mod tests {
             source: None,
         };
         assert_eq!(describe_error_chain(&bare), "plain");
+    }
+
+    #[test]
+    fn deadline_zero_is_unbounded_and_positive_is_bounded() {
+        let unbounded = super::Deadline::new(0);
+        assert!(matches!(unbounded, super::Deadline::Unbounded));
+        assert_eq!(unbounded.remaining().unwrap(), None);
+
+        let bounded = super::Deadline::new(5_000);
+        assert!(matches!(bounded, super::Deadline::At(_)));
+        assert!(bounded.remaining().unwrap().is_some());
     }
 }
 

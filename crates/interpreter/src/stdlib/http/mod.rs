@@ -588,11 +588,17 @@ fn read_download_options(
     caller: &mut Caller<'_, StoreData>,
     val: &Val,
 ) -> wasmtime::Result<DownloadOptions> {
+    let max_timeout_ms = caller.data().http_max_download_timeout_ms;
+    if max_timeout_ms == 0 {
+        return Err(crate::runtime::host::fatal_host_error(
+            "http.download: timeout cap must be at least 1 ms",
+        ));
+    }
     let mut options = DownloadOptions {
         overwrite: false,
         max_bytes: caller.data().http_max_response_size,
         headers: Vec::new(),
-        timeout_ms: DOWNLOAD_TIMEOUT_MS.min(caller.data().http_max_download_timeout_ms),
+        timeout_ms: DOWNLOAD_TIMEOUT_MS.min(max_timeout_ms),
         decompress: false,
     };
     if crate::runtime::prelude::undefined::is_undefined(caller, val)? {
@@ -603,15 +609,14 @@ fn read_download_options(
     }
     if let Some(v) = present_field(caller, val, "maxBytes")? {
         let n = read_boxed_number(caller, &v, "http.download (maxBytes)")?;
-        options.max_bytes = download_limit(n, caller.data().http_max_response_size, "maxBytes")?;
+        options.max_bytes = download_limit(n, 0, caller.data().http_max_response_size, "maxBytes")?;
     }
     if let Some(v) = present_field(caller, val, "headers")? {
         options.headers = read_headers(caller, &v)?;
     }
     if let Some(v) = present_field(caller, val, "timeout")? {
         let n = read_boxed_number(caller, &v, "http.download (timeout)")?;
-        options.timeout_ms =
-            download_limit(n, caller.data().http_max_download_timeout_ms, "timeout")?;
+        options.timeout_ms = download_limit(n, 1, max_timeout_ms, "timeout")?;
     }
     if let Some(v) = present_field(caller, val, "decompress")? {
         options.decompress = unbox_bool(caller, &v)?;
@@ -619,13 +624,18 @@ fn read_download_options(
     Ok(options)
 }
 
-fn download_limit(value: f64, ceiling: u64, name: &str) -> wasmtime::Result<u64> {
-    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > ceiling as f64 {
+fn download_limit(value: f64, min: u64, ceiling: u64, name: &str) -> wasmtime::Result<u64> {
+    if !value.is_finite() || value < min as f64 || value.fract() != 0.0 || value > ceiling as f64 {
+        let hint = if value > ceiling as f64 {
+            "; use a smaller value"
+        } else {
+            ""
+        };
         return Err(crate::runtime::host::range_error(format!(
-            "http.download: {name} must be a finite integer between 0 and {ceiling}; use a smaller value"
+            "http.download: {name} must be a finite integer between {min} and {ceiling}{hint}"
         )));
     }
-    Ok((value as u64).min(ceiling))
+    Ok((value as u64).clamp(min, ceiling))
 }
 
 /// An options-bag field, `None` when absent — an omitted optional field may
@@ -2610,10 +2620,15 @@ function main(): void {
     #[test]
     fn download_options_cannot_exceed_operator_limits() {
         for value in [-1.0, 0.5, f64::NAN, f64::INFINITY, 129.0] {
-            assert!(super::download_limit(value, 128, "maxBytes").is_err());
+            assert!(super::download_limit(value, 0, 128, "maxBytes").is_err());
         }
-        assert_eq!(super::download_limit(0.0, 128, "maxBytes").unwrap(), 0);
-        assert_eq!(super::download_limit(128.0, 128, "maxBytes").unwrap(), 128);
+        assert_eq!(super::download_limit(0.0, 0, 128, "maxBytes").unwrap(), 0);
+        assert_eq!(
+            super::download_limit(128.0, 0, 128, "maxBytes").unwrap(),
+            128
+        );
+        assert!(super::download_limit(0.0, 1, 128, "timeout").is_err());
+        assert_eq!(super::download_limit(1.0, 1, 128, "timeout").unwrap(), 1);
     }
 
     #[tokio::test]
@@ -4085,5 +4100,64 @@ function main(): void {
         );
         assert!(!sent);
         assert_eq!(seen[1].2["host"], "evil.test");
+    }
+
+    #[tokio::test]
+    async fn download_rejects_zero_timeout_and_zero_timeout_cap() {
+        let source = r#"
+            import { download } from "submilli:http";
+            function main(): void {
+                let caught = "";
+                try {
+                    download("https://example.test/file", "/out.bin", { timeout: 0 });
+                } catch (e: RangeError) {
+                    caught = e.message;
+                }
+                assert(caught.includes("between 1 and"), caught);
+            }
+        "#;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let client = Arc::new(MockHttpClient::new(vec![]));
+        run_download_with_client(source, client.clone(), None, tmp.path())
+            .await
+            .expect("zero timeout must throw catchable RangeError");
+
+        // A misconfigured zero host cap fails fatally and bypasses guest try/catch.
+        let cap_source = r#"
+            import { download } from "submilli:http";
+            function main(): void {
+                try {
+                    download("https://example.test/file", "/out.bin");
+                } catch (_e) {
+                    assert(false, "fatal host error must not be caught by guest");
+                }
+            }
+        "#;
+        let compiled = crate::compile_script(cap_source, "test.ts", crate::FileId(0), &[], &[])
+            .expect("compile clean");
+        let cfg = RuntimeConfig::default();
+        let engine = cfg.engine().expect("engine");
+        let mut data = StoreData::with_vfs("test-run".into(), Vfs::tempdir().expect("tempdir"));
+        data.http_client = client;
+        data.http_max_download_timeout_ms = 0;
+        let mut store = cfg.store(&engine, data).expect("store");
+        let module = wasmtime::Module::new(&engine, &compiled.wasm).expect("module");
+        let mut linker = wasmtime::Linker::<StoreData>::new(&engine);
+        install_runtime_async(&mut linker, &mut store)
+            .await
+            .expect("install");
+        let inst = linker
+            .instantiate_async(&mut store, &module)
+            .await
+            .expect("instantiate");
+        let err = dispatch_main_async(&mut store, &inst)
+            .await
+            .expect_err("zero cap must terminate execution fatally");
+        assert!(crate::runtime::host::ends_the_run(&err), "{err:?}");
+        assert!(
+            err.to_string()
+                .contains("timeout cap must be at least 1 ms"),
+            "{err:?}"
+        );
     }
 }
