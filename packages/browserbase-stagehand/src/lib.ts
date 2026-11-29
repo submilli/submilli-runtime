@@ -506,6 +506,9 @@ function requireStagehandRegion(region: string): string {
 
 function stagehandPost(region: string, suffix: string, body: string | null): Response {
     const headers = authHeaders();
+    // Hosted Stagehand REST defaults to v2.5.9 without `x-sdk-version`, which ignores
+    // `frameId` on `/navigate` and rejects v3 `/act` payloads.
+    headers.set("x-sdk-version", "3.0.0");
     if (region === "us-west-2") return post(STAGEHAND_US_WEST + suffix, body, headers);
     if (region === "us-east-1") return post(STAGEHAND_US_EAST + suffix, body, headers);
     if (region === "eu-central-1") return post(STAGEHAND_EU_CENTRAL + suffix, body, headers);
