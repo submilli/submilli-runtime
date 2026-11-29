@@ -445,6 +445,18 @@ export function buildCloseTargetRequest(frameId: string): string {
 }
 
 /**
+ * Reject a response identifier that echoes the Browserbase API key.
+ * @param value Candidate identifier returned by the remote peer.
+ * @param key Bound Browserbase API key.
+ */
+export function assertNoCredentialEcho(value: string, key: string): void {
+    const trimmed = key.trim();
+    if (trimmed.length > 0 && value.includes(trimmed)) {
+        throw invalidResponse();
+    }
+}
+
+/**
  * Parse a CDP `Target.createTarget` reply and return its validated `targetId`.
  * @param reply Exchange result returned by `submilli:ws`.
  * @returns Validated target/frame id.

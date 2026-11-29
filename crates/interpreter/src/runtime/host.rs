@@ -622,6 +622,10 @@ pub(crate) fn string_code_unit_len(
     let Some(string) = any.as_struct(&mut *caller)? else {
         return Err(type_error(format!("{name} expects a string")));
     };
+    let string_ty = intrinsic_types(&mut *caller)?.string.clone();
+    if !string.matches_ty(&*caller, &string_ty)? {
+        return Err(type_error(format!("{name} expects a string")));
+    }
     let raw = match string.field(&mut *caller, 1)? {
         Val::AnyRef(Some(raw)) => raw.unwrap_array(&mut *caller)?,
         _ => {

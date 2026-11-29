@@ -938,12 +938,9 @@ fn call_log_record_body_copy_uses_text_for_utf8() {
     assert_eq!(record.body, Some(BodyCopy::Text("ok".into())));
 }
 
+#[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
 #[tokio::test]
 async fn localhost_ws_subprotocol_negotiation_max_frames_and_single_frame_too_large() {
-    if std::env::var("SUBMILLI_SKIP_HTTP_TESTS").as_deref() == Ok("1") {
-        return;
-    }
-
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -1116,6 +1113,550 @@ async fn localhost_ws_subprotocol_negotiation_max_frames_and_single_frame_too_la
     assert!(
         matches!(err5, WsError::TooLarge { limit: 64 }),
         "single-frame MessageTooLong: {err5:?}"
+    );
+
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn zero_ceilings_fail_fatally_and_transport_rejects_zero_bounds() {
+    let client = TungsteniteWsClient::new(Arc::new(NetworkPolicy::allow_all()));
+    let zero_timeout_req = WsRequest {
+        url: "wss://connect.example.com/".into(),
+        headers: vec![],
+        subprotocols: vec![],
+        messages: vec![],
+        match_json: None,
+        timeout_ms: 0,
+        max_bytes: 1024,
+        max_frames: 4,
+        transport_policy: None,
+    };
+    assert!(matches!(
+        client
+            .exchange(&zero_timeout_req, &WsProgress::default())
+            .await
+            .unwrap_err(),
+        WsError::RangeError(_)
+    ));
+
+    let zero_bytes_req = WsRequest {
+        timeout_ms: 1_000,
+        max_bytes: 0,
+        ..zero_timeout_req
+    };
+    assert!(matches!(
+        client
+            .exchange(&zero_bytes_req, &WsProgress::default())
+            .await
+            .unwrap_err(),
+        WsError::RangeError(_)
+    ));
+
+    // A zero host ceiling must trap fatally (not catchable by guest try/catch).
+    let src = r#"
+        import { exchange } from "submilli:ws";
+        function main(): string {
+            try {
+                exchange("wss://connect.example.com/", "hi");
+                return "unexpected_ok";
+            } catch (e) {
+                return "caught:" + e.name;
+            }
+        }
+    "#;
+    let err_timeout = run_script(src, |data| {
+        data.ws_max_timeout_ms = 0;
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        err_timeout.contains("timeout cap must be at least 1 ms"),
+        "expected fatal timeout cap error, got: {err_timeout}"
+    );
+
+    let err_bytes = run_script(src, |data| {
+        data.ws_max_response_size = 0;
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        err_bytes.contains("response size cap must be at least 1 byte"),
+        "expected fatal response cap error, got: {err_bytes}"
+    );
+}
+
+#[tokio::test]
+async fn guest_validation_checks_options_bounds_and_match_json_rejections() {
+    let mock = MockWsClient::new(|_req, _progress| {
+        Ok(WsOutcome {
+            kind: WsFrameKind::Text,
+            payload: b"ok".to_vec(),
+            subprotocol: None,
+            skipped_frames: 0,
+        })
+    });
+    let src = r#"
+        import { exchange, type MatchValue } from "submilli:ws";
+
+        class GetterObj {
+            get a(): number { return 1; }
+        }
+
+        function expectErr(expectedName: string, fn: () => void, label: string): void {
+            let got = "none";
+            let msg = "";
+            try {
+                fn();
+            } catch (e) {
+                got = e.name;
+                msg = e.message;
+            }
+            assert(got === expectedName, label + ": expected " + expectedName + ", got " + got + " (" + msg + ")");
+            assert(!msg.includes("AnyRef"), label + ": leaked AnyRef in " + msg);
+        }
+
+        function main(): string {
+            const url = "wss://connect.example.com/";
+
+            // Numeric bounds: 0, -1, 1.5, NaN, Infinity, ceiling+1
+            for (const bad of [0, -1, 1.5, NaN, Infinity]) {
+                expectErr("RangeError", () => { exchange(url, "a", { timeoutMs: bad }); }, "timeoutMs " + bad.toString());
+                expectErr("RangeError", () => { exchange(url, "a", { maxBytes: bad }); }, "maxBytes " + bad.toString());
+                expectErr("RangeError", () => { exchange(url, "a", { maxFrames: bad }); }, "maxFrames " + bad.toString());
+            }
+            expectErr("RangeError", () => { exchange(url, "a", { timeoutMs: 1001 }); }, "timeoutMs > ceiling");
+            expectErr("RangeError", () => { exchange(url, "a", { maxBytes: 4097 }); }, "maxBytes > ceiling");
+            expectErr("RangeError", () => { exchange(url, "a", { maxFrames: 1025 }); }, "maxFrames > ceiling");
+
+            // URL > 8 KiB
+            expectErr("RangeError", () => { exchange("wss://connect.example.com/" + "a".repeat(8192), "a"); }, "url > 8 KiB");
+
+            // Messages > 16 and > 1 MiB
+            const tooManyMsgs: string[] = [];
+            for (let i = 0; i < 17; i++) tooManyMsgs.push("x");
+            expectErr("RangeError", () => { exchange(url, tooManyMsgs); }, "messages > 16");
+            expectErr("RangeError", () => { exchange(url, "x".repeat(1_048_577)); }, "messages > 1 MiB");
+
+            // Headers > 64
+            const tooManyHeaders = new Map<string, string>();
+            for (let i = 0; i < 65; i++) tooManyHeaders.set("X-H-" + i.toString(), "v");
+            expectErr("RangeError", () => { exchange(url, "a", { headers: tooManyHeaders }); }, "headers > 64");
+
+            // Subprotocols > 16 and > 256 B
+            const tooManyProtos: string[] = [];
+            for (let i = 0; i < 17; i++) tooManyProtos.push("p" + i.toString());
+            expectErr("RangeError", () => { exchange(url, "a", { subprotocols: tooManyProtos }); }, "subprotocols > 16");
+            expectErr("RangeError", () => { exchange(url, "a", { subprotocols: ["p".repeat(257)] }); }, "subprotocol > 256 B");
+
+            // matchJson bounds and invalid shapes
+            const tooManyKeys: Record<string, MatchValue> = {};
+            for (let i = 0; i < 17; i++) tooManyKeys["k" + i.toString()] = i;
+            expectErr("RangeError", () => { exchange(url, "a", { matchJson: tooManyKeys }); }, "matchJson > 16");
+            expectErr("RangeError", () => { exchange(url, "a", { matchJson: { big: "a".repeat(4097) } }); }, "matchJson > 4 KiB");
+            expectErr("TypeError", () => { exchange(url, "a", { matchJson: { n: Infinity } }); }, "matchJson Infinity");
+            expectErr("TypeError", () => { exchange(url, "a", { matchJson: { u: undefined as unknown as MatchValue } }); }, "matchJson undefined");
+            expectErr("TypeError", () => { exchange(url, "a", { matchJson: { nested: {} as unknown as MatchValue } }); }, "matchJson nested");
+            expectErr("TypeError", () => { exchange(url, "a", { matchJson: new GetterObj() as unknown as Record<string, MatchValue> }); }, "matchJson accessor");
+
+            return "all_validated";
+        }
+    "#;
+    let out = run_script(src, |data| {
+        data.ws_max_timeout_ms = 1_000;
+        data.ws_max_response_size = 4_096;
+        data.ws_client = Some(Arc::clone(&mock) as Arc<dyn WsClient>);
+    })
+    .await
+    .unwrap();
+    assert_eq!(out, "all_validated");
+    assert_eq!(
+        mock.calls().len(),
+        0,
+        "rejected arguments must never invoke WsClient"
+    );
+}
+
+#[tokio::test]
+async fn host_abi_read_options_and_string_len_reject_wrong_types_cleanly() {
+    use crate::runtime::host::{
+        string_code_unit_len, write_boxed_number_struct, write_submilli_string_struct,
+    };
+    use crate::stdlib::abi;
+    use wasmtime::{FuncType, Val};
+
+    let cfg = RuntimeConfig::default();
+    let engine = cfg.engine().expect("engine");
+    let data = StoreData::with_vfs("ws-abi".into(), Vfs::tempdir().expect("tempdir"));
+    let mut store = cfg.store_async(&engine, data).expect("store");
+    let mut linker = wasmtime::Linker::<StoreData>::new(&engine);
+    install_runtime_async(&mut linker, &mut store)
+        .await
+        .expect("install");
+
+    let run_checks = wasmtime::Func::new(
+        &mut store,
+        FuncType::new(&engine, [], []),
+        |mut caller, _params, _results| {
+            let assert_type_err = |res: wasmtime::Result<()>, label: &str| {
+                let err = res.expect_err(label);
+                let msg = format!("{err:#}");
+                assert!(
+                    err.downcast_ref::<crate::runtime::host::TypeError>()
+                        .is_some(),
+                    "{label}: expected TypeError, got {msg}"
+                );
+                assert!(!msg.contains("AnyRef"), "{label}: leaked AnyRef in {msg}");
+            };
+
+            // options = null / 123 / "bad"
+            let null_val = Val::AnyRef(None);
+            let num_val = Val::AnyRef(Some(
+                write_boxed_number_struct(&mut caller, 123.0)?.to_anyref(),
+            ));
+            let str_val = Val::AnyRef(Some(
+                write_submilli_string_struct(&mut caller, "bad")?.to_anyref(),
+            ));
+            assert_type_err(
+                super::read_options(&mut caller, &null_val).map(|_| ()),
+                "options null",
+            );
+            assert_type_err(
+                super::read_options(&mut caller, &num_val).map(|_| ()),
+                "options number",
+            );
+            assert_type_err(
+                super::read_options(&mut caller, &str_val).map(|_| ()),
+                "options string",
+            );
+
+            // string_code_unit_len on a boxed number (wrong struct type) must return TypeError
+            assert_type_err(
+                string_code_unit_len(&mut caller, &num_val, "ws.exchange (url)").map(|_| ()),
+                "string_code_unit_len on boxed number",
+            );
+
+            // { timeoutMs: "500" }, { maxBytes: "100" }, { maxFrames: "2" }
+            for field in ["timeoutMs", "maxBytes", "maxFrames"] {
+                let s = Val::AnyRef(Some(
+                    write_submilli_string_struct(&mut caller, "500")?.to_anyref(),
+                ));
+                let mut fields = BTreeMap::new();
+                fields.insert(field.to_string(), s);
+                let obj = abi::new_object(&mut caller, fields)?;
+                assert_type_err(super::read_options(&mut caller, &obj).map(|_| ()), field);
+            }
+
+            // { headers: {} } (plain object instead of Map)
+            let empty_obj = abi::new_object(&mut caller, BTreeMap::new())?;
+            let mut bad_fields = BTreeMap::new();
+            bad_fields.insert("headers".to_string(), empty_obj);
+            let bad_headers = abi::new_object(&mut caller, bad_fields)?;
+            assert_type_err(
+                super::read_options(&mut caller, &bad_headers).map(|_| ()),
+                "headers non-Map",
+            );
+
+            Ok(())
+        },
+    );
+    run_checks
+        .call_async(&mut store, &[], &mut [])
+        .await
+        .expect("host boundary checks passed");
+}
+
+struct DenyAndRecordCheck {
+    seen: Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+impl SecurityCheck for DenyAndRecordCheck {
+    fn check(&self, _caller: &str, capability: &str, metadata: &serde_json::Value) -> CheckOutcome {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((capability.to_string(), metadata.clone()));
+        CheckOutcome::Deny {
+            reason: "denied by test policy".into(),
+            rule: None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn capability_denial_blocks_transport_and_context_has_exact_fields() {
+    let mock = MockWsClient::new(|_req, _progress| {
+        panic!("WsClient must never run when capability is denied");
+    });
+    let checker = Arc::new(DenyAndRecordCheck {
+        seen: Mutex::new(Vec::new()),
+    });
+    let src = r#"
+        import { exchange } from "submilli:ws";
+        function main(): string {
+            const headers = new Map<string, string>();
+            headers.set("Authorization", "Bearer top_secret_token");
+            try {
+                exchange("wss://CONNECT.browserbase.com./cdp?apiKey=secret123", "hello", {
+                    headers,
+                    timeoutMs: 2500,
+                });
+                return "unexpected";
+            } catch (e) {
+                return e.name;
+            }
+        }
+    "#;
+    let out = run_script(src, |data| {
+        data.security_check = Arc::clone(&checker) as Arc<dyn SecurityCheck>;
+        data.ws_client = Some(Arc::clone(&mock) as Arc<dyn WsClient>);
+    })
+    .await
+    .unwrap();
+    assert_eq!(out, "PermissionDeniedError");
+    assert_eq!(mock.calls().len(), 0);
+    let seen = checker.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, "ws.exchange");
+    let obj = seen[0].1.as_object().unwrap();
+    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "host",
+            "message_count",
+            "path",
+            "payload_bytes",
+            "protocol",
+            "timeout_ms"
+        ]
+    );
+    assert_eq!(obj["host"], "connect.browserbase.com");
+    assert_eq!(obj["path"], "/cdp");
+    assert_eq!(obj["protocol"], "wss");
+    assert_eq!(obj["message_count"], 1);
+    assert_eq!(obj["payload_bytes"], 5);
+    assert_eq!(obj["timeout_ms"], 2500);
+}
+
+#[tokio::test]
+async fn guest_too_large_maps_to_range_error_and_replays_binary_and_range_error() {
+    let history = InMemoryHistory::new();
+    let calls = Arc::new(Mutex::new(0usize));
+    let calls_live = Arc::clone(&calls);
+    let mock = MockWsClient::new(move |req, _progress| {
+        *calls_live.lock().unwrap() += 1;
+        if req.url.ends_with("/bin") {
+            Ok(WsOutcome {
+                kind: WsFrameKind::Binary,
+                payload: vec![10, 20, 30],
+                subprotocol: Some("proto-bin".into()),
+                skipped_frames: 1,
+            })
+        } else {
+            Err(WsError::TooLarge { limit: 64 })
+        }
+    });
+
+    let src = r#"
+        import { exchange } from "submilli:ws";
+        function main(): string {
+            const bin = exchange("wss://connect.example.com/bin", new Uint8Array([1, 2]));
+            let errName = "none";
+            try {
+                exchange("wss://connect.example.com/big", "x");
+            } catch (e) {
+                errName = e.name;
+            }
+            const bytes = bin.bytes ?? new Uint8Array(0);
+            return bin.kind + "|" + bytes.length.toString() + "|" + (bin.subprotocol ?? "") + "|" + errName;
+        }
+    "#;
+
+    let live = run_script(src, |data| {
+        data.ws_client = Some(Arc::clone(&mock) as Arc<dyn WsClient>);
+        data.effects = Some(Arc::clone(&history) as Arc<dyn EffectHistory>);
+    })
+    .await
+    .unwrap();
+    assert_eq!(live, "binary|3|proto-bin|RangeError");
+    assert_eq!(*calls.lock().unwrap(), 2);
+
+    // Replay with panicking transport proves both binary outcome and RangeError replay from history.
+    history.reset_for_replay();
+    let panic_mock = MockWsClient::new(|_req, _progress| {
+        panic!("transport must not be called during durable replay");
+    });
+    let replayed = run_script(src, |data| {
+        data.ws_client = Some(Arc::clone(&panic_mock) as Arc<dyn WsClient>);
+        data.effects = Some(Arc::clone(&history) as Arc<dyn EffectHistory>);
+    })
+    .await
+    .unwrap();
+    assert_eq!(replayed, live);
+}
+
+#[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+#[tokio::test]
+async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_ping_flood() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        // Case 1: Binary frame + non-JSON text frame skipped under matchJson, then matching JSON
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _ = ws.next().await;
+        ws.send(Message::Binary(vec![0, 1, 2, 3, 4].into()))
+            .await
+            .unwrap();
+        ws.send(Message::Text(Utf8Bytes::from("not-json-at-all")))
+            .await
+            .unwrap();
+        ws.send(Message::Text(Utf8Bytes::from(r#"{"id":1,"ok":true}"#)))
+            .await
+            .unwrap();
+
+        // Case 2: Invalid UTF-8 text frame (raw RFC 6455 FIN+text, len 2, 0xFF 0xFE)
+        let (tcp, _) = listener.accept().await.unwrap();
+        let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let mut raw_stream = ws.into_inner();
+        let _ = raw_stream.write_all(&[0x81, 0x02, 0xFF, 0xFE]).await;
+        let _ = raw_stream.flush().await;
+
+        // Case 3: Duplicate Sec-WebSocket-Protocol headers on 101
+        let (tcp, _) = listener.accept().await.unwrap();
+        #[allow(clippy::result_large_err)]
+        let dup_proto =
+            |_req: &tungstenite::handshake::server::Request,
+             mut resp: tungstenite::handshake::server::Response| {
+                resp.headers_mut()
+                    .append("sec-websocket-protocol", "cdp".parse().unwrap());
+                resp.headers_mut()
+                    .append("sec-websocket-protocol", "v2".parse().unwrap());
+                Ok(resp)
+            };
+        let _ = tokio_tungstenite::accept_hdr_async(tcp, dup_proto).await;
+
+        // Case 4: Omitted Sec-WebSocket-Protocol when client offered subprotocols
+        let (tcp, _) = listener.accept().await.unwrap();
+        let _ = tokio_tungstenite::accept_async(tcp).await;
+
+        // Case 5: > 64 Ping control-frame flood (65 pings)
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _ = ws.next().await;
+        for _ in 0..65 {
+            if ws.send(Message::Ping(vec![1].into())).await.is_err() {
+                break;
+            }
+        }
+        // Keep the peer open while the client flushes Pongs and rejects ping #65.
+        while let Some(Ok(_)) = ws.next().await {}
+    });
+
+    let client = TungsteniteWsClient::new(Arc::new(NetworkPolicy::allow_all()));
+    let allow_ws = Arc::new(HttpTransportPolicy {
+        allow_insecure_http: true,
+        auth_proxy_hosts: vec![],
+        same_origin_redirects: false,
+    });
+    let base_url = format!("ws://127.0.0.1:{}/", addr.port());
+
+    // Case 1: binary & non-JSON skipped; json_inspected_bytes excludes binary frame
+    let mut matcher = BTreeMap::new();
+    matcher.insert("id".into(), MatchScalar::Number(1.0));
+    let req1 = WsRequest {
+        url: base_url.clone(),
+        headers: vec![],
+        subprotocols: vec![],
+        messages: vec![WsFrame::Text(r#"{"id":1}"#.into())],
+        match_json: Some(matcher),
+        timeout_ms: 2_000,
+        max_bytes: 4096,
+        max_frames: 8,
+        transport_policy: Some(Arc::clone(&allow_ws)),
+    };
+    let progress1 = WsProgress::default();
+    let ok1 = client.exchange(&req1, &progress1).await.unwrap();
+    assert_eq!(ok1.skipped_frames, 2);
+    assert_eq!(ok1.payload, br#"{"id":1,"ok":true}"#);
+    // 5 binary + 15 non-JSON text + 18 matching JSON = 38 inbound; only text (15 + 18 = 33) inspected as JSON.
+    assert_eq!(progress1.inbound_bytes(), 38);
+    assert_eq!(progress1.json_inspected_bytes(), 33);
+
+    // Case 2: invalid UTF-8 text frame -> scrubbed WsError::Protocol
+    let req2 = WsRequest {
+        url: base_url.clone(),
+        headers: vec![],
+        subprotocols: vec![],
+        messages: vec![],
+        match_json: None,
+        timeout_ms: 2_000,
+        max_bytes: 4096,
+        max_frames: 4,
+        transport_policy: Some(Arc::clone(&allow_ws)),
+    };
+    let err2 = client
+        .exchange(&req2, &WsProgress::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err2, WsError::Protocol(_)),
+        "invalid utf8: {err2:?}"
+    );
+    assert!(!err2.to_string().contains("127.0.0.1"));
+
+    // Case 3: duplicate Sec-WebSocket-Protocol
+    let req3 = WsRequest {
+        url: base_url.clone(),
+        headers: vec![],
+        subprotocols: vec!["cdp".into(), "v2".into()],
+        messages: vec![],
+        match_json: None,
+        timeout_ms: 2_000,
+        max_bytes: 4096,
+        max_frames: 4,
+        transport_policy: Some(Arc::clone(&allow_ws)),
+    };
+    let err3 = client
+        .exchange(&req3, &WsProgress::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err3, WsError::Protocol(_)),
+        "duplicate subprotocol: {err3:?}"
+    );
+
+    // Case 4: omitted Sec-WebSocket-Protocol when offered
+    let err4 = client
+        .exchange(&req3, &WsProgress::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err4, WsError::Protocol(_)),
+        "omitted subprotocol: {err4:?}"
+    );
+
+    // Case 5: > 64 Ping flood -> WsError::Protocol
+    let req5 = WsRequest {
+        url: base_url,
+        headers: vec![],
+        subprotocols: vec![],
+        messages: vec![WsFrame::Text("go".into())],
+        match_json: None,
+        timeout_ms: 2_000,
+        max_bytes: 4096,
+        max_frames: 4,
+        transport_policy: Some(allow_ws),
+    };
+    let err5 = client
+        .exchange(&req5, &WsProgress::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err5, WsError::Protocol(_)),
+        "ping flood must be rejected: {err5:?}"
     );
 
     server.await.unwrap();

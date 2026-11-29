@@ -1,5 +1,13 @@
 // Run through `submilli run --blueprint gated.yaml`, not the allow-all build test runner.
-import { StagehandSession } from "@submilli/browserbase-stagehand";
+import { BrowserbaseError, StagehandSession } from "@submilli/browserbase-stagehand";
+
+function invalidArgBeforeSecret(action: () => void): void {
+    let caught = false;
+    try { action(); } catch (error) {
+        caught = error instanceof BrowserbaseError && error.code === "invalid_argument";
+    }
+    assert(caught, "expected invalid_argument before touching secrets.get");
+}
 
 function deniedAt(capability: string, caller: string, action: () => void): void {
     let caught = false;
@@ -27,5 +35,9 @@ function main(): string {
     reachesCredentialBoundary(() => { new StagehandSession("sess_1").goto("https://example.com./"); });
     reachesCredentialBoundary(() => { new StagehandSession("sess_1").openTab("https://example.com./"); });
     reachesCredentialBoundary(() => { new StagehandSession("sess_1").closeTab("TARGET_1"); });
+    invalidArgBeforeSecret(() => { new StagehandSession("../bad").openTab("https://example.com/"); });
+    invalidArgBeforeSecret(() => { new StagehandSession("sess_1", "bad-region").openTab("https://example.com/"); });
+    invalidArgBeforeSecret(() => { new StagehandSession("../bad").closeTab("TARGET_1"); });
+    invalidArgBeforeSecret(() => { new StagehandSession("sess_1", "bad-region").closeTab("TARGET_1"); });
     return "gated capability checks passed";
 }

@@ -28,6 +28,7 @@ import {
     STAGEHAND_US_EAST,
     STAGEHAND_US_WEST,
     StagehandOptions,
+    assertNoCredentialEcho,
     buildActBody,
     buildCloseTargetRequest,
     buildCreateTargetRequest,
@@ -307,9 +308,7 @@ export class StagehandSession {
         const key = apiKey();
         const reply = stagehandCdpExchange(regionName, key, sessionId, payload, rpcTimeout);
         const targetId = normalizeCreateTargetJson(reply);
-        if (targetId.includes(key.trim())) {
-            throw new BrowserbaseError("invalid_response", "Browserbase returned an invalid response");
-        }
+        assertNoCredentialEcho(targetId, key);
         return { frameId: targetId };
     }
 

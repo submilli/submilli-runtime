@@ -278,9 +278,37 @@ impl std::fmt::Display for WsError {
 
 impl std::error::Error for WsError {}
 
-/// Embedder-supplied WebSocket RPC transport.
+/// Embedder-supplied single-shot WebSocket RPC transport.
+///
+/// Implementations that replace [`TungsteniteWsClient`] MUST uphold the same
+/// security, resource-bound, and accounting invariants:
+///
+/// 1. **Scheme & auth-proxy policy:** Enforce `req.transport_policy` when present,
+///    and fail closed to `wss://` (refusing plaintext `ws://`) when `transport_policy`
+///    is `None` or forbids insecure schemes. Never allow `ws://` to `auth_proxy_hosts`.
+/// 2. **Egress / SSRF protection:** Enforce the embedder's [`NetworkPolicy`] (pinning
+///    TCP dials to the resolved permitted IP addresses) and report blocked destinations
+///    as [`WsError::EgressDenied`] so the host records an `egress_guard` audit event.
+/// 3. **No redirects:** Refuse HTTP `3xx` upgrade responses (returning
+///    [`WsError::HandshakeStatus`]) rather than following `Location`.
+/// 4. **Strict bounds:** Reject `req.timeout_ms == 0` or `req.max_bytes == 0` with
+///    [`WsError::RangeError`], bound the entire exchange (DNS, TCP, TLS, handshake,
+///    sends, reads, and close) by `req.timeout_ms`, enforce cumulative inbound bytes
+///    `<= req.max_bytes`, and inspect at most `req.max_frames` inbound data frames
+///    when `req.match_json` is set.
+/// 5. **Fuel accounting:** Record every inbound data frame byte via
+///    [`WsProgress::record_inbound`] and every UTF-8 text frame inspected against
+///    `req.match_json` via [`WsProgress::record_json_inspected`] on **both** `Ok`
+///    and `Err` paths so post-effect fuel settlement charges all work performed.
+/// 6. **Error scrubbing & fatality:** Never echo URLs, query strings, headers, or
+///    peer close reasons into [`WsError`] messages. Return [`WsError::Internal`]
+///    only for fatal host/configuration errors (never for catchable network/peer
+///    failures), as the runtime treats `WsError::Internal` as a fatal host error.
 #[async_trait::async_trait]
 pub trait WsClient: Send + Sync {
+    /// Execute one atomic WebSocket RPC exchange: connect, send `req.messages`,
+    /// receive the first (or `req.match_json`-matching) reply frame, best-effort
+    /// close, and update `progress` with inbound/JSON-inspected byte counts.
     async fn exchange(&self, req: &WsRequest, progress: &WsProgress) -> Result<WsOutcome, WsError>;
 }
 
@@ -405,14 +433,17 @@ pub(crate) fn validate_headers(headers: &[(String, String)]) -> Result<(), WsErr
     Ok(())
 }
 
-/// Validate subprotocols: unique non-empty RFC 9110 `tchar` tokens, <= 256 bytes each.
+/// Maximum byte length of one RFC 9110 subprotocol token.
+pub(crate) const MAX_SUBPROTOCOL_BYTES: usize = 256;
+
+/// Validate subprotocols: unique non-empty RFC 9110 `tchar` tokens, <= [`MAX_SUBPROTOCOL_BYTES`] bytes each.
 pub(crate) fn validate_subprotocols(subprotocols: &[String]) -> Result<(), WsError> {
     let mut seen = HashSet::with_capacity(subprotocols.len());
     for token in subprotocols {
-        if token.is_empty() || token.len() > 256 {
-            return Err(WsError::RangeError(
-                "ws.exchange: subprotocol tokens must be 1–256 bytes".into(),
-            ));
+        if token.is_empty() || token.len() > MAX_SUBPROTOCOL_BYTES {
+            return Err(WsError::RangeError(format!(
+                "ws.exchange: subprotocol tokens must be 1–{MAX_SUBPROTOCOL_BYTES} bytes"
+            )));
         }
         if !token.bytes().all(is_tchar) {
             return Err(WsError::TypeError(
@@ -733,12 +764,12 @@ fn validate_handshake_response(
         }
         return Ok(None);
     }
-    if proto_values.len() != 1 {
+    let [proto] = proto_values.as_slice() else {
         return Err(WsError::Protocol(
             "WebSocket server returned invalid Sec-WebSocket-Protocol header count".into(),
         ));
-    }
-    let negotiated = proto_values[0].to_str().map_err(|_| {
+    };
+    let negotiated = proto.to_str().map_err(|_| {
         WsError::Protocol("WebSocket server returned non-ASCII Sec-WebSocket-Protocol".into())
     })?;
     if !offered_subprotocols
@@ -782,62 +813,57 @@ fn map_tungstenite_error(error: tungstenite::Error, max_bytes: u64) -> WsError {
     }
 }
 
-async fn run_ws_session<S>(
-    stream: S,
-    client_req: http::Request<()>,
-    req: &WsRequest,
+async fn with_deadline<F, T>(deadline: &Deadline, fut: F) -> Result<T, WsError>
+where
+    F: std::future::Future<Output = T>,
+{
+    let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
+    tokio::time::timeout(remaining, fut)
+        .await
+        .map_err(|_| WsError::Timeout)
+}
+
+async fn send_messages<S>(
+    ws: &mut tokio_tungstenite::WebSocketStream<S>,
+    messages: &[WsFrame],
     deadline: &Deadline,
-    progress: &WsProgress,
-) -> Result<WsOutcome, WsError>
+    max_bytes: u64,
+) -> Result<(), WsError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let max_bytes_usize = usize::try_from(req.max_bytes).unwrap_or(usize::MAX);
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(max_bytes_usize))
-        .max_frame_size(Some(max_bytes_usize))
-        .accept_unmasked_frames(false);
-
-    let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-    let (mut ws, response) = tokio::time::timeout(
-        remaining,
-        tokio_tungstenite::client_async_with_config(client_req, stream, Some(config)),
-    )
-    .await
-    .map_err(|_| WsError::Timeout)?
-    .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
-
-    let subprotocol = validate_handshake_response(&response, &req.subprotocols)?;
-
-    for message in &req.messages {
+    for message in messages {
         let frame = match message {
             WsFrame::Text(text) => Message::Text(Utf8Bytes::from(text.as_str())),
             WsFrame::Binary(bytes) => Message::Binary(bytes.clone().into()),
         };
-        let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-        tokio::time::timeout(remaining, ws.feed(frame))
-            .await
-            .map_err(|_| WsError::Timeout)?
-            .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
+        with_deadline(deadline, ws.feed(frame))
+            .await?
+            .map_err(|err| map_tungstenite_error(err, max_bytes))?;
     }
-    if !req.messages.is_empty() {
-        let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-        tokio::time::timeout(remaining, ws.flush())
-            .await
-            .map_err(|_| WsError::Timeout)?
-            .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
+    if !messages.is_empty() {
+        with_deadline(deadline, ws.flush())
+            .await?
+            .map_err(|err| map_tungstenite_error(err, max_bytes))?;
     }
+    Ok(())
+}
 
+async fn receive_reply<S>(
+    ws: &mut tokio_tungstenite::WebSocketStream<S>,
+    req: &WsRequest,
+    deadline: &Deadline,
+    progress: &WsProgress,
+) -> Result<(WsFrameKind, Vec<u8>, u32), WsError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut total_inbound: u64 = 0;
     let mut skipped_frames: u32 = 0;
     let mut control_frames: u32 = 0;
 
-    let (kind, payload) = loop {
-        let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-        let next = tokio::time::timeout(remaining, ws.next())
-            .await
-            .map_err(|_| WsError::Timeout)?;
-        let Some(frame) = next else {
+    loop {
+        let Some(frame) = with_deadline(deadline, ws.next()).await? else {
             return Err(WsError::ClosedBeforeReply { code: None });
         };
         let frame = frame.map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
@@ -851,10 +877,8 @@ where
                 }
                 // `tungstenite` automatically queues the matching Pong on Ping read;
                 // flush it under the shared deadline without sending a duplicate Pong.
-                let flush_rem = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-                tokio::time::timeout(flush_rem, ws.flush())
-                    .await
-                    .map_err(|_| WsError::Timeout)?
+                with_deadline(deadline, ws.flush())
+                    .await?
                     .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
             }
             Message::Pong(_) => {
@@ -880,13 +904,19 @@ where
                     });
                 }
                 match &req.match_json {
-                    None => break (WsFrameKind::Text, text.as_bytes().to_vec()),
+                    None => {
+                        return Ok((WsFrameKind::Text, text.as_bytes().to_vec(), skipped_frames));
+                    }
                     Some(matcher) => {
                         progress.record_json_inspected(len);
                         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text.as_str())
                             && matches_json_object(matcher, &parsed)
                         {
-                            break (WsFrameKind::Text, text.as_bytes().to_vec());
+                            return Ok((
+                                WsFrameKind::Text,
+                                text.as_bytes().to_vec(),
+                                skipped_frames,
+                            ));
                         }
                         skipped_frames = skipped_frames.saturating_add(1);
                         if skipped_frames >= req.max_frames {
@@ -907,7 +937,7 @@ where
                     });
                 }
                 if req.match_json.is_none() {
-                    break (WsFrameKind::Binary, bytes.to_vec());
+                    return Ok((WsFrameKind::Binary, bytes.to_vec(), skipped_frames));
                 }
                 skipped_frames = skipped_frames.saturating_add(1);
                 if skipped_frames >= req.max_frames {
@@ -917,8 +947,13 @@ where
                 }
             }
         }
-    };
+    }
+}
 
+async fn send_graceful_close<S>(ws: &mut tokio_tungstenite::WebSocketStream<S>, deadline: &Deadline)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     // Best-effort graceful close: ignore errors or peer drops so the matched reply is never lost.
     if let Some(remaining) = deadline.remaining_duration() {
         let close_budget = remaining.min(CLOSE_FLUSH_CAP);
@@ -929,6 +964,35 @@ where
         let _ =
             tokio::time::timeout(close_budget, ws.send(Message::Close(Some(close_frame)))).await;
     }
+}
+
+async fn run_ws_session<S>(
+    stream: S,
+    client_req: http::Request<()>,
+    req: &WsRequest,
+    deadline: &Deadline,
+    progress: &WsProgress,
+) -> Result<WsOutcome, WsError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let max_bytes_usize = usize::try_from(req.max_bytes).unwrap_or(usize::MAX);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(max_bytes_usize))
+        .max_frame_size(Some(max_bytes_usize))
+        .accept_unmasked_frames(false);
+
+    let (mut ws, response) = with_deadline(
+        deadline,
+        tokio_tungstenite::client_async_with_config(client_req, stream, Some(config)),
+    )
+    .await?
+    .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
+
+    let subprotocol = validate_handshake_response(&response, &req.subprotocols)?;
+    send_messages(&mut ws, &req.messages, deadline, req.max_bytes).await?;
+    let (kind, payload, skipped_frames) = receive_reply(&mut ws, req, deadline, progress).await?;
+    send_graceful_close(&mut ws, deadline).await;
 
     Ok(WsOutcome {
         kind,
@@ -941,6 +1005,16 @@ where
 #[async_trait::async_trait]
 impl WsClient for TungsteniteWsClient {
     async fn exchange(&self, req: &WsRequest, progress: &WsProgress) -> Result<WsOutcome, WsError> {
+        if req.timeout_ms == 0 {
+            return Err(WsError::RangeError(
+                "ws.exchange: timeoutMs must be at least 1 ms".into(),
+            ));
+        }
+        if req.max_bytes == 0 {
+            return Err(WsError::RangeError(
+                "ws.exchange: maxBytes must be at least 1 byte".into(),
+            ));
+        }
         let url = validate_ws_url(&req.url)?;
         self.check_scheme_policy(&url, req.transport_policy.as_deref())?;
         validate_headers(&req.headers)?;
@@ -955,10 +1029,8 @@ impl WsClient for TungsteniteWsClient {
             let tls_config = self.tls_config()?;
             let server_name = server_name_for(&url)?;
             let connector = TlsConnector::from(tls_config);
-            let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-            let tls_stream = tokio::time::timeout(remaining, connector.connect(server_name, tcp))
-                .await
-                .map_err(|_| WsError::Timeout)?
+            let tls_stream = with_deadline(&deadline, connector.connect(server_name, tcp))
+                .await?
                 .map_err(|_| WsError::Network("WebSocket TLS handshake failed".into()))?;
             run_ws_session(tls_stream, client_req, req, &deadline, progress).await
         } else {

@@ -9,6 +9,7 @@ import {
     normalizeSessionJson,
 } from "../src/internal";
 import {
+    assertNoCredentialEcho,
     buildActBody,
     buildCloseTargetRequest,
     buildCreateTargetRequest,
@@ -139,6 +140,7 @@ function main(): void {
 
     label("frameId validation and pass-through on Stagehand bodies");
     assert(frameIdValue("TARGET_01.a:b-c") === "TARGET_01.a:b-c", "valid frameId accepted");
+    assert(frameIdValue("a".repeat(128)) === "a".repeat(128), "128-char frameId accepted");
     expectCode("invalid_argument", () => { frameIdValue(""); });
     expectCode("invalid_argument", () => { frameIdValue("bad/id"); });
     expectCode("invalid_argument", () => { frameIdValue("bad id"); });
@@ -162,10 +164,15 @@ function main(): void {
     expectCode("invalid_argument", () => { buildGotoBody("https://example.com", "domcontentloaded", undefined, "../bad"); });
 
     label("CDP Target.createTarget and Target.closeTarget builders and normalizers");
+    assert(checkedWsTimeout(1) === 1, "min ws timeout");
     assert(checkedWsTimeout(15000) === 15000, "valid ws timeout");
+    assert(checkedWsTimeout(60000) === 60000, "max ws timeout");
     expectCode("invalid_argument", () => { checkedWsTimeout(0); });
+    expectCode("invalid_argument", () => { checkedWsTimeout(-1); });
     expectCode("invalid_argument", () => { checkedWsTimeout(60001); });
     expectCode("invalid_argument", () => { checkedWsTimeout(1.5); });
+    expectCode("invalid_argument", () => { checkedWsTimeout(NaN); });
+    expectCode("invalid_argument", () => { checkedWsTimeout(Infinity); });
 
     const createReq = buildCreateTargetRequest("https://example.com/tab", true);
     assert(createReq === '{"id":1,"method":"Target.createTarget","params":{"url":"https://example.com/tab","background":true}}', "createTarget payload");
@@ -174,7 +181,17 @@ function main(): void {
     expectCode("invalid_argument", () => { buildCloseTargetRequest("bad?id"); });
 
     assert(normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"result":{"targetId":"TARGET_42"}}', skippedFrames: 2 }) === "TARGET_42", "createTarget normalizes targetId");
+    assert(normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":null,"result":{"targetId":"TARGET_43"}}', skippedFrames: 0 }) === "TARGET_43", "null error with valid result succeeds");
+    assertNoCredentialEcho("TARGET_42", "  bb_live_secret  ");
+    expectCode("invalid_response", () => { assertNoCredentialEcho("prefix_bb_live_secret_suffix", "  bb_live_secret  "); });
     expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "binary", skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: "null", skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: "[]", skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"result":null}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"result":[]}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":"boom"}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":[]}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":{"code":null}}', skippedFrames: 0 }); });
     expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":2,"result":{"targetId":"TARGET_42"}}', skippedFrames: 0 }); });
     expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"result":{"targetId":"../escape"}}', skippedFrames: 0 }); });
 

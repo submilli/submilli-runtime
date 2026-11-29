@@ -906,7 +906,8 @@ pub(crate) fn bounded_string_entries(
     let values = field_array(caller, &b, F_VALUES)?;
     let order = field_array(caller, &b, F_ORDER)?;
     let order_len = field_i32(caller, &b, F_ORDER_LEN)?;
-    let slots = u32::try_from(order_len).unwrap_or(0);
+    let slots = u32::try_from(order_len)
+        .map_err(|_| fatal_host_error(format!("{context}: negative Map order length")))?;
     let intr = intrinsic_types(&mut *caller)?;
 
     let mut out = Vec::new();
@@ -931,7 +932,7 @@ pub(crate) fn bounded_string_entries(
         let value = values.get(&mut *caller, idx as u32)?;
         if !is_a(caller, &key, &intr.string)? || !is_a(caller, &value, &intr.string)? {
             return Err(type_error(format!(
-                "{context}: header names and values must be strings"
+                "{context}: keys and values must be strings"
             )));
         }
         let remaining = max_total_bytes.saturating_sub(total_bytes);
@@ -939,7 +940,7 @@ pub(crate) fn bounded_string_entries(
         let val_units = string_code_unit_len(caller, &value, context)?;
         if key_units.saturating_add(val_units) > remaining {
             return Err(range_error(format!(
-                "{context}: total header bytes exceed limit of {max_total_bytes}"
+                "{context}: total entry bytes exceed limit of {max_total_bytes}"
             )));
         }
         let k = read_string_arg(caller, &key, context)?;
@@ -947,10 +948,10 @@ pub(crate) fn bounded_string_entries(
         let entry_bytes = k.len().saturating_add(v.len());
         if total_bytes.saturating_add(entry_bytes) > max_total_bytes {
             return Err(range_error(format!(
-                "{context}: total header bytes exceed limit of {max_total_bytes}"
+                "{context}: total entry bytes exceed limit of {max_total_bytes}"
             )));
         }
-        total_bytes += entry_bytes;
+        total_bytes = total_bytes.saturating_add(entry_bytes);
         out.push((k, v));
     }
     Ok(out)

@@ -41,6 +41,7 @@ pub use transport::{
     WsProgress, WsRequest,
 };
 
+const MAX_URL_BYTES: usize = 8 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_MAX_BYTES: u64 = 1_048_576;
 const DEFAULT_MAX_FRAMES: u32 = 64;
@@ -50,7 +51,6 @@ const MAX_OUTBOUND_BYTES: usize = 1_048_576;
 const MAX_HEADERS: usize = 64;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_SUBPROTOCOLS: usize = 16;
-const MAX_SUBPROTOCOL_BYTES: usize = 256;
 const MAX_MATCH_JSON_ENTRIES: usize = 16;
 const MAX_MATCH_JSON_BYTES: usize = 4_096;
 
@@ -95,11 +95,24 @@ async fn perform_exchange(
     caller: &mut Caller<'_, StoreData>,
     params: &[Val],
 ) -> wasmtime::Result<Val> {
-    let url = read_string_arg(&mut *caller, abi_arg(params, 0)?, "ws.exchange (url)")?;
+    let url_val = abi_arg(params, 0)?;
+    let url_units = string_code_unit_len(&mut *caller, url_val, "ws.exchange (url)")?;
+    if url_units > MAX_URL_BYTES {
+        return Err(range_error(format!(
+            "ws.exchange: url exceeds limit of {MAX_URL_BYTES} bytes"
+        )));
+    }
+    let raw_url = read_string_arg(&mut *caller, url_val, "ws.exchange (url)")?;
+    if raw_url.len() > MAX_URL_BYTES {
+        return Err(range_error(format!(
+            "ws.exchange: url exceeds limit of {MAX_URL_BYTES} bytes"
+        )));
+    }
     // Validate URL strictly before reading messages or options so rejected URLs do no extra work.
-    let parsed_url = transport::validate_ws_url(&url).map_err(ws_error_to_wasmtime)?;
+    let parsed_url = transport::validate_ws_url(&raw_url).map_err(ws_error_to_wasmtime)?;
     let protocol = parsed_url.scheme().to_string();
     let (host_str, path_str) = host_and_path(&parsed_url);
+    let url = parsed_url.to_string();
 
     let messages = read_messages(caller, abi_arg(params, 1)?)?;
     let options = read_options(caller, abi_arg(params, 2)?)?;
@@ -165,9 +178,7 @@ async fn perform_exchange(
 
             // Load-bearing for `submilli-server` egress audit records.
             if matches!(result, Err(WsError::EgressDenied(_))) {
-                let caller_pkg = running_package(caller)
-                    .or_else(PrincipalError::label_or_error)
-                    .unwrap_or_else(|_| "unknown".to_string());
+                let caller_pkg = running_package(caller).or_else(PrincipalError::label_or_error)?;
                 audit_denial_in(
                     caller,
                     ticket,
@@ -209,8 +220,9 @@ fn read_messages(caller: &mut Caller<'_, StoreData>, val: &Val) -> wasmtime::Res
         let mut out = Vec::with_capacity(elems.len());
         let mut total_bytes: usize = 0;
         for elem in &elems {
-            let frame = read_single_message(caller, elem, MAX_OUTBOUND_BYTES - total_bytes)?;
-            total_bytes += frame.byte_len();
+            let remaining = MAX_OUTBOUND_BYTES.saturating_sub(total_bytes);
+            let frame = read_single_message(caller, elem, remaining)?;
+            total_bytes = total_bytes.saturating_add(frame.byte_len());
             out.push(frame);
         }
         return Ok(out);
@@ -260,7 +272,17 @@ fn read_options(
     val: &Val,
 ) -> wasmtime::Result<ExchangeOptions> {
     let max_bytes_ceiling = caller.data().ws_max_response_size;
+    if max_bytes_ceiling == 0 {
+        return Err(fatal_host_error(
+            "ws.exchange: response size cap must be at least 1 byte",
+        ));
+    }
     let max_timeout_ceiling = caller.data().ws_max_timeout_ms;
+    if max_timeout_ceiling == 0 {
+        return Err(fatal_host_error(
+            "ws.exchange: timeout cap must be at least 1 ms",
+        ));
+    }
     let mut options = ExchangeOptions {
         headers: Vec::new(),
         subprotocols: Vec::new(),
@@ -272,7 +294,8 @@ fn read_options(
     if crate::runtime::prelude::undefined::is_undefined(caller, val)? {
         return Ok(options);
     }
-    if matches!(val, Val::AnyRef(None)) {
+    let intr = intrinsic_types(&mut *caller)?;
+    if !is_a(caller, val, &intr.object_shape)? {
         return Err(type_error(
             "ws.exchange: options must be an object or undefined",
         ));
@@ -294,18 +317,30 @@ fn read_options(
         options.match_json = Some(read_match_json(caller, &v)?);
     }
     if let Some(v) = present_field(caller, val, "timeoutMs")? {
-        let n = read_boxed_number(caller, &v, "ws.exchange (timeoutMs)")?;
+        let n = read_number_option(caller, &v, &intr.boxed_number, "timeoutMs")?;
         options.timeout_ms = bounded_u64(n, 1, max_timeout_ceiling, "timeoutMs")?;
     }
     if let Some(v) = present_field(caller, val, "maxBytes")? {
-        let n = read_boxed_number(caller, &v, "ws.exchange (maxBytes)")?;
+        let n = read_number_option(caller, &v, &intr.boxed_number, "maxBytes")?;
         options.max_bytes = bounded_u64(n, 1, max_bytes_ceiling, "maxBytes")?;
     }
     if let Some(v) = present_field(caller, val, "maxFrames")? {
-        let n = read_boxed_number(caller, &v, "ws.exchange (maxFrames)")?;
+        let n = read_number_option(caller, &v, &intr.boxed_number, "maxFrames")?;
         options.max_frames = bounded_u64(n, 1, u64::from(MAX_FRAMES_CEILING), "maxFrames")? as u32;
     }
     Ok(options)
+}
+
+fn read_number_option(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+    boxed_number: &wasmtime::StructType,
+    name: &str,
+) -> wasmtime::Result<f64> {
+    if !is_a(caller, val, boxed_number)? {
+        return Err(type_error(format!("ws.exchange: {name} must be a number")));
+    }
+    read_boxed_number(caller, val, &format!("ws.exchange ({name})"))
 }
 
 fn read_subprotocols(
@@ -332,15 +367,17 @@ fn read_subprotocols(
             return Err(type_error("ws.exchange: each subprotocol must be a string"));
         }
         let units = string_code_unit_len(caller, elem, "ws.exchange (subprotocols)")?;
-        if units > MAX_SUBPROTOCOL_BYTES {
+        if units > transport::MAX_SUBPROTOCOL_BYTES {
             return Err(range_error(format!(
-                "ws.exchange: subprotocol tokens must be 1–{MAX_SUBPROTOCOL_BYTES} bytes"
+                "ws.exchange: subprotocol tokens must be 1–{} bytes",
+                transport::MAX_SUBPROTOCOL_BYTES
             )));
         }
         let token = read_string_arg(caller, elem, "ws.exchange (subprotocols)")?;
-        if token.len() > MAX_SUBPROTOCOL_BYTES {
+        if token.len() > transport::MAX_SUBPROTOCOL_BYTES {
             return Err(range_error(format!(
-                "ws.exchange: subprotocol tokens must be 1–{MAX_SUBPROTOCOL_BYTES} bytes"
+                "ws.exchange: subprotocol tokens must be 1–{} bytes",
+                transport::MAX_SUBPROTOCOL_BYTES
             )));
         }
         out.push(token);

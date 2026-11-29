@@ -297,7 +297,13 @@ fn mask_query(query: &str) -> String {
             };
             match pair.split_once('=') {
                 Some((name, _)) if is_sensitive_param(name) => {
-                    format!("{name}={MASKED}{separator}")
+                    let decoded_name =
+                        percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+                    if decoded_name.contains('=') {
+                        format!("{MASKED}{separator}")
+                    } else {
+                        format!("{name}={MASKED}{separator}")
+                    }
                 }
                 None if is_sensitive_param(pair) => format!("{MASKED}{separator}"),
                 _ => segment.to_owned(),
@@ -822,6 +828,13 @@ mod tests {
         );
         let only_user = mask_url("https://tok@api.test/");
         assert_eq!(only_user, "https://[masked]@api.test/");
+        let encoded_eq_before_later_eq =
+            mask_url("wss://connect.browserbase.com/?apiKey%3Dsecret%26sessionId=s1");
+        assert_eq!(
+            encoded_eq_before_later_eq,
+            "wss://connect.browserbase.com/?[masked]"
+        );
+        assert!(!encoded_eq_before_later_eq.contains("secret"));
     }
 
     #[test]
