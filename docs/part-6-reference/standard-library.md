@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "605e5e76db635111115a9a240e7163d8d988b769a53e09a438eb8a01c176d3ba"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
+  contentHash: "e427087074357c49856235eb4a7e8cc5562a7dda9543f5e7f4a7ac72745f98eb"
+  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 This page describes what each `submilli:` module does, the capabilities

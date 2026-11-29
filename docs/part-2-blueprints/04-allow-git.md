@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "b12c1c220e1bedb7224f4ee2f75eb44d4fa1a76b890a644fb90dd9d4910acd0d"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
+  contentHash: "e98e398c25bb74325bf94379601770dc05a7e40bb960a576d60a6ea4128e9987"
+  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 Coding assistants write the code. A Submilli agent more often needs to

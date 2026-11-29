@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "65df52a34e0aedaae368899d34e21aeb99a6faa3aba55662becb29c41360b833"
-  confirmedAt: "2026-11-29T11:00:00.000Z"
+  contentHash: "ada15d42bfa2a2d8bcd304349dacff66832484db46f7540a604b1d0af583feef"
+  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 This page lists the limits on a program's run, the fixed limits inside the
