@@ -267,52 +267,52 @@ impl Snapshot {
             blocking_executor,
         } = opening;
         let dir = Arc::clone(&location.dir);
-        let result = (|| -> Result<Self> {
-            let git = dir.open_dir(".git")?;
-            let config = check_metadata(&dir, &git, writes, max_bytes, &cancelled, &meter)?;
-            let mut repo = open_in_place(&location.git_dir()?, max_bytes, blocking_executor)?;
-            let stage = if writes {
-                Some(attach_stage(
-                    &mut repo,
-                    location,
-                    &git,
-                    max_bytes,
-                    &cancelled,
-                    &meter,
-                    quota.clone(),
-                )?)
-            } else {
-                None
-            };
-            let hold = Arc::new(RepositoryHold {
-                dir: Arc::clone(&dir),
-                state: std::sync::Mutex::new(HoldState { stage, created }),
-                _lock: lock,
-            });
-            let snapshot = Self {
+        let hold = Arc::new(RepositoryHold {
+            dir: Arc::clone(&dir),
+            state: std::sync::Mutex::new(HoldState {
+                stage: None,
+                created,
+            }),
+            _lock: lock,
+        });
+        let git = dir.open_dir(".git")?;
+        let config = check_metadata(&dir, &git, writes, max_bytes, &cancelled, &meter)?;
+        let mut repo = open_in_place(&location.git_dir()?, max_bytes, blocking_executor)?;
+        if writes {
+            let stage = attach_stage(
+                &mut repo,
+                location,
+                &git,
                 max_bytes,
-                algorithm_fuel: Arc::new(super::work::AlgorithmWork::new(u64::MAX)),
-                reference_cache: RefCell::new(ReferenceCache::default()),
-                history_cache: None,
-                repo,
-                dir: Arc::clone(&dir),
-                config,
-                config_changed: false,
-                cancelled,
-                pending_worktree: Default::default(),
-                quota,
-                meter,
-                hold,
-            };
-            snapshot.remotes()?;
-            Ok(snapshot)
-        })();
-        // If `open_locked` failed before `RepositoryHold` took ownership of `lock`,
-        // remove the newly created `.git` while `lock` is still alive in this frame.
-        if result.is_err() && created.is_some() {
-            let _ = dir.remove_dir_all(".git");
+                &cancelled,
+                &meter,
+                quota.clone(),
+            )?;
+            // Poison may leave stage or `.git` cleanup state partly updated; AGENTS.md
+            // permits poisoned-lock panics rather than recovering this ownership state.
+            hold.state
+                .lock()
+                .expect("git repository hold lock poisoned")
+                .stage = Some(stage);
         }
-        result
+        drop(git);
+        let snapshot = Self {
+            max_bytes,
+            algorithm_fuel: Arc::new(super::work::AlgorithmWork::new(u64::MAX)),
+            reference_cache: RefCell::new(ReferenceCache::default()),
+            history_cache: None,
+            repo,
+            dir,
+            config,
+            config_changed: false,
+            cancelled,
+            pending_worktree: Default::default(),
+            quota,
+            meter,
+            hold,
+        };
+        snapshot.remotes()?;
+        Ok(snapshot)
     }
 
     /// Returns a weak reference to this snapshot's hold guard so blocking workers

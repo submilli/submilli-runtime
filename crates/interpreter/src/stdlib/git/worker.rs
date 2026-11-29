@@ -25,7 +25,8 @@ pub(super) async fn open_repository(
             Ok((location, placement))
         })
         .await?;
-    let lock = RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
+    let lock =
+        RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
     let job_open = job.clone();
     let snapshot = job
         .run_blocking(move || {
@@ -56,7 +57,8 @@ pub(super) async fn open_repository_for_write(
             Ok((location, placement))
         })
         .await?;
-    let lock = RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
+    let lock =
+        RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
     let job_open = job.clone();
     let snapshot = job
         .run_blocking(move || {
@@ -122,7 +124,8 @@ async fn initialize_repository(
     job: &Job,
     branch: &str,
 ) -> Result<storage::Snapshot> {
-    let lock = RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
+    let lock =
+        RepositoryLock::acquire(location.identity, &job.cancelled, &job.cancel_notify).await?;
     let job_init = job.clone();
     let branch = if branch.is_empty() {
         "main".to_owned()

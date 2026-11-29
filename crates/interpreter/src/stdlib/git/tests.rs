@@ -3216,12 +3216,13 @@ async fn async_fetch_and_push_keep_single_threaded_executor_responsive() {
 #[tokio::test]
 async fn concurrent_network_fetches_exceed_blocking_worker_cap_without_deadlock() {
     // 6 concurrent fetches > 4 blocking worker permits in `executor::WORKERS`.
-    // If network I/O held a blocking permit, the 6-party barrier would deadlock.
+    // If either GET or POST network I/O held a blocking permit, the 6-party barrier would deadlock.
     const CONCURRENCY: usize = 6;
 
     struct BarrierGitServer {
         repo: std::path::PathBuf,
-        barrier: Arc<tokio::sync::Barrier>,
+        get_barrier: Arc<tokio::sync::Barrier>,
+        post_barrier: Arc<tokio::sync::Barrier>,
     }
 
     #[async_trait::async_trait]
@@ -3245,7 +3246,9 @@ async fn concurrent_network_fetches_exceed_blocking_worker_cap_without_deadlock(
             crate::stdlib::http::transport::HttpError,
         > {
             if request.method == "GET" {
-                self.barrier.wait().await;
+                self.get_barrier.wait().await;
+            } else if request.method == "POST" {
+                self.post_barrier.wait().await;
             }
             let inner = GitServer {
                 repo: self.repo.clone(),
@@ -3278,10 +3281,12 @@ async fn concurrent_network_fetches_exceed_blocking_worker_cap_without_deadlock(
     native(upstream.path(), &["add", "."]);
     native(upstream.path(), &["commit", "-q", "-m", "initial"]);
 
-    let barrier = Arc::new(tokio::sync::Barrier::new(CONCURRENCY));
+    let get_barrier = Arc::new(tokio::sync::Barrier::new(CONCURRENCY));
+    let post_barrier = Arc::new(tokio::sync::Barrier::new(CONCURRENCY));
     let server = Arc::new(BarrierGitServer {
         repo: upstream.path().to_owned(),
-        barrier,
+        get_barrier,
+        post_barrier,
     });
 
     let mut handles = Vec::with_capacity(CONCURRENCY);
@@ -3312,7 +3317,9 @@ async fn concurrent_network_fetches_exceed_blocking_worker_cap_without_deadlock(
         }
     })
     .await
-    .expect("6 concurrent network fetches must all reach the HTTP barrier simultaneously");
+    .expect(
+        "6 concurrent network fetches must all reach both GET and POST barriers simultaneously",
+    );
 }
 
 #[tokio::test]
@@ -3321,6 +3328,7 @@ async fn local_operations_proceed_while_network_fetches_wait_for_remote() {
 
     struct HoldingServer {
         repo: std::path::PathBuf,
+        hold_method: &'static str,
         arrived: Arc<std::sync::atomic::AtomicUsize>,
         all_arrived: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
@@ -3346,12 +3354,15 @@ async fn local_operations_proceed_while_network_fetches_wait_for_remote() {
             crate::stdlib::http::transport::HttpResponse,
             crate::stdlib::http::transport::HttpError,
         > {
-            if request.method == "GET" {
+            if request.method == self.hold_method {
+                let released = self.release.notified();
+                tokio::pin!(released);
+                released.as_mut().enable();
                 let count = self.arrived.fetch_add(1, Ordering::SeqCst) + 1;
                 if count == SLOW_FETCHES {
                     self.all_arrived.notify_waiters();
                 }
-                self.release.notified().await;
+                released.await;
             }
             let inner = GitServer {
                 repo: self.repo.clone(),
@@ -3384,78 +3395,83 @@ async fn local_operations_proceed_while_network_fetches_wait_for_remote() {
     native(upstream.path(), &["add", "."]);
     native(upstream.path(), &["commit", "-q", "-m", "initial"]);
 
-    let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let all_arrived = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    let server = Arc::new(HoldingServer {
-        repo: upstream.path().to_owned(),
-        arrived: Arc::clone(&arrived),
-        all_arrived: Arc::clone(&all_arrived),
-        release: Arc::clone(&release),
-    });
+    for hold_method in ["GET", "POST"] {
+        let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let all_arrived = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let server = Arc::new(HoldingServer {
+            repo: upstream.path().to_owned(),
+            hold_method,
+            arrived: Arc::clone(&arrived),
+            all_arrived: Arc::clone(&all_arrived),
+            release: Arc::clone(&release),
+        });
 
-    let mut fetches = Vec::with_capacity(SLOW_FETCHES);
-    for idx in 0..SLOW_FETCHES {
-        let server = Arc::clone(&server);
-        fetches.push(tokio::spawn(async move {
-            let vfs = Vfs::tempdir().unwrap();
-            let mut data = test_data(vfs);
-            data.http_client = server;
-            let source = format!(
-                r#"
-                import {{ Repository }} from "submilli:git";
-                function main(): void {{
-                    const repo = Repository.init("/slow-{idx}");
-                    repo.addRemote("origin", "https://example.com/repo.git");
-                    repo.fetch("origin", "main");
-                }}
-                "#
-            );
-            run_source(&source, data).await;
-        }));
-    }
-
-    // Wait until all 5 network fetches are concurrently stalled awaiting HTTPS.
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while arrived.load(Ordering::SeqCst) < SLOW_FETCHES {
-            let notified = all_arrived.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if arrived.load(Ordering::SeqCst) >= SLOW_FETCHES {
-                break;
-            }
-            notified.await;
+        let mut fetches = Vec::with_capacity(SLOW_FETCHES);
+        for idx in 0..SLOW_FETCHES {
+            let server = Arc::clone(&server);
+            fetches.push(tokio::spawn(async move {
+                let vfs = Vfs::tempdir().unwrap();
+                let mut data = test_data(vfs);
+                data.http_client = server;
+                let source = format!(
+                    r#"
+                    import {{ Repository }} from "submilli:git";
+                    function main(): void {{
+                        const repo = Repository.init("/slow-{idx}");
+                        repo.addRemote("origin", "https://example.com/repo.git");
+                        repo.fetch("origin", "main");
+                    }}
+                    "#
+                );
+                run_source(&source, data).await;
+            }));
         }
-    })
-    .await
-    .expect("all 5 slow fetches should arrive at HTTP");
 
-    // Local operations on another repository must complete immediately while
-    // all 5 network fetches remain in-flight.
-    let local_vfs = Vfs::tempdir().unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        run_source(
-            r#"
-            import { Repository } from "submilli:git";
-            import * as fs from "submilli:fs";
-            function main(): void {
-                const repo = Repository.init("/local");
-                fs.writeText("/local/file.txt", "ok\n");
-                repo.add(["file.txt"]);
-                repo.commit("local commit");
-                assert(repo.status().clean);
+        // Wait until all 5 network fetches are concurrently stalled awaiting HTTPS.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while arrived.load(Ordering::SeqCst) < SLOW_FETCHES {
+                let notified = all_arrived.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if arrived.load(Ordering::SeqCst) >= SLOW_FETCHES {
+                    break;
+                }
+                notified.await;
             }
-            "#,
-            test_data(local_vfs),
-        ),
-    )
-    .await
-    .expect("local git operations must not be starved by slow network fetches");
+        })
+        .await
+        .unwrap_or_else(|_| panic!("all 5 slow fetches should arrive at HTTP {hold_method}"));
 
-    release.notify_waiters();
-    for handle in fetches {
-        handle.await.unwrap();
+        // Local operations on another repository must complete immediately while
+        // all 5 network fetches remain in-flight.
+        let local_vfs = Vfs::tempdir().unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_source(
+                r#"
+                import { Repository } from "submilli:git";
+                import * as fs from "submilli:fs";
+                function main(): void {
+                    const repo = Repository.init("/local");
+                    fs.writeText("/local/file.txt", "ok\n");
+                    repo.add(["file.txt"]);
+                    repo.commit("local commit");
+                    assert(repo.status().clean);
+                }
+                "#,
+                test_data(local_vfs),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!("local git operations must not be starved by slow HTTP {hold_method} fetches")
+        });
+
+        release.notify_waiters();
+        for handle in fetches {
+            handle.await.unwrap();
+        }
     }
 }
 
@@ -3586,6 +3602,140 @@ async fn cancelling_in_flight_async_push_drops_request_and_releases_resources() 
     );
     store.data_mut().blocking_work.finish().await.unwrap();
     assert_eq!(store.data().tenant_limits.host_attached_bytes(), 0);
+
+    // Repository lock must be released so follow-up operations succeed immediately.
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void { assert(Repository.open("/repo").status().clean); }
+        "#,
+        test_data(vfs),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cancelling_in_flight_async_fetch_drops_request_and_releases_resources() {
+    struct StallFetchPost {
+        inner: GitServer,
+        post_started: Arc<tokio::sync::Notify>,
+        post_dropped: Arc<AtomicBool>,
+    }
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::runtime::HttpClient for StallFetchPost {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            if request.method == "POST" {
+                let _flag = DropFlag(Arc::clone(&self.post_dropped));
+                self.post_started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            self.inner.send_without_redirects_to(request, body).await
+        }
+
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    let upstream = bare_upstream_with_commits(3);
+    let vfs = Vfs::tempdir().unwrap();
+    let repo_dir = vfs.root().join("repo");
+    std::fs::create_dir(&repo_dir).unwrap();
+    native(&repo_dir, &["init", "-q", "-b", "main"]);
+    native(
+        &repo_dir,
+        &["remote", "add", "origin", "https://example.com/repo.git"],
+    );
+
+    let post_started = Arc::new(tokio::sync::Notify::new());
+    let post_dropped = Arc::new(AtomicBool::new(false));
+    let server = Arc::new(StallFetchPost {
+        inner: GitServer {
+            repo: upstream.path().to_owned(),
+            authentication: false,
+            oversized_response: false,
+        },
+        post_started: Arc::clone(&post_started),
+        post_dropped: Arc::clone(&post_dropped),
+    });
+
+    let source = r#"
+        import { Repository } from "submilli:git";
+        function main(): void { Repository.open("/repo").fetch("origin", "main"); }
+    "#;
+    let compiled = crate::compile_script(source, "git.ts", crate::FileId(0), &[], &[]).unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = server;
+    data.install_type_info(compiled.type_info.clone());
+
+    let config = RuntimeConfig::default();
+    let engine = config.engine().unwrap();
+    let mut store = config.store_async(&engine, data).unwrap();
+    crate::runtime::install_tenant_limits(&mut store);
+    let module = wasmtime::Module::new(&engine, &compiled.wasm).unwrap();
+    let mut linker = Linker::new(&engine);
+    install_runtime_async(&mut linker, &mut store)
+        .await
+        .unwrap();
+    let instance = linker.instantiate_async(&mut store, &module).await.unwrap();
+
+    {
+        let fetch_fut = dispatch_main_async(&mut store, &instance);
+        tokio::pin!(fetch_fut);
+        tokio::select! {
+            result = &mut fetch_fut => panic!("fetch should have stalled on POST: {result:?}"),
+            _ = post_started.notified() => {}
+        }
+        // Drop `fetch_fut` mid-POST to simulate caller cancellation.
+    }
+
+    assert!(
+        post_dropped.load(Ordering::SeqCst),
+        "stalled fetch POST HTTP future must be dropped immediately on cancellation"
+    );
+    store.data_mut().blocking_work.finish().await.unwrap();
+    assert_eq!(store.data().tenant_limits.host_attached_bytes(), 0);
+    assert!(
+        !std::fs::read_dir(&repo_dir).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".git-submilli-")
+        }),
+        "stage directory must be removed after cancelled async fetch"
+    );
 
     // Repository lock must be released so follow-up operations succeed immediately.
     run_source(

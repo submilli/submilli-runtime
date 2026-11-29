@@ -64,14 +64,14 @@ fn classify_fetch_failure(error: wasmtime::Error) -> wasmtime::Error {
 
 #[allow(clippy::result_large_err)]
 async fn fetch_inner(
-    snapshot: Snapshot,
+    mut snapshot: Snapshot,
     job: &Job,
     remote_name: &str,
     branch: &str,
     depth: super::FetchDepth,
 ) -> Result<(Snapshot, FetchResult)> {
     let remote_owned = remote_name.to_owned();
-    let (snapshot, url) = job
+    let (s, url) = job
         .run_blocking(move || {
             let remotes = snapshot.remotes()?;
             let url = remotes
@@ -82,6 +82,7 @@ async fn fetch_inner(
             Ok((snapshot, url))
         })
         .await?;
+    snapshot = s;
     job.check(
         job.remote_capability(),
         json!({"path":job.path,"remote":url,"remoteName":remote_name,"branch":branch}),
@@ -89,7 +90,7 @@ async fn fetch_inner(
 
     let job_setup = job.clone();
     let url_setup = url.clone();
-    let (snapshot, mut graph, transport, sync_repo) = job
+    let (s, mut graph, transport, sync_repo) = job
         .run_blocking(move || {
             let graph = super::history::validate_fetch_graph(&snapshot)?;
             let transport = http_transport(
@@ -104,6 +105,7 @@ async fn fetch_inner(
             Ok((snapshot, graph, transport, sync_repo))
         })
         .await?;
+    snapshot = s;
 
     let remote = sync_repo
         .remote_at_without_url_rewrite(url.as_str())?
@@ -150,18 +152,12 @@ async fn fetch_inner(
         .filter_map(|mapping| mapping.local.as_ref().map(ToString::to_string))
         .collect();
     let prefix = format!("refs/remotes/{remote_name}/");
-    let branches: Vec<String> = prepared
-        .ref_map()
-        .mappings
+    let branches: Vec<String> = destinations
         .iter()
-        .filter_map(|map| {
-            let local = map.local.as_ref()?;
-            let name = local.to_string();
-            name.strip_prefix(&prefix).map(str::to_owned)
-        })
+        .filter_map(|name| name.strip_prefix(&prefix).map(str::to_owned))
         .collect();
 
-    let snapshot = job
+    snapshot = job
         .run_blocking(move || {
             for id in advertised_ids {
                 graph.include(&snapshot, id)?;
@@ -2272,10 +2268,10 @@ mod tests {
                 req: &HttpRequest,
                 body: &mut (dyn Write + Send),
             ) -> Result<HttpResponse, HttpError> {
-                // First chunk exhausts fuel; if SpoolWriter did not abort + wake cancel_notify,
-                // the pending().await below would stall forever.
-                body.write_all(&[b'a'; 1024])
-                    .map_err(|err| HttpError::Network(err.to_string()))?;
+                // First chunk exhausts fuel; discard the write error so this mock
+                // enters `pending().await`, verifying SpoolWriter wakes `cancel_notify`
+                // and aborts the HTTP future rather than stalling forever.
+                let _ = body.write_all(&[b'a'; 1024]);
                 std::future::pending::<()>().await;
                 Ok(HttpResponse {
                     status: 200,

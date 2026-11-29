@@ -61,7 +61,7 @@ pub(super) fn follow_reference(
 pub(super) struct FetchGraph {
     pending: VecDeque<gix::ObjectId>,
     seen: HashSet<gix::ObjectId>,
-    shallow: Vec<gix::ObjectId>,
+    is_shallow: bool,
     has_refs: bool,
     bytes: u64,
 }
@@ -73,10 +73,11 @@ pub(super) fn validate_fetch_graph(snapshot: &Snapshot) -> Result<FetchGraph> {
     if bytes > snapshot.max_bytes {
         return Err(super::storage::memory_limit("history resource"));
     }
+    let is_shallow = !shallow.is_empty();
     let mut graph = FetchGraph {
         pending: VecDeque::new(),
         seen: HashSet::new(),
-        shallow,
+        is_shallow,
         has_refs: false,
         bytes,
     };
@@ -101,7 +102,7 @@ impl FetchGraph {
     }
 
     pub(super) fn is_shallow(&self) -> bool {
-        !self.shallow.is_empty()
+        self.is_shallow
     }
 
     pub(super) fn include(&mut self, snapshot: &Snapshot, mut id: gix::ObjectId) -> Result<()> {

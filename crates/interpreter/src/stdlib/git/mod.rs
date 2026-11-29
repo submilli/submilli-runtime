@@ -177,6 +177,12 @@ impl Job {
         }
         Ok(())
     }
+
+    fn publish(&self, snapshot: storage::Snapshot) -> Result<()> {
+        self.check_cancelled()?;
+        self.algorithm_fuel.before_effect();
+        snapshot.publish()
+    }
 }
 
 /// Awaits `future` without lost wakeups, returning `None` immediately when
@@ -286,12 +292,7 @@ async fn ls(vfs: Vfs, job: Job, arguments: ListArguments) -> Result<Value> {
 
 async fn publish_snapshot(job: &Job, snapshot: storage::Snapshot) -> Result<()> {
     let job_check = job.clone();
-    job.run_blocking(move || {
-        job_check.check_cancelled()?;
-        job_check.algorithm_fuel.before_effect();
-        snapshot.publish()
-    })
-    .await
+    job.run_blocking(move || job_check.publish(snapshot)).await
 }
 
 async fn init(vfs: Vfs, job: Job, arguments: Value) -> Result<()> {
@@ -310,8 +311,7 @@ async fn clone_repository(vfs: Vfs, job: Job, arguments: CloneArguments) -> Resu
         serde_json::json!({"path":job.path,"remote":url,"remoteName":"origin","branch":branch}),
     )?;
     let snapshot = worker::create_clone_repository(&vfs, &job, &branch).await?;
-    let snapshot =
-        worker::clone_repository(snapshot, &job, &arguments.url, &branch, depth).await?;
+    let snapshot = worker::clone_repository(snapshot, &job, &arguments.url, &branch, depth).await?;
     publish_snapshot(&job, snapshot).await
 }
 
@@ -321,9 +321,7 @@ async fn add(vfs: Vfs, job: Job, arguments: Vec<String>) -> Result<()> {
     let job_check = job.clone();
     job.run_blocking(move || {
         operations::add(&snapshot, &arguments)?;
-        job_check.check_cancelled()?;
-        job_check.algorithm_fuel.before_effect();
-        snapshot.publish()
+        job_check.publish(snapshot)
     })
     .await
 }
@@ -348,9 +346,7 @@ async fn commit(vfs: Vfs, job: Job, arguments: CommitArguments) -> Result<String
             arguments.allow_empty,
             &job_check.config,
         )?;
-        job_check.check_cancelled()?;
-        job_check.algorithm_fuel.before_effect();
-        snapshot.publish()?;
+        job_check.publish(snapshot)?;
         Ok(id)
     })
     .await
@@ -371,9 +367,7 @@ async fn create_branch(vfs: Vfs, job: Job, arguments: BranchArguments) -> Result
     let job_check = job.clone();
     job.run_blocking(move || {
         operations::create_branch(&snapshot, &arguments.name, &arguments.start)?;
-        job_check.check_cancelled()?;
-        job_check.algorithm_fuel.before_effect();
-        snapshot.publish()
+        job_check.publish(snapshot)
     })
     .await
 }
@@ -384,9 +378,7 @@ async fn switch_branch(vfs: Vfs, job: Job, arguments: String) -> Result<()> {
     let job_check = job.clone();
     job.run_blocking(move || {
         operations::checkout(&snapshot, &arguments)?;
-        job_check.check_cancelled()?;
-        job_check.algorithm_fuel.before_effect();
-        snapshot.publish()
+        job_check.publish(snapshot)
     })
     .await
 }
@@ -397,9 +389,7 @@ async fn add_remote(vfs: Vfs, job: Job, arguments: RemoteArguments) -> Result<()
     let job_check = job.clone();
     job.run_blocking(move || {
         operations::add_remote(&mut snapshot, &arguments.name, &arguments.url)?;
-        job_check.check_cancelled()?;
-        job_check.algorithm_fuel.before_effect();
-        snapshot.publish()
+        job_check.publish(snapshot)
     })
     .await
 }
@@ -410,9 +400,7 @@ async fn set_remote_url(vfs: Vfs, job: Job, arguments: RemoteArguments) -> Resul
     let job_check = job.clone();
     job.run_blocking(move || {
         operations::set_remote_url(&mut snapshot, &arguments.name, &arguments.url)?;
-        job_check.check_cancelled()?;
-        job_check.algorithm_fuel.before_effect();
-        snapshot.publish()
+        job_check.publish(snapshot)
     })
     .await
 }
@@ -787,7 +775,6 @@ impl GitCall {
                 };
                 let path = request.path;
                 let args = request.arguments;
-                let budget = worker_budget;
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let cancel_notify = Arc::new(tokio::sync::Notify::new());
                 let cancel_guard = CancelOnDrop::new(cancelled.clone(), cancel_notify.clone());
@@ -795,7 +782,7 @@ impl GitCall {
                 let hold = Arc::new(Mutex::new(None));
                 let executor = gix::BlockingPool::new(Arc::new(executor::GitBlockingExecutor {
                     workers: caller.data().blocking_work.handle(),
-                    budget: Arc::clone(&budget),
+                    budget: worker_budget,
                     hold: Arc::clone(&hold),
                     cancelled: cancelled.clone(),
                     cancel_notify: cancel_notify.clone(),
@@ -832,12 +819,7 @@ impl GitCall {
                 let vfs = caller.data().vfs.clone();
                 let denial = job.denial.clone();
                 let principal = job.caller.clone();
-                let outcome = async move {
-                    job.check_cancelled()?;
-                    let _budget = budget;
-                    operation(vfs, job, args).await
-                }
-                .await;
+                let outcome = operation(vfs, job, args).await;
                 // The work is done, and may be published, whether or not it succeeded:
                 // it is settled, not refused.
                 meter.settle(&mut *caller)?;
