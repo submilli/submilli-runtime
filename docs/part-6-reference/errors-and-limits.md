@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "65df52a34e0aedaae368899d34e21aeb99a6faa3aba55662becb29c41360b833"
-  confirmedAt: "2026-11-29T11:00:00.000Z"
+  contentHash: "ada15d42bfa2a2d8bcd304349dacff66832484db46f7540a604b1d0af583feef"
+  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 This page lists the limits on a program's run, the fixed limits inside the
@@ -159,7 +159,7 @@ counts against the filesystem's `size_limit`, not against memory.
 | Directory nesting | 64 levels | Error |
 | A new branch or remote name | 250 bytes | Error |
 | A history page | 1 to 1,000 commits, 50 by default | Error |
-| Clone, fetch, and pull history | `clone` and an empty-repository `fetch` default to 50 commits. Later `fetch` and `pull` calls preserve existing shallow or full history. Pass `{ depth }`, `{ shallow: true }`, or `{ shallow: false }` to override | Stops history at the shallow boundary until deepened or unshallowed |
+| Clone, fetch, and pull history | `clone` defaults to shallow single-branch history (50 commits, `singleBranch: true`), and an empty-repository `fetch` defaults to 50 commits. Later `fetch` and `pull` calls preserve existing shallow or full history. Pass `{ depth }`, `{ full: false }`, `{ full: true }`, or `{ singleBranch }` (on `clone`) to override | Stops history at the shallow boundary until deepened or unshallowed |
 | Concurrent Git workers | 4 per server, shared among all programs. Operations have no fixed per-call timeout and stop on caller cancellation (`max_execution_time` ends the run after the call returns) | Waits for a worker until cancelled |
 | A fetch | Half of what the `size_limit` leaves, or 4 GiB without one | Error |
 

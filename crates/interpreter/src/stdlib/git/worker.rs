@@ -71,7 +71,9 @@ pub(super) fn create_clone_repository(
     if location.dir.entries()?.next().is_some() {
         bail!("git.clone: destination must be empty");
     }
-    initialize_repository(&location, &placement, job, branch)
+    let (permit, mut snapshot) = initialize_repository(&location, &placement, job, branch)?;
+    snapshot.mark_fresh_worktree();
+    Ok((permit, snapshot))
 }
 
 fn initialize_repository(
@@ -203,13 +205,21 @@ pub(super) fn clone_repository(
     url: &str,
     branch: &str,
     depth: super::FetchDepth,
+    single_branch: bool,
 ) -> Result<()> {
     operations::add_remote(snapshot, "origin", url)?;
     let depth = match depth {
         super::FetchDepth::Default => super::FetchDepth::Shallow(super::DEFAULT_SHALLOW_DEPTH),
         explicit => explicit,
     };
-    let fetched = transport::fetch(snapshot, job, "origin", branch, depth)?;
+    let scope = if !single_branch {
+        transport::FetchScope::AllBranches
+    } else if branch.is_empty() {
+        transport::FetchScope::DefaultBranchOnly
+    } else {
+        transport::FetchScope::Branch(branch)
+    };
+    let fetched = transport::fetch_with_scope(snapshot, job, "origin", scope, depth)?;
     let branch = if branch.is_empty() {
         fetched.default_branch.as_deref().ok_or_else(|| {
             wasmtime::Error::msg(
@@ -224,7 +234,7 @@ pub(super) fn clone_repository(
         json!({"path":job.path,"remote":transport::canonical_url(url)?,"remoteName":"origin","branch":branch}),
     )?;
     let next = operations::resolve_tree(snapshot, &format!("refs/remotes/origin/{branch}"))?;
-    operations::replace_worktree(snapshot, &next)?;
+    operations::checkout_fresh_worktree(snapshot, &next)?;
     operations::create_branch(snapshot, branch, &format!("refs/remotes/origin/{branch}"))?;
     snapshot.write_head(branch)
 }

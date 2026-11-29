@@ -241,9 +241,11 @@ const GIT_GUIDANCE: &str = "Git is available as `submilli:git`. Read its package
     Opening a repository requires `git.open`, inspection requires `git.read`, and staging, \
     branching, and remote configuration require `git.write`. init, clone, fetch/pull, push, and commit \
     require their respective Git capabilities. A repository handle does not carry those grants. \
-    `clone` and initial `fetch` into an empty repository default to shallow history (depth 50), while \
-    later `fetch` and `pull` preserve existing shallow or full history; pass `{ depth }` or `{ shallow: true }` \
-    for a shallow fetch, or `{ shallow: false }` for full history (unshallowing a shallow repository). \
+    `clone` defaults to shallow single-branch history (`depth: 50`, `singleBranch: true`), and \
+    initial `fetch` into an empty repository defaults to shallow history (`depth: 50`), while \
+    later `fetch` and `pull` preserve existing shallow or full history; pass `{ depth }` or `{ full: false }` \
+    for a shallow fetch, `{ singleBranch: false }` on `clone` to fetch all remote branches, or \
+    `{ full: true }` for full history (unshallowing a shallow repository, and fetching all branches on `clone` unless `branch` or `singleBranch: true` is specified). \
     Force push is not supported.";
 
 const LLM_GUIDANCE: &str = r#"Model calls (`submilli:llm`): `text(model, prompt)` returns a

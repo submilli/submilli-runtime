@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "b12c1c220e1bedb7224f4ee2f75eb44d4fa1a76b890a644fb90dd9d4910acd0d"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
+  contentHash: "e98e398c25bb74325bf94379601770dc05a7e40bb960a576d60a6ea4128e9987"
+  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 Coding assistants write the code. A Submilli agent more often needs to
@@ -94,7 +94,7 @@ submilli docs submilli:git
 submilli:git — Capability-controlled Git repositories in the VFS, with HTTPS remotes.
 …
 class Repository {
-  static clone(url: string, path: string, options?: { branch?: string; depth?: number; shallow?: boolean }): Repository;
+  static clone(url: string, path: string, options?: { branch?: string; depth?: number; full?: boolean; singleBranch?: boolean }): Repository;
   static init(path: string, options?: { branch?: string }): Repository;
   static open(path: string): Repository;
   add(paths: string[]): void;
@@ -102,14 +102,14 @@ class Repository {
   status(): { branch?: string; clean: boolean; entries: { … }[] };
   log(options?: { limit?: number; offset?: number }): { commits: { … }[]; nextOffset?: number };
   diff(options?: { from?: string; mode?: string; to?: string }): { binaryPaths: string[]; patch: string };
-  fetch(remote?: string, branch?: string, options?: { depth?: number; shallow?: boolean }): { branches: string[] };
-  pull(remote?: string, branch?: string, options?: { depth?: number; shallow?: boolean }): { current: string; previous: string };
+  fetch(remote?: string, branch?: string, options?: { depth?: number; full?: boolean }): { branches: string[] };
+  pull(remote?: string, branch?: string, options?: { depth?: number; full?: boolean }): { current: string; previous: string };
   push(remote?: string, branch?: string): { branch: string; current: string; previous?: string; upToDate: boolean };
   …
 }
 ```
 
-`clone` and an initial `fetch` into an empty repository default to shallow history (50 commits). Later `fetch` and `pull` calls keep the repository's existing shallow or full history unless you pass `{ depth }`, `{ shallow: true }`, or `{ shallow: false }` to deepen, re-shallow, or unshallow.
+`clone` defaults to shallow single-branch history (50 commits, `singleBranch: true`), and an initial `fetch` into an empty repository defaults to 50 commits. Later `fetch` and `pull` calls keep the repository's existing shallow or full history unless you pass `{ depth }`, `{ full: false }`, or `{ full: true }` to deepen, re-shallow, or unshallow. On `clone`, `{ full: true }` fetches full history for all branches (unless `branch` or `singleBranch: true` is specified), and `{ singleBranch: false }` fetches all remote branches.
 
 Git has eight capabilities:
 

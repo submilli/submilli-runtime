@@ -220,17 +220,42 @@ fn init(vfs: &Vfs, job: &Job, arguments: Value) -> Result<()> {
 fn clone_repository(vfs: &Vfs, job: &Job, arguments: CloneArguments) -> Result<()> {
     let branch = worker::requested_branch(&arguments.options, "")?;
     let depth = fetch_depth("clone", &arguments.options)?;
+    let single_branch = clone_single_branch(&arguments.options, branch, depth)?;
     let url = transport::canonical_url(&arguments.url)?;
     job.check(
         "git.clone",
         serde_json::json!({"path":job.path,"remote":url,"remoteName":"origin","branch":branch}),
     )?;
     let (_permit, mut snapshot) = worker::create_clone_repository(vfs, job, branch)?;
-    worker::clone_repository(&mut snapshot, job, &arguments.url, branch, depth)?;
+    worker::clone_repository(
+        &mut snapshot,
+        job,
+        &arguments.url,
+        branch,
+        depth,
+        single_branch,
+    )?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
     Ok(())
+}
+
+/// Parses `singleBranch` from `Repository.clone`'s options.
+/// Defaults to `true` when `branch` is specified or the clone is shallow,
+/// and `false` for `{ full: true }` without an explicit branch.
+fn clone_single_branch(options: &Value, branch: &str, depth: FetchDepth) -> Result<bool> {
+    let default = !branch.is_empty() || !matches!(depth, FetchDepth::Full);
+    let map = match options {
+        Value::Null => return Ok(default),
+        Value::Object(map) => map,
+        _ => bail!("git.clone: options must be an object"),
+    };
+    match map.get("singleBranch") {
+        None => Ok(default),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => bail!("git.clone: options.singleBranch must be a boolean"),
+    }
 }
 
 fn add(vfs: &Vfs, job: &Job, arguments: Vec<String>) -> Result<()> {
@@ -321,7 +346,7 @@ const MAX_SHALLOW_DEPTH: u32 = i32::MAX as u32 - 1;
 /// Shallow-history setting for `clone`, `fetch`, and `pull`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 enum FetchDepth {
-    /// Neither `depth` nor `shallow` was specified: `clone` and fetches into an
+    /// Neither `depth` nor `full` was specified: `clone` and fetches into an
     /// empty repository use [`DEFAULT_SHALLOW_DEPTH`]; fetches into an existing
     /// repository preserve its current shallow or full history.
     #[default]
@@ -338,17 +363,17 @@ impl FetchDepth {
     }
 }
 
-/// Parses `shallow` and `depth` from `clone`, `fetch`, or `pull` options.
+/// Parses `full` and `depth` from `clone`, `fetch`, or `pull` options.
 fn fetch_depth(op: &str, options: &Value) -> Result<FetchDepth> {
     let map = match options {
         Value::Null => return Ok(FetchDepth::Default),
         Value::Object(map) => map,
         _ => bail!("git.{op}: options must be an object"),
     };
-    let shallow = match map.get("shallow") {
+    let full = match map.get("full") {
         None => None,
         Some(Value::Bool(value)) => Some(*value),
-        Some(_) => bail!("git.{op}: options.shallow must be a boolean"),
+        Some(_) => bail!("git.{op}: options.full must be a boolean"),
     };
     let depth = match map.get("depth") {
         None => None,
@@ -371,19 +396,19 @@ fn fetch_depth(op: &str, options: &Value) -> Result<FetchDepth> {
                 .and_then(std::num::NonZeroU32::new)
                 .ok_or_else(|| {
                     wasmtime::Error::msg(format!(
-                        "git.{op}: options.depth must be an integer between 1 and {MAX_SHALLOW_DEPTH} (pass {{ shallow: false }} for full history)"
+                        "git.{op}: options.depth must be an integer between 1 and {MAX_SHALLOW_DEPTH} (pass {{ full: true }} for full history)"
                     ))
                 })?;
             Some(parsed)
         }
     };
-    match (shallow, depth) {
-        (Some(false), Some(_)) => {
-            bail!("git.{op}: options.depth cannot be combined with shallow: false")
+    match (full, depth) {
+        (Some(true), Some(_)) => {
+            bail!("git.{op}: options.depth cannot be combined with full: true")
         }
-        (Some(false), None) => Ok(FetchDepth::Full),
-        (None | Some(true), Some(depth)) => Ok(FetchDepth::Shallow(depth)),
-        (Some(true), None) => Ok(FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)),
+        (Some(true), None) => Ok(FetchDepth::Full),
+        (None | Some(false), Some(depth)) => Ok(FetchDepth::Shallow(depth)),
+        (Some(false), None) => Ok(FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)),
         (None, None) => Ok(FetchDepth::Default),
     }
 }
@@ -511,7 +536,7 @@ fn clone_meta(path: &str, args: &CloneArguments) -> Value {
     serde_json::json!({
         "path": path,
         "url": mask_url(&args.url),
-        "options": pick_fields(&args.options, &["branch", "depth", "shallow"]),
+        "options": pick_fields(&args.options, &["branch", "depth", "full", "singleBranch"]),
     })
 }
 
@@ -560,7 +585,7 @@ fn fetch_meta(path: &str, args: &FetchArguments) -> Value {
             "path": path,
             "remote": args.remote,
             "branch": args.branch,
-            "shallow": false,
+            "full": true,
         }),
     }
 }

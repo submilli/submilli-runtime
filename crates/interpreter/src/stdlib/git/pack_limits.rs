@@ -4,8 +4,8 @@
 //! header and a small inflation buffer.
 use super::meter::Meter;
 use gix::odb::pack::data::entry::Header;
-use std::collections::HashMap;
-use std::io::{self, BufRead, Read};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead, Read, Seek};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What a response may make gix hold in memory.
@@ -32,6 +32,9 @@ const MAX_CONTROL_RECORDS: usize = 1_000_000;
 /// from buffering an adversarial multi-megabyte status reply in memory.
 const MAX_RECEIVE_PACK_STATUS_BYTES: u64 = 1024 * 1024;
 
+/// Buffer size used for pack stream reading and zlib inflation.
+const PACK_IO_BUFFER_BYTES: usize = 64 * 1024;
+
 /// Checks a `POST /git-upload-pack` response read from `body`. `local` says
 /// whether the repository already has an object: a delta in the pack may name
 /// one as its base. Each entry's work is counted on `meter` as it goes: this
@@ -39,51 +42,66 @@ const MAX_RECEIVE_PACK_STATUS_BYTES: u64 = 1024 * 1024;
 /// check part way; gix's once it inflates as declared; a delta's result once
 /// its chain is within limits. A fetch that fails later still pays for what it
 /// did.
-pub(super) fn validate_upload_pack_response(
-    body: &mut dyn BufRead,
+pub(super) fn validate_upload_pack_response<R: BufRead + Seek>(
+    body: &mut R,
     limits: Limits,
     local: &dyn Fn(&gix::oid) -> bool,
     meter: &Meter,
     cancelled: &AtomicBool,
 ) -> io::Result<()> {
     check_cancelled(cancelled)?;
+    let start_pos = body.stream_position()?;
     let mut start = [0u8; 4];
     let read = read_up_to(body, &mut start)?;
     if read == 0 {
         return Ok(());
     }
-    if read == 4 && &start == b"PACK" {
-        let mut pack = Counting::new(io::Cursor::new(start).chain(body));
-        validate_pack(&mut pack, limits, local, meter, cancelled)?;
+    let mut inflater = Inflater::new();
+    let is_raw_pack = read == 4 && &start == b"PACK";
+    let unresolved_named_bases = if is_raw_pack {
+        let mut pack = Counting::new(io::Cursor::new(start).chain(&mut *body));
+        let unresolved = validate_pack(&mut pack, limits, local, meter, cancelled, &mut inflater)?;
+        if !pack.fill_buf()?.is_empty() {
+            return Err(invalid("incomplete pack checksum or trailing pack data"));
+        }
+        unresolved
+    } else {
+        let mut sideband = Sideband::new(
+            io::Cursor::new(start[..read].to_vec()).chain(&mut *body),
+            cancelled,
+        );
+        // The pack starts with the first sideband data; records before it must be
+        // negotiation lines.
+        let mut pack = Counting::new(io::BufReader::with_capacity(
+            PACK_IO_BUFFER_BYTES,
+            &mut sideband,
+        ));
         if pack.fill_buf()?.is_empty() {
             return Ok(());
         }
-        return Err(invalid("incomplete pack checksum or trailing pack data"));
-    }
-    let mut sideband = Sideband {
-        inner: io::Cursor::new(start[..read].to_vec()).chain(body),
-        pending: Vec::new(),
-        position: 0,
-        started: false,
-        ended: false,
-        records: 0,
-        cancelled,
+        let unresolved = validate_pack(&mut pack, limits, local, meter, cancelled, &mut inflater)?;
+        if !pack.fill_buf()?.is_empty() {
+            return Err(invalid("incomplete pack checksum or trailing pack data"));
+        }
+        drop(pack);
+        // The rest of the response may hold progress and a final flush only.
+        let mut rest = [0u8; 1];
+        if sideband.read(&mut rest)? != 0 {
+            return Err(invalid("incomplete pack checksum or trailing pack data"));
+        }
+        unresolved
     };
-    // The pack starts with the first sideband data; records before it must be
-    // negotiation lines.
-    let mut pack = Counting::new(io::BufReader::new(&mut sideband));
-    if pack.fill_buf()?.is_empty() {
-        return Ok(());
-    }
-    validate_pack(&mut pack, limits, local, meter, cancelled)?;
-    if !pack.fill_buf()?.is_empty() {
-        return Err(invalid("incomplete pack checksum or trailing pack data"));
-    }
-    drop(pack);
-    // The rest of the response may hold progress and a final flush only.
-    let mut rest = [0u8; 1];
-    if sideband.read(&mut rest)? != 0 {
-        return Err(invalid("incomplete pack checksum or trailing pack data"));
+    if !unresolved_named_bases.is_empty() {
+        body.seek(io::SeekFrom::Start(start_pos))?;
+        resolve_intra_pack_ref_deltas(
+            body,
+            is_raw_pack,
+            &unresolved_named_bases,
+            limits,
+            meter,
+            cancelled,
+            &mut inflater,
+        )?;
     }
     Ok(())
 }
@@ -424,6 +442,20 @@ struct Sideband<'a, R> {
     cancelled: &'a AtomicBool,
 }
 
+impl<'a, R> Sideband<'a, R> {
+    fn new(inner: R, cancelled: &'a AtomicBool) -> Self {
+        Self {
+            inner,
+            pending: Vec::new(),
+            position: 0,
+            started: false,
+            ended: false,
+            records: 0,
+            cancelled,
+        }
+    }
+}
+
 impl<R: BufRead> Read for Sideband<'_, R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         while self.position == self.pending.len() {
@@ -495,18 +527,20 @@ impl<R: BufRead> BufRead for Counting<R> {
 /// needs once gix resolves it.
 ///
 /// A chain's memory is followed through offset deltas, which name an earlier
-/// entry. A reference delta names its base by id, which is only known here
-/// for whole objects, hashed as they are inflated: its base must be one of
-/// those, or an object the repository has. Git sends offset deltas within a
-/// pack to a client that asks, as gix does, so a reference delta's base is
-/// otherwise the client's own.
+/// entry. A reference delta names its base by id. Git sends offset deltas
+/// within a pack to a client that asks, as gix does, so a reference delta's
+/// base is almost always already in the local repository (`local(base)`). Whole
+/// objects are therefore not SHA-1 hashed on the primary pass; any reference
+/// delta whose base is not in `local` is returned so the caller can hash whole
+/// objects in a fallback pass.
 fn validate_pack<R: BufRead>(
     pack: &mut Counting<R>,
     limits: Limits,
     local: &dyn Fn(&gix::oid) -> bool,
     meter: &Meter,
     cancelled: &AtomicBool,
-) -> io::Result<()> {
+    inflater: &mut Inflater,
+) -> io::Result<Vec<(gix::ObjectId, u64)>> {
     let mut signature = [0u8; 4];
     let mut version = [0u8; 4];
     let mut count = [0u8; 4];
@@ -528,10 +562,8 @@ fn validate_pack<R: BufRead>(
     // What each entry needs in memory once resolved, by its offset: itself,
     // plus every base on its chain.
     let mut chains: HashMap<u64, u64> = HashMap::with_capacity(count as usize);
-    // The pack's whole objects by id, with their sizes, and the bases
-    // reference deltas name, with what each delta adds to its base.
-    let mut whole = HashMap::new();
-    let mut named_bases = Vec::new();
+    // Reference deltas whose base is not already in the local repository.
+    let mut unresolved_named_bases = Vec::new();
     for _ in 0..count {
         check_cancelled(cancelled)?;
         let offset = pack.consumed;
@@ -540,30 +572,23 @@ fn validate_pack<R: BufRead>(
         if entry.decompressed_size > limits.max_object_bytes {
             return Err(super::storage::memory_limit_io("pack object size"));
         }
-        let kind = match entry.header {
-            Header::Commit => Some(gix::objs::Kind::Commit),
-            Header::Tree => Some(gix::objs::Kind::Tree),
-            Header::Blob => Some(gix::objs::Kind::Blob),
-            Header::Tag => Some(gix::objs::Kind::Tag),
-            Header::OfsDelta { .. } | Header::RefDelta { .. } => None,
-        };
-        // Inflated, and a whole object hashed, here and again by gix: this
-        // check's share before the work, so the ceiling can stop it; gix's
-        // once the entry is shown to inflate as declared.
+        let is_whole = matches!(
+            entry.header,
+            Header::Commit | Header::Tree | Header::Blob | Header::Tag
+        );
+        // Inflated here and again by gix, and hashed once by gix: this check's
+        // inflate share is charged before the work so the ceiling can stop it;
+        // gix's inflate and hash share once the entry inflates as declared.
         let raw = entry.decompressed_size;
-        let hashed = if kind.is_some() { raw } else { 0 };
+        let hashed = if is_whole { raw } else { 0 };
+        meter.parse(raw);
+        let inflated = inflater.inflate_entry(pack, raw, None, cancelled)?;
         meter.parse(raw);
         meter.hash(hashed);
-        let inflated = inflate_entry(pack, raw, kind, cancelled)?;
-        meter.parse(raw);
-        meter.hash(hashed);
-        if let Some(id) = inflated.id {
-            whole.insert(id, entry.decompressed_size);
-        }
         let prefix = inflated.prefix;
         // What the entry needs once resolved, with its bases, and the size of
         // the object a delta describes, which gix builds and hashes.
-        let (chain, result) = match entry.header {
+        let (chain, result, local_ref_base) = match entry.header {
             Header::OfsDelta { base_distance } => {
                 let base = offset
                     .checked_sub(base_distance)
@@ -574,7 +599,11 @@ fn validate_pack<R: BufRead>(
                 let mut prefix = prefix.as_slice();
                 delta_size(&mut prefix)?;
                 let result = delta_size(&mut prefix)?;
-                (base.saturating_add(raw).saturating_add(result), result)
+                (
+                    base.saturating_add(raw).saturating_add(result),
+                    result,
+                    None,
+                )
             }
             Header::RefDelta { base_id } => {
                 // A whole object, here or in the repository. Its size as the
@@ -584,10 +613,15 @@ fn validate_pack<R: BufRead>(
                 let base = delta_size(&mut prefix)?;
                 let result = delta_size(&mut prefix)?;
                 let added = raw.saturating_add(result);
-                named_bases.push((base_id, base, added));
-                (base.saturating_add(added), result)
+                let local_base = if local(&base_id) {
+                    Some(base)
+                } else {
+                    unresolved_named_bases.push((base_id, added));
+                    None
+                };
+                (base.saturating_add(added), result, local_base)
             }
-            _ => (raw, 0),
+            _ => (raw, 0, None),
         };
         if chain > limits.max_chain_bytes {
             return Err(super::storage::memory_limit_io("pack delta chain"));
@@ -595,25 +629,52 @@ fn validate_pack<R: BufRead>(
         // Charged once the chain's check has bounded what the delta declares.
         meter.parse(result);
         meter.hash(result);
+        if let Some(declared) = local_ref_base {
+            // gix reads the base from the repository to resolve the delta,
+            // and writes and hashes it to complete the thin pack: at the
+            // size the delta declares, within its chain's limit.
+            meter.parse(declared);
+            meter.hash(declared);
+        }
         chains.insert(offset, chain);
     }
     let mut checksum = [0u8; 20];
     pack.read_exact(&mut checksum)
         .map_err(|_| invalid("incomplete pack checksum or trailing pack data"))?;
-    for (base, declared, added) in named_bases {
+    Ok(unresolved_named_bases)
+}
+
+/// Fallback pass run only when a pack contains `RefDelta` entries whose base
+/// is not in the local repository (rare when `ofs-delta` is negotiated).
+/// Re-reads the pack to hash whole objects and verify each unresolved base.
+fn resolve_intra_pack_ref_deltas<R: BufRead>(
+    body: &mut R,
+    is_raw_pack: bool,
+    unresolved: &[(gix::ObjectId, u64)],
+    limits: Limits,
+    meter: &Meter,
+    cancelled: &AtomicBool,
+    inflater: &mut Inflater,
+) -> io::Result<()> {
+    let wanted: HashSet<gix::ObjectId> = unresolved.iter().map(|(id, _)| *id).collect();
+    let whole = if is_raw_pack {
+        let mut pack = Counting::new(body);
+        hash_wanted_whole_objects(&mut pack, &wanted, meter, cancelled, inflater)?
+    } else {
+        let mut sideband = Sideband::new(body, cancelled);
+        let mut pack = Counting::new(io::BufReader::with_capacity(
+            PACK_IO_BUFFER_BYTES,
+            &mut sideband,
+        ));
+        hash_wanted_whole_objects(&mut pack, &wanted, meter, cancelled, inflater)?
+    };
+    for &(base, added) in unresolved {
         check_cancelled(cancelled)?;
         match whole.get(&base) {
             Some(size) if size.saturating_add(added) > limits.max_chain_bytes => {
                 return Err(super::storage::memory_limit_io("pack delta chain"));
             }
             Some(_) => {}
-            None if local(&base) => {
-                // gix reads the base from the repository to resolve the delta,
-                // and writes and hashes it to complete the thin pack: at the
-                // size the delta declares, within its chain's limit.
-                meter.parse(declared);
-                meter.hash(declared);
-            }
             None => {
                 return Err(invalid(
                     "a pack delta's base is neither a whole object in the pack nor in the \
@@ -625,86 +686,142 @@ fn validate_pack<R: BufRead>(
     Ok(())
 }
 
+fn hash_wanted_whole_objects<R: BufRead>(
+    pack: &mut Counting<R>,
+    wanted: &HashSet<gix::ObjectId>,
+    meter: &Meter,
+    cancelled: &AtomicBool,
+    inflater: &mut Inflater,
+) -> io::Result<HashMap<gix::ObjectId, u64>> {
+    let mut header = [0u8; 12];
+    pack.read_exact(&mut header)
+        .map_err(|_| invalid("incomplete pack header"))?;
+    let count = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    let mut whole = HashMap::new();
+    for _ in 0..count {
+        check_cancelled(cancelled)?;
+        let offset = pack.consumed;
+        let entry = gix::odb::pack::data::Entry::from_read(pack, offset, 20)
+            .map_err(|_| invalid("invalid pack object header"))?;
+        let kind = match entry.header {
+            Header::Commit => Some(gix::objs::Kind::Commit),
+            Header::Tree => Some(gix::objs::Kind::Tree),
+            Header::Blob => Some(gix::objs::Kind::Blob),
+            Header::Tag => Some(gix::objs::Kind::Tag),
+            Header::OfsDelta { .. } | Header::RefDelta { .. } => None,
+        };
+        let raw = entry.decompressed_size;
+        meter.parse(raw);
+        if kind.is_some() {
+            meter.hash(raw);
+        }
+        let inflated = inflater.inflate_entry(pack, raw, kind, cancelled)?;
+        if let Some(id) = inflated.id
+            && wanted.contains(&id)
+        {
+            whole.insert(id, raw);
+        }
+    }
+    Ok(whole)
+}
+
+/// Reusable zlib decompressor and scratch buffer shared across all entries in a pack.
+struct Inflater {
+    decoder: flate2::Decompress,
+    output: Vec<u8>,
+}
+
+impl Inflater {
+    fn new() -> Self {
+        Self {
+            decoder: flate2::Decompress::new(true),
+            output: vec![0u8; PACK_IO_BUFFER_BYTES],
+        }
+    }
+
+    /// Inflates one entry from `input`, consuming exactly its compressed bytes;
+    /// a whole object of `kind` is hashed as it inflates.
+    fn inflate_entry(
+        &mut self,
+        input: &mut dyn BufRead,
+        expected: u64,
+        kind: Option<gix::objs::Kind>,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Inflated> {
+        self.decoder.reset(true);
+        let mut prefix = Vec::with_capacity(20);
+        let mut hasher = kind.map(|kind| {
+            let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+            hasher.update(&gix::objs::encode::loose_header(kind, expected));
+            hasher
+        });
+        loop {
+            check_cancelled(cancelled)?;
+            let available = input.fill_buf()?;
+            if available.is_empty() {
+                return Err(invalid("incomplete compressed pack object"));
+            }
+            let previous_in = self.decoder.total_in();
+            let previous_out = self.decoder.total_out();
+            let status = self
+                .decoder
+                .decompress(available, &mut self.output, flate2::FlushDecompress::None)
+                .map_err(|_| invalid("invalid compressed pack object"))?;
+            let consumed = usize::try_from(
+                self.decoder
+                    .total_in()
+                    .checked_sub(previous_in)
+                    .ok_or_else(|| invalid("invalid compressed offset"))?,
+            )
+            .map_err(|_| invalid("compressed size overflow"))?;
+            if consumed > available.len() {
+                return Err(invalid("invalid compressed input size"));
+            }
+            input.consume(consumed);
+            if self.decoder.total_out() > expected {
+                return Err(invalid("pack object exceeds declared inflated size"));
+            }
+            let written = usize::try_from(
+                self.decoder
+                    .total_out()
+                    .checked_sub(previous_out)
+                    .ok_or_else(|| invalid("invalid inflated offset"))?,
+            )
+            .map_err(|_| invalid("inflated size overflow"))?;
+            let inflated = self
+                .output
+                .get(..written)
+                .ok_or_else(|| invalid("invalid inflated output size"))?;
+            let room = 20usize
+                .checked_sub(prefix.len())
+                .ok_or_else(|| invalid("invalid delta prefix length"))?;
+            prefix.extend_from_slice(&inflated[..inflated.len().min(room)]);
+            if let Some(hasher) = &mut hasher {
+                hasher.update(inflated);
+            }
+            if status == flate2::Status::StreamEnd {
+                if self.decoder.total_out() != expected {
+                    return Err(invalid("pack object inflated size mismatch"));
+                }
+                let id = hasher
+                    .map(gix::hash::Hasher::try_finalize)
+                    .transpose()
+                    .map_err(|_| invalid("pack object hash failed"))?;
+                return Ok(Inflated { prefix, id });
+            }
+            if consumed == 0 && written == 0 {
+                return Err(invalid("incomplete compressed pack object"));
+            }
+        }
+    }
+}
+
 /// What inflating an entry learned.
 struct Inflated {
     /// The first bytes it inflates to: a delta's size header.
     prefix: Vec<u8>,
     /// A whole object's id.
     id: Option<gix::ObjectId>,
-}
-
-/// Inflates one entry from `input`, consuming exactly its compressed bytes;
-/// a whole object of `kind` is hashed as it inflates.
-fn inflate_entry(
-    input: &mut dyn BufRead,
-    expected: u64,
-    kind: Option<gix::objs::Kind>,
-    cancelled: &AtomicBool,
-) -> io::Result<Inflated> {
-    let mut decoder = flate2::Decompress::new(true);
-    let mut output = [0u8; 8192];
-    let mut prefix = Vec::with_capacity(20);
-    let mut hasher = kind.map(|kind| {
-        let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
-        hasher.update(&gix::objs::encode::loose_header(kind, expected));
-        hasher
-    });
-    loop {
-        check_cancelled(cancelled)?;
-        let available = input.fill_buf()?;
-        if available.is_empty() {
-            return Err(invalid("incomplete compressed pack object"));
-        }
-        let previous_in = decoder.total_in();
-        let previous_out = decoder.total_out();
-        let status = decoder
-            .decompress(available, &mut output, flate2::FlushDecompress::None)
-            .map_err(|_| invalid("invalid compressed pack object"))?;
-        let consumed = usize::try_from(
-            decoder
-                .total_in()
-                .checked_sub(previous_in)
-                .ok_or_else(|| invalid("invalid compressed offset"))?,
-        )
-        .map_err(|_| invalid("compressed size overflow"))?;
-        if consumed > available.len() {
-            return Err(invalid("invalid compressed input size"));
-        }
-        input.consume(consumed);
-        if decoder.total_out() > expected {
-            return Err(invalid("pack object exceeds declared inflated size"));
-        }
-        let written = usize::try_from(
-            decoder
-                .total_out()
-                .checked_sub(previous_out)
-                .ok_or_else(|| invalid("invalid inflated offset"))?,
-        )
-        .map_err(|_| invalid("inflated size overflow"))?;
-        let inflated = output
-            .get(..written)
-            .ok_or_else(|| invalid("invalid inflated output size"))?;
-        let room = 20usize
-            .checked_sub(prefix.len())
-            .ok_or_else(|| invalid("invalid delta prefix length"))?;
-        prefix.extend_from_slice(&inflated[..inflated.len().min(room)]);
-        if let Some(hasher) = &mut hasher {
-            hasher.update(inflated);
-        }
-        if status == flate2::Status::StreamEnd {
-            if decoder.total_out() != expected {
-                return Err(invalid("pack object inflated size mismatch"));
-            }
-            let id = hasher
-                .map(gix::hash::Hasher::try_finalize)
-                .transpose()
-                .map_err(|_| invalid("pack object hash failed"))?;
-            return Ok(Inflated { prefix, id });
-        }
-        if consumed == 0 && written == 0 {
-            return Err(invalid("incomplete compressed pack object"));
-        }
-    }
 }
 
 fn delta_size(bytes: &mut &[u8]) -> io::Result<u64> {
@@ -853,6 +970,23 @@ mod tests {
             compressed_entry(Header::RefDelta { base_id }, &delta),
         ]);
         check(&in_pack, false).unwrap();
+        // Sideband-wrapped intra-pack RefDelta also resolves through the fallback pass.
+        check(&sideband(&in_pack), false).unwrap();
+        // An intra-pack RefDelta whose actual whole-object base overflows max_chain_bytes is refused.
+        let tight = Limits {
+            max_records: 16,
+            max_object_bytes: BUDGET,
+            max_chain_bytes: 20,
+        };
+        let err = super::validate_upload_pack_response(
+            &mut io::Cursor::new(&in_pack),
+            tight,
+            &|_| false,
+            &Meter::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("delta chain"), "{err}");
         let thin = complete_pack(&[compressed_entry(Header::RefDelta { base_id }, &delta)]);
         check(&thin, true).unwrap();
         let error = check(&thin, false).unwrap_err();
@@ -882,7 +1016,7 @@ mod tests {
         assert_eq!(
             meter.fuel(),
             crate::runtime::fuel::PARSE.cost(2 * inflated)
-                + crate::runtime::fuel::HASH.cost(2 * inflated)
+                + crate::runtime::fuel::HASH.cost(inflated)
         );
     }
 
@@ -922,13 +1056,14 @@ mod tests {
         )
         .unwrap();
         assert!(pack.len() < 2_000, "{}", pack.len());
-        // The base inflated and hashed twice; each delta's instructions
-        // inflated twice, and the object it describes built and hashed once.
+        // The base is inflated twice and hashed once by gix; each delta's
+        // instructions are inflated twice, and the object it describes is
+        // built and hashed once.
         let delta = copy.len() as u64;
         assert_eq!(
             meter.fuel(),
             crate::runtime::fuel::PARSE.cost(2 * base + 50 * (2 * delta + base))
-                + crate::runtime::fuel::HASH.cost(2 * base + 50 * base)
+                + crate::runtime::fuel::HASH.cost(base + 50 * base)
         );
     }
 
