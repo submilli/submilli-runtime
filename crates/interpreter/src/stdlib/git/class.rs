@@ -8,7 +8,9 @@ use wasmtime::{
 
 use super::MODULE_NAME;
 use crate::runtime::StoreData;
-use crate::runtime::host::{fatal_host_error, register_host_fn_async, write_submilli_string};
+use crate::runtime::host::{
+    fatal_host_error, register_host_fn_async, write_submilli_string, write_submilli_string_struct,
+};
 use crate::runtime::intrinsic_types::{IntrinsicTypes, build_intrinsic_types, intrinsic_types};
 use crate::runtime::prelude::iterator::as_struct;
 
@@ -281,8 +283,8 @@ fn install_factories(
             move |caller, params, results| {
                 let class = class.clone();
                 Box::pin(async move {
-                    let path = super::install::open_repository(caller, params).await?;
-                    *abi_result(results, 0)? = new_instance(caller, &class, path)?;
+                    let opened = super::install::open_repository(caller, params).await?;
+                    *abi_result(results, 0)? = finish_instance(caller, &class, opened)?;
                     Ok(())
                 })
             }
@@ -305,8 +307,8 @@ fn install_factories(
             move |caller, params, results| {
                 let class = class.clone();
                 Box::pin(async move {
-                    let path = super::install::init_repository(caller, params).await?;
-                    *abi_result(results, 0)? = new_instance(caller, &class, path)?;
+                    let opened = super::install::init_repository(caller, params).await?;
+                    *abi_result(results, 0)? = finish_instance(caller, &class, opened)?;
                     Ok(())
                 })
             }
@@ -329,8 +331,8 @@ fn install_factories(
             move |caller, params, results| {
                 let class = class.clone();
                 Box::pin(async move {
-                    let path = super::install::clone_repository(caller, params).await?;
-                    *abi_result(results, 0)? = new_instance(caller, &class, path)?;
+                    let opened = super::install::clone_repository(caller, params).await?;
+                    *abi_result(results, 0)? = finish_instance(caller, &class, opened)?;
                     Ok(())
                 })
             }
@@ -362,8 +364,8 @@ fn install_constructor(
         move |caller, params, results| {
             let class = class.clone();
             Box::pin(async move {
-                let path = super::install::open_repository(caller, params).await?;
-                *abi_result(results, 0)? = new_instance(caller, &class, path)?;
+                let opened = super::install::open_repository(caller, params).await?;
+                *abi_result(results, 0)? = finish_instance(caller, &class, opened)?;
                 Ok(())
             })
         },
@@ -382,12 +384,16 @@ fn install_constructor(
         ),
         |caller, params, _results| {
             Box::pin(async move {
-                let path = super::install::open_repository(
+                let (call, path) = super::install::open_repository(
                     caller,
                     std::slice::from_ref(abi_arg(params, 1)?),
                 )
                 .await?;
-                payload(caller, abi_arg(params, 0)?)?.set(&mut *caller, 0, path)?;
+                let path_val = Val::AnyRef(Some(
+                    write_submilli_string_struct(caller, &path)?.to_anyref(),
+                ));
+                payload(caller, abi_arg(params, 0)?)?.set(&mut *caller, 0, path_val)?;
+                call.record_path_response(&*caller, &path);
                 Ok(())
             })
         },
@@ -405,6 +411,19 @@ fn payload(caller: &mut Caller<'_, StoreData>, receiver: &Val) -> Result<Rooted<
 
 pub(super) fn path(caller: &mut Caller<'_, StoreData>, receiver: &Val) -> Result<Val> {
     payload(caller, receiver)?.get(&mut *caller, 0)
+}
+
+fn finish_instance(
+    caller: &mut Caller<'_, StoreData>,
+    class: &RepositoryClass,
+    (call, path): (super::GitCall, String),
+) -> Result<Val> {
+    let path_val = Val::AnyRef(Some(
+        write_submilli_string_struct(caller, &path)?.to_anyref(),
+    ));
+    let instance = new_instance(caller, class, path_val)?;
+    call.record_path_response(&*caller, &path);
+    Ok(instance)
 }
 
 fn new_instance(

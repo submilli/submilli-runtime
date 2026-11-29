@@ -23,7 +23,8 @@ mod work;
 mod worker;
 
 use crate::runtime::Vfs;
-use crate::runtime::decision::{CallOrigin, CallSite, EntryPath};
+use crate::runtime::call_log::{Payload, Side, mask_url, record_payload};
+use crate::runtime::decision::{CallOrigin, CallSite, CallTicket, EntryPath};
 use crate::runtime::fuel;
 use crate::runtime::{HttpClient, MetricsSink, SecretProvider, SecurityCheck, StoreData};
 use crate::stdlib::shared::running_package;
@@ -68,9 +69,8 @@ struct Job {
     algorithm_fuel: Arc<work::AlgorithmWork>,
     denial: Arc<Mutex<Option<(String, String)>>>,
     history_cache: Option<Arc<log_cache::Cache>>,
-    /// Where in the program, and in a package, the operation started; captured only
-    /// while recording.
-    origin: CallOrigin,
+    /// The `git.<op>` call record opened on the host side, when one is active.
+    call_ticket: Option<CallTicket>,
 }
 impl Job {
     fn remote_capability(&self) -> &'static str {
@@ -91,11 +91,15 @@ impl Job {
     fn check(&self, capability: &str, context: Value) -> Result<()> {
         self.check_cancelled()?;
         // Git's decisions are made on a worker thread, after the program's stack is gone;
-        // they reuse the origin the host call captured on entry.
+        // they attach to the call `GitCall::execute` opened, or open their own in direct
+        // worker tests.
         let site = CallSite::new(
             self.security
                 .recorder()
-                .map(|recorder| recorder.begin_call(&self.caller, capability, self.origin.clone())),
+                .map(|recorder| match self.call_ticket {
+                    Some(ticket) => recorder.decision_in_call(ticket, &self.caller, capability),
+                    None => recorder.begin_call(&self.caller, capability, CallOrigin::default()),
+                }),
             EntryPath::Git,
         );
         crate::stdlib::shared::check_and_audit(
@@ -473,13 +477,119 @@ struct GitRequest<A> {
     arguments: A,
 }
 
+fn path_meta(path: &str, (): &()) -> Value {
+    serde_json::json!({ "path": path })
+}
+
+fn init_meta(path: &str, options: &Value) -> Value {
+    serde_json::json!({ "path": path, "options": pick_fields(options, &["branch"]) })
+}
+
+fn log_meta(path: &str, options: &Value) -> Value {
+    serde_json::json!({
+        "path": path,
+        "options": pick_fields(options, &["limit", "offset", "path", "ref"]),
+    })
+}
+
+fn diff_meta(path: &str, options: &Value) -> Value {
+    serde_json::json!({
+        "path": path,
+        "options": pick_fields(options, &["mode", "from", "to"]),
+    })
+}
+
+fn show_meta(path: &str, args: &ShowArguments) -> Value {
+    serde_json::json!({ "path": path, "ref": args.revision, "file": args.path })
+}
+
+fn ls_meta(path: &str, args: &ListArguments) -> Value {
+    serde_json::json!({ "path": path, "ref": args.revision, "dir": args.path })
+}
+
+fn clone_meta(path: &str, args: &CloneArguments) -> Value {
+    serde_json::json!({
+        "path": path,
+        "url": mask_url(&args.url),
+        "options": pick_fields(&args.options, &["branch", "depth", "shallow"]),
+    })
+}
+
+fn add_meta(path: &str, paths: &Vec<String>) -> Value {
+    serde_json::json!({ "path": path, "paths": paths })
+}
+
+fn commit_meta(path: &str, args: &CommitArguments) -> Value {
+    serde_json::json!({
+        "path": path,
+        "message": args.message,
+        "allowEmpty": args.allow_empty,
+    })
+}
+
+fn branch_meta(path: &str, args: &BranchArguments) -> Value {
+    serde_json::json!({ "path": path, "name": args.name, "start": args.start })
+}
+
+fn switch_branch_meta(path: &str, name: &String) -> Value {
+    serde_json::json!({ "path": path, "name": name })
+}
+
+fn remote_meta(path: &str, args: &RemoteArguments) -> Value {
+    serde_json::json!({
+        "path": path,
+        "name": args.name,
+        "url": mask_url(&args.url),
+    })
+}
+
+fn fetch_meta(path: &str, args: &FetchArguments) -> Value {
+    match args.depth {
+        FetchDepth::Default => serde_json::json!({
+            "path": path,
+            "remote": args.remote,
+            "branch": args.branch,
+        }),
+        FetchDepth::Shallow(commits) => serde_json::json!({
+            "path": path,
+            "remote": args.remote,
+            "branch": args.branch,
+            "depth": commits.get(),
+        }),
+        FetchDepth::Full => serde_json::json!({
+            "path": path,
+            "remote": args.remote,
+            "branch": args.branch,
+            "shallow": false,
+        }),
+    }
+}
+
+fn push_meta(path: &str, args: &PushArguments) -> Value {
+    serde_json::json!({ "path": path, "remote": args.remote, "branch": args.branch })
+}
+
+fn pick_fields(options: &Value, keys: &[&str]) -> Value {
+    let Some(source) = options.as_object() else {
+        return serde_json::json!({});
+    };
+    let mut picked = serde_json::Map::new();
+    for &key in keys {
+        if let Some(value) = source.get(key).filter(|value| !value.is_null()) {
+            picked.insert(key.to_owned(), value.clone());
+        }
+    }
+    Value::Object(picked)
+}
+
 /// A single call's native-memory reservation. The blocking worker retains the
 /// reservation if the awaiting guest is cancelled.
-struct GitCall {
+pub(super) struct GitCall {
     operation: &'static str,
     config: GitConfig,
     budget: Arc<WorkingBudget>,
     max_bytes: u64,
+    ticket: Option<CallTicket>,
 }
 impl GitCall {
     fn new(caller: &Caller<'_, StoreData>, operation: &'static str) -> Result<Self> {
@@ -496,22 +606,55 @@ impl GitCall {
             config,
             budget,
             max_bytes,
+            ticket: None,
         })
     }
 
-    async fn execute<A, T, F>(
-        &self,
+    fn record_response(&self, caller: &Caller<'_, StoreData>, body: &[u8]) {
+        record_payload(caller, self.ticket, Side::Response, || {
+            Payload::meta(Value::Null).with_body(body)
+        });
+    }
+
+    pub(super) fn record_path_response(&self, caller: &Caller<'_, StoreData>, path: &str) {
+        record_payload(caller, self.ticket, Side::Response, || {
+            Payload::meta(Value::Null).with_owned_body(
+                serde_json::to_vec(&serde_json::json!({ "path": path })).unwrap_or_default(),
+            )
+        });
+    }
+
+    async fn execute<A, T, M, F>(
+        &mut self,
         caller: &mut Caller<'_, StoreData>,
         path: String,
         arguments: A,
+        request_meta: M,
         operation: F,
     ) -> Result<T>
     where
         A: Serialize + Send + 'static,
         T: Serialize + DeserializeOwned + Send + 'static,
+        M: FnOnce(&str, &A) -> Value,
         F: FnOnce(&Vfs, &Job, A) -> Result<T> + Send + 'static,
     {
         let op = self.operation;
+        let principal = running_package(&*caller)
+            .map_err(|_| crate::runtime::host::fatal_host_error("git: cannot identify caller"))?;
+        let mut origin_captured = false;
+        let call_ticket = caller.data().security_check.recorder().map(|recorder| {
+            let origin = if recorder.wants_operation_line() {
+                origin_captured = true;
+                crate::stdlib::shared::capture_origin(&*caller, recorder)
+            } else {
+                CallOrigin::default()
+            };
+            recorder.begin_operation(&principal, &format!("git.{op}"), origin)
+        });
+        self.ticket = call_ticket;
+        record_payload(&*caller, call_ticket, Side::Request, || {
+            Payload::meta(request_meta(&path, &arguments))
+        });
         let config = self.config.clone();
         let max_bytes = self.max_bytes;
         let worker_budget = Arc::clone(&self.budget);
@@ -522,12 +665,24 @@ impl GitCall {
         };
         effects::execute(caller, "git", request, move |caller, _, request| {
             Box::pin(async move {
+                // When the call cap stopped `wants_operation_line` up front, a live worker
+                // run may still keep `DecisionRecord`s that want the caller's line; a
+                // durable replay never reaches this closure and pays no backtrace.
+                let call_ticket = match call_ticket {
+                    Some(mut ticket) if !origin_captured => {
+                        if let Some(recorder) = caller.data().security_check.recorder()
+                            && recorder.wants_line()
+                        {
+                            ticket.line =
+                                crate::stdlib::shared::capture_origin(&*caller, recorder).line;
+                        }
+                        Some(ticket)
+                    }
+                    other => other,
+                };
                 let path = request.path;
                 let args = request.arguments;
                 let budget = worker_budget;
-                let principal = running_package(&*caller).map_err(|_| {
-                    crate::runtime::host::fatal_host_error("git: cannot identify caller")
-                })?;
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let cancel_guard = CancelOnDrop(cancelled.clone());
                 // The worker stops itself once its work passes what the run has left.
@@ -556,7 +711,7 @@ impl GitCall {
                     algorithm_fuel: Arc::new(work::AlgorithmWork::with_meter(Arc::clone(&meter))),
                     denial: Arc::new(Mutex::new(None)),
                     history_cache: caller.data().git_history.clone(),
-                    origin: crate::stdlib::shared::call_origin(&*caller),
+                    call_ticket,
                 };
                 let vfs = caller.data().vfs.clone();
                 let denial = job.denial.clone();

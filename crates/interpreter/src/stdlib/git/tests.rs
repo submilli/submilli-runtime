@@ -3210,3 +3210,493 @@ fn shallow_commits_rejects_blank_lines_and_directory_shallow_file() {
             .contains("invalid shallow file")
     );
 }
+
+#[tokio::test]
+async fn git_operations_record_call_log_results_without_effects_or_secrets() {
+    use crate::runtime::{BodyCopy, CallOutcome, DecisionLog, DecisionLogConfig, EntryPath};
+
+    struct AllowExceptDeniedPath;
+    impl SecurityCheck for AllowExceptDeniedPath {
+        fn check(&self, caller: &str, capability: &str, context: &Value) -> CheckOutcome {
+            assert_eq!(caller, "main");
+            if context.get("path").and_then(Value::as_str) == Some("/denied") {
+                return CheckOutcome::Deny {
+                    rule: Some(0),
+                    reason: format!("denied {capability}"),
+                };
+            }
+            CheckOutcome::Allow { rule: None }
+        }
+    }
+
+    type WireExchange = (
+        String,
+        String,
+        Vec<u8>,
+        crate::stdlib::http::transport::HttpResponse,
+        Vec<u8>,
+    );
+    struct RecordGitHttp {
+        inner: PushServer,
+        exchanges: Arc<Mutex<Vec<WireExchange>>>,
+    }
+    struct ReplayGitHttp {
+        exchanges: Arc<Mutex<Vec<WireExchange>>>,
+        cursor: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for RecordGitHttp {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            panic!("Git must not use a redirect-following transport")
+        }
+
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            let mut captured = Vec::new();
+            let response = self
+                .inner
+                .send_without_redirects_to(request, &mut captured)
+                .await?;
+            body_out.write_all(&captured).unwrap();
+            self.exchanges.lock().unwrap().push((
+                request.method.clone(),
+                request.url.clone(),
+                request.body.clone(),
+                response.clone(),
+                captured,
+            ));
+            Ok(response)
+        }
+
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for ReplayGitHttp {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            panic!("Git must not use a redirect-following transport")
+        }
+
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            let index = self.cursor.fetch_add(1, Ordering::SeqCst);
+            let entries = self.exchanges.lock().unwrap();
+            let (method, url, req_body, response, body) = &entries[index];
+            assert_eq!(
+                (&request.method, &request.url, &request.body),
+                (method, url, req_body)
+            );
+            body_out.write_all(body).unwrap();
+            Ok(response.clone())
+        }
+
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    let script = r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+
+        function main(): void {
+            const initOpts = { branch: "main", extraSecret: "undeclared-opt-secret" };
+            const seed = Repository.init("/seed", initOpts);
+            seed.addRemote("origin", "https://example.com/temp.git");
+            seed.setRemoteUrl("origin", "https://example.com/repo.git");
+            fs.writeText("/seed/notes.txt", "x".repeat(16384));
+            fs.write("/seed/bin.dat", new Uint8Array([0xff, 0x00, 0xfe]));
+            seed.add(["notes.txt", "bin.dat"]);
+            const firstId = seed.commit("seed commit");
+            assert(firstId.length === 40);
+            seed.createBranch("topic");
+            seed.switchBranch("topic");
+            seed.switchBranch("main");
+            const firstPush = seed.push("origin", "main");
+            assert(!firstPush.upToDate);
+
+            const cloneOpts = { branch: "main", depth: 5, extraSecret: "undeclared-opt-secret" };
+            const cloned = Repository.clone("https://example.com/repo.git", "/clone", cloneOpts);
+            assert(cloned.status().clean);
+
+            fs.writeText("/seed/notes.txt", "y".repeat(16384));
+            seed.add(["notes.txt"]);
+            seed.commit("second commit");
+            seed.push("origin", "main");
+
+            const repo = Repository.open("/clone");
+            const fetched = repo.fetch("origin", "main", { depth: 5 });
+            assert(fetched.branches.length === 1);
+            const pulled = repo.pull("origin", "main", { shallow: false });
+            assert(pulled.previous !== pulled.current);
+            assert(repo.status().clean);
+            const logOpts = { limit: 2, extraSecret: "undeclared-opt-secret" };
+            assert(repo.log(logOpts).commits.length === 2);
+            fs.writeText("/clone/local.txt", "working\n");
+            const diffOpts = { mode: "working", extraSecret: "undeclared-opt-secret" };
+            assert(repo.diff(diffOpts).patch.length === 0);
+            fs.remove("/clone/local.txt");
+            assert(repo.ls("HEAD").length === 2);
+            assert(repo.show("HEAD", "notes.txt").length === 16384);
+            assert(repo.show("HEAD", "bin.dat").length === 3);
+            assert(repo.branches().length >= 1);
+            assert(repo.remotes()[0].url === "https://example.com/repo.git");
+
+            for (const attempt of [
+                () => { Repository.clone("https://user:url-secret@example.com/repo.git?token=query-secret", "/bad"); },
+                () => { Repository.clone("oauth2:glpat-url-secret@gitlab.com/org/repo.git", "/bad"); },
+                () => { repo.addRemote("bad", "https://user:url-secret@example.com/repo.git?token=query-secret"); },
+                () => { repo.addRemote("bad", "user:url-secret@github.com:org/repo.git"); },
+                () => { repo.setRemoteUrl("origin", "https://user:url-secret@example.com/repo.git?token=query-secret"); },
+                () => { Repository.open("/denied"); },
+            ]) {
+                let caught = false;
+                try { attempt(); } catch (e: Error) { caught = true; }
+                assert(caught);
+            }
+        }
+    "#;
+
+    let run_workflow = |config: Option<DecisionLogConfig>| async move {
+        let upstream = bare_upstream();
+        let http = Arc::new(PushServer::new(
+            upstream.path().to_owned(),
+            PushAuthMode::Always,
+        ));
+        let tokens = Arc::new(Token(std::sync::atomic::AtomicU64::new(0)));
+        let vfs = Vfs::tempdir().unwrap();
+        let mut data = test_data(vfs);
+        assert!(data.effects.is_none());
+        data.http_client = http;
+        data.secret_provider = tokens.clone();
+        data.security_check = Arc::new(AllowExceptDeniedPath);
+        let log = config.map(|cfg| DecisionLog::install(&mut data, cfg));
+        let fuel = host_fuel_of(script, data).await;
+        assert!(tokens.0.load(Ordering::Relaxed) > 0);
+        (fuel, log.map(|log| log.finish()))
+    };
+
+    let (_, log) = run_workflow(Some(DecisionLogConfig::default())).await;
+    let (_, capped_log) = run_workflow(Some(DecisionLogConfig {
+        max_payload_bytes: 32,
+        ..DecisionLogConfig::default()
+    }))
+    .await;
+
+    // `git upload-pack` sideband progress and multi-threaded pack compression vary wire
+    // byte counts across subprocess spawns under CI load; record the first run's wire
+    // exchanges and replay those exact bytes so fuel parity isolates `DecisionLog`.
+    let parity_upstream = tempfile::tempdir().unwrap();
+    native(parity_upstream.path(), &["init", "-b", "main"]);
+    native(parity_upstream.path(), &["config", "user.name", "Upstream"]);
+    native(
+        parity_upstream.path(),
+        &["config", "user.email", "upstream@example.com"],
+    );
+    std::fs::write(parity_upstream.path().join("notes.txt"), "deterministic\n").unwrap();
+    native(parity_upstream.path(), &["add", "."]);
+    native(parity_upstream.path(), &["commit", "-m", "fixed"]);
+    let parity_script = r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/repo");
+            repo.fetch("origin", "main");
+            assert(repo.status().clean);
+            assert(repo.log().commits.length === 1);
+            assert(repo.diff().patch.length === 0);
+            assert(repo.ls("HEAD").length === 1);
+            assert(repo.show("HEAD", "notes.txt").length === 14);
+            assert(repo.branches().length === 1);
+            assert(repo.remotes().length === 1);
+        }
+    "#;
+    let exchanges = Arc::new(Mutex::new(Vec::new()));
+    let mut unrecorded_data = test_data(Vfs::tempdir().unwrap());
+    unrecorded_data.http_client = Arc::new(RecordGitHttp {
+        inner: PushServer::new(parity_upstream.path().to_owned(), PushAuthMode::None),
+        exchanges: Arc::clone(&exchanges),
+    });
+    unrecorded_data.security_check = Arc::new(AllowExceptDeniedPath);
+    let unrecorded_fuel = host_fuel_of(parity_script, unrecorded_data).await;
+
+    let replay_http = Arc::new(ReplayGitHttp {
+        exchanges: Arc::clone(&exchanges),
+        cursor: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut recorded_data = test_data(Vfs::tempdir().unwrap());
+    recorded_data.http_client = replay_http.clone();
+    recorded_data.security_check = Arc::new(AllowExceptDeniedPath);
+    let _ = DecisionLog::install(&mut recorded_data, DecisionLogConfig::default());
+    let recorded_fuel = host_fuel_of(parity_script, recorded_data).await;
+    assert_eq!(
+        replay_http.cursor.load(Ordering::SeqCst),
+        exchanges.lock().unwrap().len()
+    );
+    assert_eq!(recorded_fuel, unrecorded_fuel);
+
+    let log = log.expect("recorded output");
+    let capped_log = capped_log.expect("capped output");
+
+    let serialized_calls = serde_json::to_string(&log.calls).unwrap();
+    let serialized_decisions = serde_json::to_string(&log.records).unwrap();
+    for secret in [
+        "host-only-token",
+        "url-secret",
+        "glpat-url-secret",
+        "query-secret",
+        "undeclared-opt-secret",
+    ] {
+        assert!(
+            !serialized_calls.contains(secret),
+            "{secret} leaked in calls"
+        );
+        assert!(
+            !serialized_decisions.contains(secret),
+            "{secret} leaked in decisions"
+        );
+    }
+    assert!(
+        serialized_calls.contains("https://[masked]@example.com/repo.git?token=[masked]"),
+        "{serialized_calls}"
+    );
+
+    let git_calls: Vec<_> = log
+        .calls
+        .iter()
+        .filter(|call| call.capability.starts_with("git."))
+        .collect();
+    assert!(
+        !git_calls
+            .iter()
+            .any(|call| matches!(call.capability.as_str(), "git.read" | "git.write")),
+        "worker policy gates must attach to their high-level git.<op> call: {git_calls:#?}"
+    );
+
+    for expected in [
+        "git.init",
+        "git.addRemote",
+        "git.setRemoteUrl",
+        "git.add",
+        "git.commit",
+        "git.createBranch",
+        "git.switchBranch",
+        "git.push",
+        "git.clone",
+        "git.open",
+        "git.fetch",
+        "git.pull",
+        "git.status",
+        "git.log",
+        "git.diff",
+        "git.ls",
+        "git.show",
+        "git.branches",
+        "git.remotes",
+    ] {
+        assert!(
+            git_calls
+                .iter()
+                .any(|call| call.capability == expected
+                    && call.outcome == Some(CallOutcome::Returned)),
+            "missing completed {expected}: {git_calls:#?}"
+        );
+    }
+
+    // Clone, fetch, and pull record only their small guest summary JSON, never packfile bytes.
+    for summary_op in ["git.clone", "git.fetch", "git.pull"] {
+        let call = git_calls
+            .iter()
+            .find(|call| {
+                call.capability == summary_op && call.outcome == Some(CallOutcome::Returned)
+            })
+            .unwrap();
+        let response = call.response.as_ref().expect("summary response");
+        assert!(
+            response.bytes > 0 && response.bytes < 256,
+            "{summary_op} recorded {} bytes: {response:?}",
+            response.bytes
+        );
+    }
+
+    let shows: Vec<_> = git_calls
+        .iter()
+        .filter(|call| call.capability == "git.show")
+        .collect();
+    assert_eq!(shows.len(), 2);
+    let text_show = shows[0].response.as_ref().unwrap();
+    assert_eq!(text_show.bytes, 16_384);
+    assert!(matches!(&text_show.body, Some(BodyCopy::Text(text)) if text.len() == 16_384));
+    let binary_show = shows[1].response.as_ref().unwrap();
+    assert_eq!(binary_show.bytes, 3);
+    assert!(matches!(&binary_show.body, Some(BodyCopy::Base64(_))));
+
+    let capped_show = capped_log
+        .calls
+        .iter()
+        .find(|call| call.capability == "git.show")
+        .unwrap()
+        .response
+        .as_ref()
+        .unwrap();
+    assert!(capped_show.truncated);
+    assert_eq!(capped_show.bytes, 16_384);
+    assert!(matches!(&capped_show.body, Some(BodyCopy::Text(text)) if text.len() == 32));
+
+    let commits: Vec<_> = git_calls
+        .iter()
+        .filter(|call| call.capability == "git.commit")
+        .collect();
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].response.as_ref().unwrap().bytes, 40);
+
+    // Every Git decision carries EntryPath::Git, increments seq from 1 per capability,
+    // and points at its owning high-level CallRecord.
+    let git_decisions: Vec<_> = log
+        .records
+        .iter()
+        .filter(|record| record.capability.starts_with("git."))
+        .collect();
+    assert!(git_decisions.iter().all(|r| r.entry_path == EntryPath::Git));
+    let read_seqs: Vec<u64> = git_decisions
+        .iter()
+        .filter(|r| r.capability == "git.read")
+        .map(|r| r.seq)
+        .collect();
+    assert_eq!(read_seqs, (1..=read_seqs.len() as u64).collect::<Vec<_>>());
+    for decision in &git_decisions {
+        assert!(
+            git_calls
+                .iter()
+                .any(|call| call.call_index == decision.call_index),
+            "decision not linked to a git call: {decision:#?}"
+        );
+    }
+    let denied_open = git_calls
+        .iter()
+        .rfind(|call| call.capability == "git.open")
+        .unwrap();
+    assert_eq!(denied_open.outcome, Some(CallOutcome::Failed));
+    assert!(denied_open.response.is_none());
+
+    let fetch_call = git_calls
+        .iter()
+        .find(|call| call.capability == "git.fetch")
+        .unwrap();
+    assert_eq!(
+        fetch_call.request.as_ref().unwrap().meta,
+        serde_json::json!({ "path": "/clone", "remote": "origin", "branch": "main", "depth": 5 })
+    );
+    let pull_call = git_calls
+        .iter()
+        .find(|call| call.capability == "git.pull")
+        .unwrap();
+    assert_eq!(
+        pull_call.request.as_ref().unwrap().meta,
+        serde_json::json!({ "path": "/clone", "remote": "origin", "branch": "main", "shallow": false })
+    );
+}
+
+#[tokio::test]
+async fn git_call_log_preserves_package_attribution_and_lines_past_decision_cap() {
+    use crate::runtime::call_log::CallOutcome;
+    use crate::runtime::decision::{DecisionLog, DecisionLogConfig};
+
+    let package = crate::compile_package(
+        "@submilli/git-helper",
+        crate::ModulePath::from("lib"),
+        &[crate::PackageSourceModule {
+            path: crate::ModulePath::from("lib"),
+            source: r#"
+                import { Repository } from "submilli:git";
+                export function createAndCheck(path: string): boolean {
+                    const repo = Repository.init(path);
+                    return repo.status().clean;
+                }
+            "#,
+        }],
+        &[],
+    )
+    .unwrap();
+
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs);
+    // Only the first decision fits, while every CallRecord still fits `max_calls`.
+    let log = DecisionLog::install(
+        &mut data,
+        DecisionLogConfig {
+            max_decisions: 1,
+            max_calls: 10,
+            ..DecisionLogConfig::default()
+        },
+    );
+    run_with_package(
+        r#"
+        import { createAndCheck } from "@submilli/git-helper";
+        function main(): void {
+            assert(createAndCheck("/pkg-repo"));
+        }
+        "#,
+        &package,
+        data,
+    )
+    .await;
+    let output = log.finish();
+    assert_eq!(output.records.len(), 1);
+    assert_eq!(output.dropped, 1);
+    assert_eq!(output.calls.len(), 2);
+    for (call, expected_cap) in output.calls.iter().zip(["git.init", "git.status"]) {
+        assert_eq!(call.caller, "@submilli/git-helper");
+        assert_eq!(call.capability, expected_cap);
+        assert_eq!(call.outcome, Some(CallOutcome::Returned));
+        assert!(
+            call.line.is_some(),
+            "kept {expected_cap} call lost program line: {call:#?}"
+        );
+        let pkg = call
+            .package_line
+            .as_ref()
+            .expect("kept git call should carry package_line");
+        assert_eq!(pkg.package, "@submilli/git-helper");
+    }
+}
