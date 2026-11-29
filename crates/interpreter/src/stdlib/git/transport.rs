@@ -244,7 +244,7 @@ fn redact_fetch_failure(error: wasmtime::Error, already_shallow: bool) -> wasmti
         let message = if already_shallow {
             "git.fetch: remote does not support shallow repositories; cannot fetch into or unshallow an existing shallow clone"
         } else {
-            "git.fetch: remote does not support shallow fetch; retry with { shallow: false }"
+            "git.fetch: remote does not support shallow fetch; retry with { full: true }"
         };
         return wasmtime::Error::msg(message);
     }
@@ -386,7 +386,7 @@ pub fn pull(
     if old != next && !super::history::is_ancestor(snapshot, old, next)? {
         if !snapshot.shallow_commits()?.is_empty() {
             bail!(
-                "git.pull: cannot fast-forward across a shallow boundary or diverged branches; retry with a larger options.depth or {{ shallow: false }}"
+                "git.pull: cannot fast-forward across a shallow boundary or diverged branches; retry with a larger options.depth or {{ full: true }}"
             );
         }
         bail!("git.pull: branches diverged; only fast-forward is supported");

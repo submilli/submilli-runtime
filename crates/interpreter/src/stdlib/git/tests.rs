@@ -2619,8 +2619,8 @@ async fn shallow_clone_fetch_pull_unshallow_and_push() {
     let mut data = test_data(vfs.clone());
     data.http_client = http.clone();
 
-    // 1. Default clone uses depth 50; `{ depth: 5 }` caps to 5; `{ shallow: false }` fetches all 60.
-    // 2. `fetch(..., { shallow: false })` unshallows an existing shallow clone even with no new commits.
+    // 1. Default clone uses depth 50; `{ depth: 5 }` caps to 5; `{ full: true }` fetches all 60.
+    // 2. `fetch(..., { full: true })` unshallows an existing shallow clone even with no new commits.
     // 3. `fetch(..., { depth: 15 })` deepens a shallow clone from 5 to 15.
     run_source(
         r#"
@@ -2630,7 +2630,7 @@ async fn shallow_clone_fetch_pull_unshallow_and_push() {
             assert(defRepo.log({ limit: 100 }).commits.length === 50);
             assert(defRepo.log({ limit: 1 }).commits[0].message === "c60\n");
 
-            defRepo.fetch("origin", "main", { shallow: false });
+            defRepo.fetch("origin", "main", { full: true });
             assert(defRepo.log({ limit: 100 }).commits.length === 60);
 
             const small = Repository.clone("https://example.com/repo.git", "/small", { depth: 5 });
@@ -2638,7 +2638,7 @@ async fn shallow_clone_fetch_pull_unshallow_and_push() {
             small.fetch("origin", "main", { depth: 15 });
             assert(small.log({ limit: 100 }).commits.length === 15);
 
-            const full = Repository.clone("https://example.com/repo.git", "/full", { shallow: false });
+            const full = Repository.clone("https://example.com/repo.git", "/full", { full: true });
             assert(full.log({ limit: 100 }).commits.length === 60);
         }
     "#,
@@ -2731,7 +2731,7 @@ async fn shallow_pull_across_boundary_suggests_deeper_or_non_shallow_fetch() {
                 caught = (e as Error).message;
             }
             assert(caught.includes("shallow boundary"));
-            assert(caught.includes("shallow: false"));
+            assert(caught.includes("full: true"));
 
             const pulled = repo.pull("origin", "main", { depth: 10 });
             assert(pulled.previous !== pulled.current);
@@ -2750,11 +2750,11 @@ async fn shallow_and_depth_options_validate_inputs() {
         FetchDepth::Default
     );
     assert_eq!(
-        fetch_depth("clone", &serde_json::json!({"shallow": true})).unwrap(),
+        fetch_depth("clone", &serde_json::json!({"full": false})).unwrap(),
         FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
     );
     assert_eq!(
-        fetch_depth("clone", &serde_json::json!({"shallow": true, "depth": 3})).unwrap(),
+        fetch_depth("clone", &serde_json::json!({"full": false, "depth": 3})).unwrap(),
         FetchDepth::Shallow(std::num::NonZeroU32::new(3).unwrap())
     );
     assert_eq!(
@@ -2762,7 +2762,7 @@ async fn shallow_and_depth_options_validate_inputs() {
         FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
     );
     assert_eq!(
-        fetch_depth("fetch", &serde_json::json!({"shallow": false})).unwrap(),
+        fetch_depth("fetch", &serde_json::json!({"full": true})).unwrap(),
         FetchDepth::Full
     );
     for invalid in [
@@ -2771,8 +2771,9 @@ async fn shallow_and_depth_options_validate_inputs() {
         serde_json::json!({"depth": 1.5}),
         serde_json::json!({"depth": i32::MAX}),
         serde_json::json!({"depth": null}),
-        serde_json::json!({"shallow": false, "depth": 5}),
-        serde_json::json!({"shallow": "false"}),
+        serde_json::json!({"full": true, "depth": 5}),
+        serde_json::json!({"full": "true"}),
+        serde_json::json!({"full": null}),
         serde_json::json!(42),
     ] {
         assert!(
@@ -2780,6 +2781,73 @@ async fn shallow_and_depth_options_validate_inputs() {
             "expected error for {invalid}"
         );
     }
+    assert!(clone_single_branch(&serde_json::json!({}), "", FetchDepth::Default).unwrap());
+    assert!(
+        clone_single_branch(
+            &serde_json::json!({}),
+            "",
+            FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
+        )
+        .unwrap()
+    );
+    assert!(!clone_single_branch(&serde_json::json!({}), "", FetchDepth::Full).unwrap());
+    assert!(clone_single_branch(&serde_json::json!({}), "main", FetchDepth::Full).unwrap());
+    assert!(
+        !clone_single_branch(
+            &serde_json::json!({"singleBranch": false}),
+            "feature",
+            FetchDepth::Default
+        )
+        .unwrap()
+    );
+    assert!(
+        !clone_single_branch(
+            &serde_json::json!({"singleBranch": false}),
+            "",
+            FetchDepth::Default
+        )
+        .unwrap()
+    );
+    assert!(
+        clone_single_branch(
+            &serde_json::json!({"singleBranch": true}),
+            "",
+            FetchDepth::Full
+        )
+        .unwrap()
+    );
+    for invalid in [
+        serde_json::json!({"singleBranch": "false"}),
+        serde_json::json!({"singleBranch": null}),
+    ] {
+        assert!(
+            clone_single_branch(&invalid, "", FetchDepth::Default).is_err(),
+            "expected error for {invalid}"
+        );
+    }
+    assert_eq!(
+        clone_meta(
+            "/repo",
+            &CloneArguments {
+                url: "https://example.com/repo.git".into(),
+                options: serde_json::json!({
+                    "branch": "feature",
+                    "full": true,
+                    "singleBranch": false,
+                    "shallow": false,
+                }),
+            },
+        ),
+        serde_json::json!({
+            "path": "/repo",
+            "url": "https://example.com/repo.git",
+            "options": {
+                "branch": "feature",
+                "full": true,
+                "singleBranch": false,
+            }
+        })
+    );
 
     // Invalid clone options (including JS non-finite numbers) fail before creating destination.
     let vfs = Vfs::tempdir().unwrap();
@@ -2800,7 +2868,7 @@ async fn shallow_and_depth_options_validate_inputs() {
 
             let err2 = "";
             try {
-                Repository.clone("https://example.com/repo.git", "/bad", { shallow: false, depth: 5 });
+                Repository.clone("https://example.com/repo.git", "/bad", { full: true, depth: 5 });
             } catch (e) {
                 err2 = (e as Error).message;
             }
@@ -2832,7 +2900,7 @@ async fn default_fetch_and_pull_preserve_existing_repo_history_mode() {
         import { Repository } from "submilli:git";
         function main(): void {
             // Full clone + plain fetch stays full.
-            const full = Repository.clone("https://example.com/repo.git", "/full", { shallow: false });
+            const full = Repository.clone("https://example.com/repo.git", "/full", { full: true });
             assert(full.log({ limit: 100 }).commits.length === 60);
             full.fetch();
             assert(full.log({ limit: 100 }).commits.length === 60);
@@ -2939,17 +3007,22 @@ async fn multi_branch_shallow_clone_fetch_deepen_and_unshallow() {
             assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 5);
             assert(single.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 5);
 
-            single.fetch("origin", undefined, { shallow: false });
+            single.fetch("origin", undefined, { full: true });
             assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
             assert(single.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
 
-            // Full clone without explicit branch continues to fetch all branches,
-            // while an explicit branch fetches only that branch.
-            const full = Repository.clone("https://example.com/repo.git", "/full", { shallow: false });
+            // Explicit singleBranch: false on a shallow clone fetches all branches at the requested depth.
+            const multi = Repository.clone("https://example.com/repo.git", "/multi", { depth: 2, singleBranch: false });
+            assert(multi.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
+            assert(multi.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 2);
+
+            // Full clone without explicit branch fetches all branches, while
+            // explicit branch or singleBranch: true restricts it to one branch.
+            const full = Repository.clone("https://example.com/repo.git", "/full", { full: true });
             assert(full.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
             assert(full.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
 
-            const fullSingle = Repository.clone("https://example.com/repo.git", "/full-single", { shallow: false, branch: "main" });
+            const fullSingle = Repository.clone("https://example.com/repo.git", "/full-single", { full: true, singleBranch: true });
             assert(fullSingle.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
             let missingFullSingleFeature = false;
             try {
@@ -2957,18 +3030,39 @@ async fn multi_branch_shallow_clone_fetch_deepen_and_unshallow() {
             } catch (_e) {
                 missingFullSingleFeature = true;
             }
-            assert(missingFullSingleFeature, "explicit branch full clone must fetch only that branch");
+            assert(missingFullSingleFeature, "singleBranch: true full clone must fetch only default branch");
+
+            const fullBranch = Repository.clone("https://example.com/repo.git", "/full-branch", { full: true, branch: "feature" });
+            assert(fullBranch.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
+            let missingFullBranchMain = false;
+            try {
+                fullBranch.log({ ref: "refs/remotes/origin/main", limit: 20 });
+            } catch (_e) {
+                missingFullBranchMain = true;
+            }
+            assert(missingFullBranchMain, "explicit non-default branch implies singleBranch: true");
+
+            const branchMulti = Repository.clone("https://example.com/repo.git", "/branch-multi", { depth: 2, branch: "feature", singleBranch: false });
+            assert(branchMulti.status().branch === "feature");
+            assert(branchMulti.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 2);
+            assert(branchMulti.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
         }
     "#,
         data,
     )
     .await;
     assert!(!vfs.root().join("single/.git/shallow").exists());
+    assert!(vfs.root().join("multi/.git/shallow").exists());
     assert!(!vfs.root().join("full/.git/shallow").exists());
     assert!(!vfs.root().join("full-single/.git/shallow").exists());
+    assert!(!vfs.root().join("full-branch/.git/shallow").exists());
+    assert!(vfs.root().join("branch-multi/.git/shallow").exists());
     native(&vfs.root().join("single"), &["fsck", "--full"]);
+    native(&vfs.root().join("multi"), &["fsck", "--full"]);
     native(&vfs.root().join("full"), &["fsck", "--full"]);
     native(&vfs.root().join("full-single"), &["fsck", "--full"]);
+    native(&vfs.root().join("full-branch"), &["fsck", "--full"]);
+    native(&vfs.root().join("branch-multi"), &["fsck", "--full"]);
 }
 
 #[tokio::test]
@@ -3181,9 +3275,9 @@ async fn shallow_fetch_surfaces_actionable_error_when_remote_lacks_shallow_capab
                 caught = (e as Error).message;
             }
             assert(caught.includes("does not support shallow fetch"), caught);
-            assert(caught.includes("shallow: false"), caught);
+            assert(caught.includes("full: true"), caught);
 
-            const repo = Repository.clone("https://example.com/repo.git", "/repo", { shallow: false });
+            const repo = Repository.clone("https://example.com/repo.git", "/repo", { full: true });
             assert(repo.log({ limit: 10 }).commits.length === 3);
         }
     "#,
@@ -3192,7 +3286,7 @@ async fn shallow_fetch_surfaces_actionable_error_when_remote_lacks_shallow_capab
     .await;
 
     // An already-shallow repo fetching from a remote without `shallow` support must NOT
-    // suggest `{ shallow: false }` (which fails the same way).
+    // suggest `{ full: true }` (which fails the same way).
     let shallow_vfs = Vfs::tempdir().unwrap();
     let mut shallow_data = test_data(shallow_vfs.clone());
     shallow_data.http_client = Arc::new(PushServer::new(
@@ -3219,12 +3313,12 @@ async fn shallow_fetch_surfaces_actionable_error_when_remote_lacks_shallow_capab
         function main(): void {
             let caught = "";
             try {
-                Repository.open("/repo").fetch("origin", "main", { shallow: false });
+                Repository.open("/repo").fetch("origin", "main", { full: true });
             } catch (e) {
                 caught = (e as Error).message;
             }
             assert(caught.includes("does not support shallow repositories"), caught);
-            assert(!caught.includes("retry with { shallow: false }"), caught);
+            assert(!caught.includes("retry with { full: true }"), caught);
         }
     "#,
         no_shallow_data,
@@ -3480,7 +3574,7 @@ async fn git_operations_record_call_log_results_without_effects_or_secrets() {
             const repo = Repository.open("/clone");
             const fetched = repo.fetch("origin", "main", { depth: 5 });
             assert(fetched.branches.length === 1);
-            const pulled = repo.pull("origin", "main", { shallow: false });
+            const pulled = repo.pull("origin", "main", { full: true });
             assert(pulled.previous !== pulled.current);
             assert(repo.status().clean);
             const logOpts = { limit: 2, extraSecret: "undeclared-opt-secret" };
@@ -3745,7 +3839,7 @@ async fn git_operations_record_call_log_results_without_effects_or_secrets() {
         .unwrap();
     assert_eq!(
         pull_call.request.as_ref().unwrap().meta,
-        serde_json::json!({ "path": "/clone", "remote": "origin", "branch": "main", "shallow": false })
+        serde_json::json!({ "path": "/clone", "remote": "origin", "branch": "main", "full": true })
     );
 }
 
