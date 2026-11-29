@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "459fd30d839961c38b160c9a39f97998d7d2e6af548801c6be2f61d12d860229"
-  confirmedAt: "2026-10-15T18:31:05.000Z"
+  contentHash: "65df52a34e0aedaae368899d34e21aeb99a6faa3aba55662becb29c41360b833"
+  confirmedAt: "2026-11-29T11:00:00.000Z"
 ---
 
 This page lists the limits on a program's run, the fixed limits inside the
@@ -222,7 +222,8 @@ refused, and the session keeps what it held.
 
 | Limit | Value | When passed |
 | --- | --- | --- |
-| Results of `search`, `glob`, and `tree` | 1,000 | The result's `truncated` is `true` |
+| Traversal of `search`, `glob`, and `tree` | 20,000 entries | `Error` |
+| Result size of `search`, `glob`, and `tree` | `fs.maxReadSize()` (50 MiB by default) | The result's `truncated` is `true` |
 
 ### MCP servers
 

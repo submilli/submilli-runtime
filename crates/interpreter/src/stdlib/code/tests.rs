@@ -80,10 +80,12 @@ async fn tree_does_not_open_subtrees_beyond_its_sorted_page() {
         for index in 0..count {
             std::fs::write(root.path().join(format!("z/unused{index:04}")), "x").unwrap();
         }
-        let data = crate::runtime::StoreData::with_vfs(
+        let mut data = crate::runtime::StoreData::with_vfs(
             "test-run".into(),
             crate::runtime::Vfs::external(root.path().to_path_buf()).unwrap(),
         );
+        // 128 overhead + 1000 * (9 * 6 + 256) = 310_128 bytes fits 1000 `/fileXXXX` entries.
+        data.fs_max_read_size = 310_128;
         let usage = run_measured(
             r#"import { tree } from "submilli:code";
             function main(): void {
@@ -1052,4 +1054,187 @@ async fn protected_edit_targets_are_catchable_before_publication() {
             "original\n"
         );
     }
+}
+
+#[tokio::test]
+async fn glob_tree_and_search_return_more_than_1000_results() {
+    let root = tempfile::tempdir().unwrap();
+    for index in 0..1150 {
+        std::fs::write(root.path().join(format!("f{index:04}.ts")), "hit\n").unwrap();
+    }
+    let data = crate::runtime::StoreData::with_vfs(
+        "test-run".into(),
+        crate::runtime::Vfs::external(root.path().to_path_buf()).unwrap(),
+    );
+    run(
+        r#"import { glob, tree, search } from "submilli:code";
+        function main(): void {
+            const g = glob("/**/*");
+            assert(!g.truncated && g.entries.length === 1150);
+
+            const t = tree("/");
+            assert(!t.truncated && t.entries.length === 1150);
+            assert(t.entries[0].path === "/f0000.ts");
+            assert(t.entries[1149].path === "/f1149.ts");
+
+            const s = search("hit");
+            assert(!s.truncated && s.matches.length === 1150);
+
+            const limited = search("hit", { limit: 1050 });
+            assert(limited.truncated && limited.matches.length === 1050);
+
+            const files = search("hit", { mode: "files" });
+            assert(!files.truncated && files.files.length === 1150);
+
+            const counts = search("hit", { mode: "counts" });
+            assert(!counts.truncated && counts.counts.length === 1150);
+
+            const explicitUndefined = search("hit", { limit: undefined });
+            assert(!explicitUndefined.truncated && explicitUndefined.matches.length === 1150);
+
+            const maxLimit = search("hit", { limit: 4294967295 });
+            assert(!maxLimit.truncated && maxLimit.matches.length === 1150);
+
+            let invalidZero = false;
+            try { search("hit", { limit: 0 }); } catch { invalidZero = true; }
+            assert(invalidZero);
+
+            let invalidTooLarge = false;
+            try { search("hit", { limit: 4294967296 }); } catch { invalidTooLarge = true; }
+            assert(invalidTooLarge);
+        }"#,
+        data,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn glob_and_tree_truncate_at_output_budget() {
+    let root = tempfile::tempdir().unwrap();
+    for index in 0..30 {
+        std::fs::write(root.path().join(format!("file{index:02}.ts")), "x").unwrap();
+    }
+    let mut data = crate::runtime::StoreData::with_vfs(
+        "test-run".into(),
+        crate::runtime::Vfs::external(root.path().to_path_buf()).unwrap(),
+    );
+    data.fs_max_read_size = 1024;
+    run(
+        r#"import { glob, tree } from "submilli:code";
+        function main(): void {
+            const g = glob("/**/*");
+            assert(g.truncated && g.entries.length > 0 && g.entries.length < 30);
+
+            const t = tree("/");
+            assert(t.truncated && t.entries.length > 0 && t.entries.length < 30);
+            assert(t.entries[0].path === "/file00.ts");
+        }"#,
+        data,
+    )
+    .await
+    .unwrap();
+
+    // Budget smaller than OutputBudget::OVERHEAD (128) still marks non-empty listings truncated.
+    let mut tiny = crate::runtime::StoreData::with_vfs(
+        "test-run".into(),
+        crate::runtime::Vfs::external(root.path().to_path_buf()).unwrap(),
+    );
+    tiny.fs_max_read_size = 64;
+    run(
+        r#"import { glob, tree } from "submilli:code";
+        function main(): void {
+            const g = glob("/**/*");
+            assert(g.truncated && g.entries.length === 0);
+
+            const t = tree("/");
+            assert(t.truncated && t.entries.length === 0);
+        }"#,
+        tiny,
+    )
+    .await
+    .unwrap();
+
+    // Empty workspace with budget smaller than OutputBudget::OVERHEAD is not truncated.
+    let empty_root = tempfile::tempdir().unwrap();
+    let mut tiny_empty = crate::runtime::StoreData::with_vfs(
+        "test-run".into(),
+        crate::runtime::Vfs::external(empty_root.path().to_path_buf()).unwrap(),
+    );
+    tiny_empty.fs_max_read_size = 64;
+    run(
+        r#"import { glob, tree } from "submilli:code";
+        function main(): void {
+            const g = glob("/**/*");
+            assert(!g.truncated && g.entries.length === 0);
+
+            const t = tree("/");
+            assert(!t.truncated && t.entries.length === 0);
+        }"#,
+        tiny_empty,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn tree_budget_pruning_handles_variable_path_lengths() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("a")).unwrap();
+    std::fs::create_dir(root.path().join("b")).unwrap();
+    // `/a` = 2 bytes -> line_bytes = 268
+    // `/a/s` = 4 bytes -> line_bytes = 280
+    // `/a/very_long_file_name_for_budget_test` = 38 bytes -> line_bytes = 484
+    // `/b` = 2 bytes -> line_bytes = 268
+    // `/b/x` = 4 bytes -> line_bytes = 280
+    std::fs::write(root.path().join("a/s"), "x").unwrap();
+    std::fs::write(
+        root.path().join("a/very_long_file_name_for_budget_test"),
+        "x",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("b/x"), "x").unwrap();
+
+    // 128 + 268 (`/a`) + 280 (`/a/s`) = 676 <= 700, next entry `/a/very_long...` (+484 = 1160) overflows.
+    let mut data = crate::runtime::StoreData::with_vfs(
+        "test-run".into(),
+        crate::runtime::Vfs::external(root.path().to_path_buf()).unwrap(),
+    );
+    data.fs_max_read_size = 700;
+    run(
+        r#"import { tree } from "submilli:code";
+        function main(): void {
+            const t = tree("/");
+            assert(t.truncated);
+            assert(t.entries.length === 2);
+            assert(t.entries[0].path === "/a");
+            assert(t.entries[1].path === "/a/s");
+        }"#,
+        data,
+    )
+    .await
+    .unwrap();
+
+    // Exact-fit boundary: 128 + 268 (`/a`) + 280 (`/a/s`) == 676 fits without truncation.
+    let exact_root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(exact_root.path().join("a")).unwrap();
+    std::fs::write(exact_root.path().join("a/s"), "x").unwrap();
+    let mut exact_data = crate::runtime::StoreData::with_vfs(
+        "test-run".into(),
+        crate::runtime::Vfs::external(exact_root.path().to_path_buf()).unwrap(),
+    );
+    exact_data.fs_max_read_size = 676;
+    run(
+        r#"import { tree } from "submilli:code";
+        function main(): void {
+            const t = tree("/");
+            assert(!t.truncated);
+            assert(t.entries.length === 2);
+            assert(t.entries[0].path === "/a");
+            assert(t.entries[1].path === "/a/s");
+        }"#,
+        exact_data,
+    )
+    .await
+    .unwrap();
 }

@@ -47,8 +47,12 @@ pub(super) struct OutputBudget {
     bytes: usize,
 }
 impl OutputBudget {
+    pub const OVERHEAD: usize = 128;
+
     pub fn new() -> Self {
-        Self { bytes: 128 }
+        Self {
+            bytes: Self::OVERHEAD,
+        }
     }
     pub fn reserve(
         &mut self,
