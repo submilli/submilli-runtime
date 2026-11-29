@@ -38,6 +38,17 @@ pub struct FetchResult {
     pub default_branch: Option<String>,
 }
 
+/// Which remote branches a fetch requests.
+#[derive(Clone, Copy, Debug)]
+pub enum FetchScope<'a> {
+    /// Fetch only the named branch (`+refs/heads/<branch>:refs/remotes/<remote>/<branch>`).
+    Branch(&'a str),
+    /// Discover remote `HEAD` during the handshake and fetch only that branch.
+    DefaultBranchOnly,
+    /// Fetch all remote branches (`+refs/heads/*:refs/remotes/<remote>/*` and `HEAD`).
+    AllBranches,
+}
+
 #[allow(clippy::result_large_err)] // Gix fixes the credentials callback error type.
 pub fn fetch(
     snapshot: &Snapshot,
@@ -46,7 +57,23 @@ pub fn fetch(
     branch: &str,
     depth: super::FetchDepth,
 ) -> Result<FetchResult> {
-    fetch_inner(snapshot, job, remote_name, branch, depth).map_err(classify_fetch_failure)
+    let scope = if branch.is_empty() {
+        FetchScope::AllBranches
+    } else {
+        FetchScope::Branch(branch)
+    };
+    fetch_with_scope(snapshot, job, remote_name, scope, depth)
+}
+
+#[allow(clippy::result_large_err)] // Gix fixes the credentials callback error type.
+pub fn fetch_with_scope(
+    snapshot: &Snapshot,
+    job: &Job,
+    remote_name: &str,
+    scope: FetchScope<'_>,
+    depth: super::FetchDepth,
+) -> Result<FetchResult> {
+    fetch_inner(snapshot, job, remote_name, scope, depth).map_err(classify_fetch_failure)
 }
 
 /// A fetch failure as the program sees it: a broken HTTP setup is fatal to the
@@ -65,7 +92,7 @@ fn fetch_inner(
     snapshot: &Snapshot,
     job: &Job,
     remote_name: &str,
-    branch: &str,
+    scope: FetchScope<'_>,
     depth: super::FetchDepth,
 ) -> Result<FetchResult> {
     let remotes = snapshot.remotes()?;
@@ -73,27 +100,49 @@ fn fetch_inner(
         .get(remote_name)
         .ok_or_else(|| wasmtime::Error::msg("git.fetch: remote not found"))?;
     validate_url(url)?;
+    let requested_branch = match scope {
+        FetchScope::Branch(branch) => branch,
+        FetchScope::DefaultBranchOnly | FetchScope::AllBranches => "",
+    };
     job.check(
         job.remote_capability(),
-        json!({"path":job.path,"remote":url,"remoteName":remote_name,"branch":branch}),
+        json!({"path":job.path,"remote":url,"remoteName":remote_name,"branch":requested_branch}),
     )?;
     let mut graph = super::history::validate_fetch_graph(snapshot)?;
     let remote = snapshot
         .repo
         .remote_at_without_url_rewrite(url.as_str())?
         .with_fetch_tags(gix::remote::fetch::Tags::None);
-    let transport = http_transport(
+    let cache_get = matches!(scope, FetchScope::DefaultBranchOnly);
+    let client = http_client(
         snapshot,
         job,
         url,
         ClientService::UploadPack {
             objects: Arc::new(snapshot.thread_safe_objects()?),
         },
+        cache_get,
     )?;
+    let options = match scope {
+        FetchScope::Branch(branch) => fetch_options(remote_name, branch)?,
+        FetchScope::AllBranches => fetch_options(remote_name, "")?,
+        FetchScope::DefaultBranchOnly => {
+            let probe = remote
+                .to_connection_with_transport(http_transport_from_client(client.clone(), url)?)
+                .with_credentials(|_| Ok(None))
+                .prepare_fetch(gix::progress::Discard, head_only_options()?)?;
+            let target = remote_default_branch(&probe.ref_map().remote_refs).ok_or_else(|| {
+                wasmtime::Error::msg(
+                    "git.clone: remote HEAD does not identify a branch; specify options.branch",
+                )
+            })?;
+            drop(probe);
+            fetch_options(remote_name, &target)?
+        }
+    };
     let connection = remote
-        .to_connection_with_transport(transport)
+        .to_connection_with_transport(http_transport_from_client(client, url)?)
         .with_credentials(|_| Ok(None));
-    let options = fetch_options(remote_name, branch)?;
     let already_shallow = graph.is_shallow();
     let shallow = match depth {
         super::FetchDepth::Default => {
@@ -267,6 +316,15 @@ fn http_error(error: HttpError) -> io::Error {
     }
 }
 
+fn head_only_options() -> Result<gix::remote::ref_map::Options> {
+    Ok(gix::remote::ref_map::Options {
+        extra_refspecs: vec![
+            gix::refspec::parse("HEAD".into(), gix::refspec::parse::Operation::Fetch)?.to_owned(),
+        ],
+        ..Default::default()
+    })
+}
+
 fn fetch_options(remote_name: &str, branch: &str) -> Result<gix::remote::ref_map::Options> {
     let mapping = if branch.is_empty() {
         format!("+refs/heads/*:refs/remotes/{remote_name}/*")
@@ -301,6 +359,7 @@ fn remote_default_branch(remote_refs: &[gix::protocol::handshake::Ref]) -> Optio
         } if full_ref_name.as_slice() == b"HEAD" => std::str::from_utf8(target)
             .ok()?
             .strip_prefix("refs/heads/")
+            .filter(|branch| !branch.is_empty())
             .map(str::to_owned),
         _ => None,
     })
@@ -666,23 +725,41 @@ fn client_message(error: &wasmtime::Error) -> Option<&str> {
     })
 }
 
+/// Buffer size for reading spooled Git HTTP responses.
+const SPOOL_READ_BUFFER_BYTES: usize = 64 * 1024;
+
 fn http_transport(
     snapshot: &Snapshot,
     job: &Job,
     url: &str,
     service: ClientService,
 ) -> Result<http::Transport<Client>> {
-    let http = Client {
+    let client = http_client(snapshot, job, url, service, false)?;
+    http_transport_from_client(client, url)
+}
+
+fn http_client(
+    snapshot: &Snapshot,
+    job: &Job,
+    url: &str,
+    service: ClientService,
+    cache_get: bool,
+) -> Result<Client> {
+    Ok(Client {
         job: job.clone(),
         url: url.to_owned(),
         service,
         authenticated: Arc::new(AtomicBool::new(false)),
-        spool_dir: Arc::new(snapshot.spool()?),
+        stage_dir: Arc::new(snapshot.stage_dir()?),
         spool_quota: snapshot.staged_quota()?,
         limits: snapshot.transfer(),
-    };
+        cached_get: cache_get.then(|| Arc::new(Mutex::new(None))),
+    })
+}
+
+fn http_transport_from_client(client: Client, url: &str) -> Result<http::Transport<Client>> {
     Ok(http::Transport::new_http(
-        http,
+        client,
         gix::url::parse(url.as_bytes())?,
         // Keep the validated wire grammar fixed: V1 with sideband framing.
         gix::protocol::transport::Protocol::V1,
@@ -720,6 +797,8 @@ impl ClientService {
     }
 }
 
+type CachedGet = Arc<Mutex<Option<(String, Response)>>>;
+
 #[derive(Clone)]
 struct Client {
     job: Job,
@@ -728,12 +807,15 @@ struct Client {
     /// Set once a `401` retry succeeds in this operation so a follow-up `POST`
     /// sends credentials on the first attempt instead of transmitting a pack twice.
     authenticated: Arc<AtomicBool>,
-    /// Where responses are written as they arrive: a directory in the stage.
-    spool_dir: Arc<cap_std::fs::Dir>,
+    /// Stage directory used only as a fallback spool if OS temp storage is unavailable.
+    stage_dir: Arc<cap_std::fs::Dir>,
     /// The size limit the spooled responses count against.
     spool_quota: super::stage::StagedQuota,
     /// What every response may hold, and what it may make gix hold in memory.
     limits: Transfer,
+    /// Present only when caching the validated `GET /info/refs` response once so a
+    /// follow-up single-branch `prepare_fetch` reuses it without a second HTTP GET.
+    cached_get: Option<CachedGet>,
 }
 
 /// The limits on a fetch's responses.
@@ -784,12 +866,27 @@ fn transport_error(
 #[derive(Debug)]
 struct Response {
     headers: Vec<(String, String)>,
-    body: cap_std::fs::File,
+    body: std::fs::File,
 }
 
 impl Client {
     fn response(&self, request: &mut HttpRequest) -> io::Result<Response> {
         self.job.check_cancelled().map_err(client_io_error)?;
+        if request.method == "GET"
+            && let Some(slot) = &self.cached_get
+        {
+            let mut cached = slot
+                .lock()
+                .map_err(|_| io_error("git: poisoned cached response"))?;
+            if let Some((url, mut response)) = cached.take() {
+                if same_url(&url, &request.url) {
+                    response.body.seek(io::SeekFrom::Start(0))?;
+                    self.job.meter.io(response.body.metadata()?.len());
+                    return Ok(response);
+                }
+                *cached = Some((url, response));
+            }
+        }
         if matches!(self.service, ClientService::UploadPack { .. }) && request.method == "POST" {
             super::pack_limits::normalize_v1_upload_pack_request(&mut request.body)?;
         }
@@ -832,7 +929,7 @@ impl Client {
         match (&self.service, request.method.as_str()) {
             (_, "GET") => {
                 super::pack_limits::validate_advertisement(
-                    &mut io::BufReader::new(&mut body),
+                    &mut io::BufReader::with_capacity(SPOOL_READ_BUFFER_BYTES, &mut body),
                     self.limits.pack,
                     &self.job.cancelled,
                 )?;
@@ -841,7 +938,7 @@ impl Client {
                 let expect_sideband =
                     super::pack_limits::receive_pack_requested_sideband(&request.body);
                 super::pack_limits::validate_receive_pack_response(
-                    &mut io::BufReader::new(&mut body),
+                    &mut io::BufReader::with_capacity(SPOOL_READ_BUFFER_BYTES, &mut body),
                     expect_sideband,
                     self.limits.pack,
                     &self.job.cancelled,
@@ -851,7 +948,7 @@ impl Client {
                 self.job.meter.hash(spooled);
                 let objects = objects.to_handle_arc();
                 super::pack_limits::validate_upload_pack_response(
-                    &mut io::BufReader::new(&mut body),
+                    &mut io::BufReader::with_capacity(SPOOL_READ_BUFFER_BYTES, &mut body),
                     self.limits.pack,
                     &|id| gix::odb::pack::Find::contains(&objects, id),
                     &self.job.meter,
@@ -861,6 +958,20 @@ impl Client {
         }
         body.seek(io::SeekFrom::Start(0))?;
         self.job.check_cancelled().map_err(client_io_error)?;
+        if request.method == "GET"
+            && let Some(slot) = &self.cached_get
+        {
+            let mut cached = slot
+                .lock()
+                .map_err(|_| io_error("git: poisoned cached response"))?;
+            *cached = Some((
+                request.url.clone(),
+                Response {
+                    headers: response.headers.clone(),
+                    body: body.try_clone()?,
+                },
+            ));
+        }
         Ok(Response {
             headers: response.headers,
             body,
@@ -906,16 +1017,30 @@ impl Client {
         result
     }
 
-    /// A new file in the spool, for one response's body.
+    /// A new file in the spool, for one response's body. Prefers local OS
+    /// temp storage (avoiding network-mount amplification on hosted volumes)
+    /// and falls back to the stage directory if OS temp storage is unavailable.
     fn spool_writer(&self) -> io::Result<SpoolWriter> {
-        let name = format!("response-{}", uuid::Uuid::new_v4());
-        let file = self.spool_dir.open_with(
-            &name,
-            cap_std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true),
-        )?;
+        let file = if let Ok(file) = tempfile::tempfile() {
+            file
+        } else {
+            match self.stage_dir.create_dir("spool") {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            let spool_dir = self.stage_dir.open_dir("spool")?;
+            let name = format!("response-{}", uuid::Uuid::new_v4());
+            spool_dir
+                .open_with(
+                    &name,
+                    cap_std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true),
+                )?
+                .into_std()
+        };
         Ok(SpoolWriter {
             file,
             job: self.job.clone(),
@@ -1010,7 +1135,7 @@ fn check_wait(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
 /// A response body being written to the spool, counted against the transfer
 /// limit as it arrives.
 struct SpoolWriter {
-    file: cap_std::fs::File,
+    file: std::fs::File,
     job: Job,
     max_transfer_bytes: u64,
     /// The size limit, which spooled bytes count against until publication.
@@ -1109,7 +1234,10 @@ impl ResponseReader {
                         .into_bytes(),
                 ))
             } else {
-                Box::new(io::BufReader::new(response.body.try_clone()?))
+                Box::new(io::BufReader::with_capacity(
+                    SPOOL_READ_BUFFER_BYTES,
+                    response.body.try_clone()?,
+                ))
             };
             self.reader = Some(reader);
         }
@@ -1398,7 +1526,7 @@ mod tests {
                 objects: Arc::new(objects),
             },
             authenticated: Arc::new(AtomicBool::new(false)),
-            spool_dir: Arc::new(spool_dir),
+            stage_dir: Arc::new(spool_dir),
             spool_quota: Default::default(),
             limits: Transfer {
                 max_transfer_bytes: 4096,
@@ -1408,6 +1536,7 @@ mod tests {
                     max_chain_bytes: 4096,
                 },
             },
+            cached_get: None,
             url: "https://example.com/repo".into(),
             job: Job {
                 op: "fetch".into(),

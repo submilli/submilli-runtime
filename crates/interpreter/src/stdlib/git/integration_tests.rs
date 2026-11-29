@@ -1142,7 +1142,11 @@ fn a_publication_that_cannot_be_undone_needs_host_recovery() {
         .unwrap();
     *created.pending_worktree.borrow_mut() = Some(super::stage::WorktreeChange {
         remove: Vec::new(),
-        place: vec!["notes.txt".into()],
+        place: vec![super::stage::StagedWorktreeFile::new(
+            "notes.txt".into(),
+            0o100644,
+            b"notes".len(),
+        )],
     });
     super::stage::FAIL_AFTER.with(|after| after.set(Some(1)));
     super::stage::FAIL_UNDO.with(|undo| undo.set(true));

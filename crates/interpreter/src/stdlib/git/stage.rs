@@ -23,7 +23,9 @@ use crate::runtime::DiskQuota;
 use crate::runtime::fs::FileIdentity;
 use crate::runtime::host::quota_exceeded_error;
 use cap_std::fs::Dir;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -103,7 +105,76 @@ pub(super) struct Stage {
     meter: Arc<Meter>,
     /// The volume's size limit, and what the stage holds against it.
     quota: StagedQuota,
+    /// True only for a fresh `Repository.clone` into a verified-empty directory.
+    fresh_worktree: bool,
+    /// Cached handles and created directories for staging worktree files.
+    worktree_writer: RefCell<WorktreeWriter>,
     state: State,
+}
+
+#[derive(Default)]
+struct WorktreeWriter {
+    root: Option<Dir>,
+    created_dirs: HashSet<PathBuf>,
+    /// Most recently opened parent directory under `worktree/` (at most 1 extra FD).
+    /// `Entries` is a `BTreeMap`, so sibling files are staged consecutively.
+    last_parent: Option<(PathBuf, Dir)>,
+}
+
+impl WorktreeWriter {
+    /// Opens (and caches) `parent` under `stage/worktree/`, creating missing
+    /// subdirectories at most once. Because `stage/worktree/` starts empty and
+    /// `created_dirs` records every exact-spelling directory created inside it,
+    /// `AlreadyExists` when creating a new prefix indicates a file, symlink, or
+    /// normalizing-filesystem alias collision and is rejected.
+    fn open_parent(&mut self, stage_dir: &Dir, parent: &Path) -> Result<&Dir> {
+        if self.root.is_none() {
+            self.root = Some(stage_dir.open_dir(WORKTREE)?);
+        }
+        let root = self
+            .root
+            .as_ref()
+            .expect("worktree root initialized immediately above");
+        if parent.as_os_str().is_empty() {
+            return Ok(root);
+        }
+        if !self.created_dirs.contains(parent) {
+            let mut prefix = PathBuf::new();
+            for component in parent.components() {
+                prefix.push(component);
+                if self.created_dirs.contains(&prefix) {
+                    continue;
+                }
+                match root.create_dir(&prefix) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        bail!("git: checkout path overlaps or aliases an existing path");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                self.created_dirs.insert(prefix.clone());
+            }
+        }
+        if self
+            .last_parent
+            .as_ref()
+            .is_none_or(|(cached, _)| cached.as_path() != parent)
+        {
+            let opened = root.open_dir(parent)?;
+            self.last_parent = Some((parent.to_path_buf(), opened));
+        }
+        Ok(&self
+            .last_parent
+            .as_ref()
+            .expect("worktree last_parent initialized immediately above")
+            .1)
+    }
+
+    fn close(&mut self) {
+        self.last_parent = None;
+        self.root = None;
+        self.created_dirs.clear();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,6 +186,26 @@ enum State {
     NeedsRecovery,
 }
 
+/// A file staged under `stage/worktree/`, with its regular-file byte length
+/// (`0` for symlinks) recorded at write time so `plan()` avoids re-statting it.
+pub(super) struct StagedWorktreeFile {
+    pub path: String,
+    pub len: u64,
+}
+
+impl StagedWorktreeFile {
+    pub(super) fn new(path: String, mode: u32, contents_len: usize) -> Self {
+        Self {
+            path,
+            len: if mode == 0o120000 {
+                0
+            } else {
+                contents_len as u64
+            },
+        }
+    }
+}
+
 /// Checked-out files a publication changes.
 #[derive(Default)]
 pub(super) struct WorktreeChange {
@@ -122,7 +213,7 @@ pub(super) struct WorktreeChange {
     pub remove: Vec<String>,
     /// Paths staged under the stage's worktree, to be placed once every
     /// removal is done.
-    pub place: Vec<String>,
+    pub place: Vec<StagedWorktreeFile>,
 }
 
 /// One move publication made, so it can be undone.
@@ -158,6 +249,8 @@ impl Stage {
                 limit: quota,
                 staged: Arc::default(),
             },
+            fresh_worktree: false,
+            worktree_writer: RefCell::default(),
             state: State::Pending,
         };
         stage.meter.syscalls(8);
@@ -233,6 +326,12 @@ impl Stage {
         Ok(self.dir.try_exists(Self::metadata_relative(name))?)
     }
 
+    /// Marks this stage as belonging to a fresh `Repository.clone` into a
+    /// verified-empty destination directory.
+    pub(super) fn mark_fresh_worktree(&mut self) {
+        self.fresh_worktree = true;
+    }
+
     /// Stages a checked-out file at `path`: a symlink to `contents`, or a
     /// regular file of `mode` with `contents`. What it adds beyond the file it
     /// replaces counts against the size limit from now on, so a checkout too
@@ -243,17 +342,26 @@ impl Stage {
             .syscalls(3 + Path::new(path).components().count() as u64);
         self.meter.io(contents.len() as u64);
         if mode != 0o120000 {
-            let replaced = self.replaced_len(path)?;
+            let replaced = if self.fresh_worktree {
+                0
+            } else {
+                self.replaced_len(path)?
+            };
             self.reserve((contents.len() as u64).saturating_sub(replaced))?;
         }
-        let worktree = self.dir.open_dir(WORKTREE)?;
-        if let Some(parent) = Path::new(path).parent() {
-            worktree.create_dir_all(parent)?;
-        }
+        let rel_path = Path::new(path);
+        let parent = rel_path.parent().unwrap_or_else(|| Path::new(""));
+        let file_name = rel_path
+            .file_name()
+            .ok_or_else(|| wasmtime::Error::msg("git: invalid worktree file path"))?;
+        let mut writer = self.worktree_writer.try_borrow_mut().map_err(|_| {
+            crate::runtime::host::invariant_trap("git: worktree writer already borrowed")
+        })?;
+        let target_dir = writer.open_parent(&self.dir, parent)?;
         if mode == 0o120000 {
             let target = std::str::from_utf8(contents)?;
             #[cfg(unix)]
-            worktree.symlink_contents(target, path)?;
+            target_dir.symlink_contents(target, file_name)?;
             #[cfg(not(unix))]
             {
                 let _ = target;
@@ -261,19 +369,19 @@ impl Stage {
             }
             return Ok(());
         }
-        let mut file = worktree.open_with(
-            path,
-            cap_std::fs::OpenOptions::new().write(true).create_new(true),
-        )?;
-        file.write_all(contents)?;
+        let mut open_options = cap_std::fs::OpenOptions::new();
+        open_options.write(true).create_new(true);
         #[cfg(unix)]
         {
+            use cap_std::fs::OpenOptionsExt;
+            open_options.mode(if mode == 0o100755 { 0o755 } else { 0o644 });
+        }
+        let mut file = target_dir.open_with(file_name, &open_options)?;
+        file.write_all(contents)?;
+        #[cfg(unix)]
+        if mode == 0o100755 {
             use cap_std::fs::PermissionsExt;
-            file.set_permissions(cap_std::fs::Permissions::from_mode(if mode == 0o100755 {
-                0o755
-            } else {
-                0o644
-            }))?;
+            file.set_permissions(cap_std::fs::Permissions::from_mode(0o755))?;
         }
         Ok(())
     }
@@ -323,6 +431,7 @@ impl Stage {
         worktree: Option<&WorktreeChange>,
         cancelled: &AtomicBool,
     ) -> Result<()> {
+        self.worktree_writer.get_mut().close();
         let plan = self.plan(worktree, cancelled)?;
         let quota = self.quota.limit.clone();
         // What publication needs replaces what staging held: the staged and
@@ -449,16 +558,42 @@ impl Stage {
             for path in &worktree.remove {
                 plan.remove(&self.repo, Path::new(path))?;
             }
-            for path in &worktree.place {
-                let staged = Path::new(WORKTREE).join(path);
-                let len = regular_len(&self.dir.symlink_metadata(&staged)?);
-                plan.added.push(Added {
-                    from: staged,
-                    target: PathBuf::from(path),
-                    len,
-                    kind: Kind::Worktree,
-                    replaced: None,
-                });
+            if self.fresh_worktree && worktree.remove.is_empty() {
+                // Fresh clone into a verified-empty directory: move each top-level
+                // entry (file, symlink, or whole subtree) with a single rename while
+                // preserving the exact aggregate regular-file byte length for quota.
+                let mut top_level: BTreeMap<OsString, u64> = BTreeMap::new();
+                for file in &worktree.place {
+                    let first = Path::new(&file.path)
+                        .components()
+                        .next()
+                        .ok_or_else(|| wasmtime::Error::msg("git: empty worktree path"))?;
+                    let entry = top_level
+                        .entry(first.as_os_str().to_os_string())
+                        .or_insert(0);
+                    *entry = entry.saturating_add(file.len);
+                }
+                for (name, len) in top_level {
+                    let target = PathBuf::from(&name);
+                    plan.added.push(Added {
+                        from: Path::new(WORKTREE).join(&target),
+                        target,
+                        len,
+                        kind: Kind::Worktree,
+                        replaced: None,
+                    });
+                }
+            } else {
+                for file in &worktree.place {
+                    let staged = Path::new(WORKTREE).join(&file.path);
+                    plan.added.push(Added {
+                        from: staged,
+                        target: PathBuf::from(&file.path),
+                        len: file.len,
+                        kind: Kind::Worktree,
+                        replaced: None,
+                    });
+                }
             }
         }
         for name in ["index", "config"] {
@@ -505,6 +640,7 @@ impl Stage {
         let old = self.dir.open_dir(OLD)?;
         // Directories known to be real, exactly spelled, in the repository.
         let mut checked = HashSet::new();
+        let mut checked_metadata = HashSet::new();
         for (number, removed) in plan.removed.iter().enumerate() {
             if removed.kind == Kind::Worktree {
                 check_parents(&self.repo, &removed.target, &mut checked, None)?;
@@ -559,7 +695,12 @@ impl Stage {
                 Kind::Worktree => {
                     check_parents(&self.repo, &added.target, &mut checked, Some(&mut created))
                 }
-                Kind::Metadata => create_parents(&self.repo, &added.target, &mut created),
+                Kind::Metadata => create_parents(
+                    &self.repo,
+                    &added.target,
+                    &mut checked_metadata,
+                    &mut created,
+                ),
             };
             // What was created is undone even if creating the rest failed.
             steps.extend(created.into_iter().map(Step::CreatedDirectory));
@@ -625,6 +766,7 @@ impl Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
+        self.worktree_writer.get_mut().close();
         if self.state == State::Pending {
             self.quota.release();
             let _ = self.repo.remove_dir_all(&self.name);
@@ -956,13 +1098,21 @@ fn check_parents(
 /// Creates the missing directories above `path` in `repo`, adding each to
 /// `created`, outermost first, as it creates it. Used inside `.git`, which no
 /// program can write to.
-fn create_parents(repo: &Dir, path: &Path, created: &mut Vec<PathBuf>) -> Result<()> {
+fn create_parents(
+    repo: &Dir,
+    path: &Path,
+    checked: &mut HashSet<PathBuf>,
+    created: &mut Vec<PathBuf>,
+) -> Result<()> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
     let mut prefix = PathBuf::new();
     for component in parent.components() {
         prefix.push(component);
+        if checked.contains(&prefix) {
+            continue;
+        }
         match repo.symlink_metadata(&prefix) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
             Ok(_) => bail!("git: {} is not a directory", prefix.display()),
@@ -972,6 +1122,7 @@ fn create_parents(repo: &Dir, path: &Path, created: &mut Vec<PathBuf>) -> Result
             }
             Err(error) => return Err(error.into()),
         }
+        checked.insert(prefix.clone());
     }
     Ok(())
 }

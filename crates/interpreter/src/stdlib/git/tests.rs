@@ -2781,6 +2781,42 @@ async fn shallow_and_depth_options_validate_inputs() {
         );
     }
 
+    assert!(clone_single_branch(&serde_json::json!({}), "", FetchDepth::Default).unwrap());
+    assert!(
+        clone_single_branch(
+            &serde_json::json!({}),
+            "",
+            FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
+        )
+        .unwrap()
+    );
+    assert!(!clone_single_branch(&serde_json::json!({}), "", FetchDepth::Full).unwrap());
+    assert!(clone_single_branch(&serde_json::json!({}), "main", FetchDepth::Full).unwrap());
+    assert!(
+        !clone_single_branch(
+            &serde_json::json!({"singleBranch": false}),
+            "",
+            FetchDepth::Default
+        )
+        .unwrap()
+    );
+    assert!(
+        clone_single_branch(
+            &serde_json::json!({"singleBranch": true}),
+            "",
+            FetchDepth::Full
+        )
+        .unwrap()
+    );
+    assert!(
+        clone_single_branch(
+            &serde_json::json!({"singleBranch": "false"}),
+            "",
+            FetchDepth::Default
+        )
+        .is_err()
+    );
+
     // Invalid clone options (including JS non-finite numbers) fail before creating destination.
     let vfs = Vfs::tempdir().unwrap();
     let data = test_data(vfs.clone());
@@ -2923,24 +2959,143 @@ async fn multi_branch_shallow_clone_fetch_deepen_and_unshallow() {
         r#"
         import { Repository } from "submilli:git";
         function main(): void {
-            const repo = Repository.clone("https://example.com/repo.git", "/multi", { depth: 2 });
-            assert(repo.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
-            assert(repo.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 2);
+            // Shallow clone defaults to single-branch (remote HEAD target only).
+            const single = Repository.clone("https://example.com/repo.git", "/single", { depth: 2 });
+            assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
+            let missingFeature = false;
+            try {
+                single.log({ ref: "refs/remotes/origin/feature", limit: 20 });
+            } catch (_e) {
+                missingFeature = true;
+            }
+            assert(missingFeature, "default shallow clone must not fetch non-default branches");
 
-            repo.fetch("origin", undefined, { depth: 5 });
-            assert(repo.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 5);
-            assert(repo.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 5);
+            // Explicit fetch without branch still fetches all remote branches and deepens/unshallows.
+            single.fetch("origin", undefined, { depth: 5 });
+            assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 5);
+            assert(single.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 5);
 
-            repo.fetch("origin", undefined, { shallow: false });
-            assert(repo.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
-            assert(repo.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
+            single.fetch("origin", undefined, { shallow: false });
+            assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
+            assert(single.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
+
+            // Opting out of singleBranch on a shallow clone fetches all branches at the requested depth.
+            const multi = Repository.clone("https://example.com/repo.git", "/multi", { depth: 2, singleBranch: false });
+            assert(multi.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
+            assert(multi.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 2);
+
+            // Full clone without explicit branch continues to fetch all branches,
+            // while singleBranch: true restricts it to remote HEAD.
+            const full = Repository.clone("https://example.com/repo.git", "/full", { shallow: false });
+            assert(full.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
+            assert(full.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
+
+            const fullSingle = Repository.clone("https://example.com/repo.git", "/full-single", { shallow: false, singleBranch: true });
+            assert(fullSingle.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
+            let missingFullSingleFeature = false;
+            try {
+                fullSingle.log({ ref: "refs/remotes/origin/feature", limit: 20 });
+            } catch (_e) {
+                missingFullSingleFeature = true;
+            }
+            assert(missingFullSingleFeature, "singleBranch: true full clone must fetch only default branch");
         }
     "#,
         data,
     )
     .await;
-    assert!(!vfs.root().join("multi/.git/shallow").exists());
+    assert!(!vfs.root().join("single/.git/shallow").exists());
+    assert!(vfs.root().join("multi/.git/shallow").exists());
+    assert!(!vfs.root().join("full/.git/shallow").exists());
+    assert!(!vfs.root().join("full-single/.git/shallow").exists());
+    native(&vfs.root().join("single"), &["fsck", "--full"]);
     native(&vfs.root().join("multi"), &["fsck", "--full"]);
+    native(&vfs.root().join("full"), &["fsck", "--full"]);
+    native(&vfs.root().join("full-single"), &["fsck", "--full"]);
+}
+
+#[tokio::test]
+async fn default_shallow_clone_caches_info_refs_get_across_unauthenticated_and_401_flows() {
+    struct StaticToken;
+    impl crate::runtime::SecretProvider for StaticToken {
+        fn get<'a>(
+            &'a self,
+            name: &'a str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = std::result::Result<Option<String>, String>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async move { Ok((name == "GIT_TOKEN").then(|| "host-only-token".to_owned())) })
+        }
+    }
+
+    let upstream = bare_upstream_with_commits(4);
+    // 1. Unauthenticated default shallow clone: 1 GET /info/refs + 1 POST /git-upload-pack.
+    let unauth = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = unauth.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/unauth", { depth: 1 });
+            assert(repo.log({ limit: 10 }).commits.length === 1);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(
+        unauth.get_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        unauth.post_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+
+    // 2. 401-challenged default shallow clone: 1 authenticated 200 GET (reused from cache
+    // without a second GET) and 1 pre-authenticated POST (no POST 401 retry).
+    let authed = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::Always,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = authed.clone();
+    data.secret_provider = Arc::new(StaticToken);
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/authed", { depth: 1 });
+            assert(repo.log({ limit: 10 }).commits.length === 1);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(
+        authed.get_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        authed.post_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        authed
+            .post_401_count
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
 }
 
 #[tokio::test]

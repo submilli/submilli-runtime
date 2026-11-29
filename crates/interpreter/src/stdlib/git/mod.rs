@@ -220,17 +220,42 @@ fn init(vfs: &Vfs, job: &Job, arguments: Value) -> Result<()> {
 fn clone_repository(vfs: &Vfs, job: &Job, arguments: CloneArguments) -> Result<()> {
     let branch = worker::requested_branch(&arguments.options, "")?;
     let depth = fetch_depth("clone", &arguments.options)?;
+    let single_branch = clone_single_branch(&arguments.options, branch, depth)?;
     let url = transport::canonical_url(&arguments.url)?;
     job.check(
         "git.clone",
         serde_json::json!({"path":job.path,"remote":url,"remoteName":"origin","branch":branch}),
     )?;
     let (_permit, mut snapshot) = worker::create_clone_repository(vfs, job, branch)?;
-    worker::clone_repository(&mut snapshot, job, &arguments.url, branch, depth)?;
+    worker::clone_repository(
+        &mut snapshot,
+        job,
+        &arguments.url,
+        branch,
+        depth,
+        single_branch,
+    )?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
     Ok(())
+}
+
+/// Parses `singleBranch` from `Repository.clone`'s options.
+/// Defaults to `true` when `branch` is specified or the clone is shallow
+/// (matching native `git clone --depth`), and `false` for full clones without
+/// an explicit branch.
+fn clone_single_branch(options: &Value, branch: &str, depth: FetchDepth) -> Result<bool> {
+    let map = match options {
+        Value::Null => return Ok(!branch.is_empty() || !matches!(depth, FetchDepth::Full)),
+        Value::Object(map) => map,
+        _ => bail!("git.clone: options must be an object"),
+    };
+    match map.get("singleBranch") {
+        None | Some(Value::Null) => Ok(!branch.is_empty() || !matches!(depth, FetchDepth::Full)),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => bail!("git.clone: options.singleBranch must be a boolean"),
+    }
 }
 
 fn add(vfs: &Vfs, job: &Job, arguments: Vec<String>) -> Result<()> {
@@ -511,7 +536,7 @@ fn clone_meta(path: &str, args: &CloneArguments) -> Value {
     serde_json::json!({
         "path": path,
         "url": mask_url(&args.url),
-        "options": pick_fields(&args.options, &["branch", "depth", "shallow"]),
+        "options": pick_fields(&args.options, &["branch", "depth", "shallow", "singleBranch"]),
     })
 }
 
