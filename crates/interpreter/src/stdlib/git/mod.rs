@@ -39,6 +39,9 @@ use wasmtime::{Caller, Result, bail};
 
 pub const MODULE_NAME: &str = "submilli:git";
 pub use declaration::package_declaration;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use executor::{WorkerHookGuard, inject_worker_hook_for_path};
 pub use install::install;
 pub(crate) use transport::canonical_url;
 
@@ -797,7 +800,7 @@ impl GitCall {
                     cancelled: cancelled.clone(),
                     cancel_notify: cancel_notify.clone(),
                     fatal_error: blocking_error.clone(),
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     path: path.clone(),
                 }));
                 // The operation stops itself once its work passes what the run has left.

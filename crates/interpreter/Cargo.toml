@@ -12,6 +12,10 @@ publish = true
 # Tests and their snapshots stay in the repository; the package is the library.
 exclude = ["tests/**", "**/snapshots/**"]
 
+[features]
+# Enables test-only fault-injection hooks for workspace integration tests; stays off in shipping builds.
+test-support = []
+
 [lints]
 workspace = true
 

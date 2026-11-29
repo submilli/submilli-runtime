@@ -14,16 +14,90 @@ static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub(super) const CANCELLED_MSG: &str = "git: operation cancelled";
 
-#[cfg(test)]
-static INJECT_PANIC_PATHS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+#[cfg(any(test, feature = "test-support"))]
+type WorkerHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(any(test, feature = "test-support"))]
+static WORKER_HOOK_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(any(test, feature = "test-support"))]
+static WORKER_HOOKS: Mutex<Option<std::collections::HashMap<String, (u64, WorkerHook)>>> =
+    Mutex::new(None);
+
+/// Removes an unconsumed worker hook registered by [`inject_worker_hook_for_path`]
+/// when dropped, so early test panics never leak hooks into subsequent tests.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+#[must_use]
+pub struct WorkerHookGuard {
+    path: String,
+    token: u64,
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for WorkerHookGuard {
+    fn drop(&mut self) {
+        let removed = {
+            let mut guard = WORKER_HOOKS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.as_mut().and_then(|map| {
+                map.get(&self.path)
+                    .is_some_and(|(token, _)| *token == self.token)
+                    .then(|| map.remove(&self.path))
+                    .flatten()
+            })
+        };
+        drop(removed);
+    }
+}
+
+/// Registers a one-shot, process-global hook keyed by normalized repository `path`
+/// that executes inside the next `GitBlockingExecutor` blocking worker task for that
+/// path before the task's work closure runs. Concurrent tests must use distinct paths.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn inject_worker_hook_for_path(
+    path: &str,
+    hook: impl FnOnce() + Send + 'static,
+) -> WorkerHookGuard {
+    let token = register_worker_hook(path, Box::new(hook));
+    WorkerHookGuard {
+        path: path.to_owned(),
+        token,
+    }
+}
 
 #[cfg(test)]
 pub(super) fn inject_worker_panic_for_path(path: &str) {
-    INJECT_PANIC_PATHS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(std::collections::HashSet::new)
-        .insert(path.to_owned());
+    register_worker_hook(path, Box::new(|| panic!("injected worker failure")));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn register_worker_hook(path: &str, hook: WorkerHook) -> u64 {
+    use std::collections::hash_map::Entry;
+    let token = WORKER_HOOK_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let rejected = {
+        let mut guard = WORKER_HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = guard.get_or_insert_with(std::collections::HashMap::new);
+        match map.entry(path.to_owned()) {
+            Entry::Vacant(slot) => {
+                slot.insert((token, hook));
+                None
+            }
+            Entry::Occupied(_) => Some(hook),
+        }
+    };
+    // Drop any rejected hook outside the lock before panicking on collision.
+    let had_collision = rejected.is_some();
+    drop(rejected);
+    assert!(
+        !had_collision,
+        "duplicate git worker hook registered for path {path:?}; concurrent tests must use distinct paths"
+    );
+    token
 }
 
 #[derive(Clone)]
@@ -34,7 +108,7 @@ pub(super) struct GitBlockingExecutor {
     pub(super) cancelled: Arc<AtomicBool>,
     pub(super) cancel_notify: Arc<tokio::sync::Notify>,
     pub(super) fatal_error: Arc<Mutex<Option<BlockingWorkError>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) path: String,
 }
 
@@ -64,7 +138,7 @@ impl gix::BlockingExecutor for GitBlockingExecutor {
         let cancelled = Arc::clone(&self.cancelled);
         let cancel_notify = Arc::clone(&self.cancel_notify);
         let fatal_error = Arc::clone(&self.fatal_error);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let path = self.path.clone();
         Box::pin(async move {
             let permit = acquire_worker_permit(&WORKERS, &cancelled, &cancel_notify).await?;
@@ -73,15 +147,8 @@ impl gix::BlockingExecutor for GitBlockingExecutor {
                     let _permit = permit;
                     let _budget = budget;
                     let _hold = active_hold;
-                    #[cfg(test)]
-                    if INJECT_PANIC_PATHS
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .as_mut()
-                        .is_some_and(|set| set.remove(&path))
-                    {
-                        panic!("injected worker failure");
-                    }
+                    #[cfg(any(test, feature = "test-support"))]
+                    run_worker_hook(&path);
                     work();
                 })
                 .await;
@@ -100,6 +167,21 @@ impl gix::BlockingExecutor for GitBlockingExecutor {
                 }
             }
         })
+    }
+}
+
+/// Runs and removes any one-shot worker hook registered for `path`, dropping
+/// the registry lock before invoking the hook.
+#[cfg(any(test, feature = "test-support"))]
+fn run_worker_hook(path: &str) {
+    let hook = WORKER_HOOKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|map| map.remove(path))
+        .map(|(_, hook)| hook);
+    if let Some(hook) = hook {
+        hook();
     }
 }
 
