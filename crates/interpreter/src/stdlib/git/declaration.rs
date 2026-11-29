@@ -36,11 +36,10 @@ pub fn package_declaration() -> PackageDeclaration {
                 ("branch", Type::String),
                 ("depth", Type::Number),
                 ("shallow", Type::Boolean),
-                ("singleBranch", Type::Boolean),
             ]),
         ],
         repository_type(),
-        "/** Shallow-clone an HTTPS repository (default depth 50, single-branch for shallow clones; pass { depth } to change depth, { shallow: false } for full history, or { singleBranch: false } to fetch all remote branches) into an empty VFS directory, following remote HEAD unless branch is specified. Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.\n * @capability git.clone { path, remote: $url, remoteName: \"origin\", branch: string }\n */",
+        "/** Shallow-clone an HTTPS repository (default depth 50, single-branch for shallow clones; pass { depth } to change depth or { shallow: false } for full history) into an empty VFS directory, following remote HEAD unless branch is specified. Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.\n * @capability git.clone { path, remote: $url, remoteName: \"origin\", branch: string }\n */",
     );
     insert_repository_class(&mut defs, statics);
     defs

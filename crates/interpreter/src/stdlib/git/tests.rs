@@ -2781,42 +2781,6 @@ async fn shallow_and_depth_options_validate_inputs() {
         );
     }
 
-    assert!(clone_single_branch(&serde_json::json!({}), "", FetchDepth::Default).unwrap());
-    assert!(
-        clone_single_branch(
-            &serde_json::json!({}),
-            "",
-            FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
-        )
-        .unwrap()
-    );
-    assert!(!clone_single_branch(&serde_json::json!({}), "", FetchDepth::Full).unwrap());
-    assert!(clone_single_branch(&serde_json::json!({}), "main", FetchDepth::Full).unwrap());
-    assert!(
-        !clone_single_branch(
-            &serde_json::json!({"singleBranch": false}),
-            "",
-            FetchDepth::Default
-        )
-        .unwrap()
-    );
-    assert!(
-        clone_single_branch(
-            &serde_json::json!({"singleBranch": true}),
-            "",
-            FetchDepth::Full
-        )
-        .unwrap()
-    );
-    assert!(
-        clone_single_branch(
-            &serde_json::json!({"singleBranch": "false"}),
-            "",
-            FetchDepth::Default
-        )
-        .is_err()
-    );
-
     // Invalid clone options (including JS non-finite numbers) fail before creating destination.
     let vfs = Vfs::tempdir().unwrap();
     let data = test_data(vfs.clone());
@@ -2979,18 +2943,13 @@ async fn multi_branch_shallow_clone_fetch_deepen_and_unshallow() {
             assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
             assert(single.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
 
-            // Opting out of singleBranch on a shallow clone fetches all branches at the requested depth.
-            const multi = Repository.clone("https://example.com/repo.git", "/multi", { depth: 2, singleBranch: false });
-            assert(multi.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
-            assert(multi.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 2);
-
             // Full clone without explicit branch continues to fetch all branches,
-            // while singleBranch: true restricts it to remote HEAD.
+            // while an explicit branch fetches only that branch.
             const full = Repository.clone("https://example.com/repo.git", "/full", { shallow: false });
             assert(full.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
             assert(full.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
 
-            const fullSingle = Repository.clone("https://example.com/repo.git", "/full-single", { shallow: false, singleBranch: true });
+            const fullSingle = Repository.clone("https://example.com/repo.git", "/full-single", { shallow: false, branch: "main" });
             assert(fullSingle.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
             let missingFullSingleFeature = false;
             try {
@@ -2998,18 +2957,16 @@ async fn multi_branch_shallow_clone_fetch_deepen_and_unshallow() {
             } catch (_e) {
                 missingFullSingleFeature = true;
             }
-            assert(missingFullSingleFeature, "singleBranch: true full clone must fetch only default branch");
+            assert(missingFullSingleFeature, "explicit branch full clone must fetch only that branch");
         }
     "#,
         data,
     )
     .await;
     assert!(!vfs.root().join("single/.git/shallow").exists());
-    assert!(vfs.root().join("multi/.git/shallow").exists());
     assert!(!vfs.root().join("full/.git/shallow").exists());
     assert!(!vfs.root().join("full-single/.git/shallow").exists());
     native(&vfs.root().join("single"), &["fsck", "--full"]);
-    native(&vfs.root().join("multi"), &["fsck", "--full"]);
     native(&vfs.root().join("full"), &["fsck", "--full"]);
     native(&vfs.root().join("full-single"), &["fsck", "--full"]);
 }

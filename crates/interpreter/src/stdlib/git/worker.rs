@@ -205,19 +205,18 @@ pub(super) fn clone_repository(
     url: &str,
     branch: &str,
     depth: super::FetchDepth,
-    single_branch: bool,
 ) -> Result<()> {
     operations::add_remote(snapshot, "origin", url)?;
     let depth = match depth {
         super::FetchDepth::Default => super::FetchDepth::Shallow(super::DEFAULT_SHALLOW_DEPTH),
         explicit => explicit,
     };
-    let scope = if !single_branch {
-        transport::FetchScope::AllBranches
-    } else if branch.is_empty() {
-        transport::FetchScope::DefaultBranchOnly
-    } else {
+    let scope = if !branch.is_empty() {
         transport::FetchScope::Branch(branch)
+    } else if matches!(depth, super::FetchDepth::Full) {
+        transport::FetchScope::AllBranches
+    } else {
+        transport::FetchScope::DefaultBranchOnly
     };
     let fetched = transport::fetch_with_scope(snapshot, job, "origin", scope, depth)?;
     let branch = if branch.is_empty() {
