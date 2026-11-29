@@ -2009,6 +2009,12 @@ Optional: installed only for an embedder that enables it. Variables: `T` = bytes
 | --- | --- | --- | --- | --- |
 | `submilli:variables#get` | Read name, authorize, look up immutable bindings, marshal value | `CALL + COPY(name units) + SCAN(name units) + COPY(name bytes) + GATE + SCAN(name bytes × lookup depth) + SCAN(value bytes) + COPY(value units)` | before work and output allocation | Argument copy, gate and output conversion/copy use shared helpers. Lookup depth is `ilog2(max(binding count, 1)) + 1`. No external effects. |
 
+### submilli:ws
+
+| Function | What the host does | Formula | Charge point | Notes |
+|---|---|---|---|---|
+| `submilli:ws#exchange` | Read URL, headers, subprotocols, `send` frames, `matchJson` predicates, policy gate, single-shot WS connect/send/read/close inside durable effect, allocate response object (`stdlib/ws/mod.rs`) | `CALL + GATE + SCAN(len(url) + header/protocol/matchJson bytes) + COPY(send bytes) + IO(send bytes) + IO(received bytes) + PARSE(matched JSON text bytes) + COPY(received bytes) + ELEM(messages)` | request before; native IO settles after durable effect; response allocation charges before constructing guest strings/arrays | Request bounded before copying (`url` 8 KiB, `send` 64 frames / 1 MiB total, `headers` 64 / 32 KiB, `protocols` 16, `matchJson` 16 keys / 4 KiB). Response bounded by `maxBytes` (<= `ws_max_response_size`, default 4 MiB) and `maxFrames` (default 64, max 256). |
+
 ### submilli:secrets
 
 | Function | What the host does | Formula | Charge point | Notes |

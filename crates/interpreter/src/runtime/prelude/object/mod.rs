@@ -141,6 +141,134 @@ pub(crate) fn field_count(
     index::len(caller, &object)
 }
 
+/// Scalar property value read from a plain guest object (`string | number | boolean | null`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PlainScalar {
+    String(String),
+    Number(f64),
+    Bool(bool),
+    Null,
+}
+
+/// Read present own data properties from an exact plain `$ObjectShape` object,
+/// requiring every value to be a JSON scalar (`string | finite number | boolean | null`).
+///
+/// Rejects class instances, `Error`, arrays, maps, host backings, accessors, methods,
+/// protocol slots, private fields, `undefined`, `NaN`/`Infinity`, and non-scalar values
+/// with `TypeError`. Bounds iteration strictly by `index::len` (never `names.len()`,
+/// avoiding spare slots on dynamically grown objects), charges `fuel::ELEM` per inspected
+/// slot, and checks raw UTF-16 code-unit lengths before copying strings out of Wasm GC.
+pub(crate) fn bounded_plain_scalar_entries(
+    caller: &mut Caller<'_, StoreData>,
+    obj: &Val,
+    max_entries: usize,
+    max_total_bytes: usize,
+    context: &str,
+) -> wasmtime::Result<Vec<(String, PlainScalar)>> {
+    use crate::runtime::fuel;
+    use crate::runtime::host::{
+        range_error, read_boxed_number, read_string_arg, string_code_unit_len,
+    };
+    use crate::runtime::prelude::collection::unbox_bool;
+
+    let intr = intrinsic_types(&mut *caller)?;
+    let Val::AnyRef(Some(any)) = obj else {
+        return Err(type_error(format!("{context}: expected a plain object")));
+    };
+    let Some(st) = any.as_struct(&mut *caller)? else {
+        return Err(type_error(format!("{context}: expected a plain object")));
+    };
+    if !StructType::eq(&st.ty(&*caller)?, &intr.object_shape) {
+        return Err(type_error(format!("{context}: expected a plain object")));
+    }
+
+    let names = field_array(caller, &st, 1)?;
+    let values = field_array(caller, &st, 2)?;
+    let count = index::len(caller, &st)?;
+
+    let mut out = Vec::new();
+    let mut approx_bytes: usize = 0;
+
+    for slot in 0..count {
+        fuel::charge(&mut *caller, fuel::ELEM, 1)?;
+        let name = names.get(&mut *caller, slot)?;
+        let value = values.get(&mut *caller, slot)?;
+        if is_accessor_slot(caller, &name)?
+            || is_method_slot(caller, &name)?
+            || is_protocol_slot(caller, &name)?
+            || field_is_private(caller, &name)?
+        {
+            return Err(type_error(format!(
+                "{context}: expected a plain data object without accessors, methods, or private fields"
+            )));
+        }
+        if !field_is_present(caller, &name, &value)? {
+            continue;
+        }
+        if out.len() >= max_entries {
+            return Err(range_error(format!(
+                "{context}: at most {max_entries} entries allowed"
+            )));
+        }
+        let remaining = max_total_bytes.saturating_sub(approx_bytes);
+        let key_units = string_code_unit_len(caller, &name, context)?;
+        if key_units > remaining {
+            return Err(range_error(format!(
+                "{context}: exceeds maximum size of {max_total_bytes} bytes"
+            )));
+        }
+        let key = read_string_arg(caller, &name, context)?;
+        approx_bytes = approx_bytes.saturating_add(key.len());
+        if approx_bytes > max_total_bytes {
+            return Err(range_error(format!(
+                "{context}: exceeds maximum size of {max_total_bytes} bytes"
+            )));
+        }
+
+        let scalar = if matches!(value, Val::AnyRef(None)) {
+            PlainScalar::Null
+        } else if super::undefined::is_undefined(caller, &value)? {
+            return Err(type_error(format!(
+                "{context}: property values must be string, finite number, boolean, or null (not undefined)"
+            )));
+        } else if is_a(caller, &value, &intr.string)? {
+            let val_remaining = max_total_bytes.saturating_sub(approx_bytes);
+            let val_units = string_code_unit_len(caller, &value, context)?;
+            if val_units > val_remaining {
+                return Err(range_error(format!(
+                    "{context}: exceeds maximum size of {max_total_bytes} bytes"
+                )));
+            }
+            let text = read_string_arg(caller, &value, context)?;
+            approx_bytes = approx_bytes.saturating_add(text.len());
+            if approx_bytes > max_total_bytes {
+                return Err(range_error(format!(
+                    "{context}: exceeds maximum size of {max_total_bytes} bytes"
+                )));
+            }
+            PlainScalar::String(text)
+        } else if is_a(caller, &value, &intr.boxed_number)? {
+            let n = read_boxed_number(caller, &value, context)?;
+            if !n.is_finite() {
+                return Err(type_error(format!(
+                    "{context}: numeric values must be finite"
+                )));
+            }
+            // Normalize -0.0 to 0.0 for deterministic fingerprinting and equality.
+            let n = if n == 0.0 { 0.0 } else { n };
+            PlainScalar::Number(n)
+        } else if is_a(caller, &value, &intr.boxed_boolean)? {
+            PlainScalar::Bool(unbox_bool(caller, &value)?)
+        } else {
+            return Err(type_error(format!(
+                "{context}: property values must be string, finite number, boolean, or null"
+            )));
+        };
+        out.push((key, scalar));
+    }
+    Ok(out)
+}
+
 /// The `$ObjectShape` field arrays `(field_names, object_fields)` of `obj`, or
 /// `None` when `obj` is any other (non-null) value — the "no fields" path.
 fn shape_arrays(

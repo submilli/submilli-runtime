@@ -303,6 +303,7 @@ fn stdlib_modules_phrase(scope: &DocsScope) -> String {
         "submilli:code",
         "submilli:fs",
         "submilli:http",
+        "submilli:ws",
         "submilli:url",
         "submilli:crypto",
         "submilli:uuid",
@@ -668,6 +669,7 @@ mod tests {
         let denied = execute_tool_description(&Blueprint::default(), PromptSurface::Mcp);
         for hidden in [
             "submilli:http",
+            "submilli:ws",
             "submilli:fs",
             "submilli:code",
             "When making outbound HTTP",

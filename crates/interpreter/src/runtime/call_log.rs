@@ -295,11 +295,12 @@ fn mask_query(query: &str) -> String {
                 Some((at, '&' | ';')) => segment.split_at(at),
                 _ => (segment, ""),
             };
-            let name = pair.split_once('=').map_or(pair, |(name, _)| name);
-            if is_sensitive_param(name) {
-                format!("{name}={MASKED}{separator}")
-            } else {
-                segment.to_owned()
+            match pair.split_once('=') {
+                Some((name, _)) if is_sensitive_param(name) => {
+                    format!("{name}={MASKED}{separator}")
+                }
+                None if is_sensitive_param(pair) => format!("{MASKED}{separator}"),
+                _ => segment.to_owned(),
             }
         })
         .collect()
@@ -564,6 +565,7 @@ mod tests {
         "git.fetch",
         "git.push",
         "git.commit",
+        "ws.exchange",
     ];
     /// The request is the decision's context; the response is kept for whole reads and
     /// session reads.
@@ -706,6 +708,7 @@ mod tests {
             "src/stdlib/variables.rs",
             Some(crate::stdlib::variables::MODULE_NAME),
         ),
+        ("src/stdlib/ws/mod.rs", Some(crate::stdlib::ws::MODULE_NAME)),
         (
             "src/stdlib/security.rs",
             Some(crate::stdlib::security::MODULE_NAME),

@@ -293,6 +293,10 @@ impl AuthProxy for BlueprintAuthProxy {
         apply(&mut req, injections);
         Ok(req)
     }
+
+    fn transport_policy(&self) -> Option<Arc<HttpTransportPolicy>> {
+        Some(Arc::clone(&self.transport_policy))
+    }
 }
 
 /// Apply injections; the blueprint value overrides any the script set itself.

@@ -249,12 +249,17 @@ fn field_normalization(capability: &str, field: &str) -> FieldNormalization {
 }
 
 fn is_http_url_binding(tag: &DocCapability, param: &str, path: &[String]) -> bool {
-    tag.capability.starts_with("http.")
+    (tag.capability.starts_with("http.") || tag.capability.starts_with("ws."))
         && param == "url"
         && matches!(path, [component] if matches!(component.as_str(), "host" | "path"))
 }
 
 fn unresolved_http_url_warning(span: Span, capability: &str) -> Diagnostic {
+    let (kind, example) = if capability.starts_with("ws.") {
+        ("WebSocket", "wss://connect.example.com/")
+    } else {
+        ("HTTP", "https://api.example.com/")
+    };
     Diagnostic {
         severity: Severity::Warning,
         span,
@@ -263,13 +268,15 @@ fn unresolved_http_url_warning(span: Span, capability: &str) -> Diagnostic {
              no host capability filter was derived"
         ),
         help: vec![
-            "call the HTTP function directly with a URL literal or a concatenation of \
-             string literals and top-level string constants"
-                .to_string(),
-            "when appending a dynamic path, include `/` after the host in the constant prefix, \
-             e.g. `\"https://api.example.com/\" + path` where `path` has no leading slash; \
-             this makes the host boundary statically known"
-                .to_string(),
+            format!(
+                "call the {kind} function directly with a URL literal or a concatenation of \
+                 string literals and top-level string constants"
+            ),
+            format!(
+                "when appending a dynamic path, include `/` after the host in the constant prefix, \
+                 e.g. `\"{example}\" + path` where `path` has no leading slash; \
+                 this makes the host boundary statically known"
+            ),
         ],
         notes: vec![],
     }
@@ -929,6 +936,49 @@ mod tests {
             derived.warnings[0].help[0].contains("call the HTTP function directly"),
             "{:?}",
             derived.warnings[0].help
+        );
+    }
+
+    #[test]
+    fn ws_url_prefix_derives_host_and_dynamic_url_emits_wss_warning() {
+        let (ta, tag, params, args) = first_doc_capability(
+            "/** @capability ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol } */\n\
+             function callee(url: string): void { }\n\
+             const CDP_US_WEST: string = \"wss://connect.browserbase.com/\";\n\
+             function main(query: string): void { callee(CDP_US_WEST + query); }\n",
+        );
+        let derived = derive_call_site_capability(&tag, &params, &ta, &args).unwrap();
+        assert_eq!(
+            derived.filter.as_deref(),
+            Some("host == \"connect.browserbase.com\"")
+        );
+        assert!(derived.warnings.is_empty(), "{:?}", derived.warnings);
+
+        let (ta2, tag2, params2, args2) = first_doc_capability(
+            "/** @capability ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol } */\n\
+             function callee(url: string): void { }\n\
+             function endpoint(): string { return \"wss://connect.browserbase.com/\"; }\n\
+             function main(): void { callee(endpoint()); }\n",
+        );
+        let derived2 = derive_call_site_capability(&tag2, &params2, &ta2, &args2).unwrap();
+        assert_eq!(derived2.filter, None);
+        assert_eq!(derived2.warnings.len(), 1);
+        assert!(
+            derived2.warnings[0]
+                .message
+                .contains("cannot statically resolve the host in the URL passed to `ws.exchange`"),
+            "{:?}",
+            derived2.warnings[0].message
+        );
+        assert!(
+            derived2.warnings[0].help[0].contains("call the WebSocket function directly"),
+            "{:?}",
+            derived2.warnings[0].help
+        );
+        assert!(
+            derived2.warnings[0].help[1].contains("wss://"),
+            "{:?}",
+            derived2.warnings[0].help
         );
     }
 
