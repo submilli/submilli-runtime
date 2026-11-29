@@ -1,8 +1,10 @@
-// Hosted Stagehand session API (act / extract / observe). Submilli cannot drive
-// CDP, so these calls go to api.stagehand.browserbase.com. The response CDP URL
-// embeds a signing key and is never returned. projectId is never sent.
+// Hosted Stagehand session API (act / extract / observe) plus single-shot CDP
+// tab lifecycle calls (`Target.createTarget` / `Target.closeTarget`) over
+// `submilli:ws`. Connection URLs and signing keys are never returned, and
+// projectId is never sent.
 
-import { BrowserbaseError, NamedVariable, Viewport, copyVariables, resourceId } from "./internal";
+import { ExchangeResult } from "submilli:ws";
+import { BrowserbaseError, NamedVariable, Viewport, copyVariables, frameIdValue, resourceId } from "./internal";
 
 /**
  * Stagehand API prefixes. Each includes `/v1/` so a call to `prefix + suffix`
@@ -13,6 +15,16 @@ export const STAGEHAND_US_WEST = "https://api.stagehand.browserbase.com/v1/";
 export const STAGEHAND_US_EAST = "https://api.use1.stagehand.browserbase.com/v1/";
 export const STAGEHAND_EU_CENTRAL = "https://api.euc1.stagehand.browserbase.com/v1/";
 export const STAGEHAND_AP_SOUTHEAST = "https://api.apse1.stagehand.browserbase.com/v1/";
+
+/**
+ * Browserbase CDP WebSocket prefixes. Each ends with `/` so `prefix + query`
+ * derives a `ws.exchange` host filter. Non-us-west-2 sessions require their
+ * regional connect host.
+ */
+export const CDP_US_WEST = "wss://connect.browserbase.com/";
+export const CDP_US_EAST = "wss://connect.use1.browserbase.com/";
+export const CDP_EU_CENTRAL = "wss://connect.euc1.browserbase.com/";
+export const CDP_AP_SOUTHEAST = "wss://connect.apse1.browserbase.com/";
 
 /** Model Gateway model used when the caller does not pin one. No provider key is sent. */
 export const DEFAULT_MODEL = "google/gemini-2.5-flash";
@@ -64,12 +76,28 @@ export interface StagehandStart {
 /** Navigation wait condition. */
 export type WaitUntil = "load" | "domcontentloaded" | "networkidle";
 
+/** Optional controls for opening a new browser tab. */
+export interface OpenTabOptions {
+    /** Open the tab in the background instead of focusing it. Default `false`. */
+    background?: boolean;
+    /** WebSocket RPC timeout in milliseconds, 1–60000. Default 15000. */
+    timeoutMs?: number;
+}
+
+/** Handle for a newly opened tab. Pass `frameId` to `goto`, `act`, `observe`, `extract`, `replay`, or `closeTab`. */
+export interface OpenedTab {
+    /** Top-level frame / CDP target id (matches `liveView().pages[i].id`). */
+    readonly frameId: string;
+}
+
 /** Optional navigation controls. */
 export interface GotoOptions {
     /** When to consider navigation finished. Omitted sends `domcontentloaded`. */
     waitUntil?: WaitUntil;
     /** Navigation timeout in milliseconds, 1–120000. */
     timeoutMs?: number;
+    /** Target tab or frame id (from `openTab` or `liveView().pages[i].id`). */
+    frameId?: string;
 }
 
 /** An action `observe` planned. Pass it back to `act` to replay it without another model call. */
@@ -92,6 +120,8 @@ export interface ActOptions {
     variables?: NamedVariable[];
     /** Action timeout in milliseconds, 1–120000. */
     timeoutMs?: number;
+    /** Target tab or frame id (from `openTab` or `liveView().pages[i].id`). */
+    frameId?: string;
 }
 
 /** Result of one `act`. `success` false is still a completed call; it is not thrown. */
@@ -116,6 +146,8 @@ export interface ObserveOptions {
     ignoreSelectors?: string[];
     /** Observation timeout in milliseconds, 1–120000. */
     timeoutMs?: number;
+    /** Target tab or frame id (from `openTab` or `liveView().pages[i].id`). */
+    frameId?: string;
 }
 
 /** Options for `extract`. */
@@ -128,6 +160,8 @@ export interface ExtractOptions {
     screenshot?: boolean;
     /** Extraction timeout in milliseconds, 1–120000. */
     timeoutMs?: number;
+    /** Target tab or frame id (from `openTab` or `liveView().pages[i].id`). */
+    frameId?: string;
 }
 
 /** Extracted data plus the provider action id. */
@@ -243,16 +277,19 @@ export function normalizeStartJson(body: string): string {
  * @param url Absolute URL already validated by the caller.
  * @param waitUntil Navigation condition.
  * @param timeoutMs Optional timeout.
+ * @param frameId Optional target tab or frame id.
  * @returns JSON request body.
  */
-export function buildGotoBody(url: string, waitUntil: string, timeoutMs: number | undefined): string {
+export function buildGotoBody(url: string, waitUntil: string, timeoutMs: number | undefined, frameId: string | undefined = undefined): string {
     if (!WAIT_UNTIL.includes(waitUntil)) throw invalidArgument("waitUntil must be load, domcontentloaded, or networkidle");
     const options = [field("waitUntil", JSON.stringify(waitUntil))];
     if (timeoutMs !== undefined) {
         integerRange(timeoutMs, 1, 120000, "timeoutMs");
         options.push(field("timeout", JSON.stringify(timeoutMs)));
     }
-    return objectJson([field("url", JSON.stringify(url)), field("options", objectJson(options))]);
+    const fields = [field("url", JSON.stringify(url)), field("options", objectJson(options))];
+    if (frameId !== undefined) fields.push(field("frameId", JSON.stringify(frameIdValue(frameId))));
+    return objectJson(fields);
 }
 
 /**
@@ -288,20 +325,24 @@ export function copyAction(action: ObservedAction): ObservedAction {
  * @param instruction Atomic instruction, 1–2000 characters.
  * @param variables Optional placeholders, already copied.
  * @param timeoutMs Optional timeout.
+ * @param frameId Optional target tab or frame id.
  * @returns JSON request body.
  */
-export function buildActBody(instruction: string, variables: NamedVariable[] | undefined, timeoutMs: number | undefined): string {
+export function buildActBody(instruction: string, variables: NamedVariable[] | undefined, timeoutMs: number | undefined, frameId: string | undefined = undefined): string {
     requireLength(instruction, 1, 2000, "instruction");
-    return objectJson([field("input", JSON.stringify(instruction)), field("options", actOptions(variables, timeoutMs))]);
+    const fields = [field("input", JSON.stringify(instruction)), field("options", actOptions(variables, timeoutMs))];
+    if (frameId !== undefined) fields.push(field("frameId", JSON.stringify(frameIdValue(frameId))));
+    return objectJson(fields);
 }
 
 /**
  * Build an act body that replays an observed action. No instruction, so no model inference.
  * @param action Package-owned action.
  * @param timeoutMs Optional timeout.
+ * @param frameId Optional target tab or frame id.
  * @returns JSON request body.
  */
-export function buildReplayBody(action: ObservedAction, timeoutMs: number | undefined): string {
+export function buildReplayBody(action: ObservedAction, timeoutMs: number | undefined, frameId: string | undefined = undefined): string {
     const fields = [
         field("selector", JSON.stringify(action.selector)),
         field("description", JSON.stringify(action.description)),
@@ -310,7 +351,9 @@ export function buildReplayBody(action: ObservedAction, timeoutMs: number | unde
     if (action.arguments.length > 0) fields.push(field("arguments", JSON.stringify(action.arguments)));
     if (action.backendNodeId !== null) fields.push(field("backendNodeId", JSON.stringify(action.backendNodeId)));
     const options = timeoutMs === undefined ? "{}" : objectJson([field("timeout", JSON.stringify(checkedTimeout(timeoutMs)))]);
-    return objectJson([field("input", objectJson(fields)), field("options", options)]);
+    const bodyFields = [field("input", objectJson(fields)), field("options", options)];
+    if (frameId !== undefined) bodyFields.push(field("frameId", JSON.stringify(frameIdValue(frameId))));
+    return objectJson(bodyFields);
 }
 
 /**
@@ -319,9 +362,10 @@ export function buildReplayBody(action: ObservedAction, timeoutMs: number | unde
  * @param selector Optional scope selector.
  * @param ignoreSelectors Optional exclusions, already copied.
  * @param timeoutMs Optional timeout.
+ * @param frameId Optional target tab or frame id.
  * @returns JSON request body.
  */
-export function buildObserveBody(instruction: string | undefined, selector: string | undefined, ignoreSelectors: string[] | undefined, timeoutMs: number | undefined): string {
+export function buildObserveBody(instruction: string | undefined, selector: string | undefined, ignoreSelectors: string[] | undefined, timeoutMs: number | undefined, frameId: string | undefined = undefined): string {
     const fields: string[] = [];
     if (instruction !== undefined) {
         requireLength(instruction, 1, 2000, "instruction");
@@ -329,6 +373,7 @@ export function buildObserveBody(instruction: string | undefined, selector: stri
     }
     const options = scopeOptions(selector, ignoreSelectors, timeoutMs, false);
     if (options !== undefined) fields.push(field("options", options));
+    if (frameId !== undefined) fields.push(field("frameId", JSON.stringify(frameIdValue(frameId))));
     return objectJson(fields);
 }
 
@@ -340,9 +385,10 @@ export function buildObserveBody(instruction: string | undefined, selector: stri
  * @param ignoreSelectors Optional exclusions, already copied.
  * @param screenshot Whether to attach a screenshot.
  * @param timeoutMs Optional timeout.
+ * @param frameId Optional target tab or frame id.
  * @returns JSON request body.
  */
-export function buildExtractBody(instruction: string | undefined, schema: string | undefined, selector: string | undefined, ignoreSelectors: string[] | undefined, screenshot: boolean, timeoutMs: number | undefined): string {
+export function buildExtractBody(instruction: string | undefined, schema: string | undefined, selector: string | undefined, ignoreSelectors: string[] | undefined, screenshot: boolean, timeoutMs: number | undefined, frameId: string | undefined = undefined): string {
     const fields: string[] = [];
     if (instruction !== undefined) {
         requireLength(instruction, 1, 2000, "instruction");
@@ -351,7 +397,110 @@ export function buildExtractBody(instruction: string | undefined, schema: string
     if (schema !== undefined) fields.push(field("schema", schemaObject(schema)));
     const options = scopeOptions(selector, ignoreSelectors, timeoutMs, screenshot);
     if (options !== undefined) fields.push(field("options", options));
+    if (frameId !== undefined) fields.push(field("frameId", JSON.stringify(frameIdValue(frameId))));
     return objectJson(fields);
+}
+
+/**
+ * Validate a WebSocket RPC timeout in milliseconds, 1–60000.
+ * @param timeoutMs Timeout in milliseconds.
+ * @returns The validated integer timeout.
+ */
+export function checkedWsTimeout(timeoutMs: number): number {
+    integerRange(timeoutMs, 1, 60000, "timeoutMs");
+    return timeoutMs;
+}
+
+/**
+ * Build a CDP `Target.createTarget` request with JSON-RPC id 1.
+ * @param url Validated HTTP or HTTPS URL.
+ * @param background Whether to open the tab in the background.
+ * @returns JSON-RPC request frame.
+ */
+export function buildCreateTargetRequest(url: string, background: boolean): string {
+    const params = objectJson([
+        field("url", JSON.stringify(url)),
+        field("background", JSON.stringify(background)),
+    ]);
+    return objectJson([
+        field("id", "1"),
+        field("method", JSON.stringify("Target.createTarget")),
+        field("params", params),
+    ]);
+}
+
+/**
+ * Build a CDP `Target.closeTarget` request with JSON-RPC id 1.
+ * @param frameId Validated target/frame id.
+ * @returns JSON-RPC request frame.
+ */
+export function buildCloseTargetRequest(frameId: string): string {
+    const id = frameIdValue(frameId);
+    const params = objectJson([field("targetId", JSON.stringify(id))]);
+    return objectJson([
+        field("id", "1"),
+        field("method", JSON.stringify("Target.closeTarget")),
+        field("params", params),
+    ]);
+}
+
+/**
+ * Parse a CDP `Target.createTarget` reply and return its validated `targetId`.
+ * @param reply Exchange result returned by `submilli:ws`.
+ * @returns Validated target/frame id.
+ */
+export function normalizeCreateTargetJson(reply: ExchangeResult): string {
+    const result = cdpResultObject(reply, "Target.createTarget");
+    const targetId = result.targetId;
+    if (typeof targetId !== "string") throw invalidResponse();
+    try {
+        return frameIdValue(targetId, "targetId");
+    } catch (cause) {
+        if (cause instanceof BrowserbaseError) throw invalidResponse();
+        throw cause;
+    }
+}
+
+/**
+ * Parse a CDP `Target.closeTarget` reply.
+ * Returns `result.success` when boolean, or `true` when Chromium returns `{}`.
+ * @param reply Exchange result returned by `submilli:ws`.
+ * @returns Whether the target closed.
+ */
+export function normalizeCloseTargetJson(reply: ExchangeResult): boolean {
+    const result = cdpResultObject(reply, "Target.closeTarget");
+    const success = result.success;
+    if (typeof success === "boolean") return success;
+    if (success === undefined) return true;
+    throw invalidResponse();
+}
+
+function cdpResultObject(reply: ExchangeResult, method: string): Record<string, unknown> {
+    if (reply.kind !== "text" || reply.text === undefined) throw invalidResponse();
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(reply.text);
+    } catch (cause) {
+        throw invalidResponse();
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw invalidResponse();
+    }
+    const envelope = parsed as Record<string, unknown>;
+    if (envelope.id !== 1) throw invalidResponse();
+    const error = envelope.error;
+    if (error !== undefined && error !== null) {
+        if (typeof error !== "object" || Array.isArray(error)) throw invalidResponse();
+        const errObj = error as Record<string, unknown>;
+        const code = errObj.code;
+        if (typeof code !== "number" || !Number.isFinite(code)) throw invalidResponse();
+        throw new BrowserbaseError("cdp_error", "Browserbase CDP " + method + " failed (code " + code.toString() + ")");
+    }
+    const result = envelope.result;
+    if (result === null || result === undefined || typeof result !== "object" || Array.isArray(result)) {
+        throw invalidResponse();
+    }
+    return result as Record<string, unknown>;
 }
 
 /**

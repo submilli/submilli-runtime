@@ -1,10 +1,11 @@
 # @submilli/browserbase-stagehand
 
-Hosted Stagehand `act`, `extract`, and `observe` on a cloud browser. Submilli
-cannot run the Stagehand Node SDK or a CDP socket, so browser actions go through
-the Stagehand session API. Connection URLs and signing keys are never returned.
-The API key identifies the project; this package never sends or asks for a
-project id.
+Hosted Stagehand `act`, `extract`, and `observe` on a cloud browser, plus
+multi-tab lifecycle (`openTab` and `closeTab`) over single-shot CDP WebSocket
+RPC (`submilli:ws`). Browser actions go through the Stagehand session API and
+can target a specific tab via `frameId`. Connection URLs and signing keys are
+never returned. The API key identifies the project; this package never sends or
+asks for a project id.
 
 `act` and `extract` use a model to interpret natural-language instructions.
 `session.act("click the Sign in button")` performs one action on the current
@@ -73,9 +74,9 @@ Persistence defaults to false, so loading a context does not overwrite it.
 | Operation | Caller capability and truthful fields |
 | --- | --- |
 | `StagehandSession.open` and `StagehandSession.current` | `browserbase.com/stagehand.start { model, proxies, verified, solveCaptchas, keepAlive, region, timeoutSeconds, contextId, persistContext }` |
-| `act`, `replay`, `observe`, `extract`, `end` | `browserbase.com/stagehand {}` |
+| `act`, `replay`, `observe`, `extract`, `closeTab`, `end` | `browserbase.com/stagehand {}` |
 | `session.liveView` | `browserbase.com/liveView {}` |
-| `session.goto` | `browserbase.com/navigate { host, path, protocol }` |
+| `session.goto`, `session.openTab` | `browserbase.com/navigate { host, path, protocol }` |
 
 The browser id is not a grant field. It is created at runtime and changes every
 browser. `current` checks `stagehand.start` even when it reuses a stored browser,

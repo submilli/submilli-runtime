@@ -58,3 +58,11 @@ requires:
   filter: key == "stagehand"
 - capability: variables.get
   filter: name == "BROWSERBASE_CONTEXT_ID"
+- capability: ws.exchange
+  filter: host == "connect.apse1.browserbase.com"
+- capability: ws.exchange
+  filter: host == "connect.browserbase.com"
+- capability: ws.exchange
+  filter: host == "connect.euc1.browserbase.com"
+- capability: ws.exchange
+  filter: host == "connect.use1.browserbase.com"

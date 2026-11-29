@@ -17,11 +17,15 @@ function main(): string {
     const spellings = ["https://evil.test/", "https://evil.test./", "https://evil.test../", "https://EVIL.test./a"];
     for (const url of spellings) {
         deniedAt("browserbase.com/navigate", "main", () => { new StagehandSession("sess_1").goto(url); });
+        deniedAt("browserbase.com/navigate", "main", () => { new StagehandSession("sess_1").openTab(url); });
     }
     deniedAt("browserbase.com/navigate", "main", () => { new StagehandSession("sess_1").goto("https://example.com/secret"); });
+    deniedAt("browserbase.com/navigate", "main", () => { new StagehandSession("sess_1").openTab("https://example.com/secret"); });
     deniedAt("browserbase.com/stagehand.start", "main", () => { StagehandSession.open({ proxies: true }); });
     deniedAt("browserbase.com/stagehand.start", "main", () => { StagehandSession.current({ proxies: true }); });
     reachesCredentialBoundary(() => { StagehandSession.open(); });
     reachesCredentialBoundary(() => { new StagehandSession("sess_1").goto("https://example.com./"); });
+    reachesCredentialBoundary(() => { new StagehandSession("sess_1").openTab("https://example.com./"); });
+    reachesCredentialBoundary(() => { new StagehandSession("sess_1").closeTab("TARGET_1"); });
     return "gated capability checks passed";
 }
