@@ -535,93 +535,14 @@ fn emit_structural_test_inner(
             )?;
         }
         Type::Tuple(elems) => {
-            let intr = ctx
-                .symbols
-                .intrinsic_type_indices()
-                .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-            let array_idx = ctx
-                .symbols
-                .array_type_idx()
-                .ok_or_else(|| crate::codegen::internal_failure("$Array intrinsic registered"))?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(array_idx)));
-            emitter.emit_if(i32_block);
-            let raw_local = emitter.add_anonymous_local(ValType::Ref(RefType {
-                nullable: false,
-                heap_type: HeapType::Concrete(intr.raw_array),
-            }))?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(array_idx)));
-            emitter.instruction(Instruction::StructGet {
-                struct_type_index: array_idx,
-                field_index: 1,
-            });
-            emitter.instruction(Instruction::LocalSet(raw_local));
-            // Validate the logical length before reading any tuple position.
-            let length = emitter.add_anonymous_local(ValType::I32)?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(array_idx)));
-            emitter.instruction(Instruction::StructGet {
-                struct_type_index: array_idx,
-                field_index: 2,
-            });
-            emitter.instruction(Instruction::LocalTee(length));
-            emitter.instruction(Instruction::I32Const(
-                crate::codegen::wasm_u32(elems.len())?.cast_signed(),
-            ));
-            emitter.instruction(Instruction::I32LeU);
-            emitter.instruction(Instruction::LocalGet(length));
-            emitter.instruction(Instruction::I32Const(
-                crate::codegen::wasm_u32(elems.required_len())?.cast_signed(),
-            ));
-            emitter.instruction(Instruction::I32GeU);
-            emitter.instruction(Instruction::I32And);
-            emitter.emit_if(i32_block);
-            let elem_local = emitter.add_anonymous_local(scratch_object_ty(object_idx_of(ctx)?))?;
-            emitter.instruction(Instruction::I32Const(1));
-            for (idx, et) in elems.iter().enumerate() {
-                if idx >= elems.required_len() {
-                    emitter.instruction(Instruction::LocalGet(length));
-                    emitter.instruction(Instruction::I32Const(
-                        crate::codegen::wasm_u32(idx)?.cast_signed(),
-                    ));
-                    emitter.instruction(Instruction::I32LeU);
-                    emitter.emit_if(i32_block);
-                    emitter.instruction(Instruction::I32Const(1));
-                    emitter.emit_else();
-                }
-                let index = emitter.add_anonymous_local(ValType::I32)?;
-                emitter.instruction(Instruction::I32Const(
-                    crate::codegen::wasm_u32(idx)?.cast_signed(),
-                ));
-                emitter.instruction(Instruction::LocalSet(index));
-                let parent_path = diagnostic::index(emitter, ctx, index);
-                emitter.instruction(Instruction::LocalGet(raw_local));
-                emitter.instruction(Instruction::I32Const(
-                    crate::codegen::wasm_u32(idx)?.cast_signed(),
-                ));
-                emitter.instruction(Instruction::ArrayGet(intr.raw_array));
-                emitter.instruction(Instruction::LocalSet(elem_local));
-                emit_structural_test_inner(
-                    emitter,
-                    ctx,
-                    elem_local,
-                    et,
-                    interface_stack,
-                    validator_state,
-                )?;
-                diagnostic::pop(emitter, parent_path);
-                if idx >= elems.required_len() {
-                    emitter.emit_end();
-                }
-                emitter.instruction(Instruction::I32And);
-            }
-            emitter.emit_else();
-            emitter.instruction(Instruction::I32Const(0));
-            emitter.emit_end();
-            emitter.emit_else();
-            emitter.instruction(Instruction::I32Const(0));
-            emitter.emit_end();
+            emit_tuple_test(
+                emitter,
+                ctx,
+                value_local,
+                elems,
+                interface_stack,
+                validator_state,
+            )?;
         }
         // Type operators (`keyof T`, `T[K]`, mapped, conditional and
         // types) and a utility over `T` are erased like `T`, with
@@ -2630,6 +2551,194 @@ fn emit_store_validator_environment(
     emitter.instruction(Instruction::StructNew(closure));
     emitter.instruction(Instruction::ArraySet(intr.raw_array));
 
+    Ok(())
+}
+
+fn emit_tuple_test(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+    elems: &crate::TupleType,
+    interface_stack: &mut std::collections::BTreeSet<Type>,
+    validator_state: Option<ValidatorState>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let i32_block = BlockType::Result(ValType::I32);
+    let intr = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+    let array_idx = ctx
+        .symbols
+        .array_type_idx()
+        .ok_or_else(|| crate::codegen::internal_failure("$Array intrinsic registered"))?;
+    emitter.instruction(Instruction::LocalGet(value_local));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(array_idx)));
+    emitter.emit_if(i32_block);
+    let raw_local = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(intr.raw_array),
+    }))?;
+    emitter.instruction(Instruction::LocalGet(value_local));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(array_idx)));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: array_idx,
+        field_index: 1,
+    });
+    emitter.instruction(Instruction::LocalSet(raw_local));
+    // Validate the logical length before reading any tuple position.
+    let length = emitter.add_anonymous_local(ValType::I32)?;
+    emitter.instruction(Instruction::LocalGet(value_local));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(array_idx)));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: array_idx,
+        field_index: 2,
+    });
+    emitter.instruction(Instruction::LocalTee(length));
+    emitter.instruction(Instruction::I32Const(
+        crate::codegen::wasm_u32(elems.required_len())?.cast_signed(),
+    ));
+    emitter.instruction(Instruction::I32GeU);
+    if !elems.is_variadic() {
+        emitter.instruction(Instruction::LocalGet(length));
+        emitter.instruction(Instruction::I32Const(
+            crate::codegen::wasm_u32(elems.len())?.cast_signed(),
+        ));
+        emitter.instruction(Instruction::I32LeU);
+        emitter.instruction(Instruction::I32And);
+    }
+    emitter.emit_if(i32_block);
+    let elem_local = emitter.add_anonymous_local(scratch_object_ty(object_idx_of(ctx)?))?;
+    emitter.instruction(Instruction::I32Const(1));
+    let prefix_len = elems.fixed_prefix_len();
+    let suffix_len = elems.suffix_len();
+    for (idx, et) in elems.elements[..prefix_len].iter().enumerate() {
+        let is_optional = elems.is_optional_prefix(idx);
+        if is_optional {
+            emitter.instruction(Instruction::LocalGet(length));
+            emitter.instruction(Instruction::I32Const(
+                crate::codegen::wasm_u32(idx)?.cast_signed(),
+            ));
+            emitter.instruction(Instruction::I32LeU);
+            emitter.emit_if(i32_block);
+            emitter.instruction(Instruction::I32Const(1));
+            emitter.emit_else();
+        }
+        let index = emitter.add_anonymous_local(ValType::I32)?;
+        emitter.instruction(Instruction::I32Const(
+            crate::codegen::wasm_u32(idx)?.cast_signed(),
+        ));
+        emitter.instruction(Instruction::LocalSet(index));
+        let parent_path = diagnostic::index(emitter, ctx, index);
+        emitter.instruction(Instruction::LocalGet(raw_local));
+        emitter.instruction(Instruction::I32Const(
+            crate::codegen::wasm_u32(idx)?.cast_signed(),
+        ));
+        emitter.instruction(Instruction::ArrayGet(intr.raw_array));
+        emitter.instruction(Instruction::LocalSet(elem_local));
+        emit_structural_test_inner(
+            emitter,
+            ctx,
+            elem_local,
+            et,
+            interface_stack,
+            validator_state,
+        )?;
+        diagnostic::pop(emitter, parent_path);
+        if is_optional {
+            emitter.emit_end();
+        }
+        emitter.instruction(Instruction::I32And);
+    }
+    if let Some(variadic) = &elems.variadic {
+        match variadic.ty.lowered() {
+            Type::Array(rest_elem) => {
+                let acc = emitter.add_anonymous_local(ValType::I32)?;
+                let i = emitter.add_anonymous_local(ValType::I32)?;
+                let end = emitter.add_anonymous_local(ValType::I32)?;
+                emitter.instruction(Instruction::LocalSet(acc));
+                emitter.instruction(Instruction::I32Const(
+                    crate::codegen::wasm_u32(prefix_len)?.cast_signed(),
+                ));
+                emitter.instruction(Instruction::LocalSet(i));
+                emitter.instruction(Instruction::LocalGet(length));
+                emitter.instruction(Instruction::I32Const(
+                    crate::codegen::wasm_u32(suffix_len)?.cast_signed(),
+                ));
+                emitter.instruction(Instruction::I32Sub);
+                emitter.instruction(Instruction::LocalSet(end));
+                emitter.emit_block(BlockType::Empty);
+                emitter.emit_loop(BlockType::Empty);
+                emitter.instruction(Instruction::LocalGet(i));
+                emitter.instruction(Instruction::LocalGet(end));
+                emitter.instruction(Instruction::I32GeU);
+                emitter.instruction(Instruction::BrIf(1));
+                emitter.instruction(Instruction::LocalGet(raw_local));
+                emitter.instruction(Instruction::LocalGet(i));
+                emitter.instruction(Instruction::ArrayGet(intr.raw_array));
+                emitter.instruction(Instruction::LocalSet(elem_local));
+                emitter.instruction(Instruction::LocalGet(acc));
+                let parent_path = diagnostic::index(emitter, ctx, i);
+                emit_structural_test_inner(
+                    emitter,
+                    ctx,
+                    elem_local,
+                    rest_elem,
+                    interface_stack,
+                    validator_state,
+                )?;
+                diagnostic::pop(emitter, parent_path);
+                emitter.instruction(Instruction::I32And);
+                emitter.instruction(Instruction::LocalSet(acc));
+                emitter.instruction(Instruction::LocalGet(i));
+                emitter.instruction(Instruction::I32Const(1));
+                emitter.instruction(Instruction::I32Add);
+                emitter.instruction(Instruction::LocalSet(i));
+                emitter.instruction(Instruction::Br(0));
+                emitter.emit_end();
+                emitter.emit_end();
+                emitter.instruction(Instruction::LocalGet(acc));
+            }
+            Type::TypeVar(_) | Type::GenericParam { .. } => {
+                // Erased generic spread in a read guard admits the middle slice.
+            }
+            _ => {
+                return Err(crate::codegen::internal_failure(
+                    "variadic tuple runtime test requires an array spread type",
+                ));
+            }
+        }
+        for (j, et) in elems.elements[prefix_len..].iter().enumerate() {
+            let from_end = suffix_len - j;
+            let index = emitter.add_anonymous_local(ValType::I32)?;
+            emitter.instruction(Instruction::LocalGet(length));
+            emitter.instruction(Instruction::I32Const(
+                crate::codegen::wasm_u32(from_end)?.cast_signed(),
+            ));
+            emitter.instruction(Instruction::I32Sub);
+            emitter.instruction(Instruction::LocalSet(index));
+            let parent_path = diagnostic::index(emitter, ctx, index);
+            emitter.instruction(Instruction::LocalGet(raw_local));
+            emitter.instruction(Instruction::LocalGet(index));
+            emitter.instruction(Instruction::ArrayGet(intr.raw_array));
+            emitter.instruction(Instruction::LocalSet(elem_local));
+            emit_structural_test_inner(
+                emitter,
+                ctx,
+                elem_local,
+                et,
+                interface_stack,
+                validator_state,
+            )?;
+            diagnostic::pop(emitter, parent_path);
+            emitter.instruction(Instruction::I32And);
+        }
+    }
+    emitter.emit_else();
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.emit_end();
+    emitter.emit_else();
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.emit_end();
     Ok(())
 }
 

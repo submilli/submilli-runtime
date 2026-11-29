@@ -467,7 +467,7 @@ impl DependencyUsage {
             }
             Type::Array(elem) => self.collect_type(elem),
             Type::Tuple(elements) => {
-                for elem in elements {
+                for elem in elements.all_types() {
                     self.collect_type(elem);
                 }
             }

@@ -723,7 +723,10 @@ fn type_reaches_interface(
     }
     match ty {
         Type::Array(element) => type_reaches_interface(element, target, ta, visited),
-        Type::Tuple(crate::types::TupleType { elements, .. }) | Type::Union(elements) => elements
+        Type::Tuple(tuple) => tuple
+            .all_types()
+            .any(|element| type_reaches_interface(element, target, ta, visited)),
+        Type::Union(elements) => elements
             .iter()
             .any(|element| type_reaches_interface(element, target, ta, visited)),
         Type::Object {
@@ -839,9 +842,14 @@ impl<'a, 'b> Traversal<'a, 'b> {
                 references
             }
             Type::Array(element) => self.walk(element)?,
-            Type::Tuple(crate::types::TupleType { elements, .. })
-            | Type::Union(elements)
-            | Type::Intersection(elements) => {
+            Type::Tuple(tuple) => {
+                let mut references = false;
+                for element in tuple.all_types() {
+                    references |= self.walk(element)?;
+                }
+                references
+            }
+            Type::Union(elements) | Type::Intersection(elements) => {
                 let mut references = false;
                 for element in elements {
                     references |= self.walk(element)?;
@@ -952,11 +960,12 @@ fn collect_descriptor_arguments(ty: &Type, out: &mut BTreeSet<Type>) {
             }
         }
         Type::Array(ty) => collect_descriptor_arguments(ty, out),
-        Type::Union(types)
-        | Type::Intersection(types)
-        | Type::Tuple(crate::types::TupleType {
-            elements: types, ..
-        }) => {
+        Type::Tuple(tuple) => {
+            for ty in tuple.all_types() {
+                collect_descriptor_arguments(ty, out);
+            }
+        }
+        Type::Union(types) | Type::Intersection(types) => {
             for ty in types {
                 collect_descriptor_arguments(ty, out);
             }

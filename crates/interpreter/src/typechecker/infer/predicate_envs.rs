@@ -2646,11 +2646,11 @@ impl<'a> Inferer<'a> {
             let Type::Tuple(elems) = m.peel() else {
                 continue;
             };
-            let Some(elem) = elems.get(position) else {
+            let Some(elem) = elems.element_at(position) else {
                 continue;
             };
             let read_ty =
-                crate::ObjectField::widen_optional(position >= elems.required_len(), elem.clone());
+                crate::ObjectField::widen_optional(position >= elems.required_len(), elem);
             if !matches!(
                 narrowing::intersect_with_types(&read_ty, facts, Some(resolver)),
                 Type::Error | Type::Never
@@ -3667,9 +3667,13 @@ fn tuple_element_read_ty(member: &Type, position: usize) -> Option<Type> {
     let Type::Tuple(elements) = member.peel() else {
         return None;
     };
-    Some(elements.get(position).map_or(Type::Undefined, |element| {
-        crate::ObjectField::widen_optional(position >= elements.required_len(), element.clone())
-    }))
+    Some(
+        elements
+            .element_at(position)
+            .map_or(Type::Undefined, |element| {
+                crate::ObjectField::widen_optional(position >= elements.required_len(), element)
+            }),
+    )
 }
 
 /// How an assertion call names its target.

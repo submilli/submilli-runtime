@@ -94,7 +94,11 @@ impl Inferer<'_> {
         ) else {
             return Ok(None);
         };
-        if own.elements.len() != elements.len() || expected.elements.len() != elements.len() {
+        if own.is_variadic()
+            || expected.is_variadic()
+            || own.elements.len() != elements.len()
+            || expected.elements.len() != elements.len()
+        {
             return Ok(None);
         }
         let mut retyped = own.clone();

@@ -153,9 +153,12 @@ impl TypeInfoTable {
             | Type::StringLiteral(_) => true,
             Type::Object { .. } => self.supports_host_json_object(ty),
             Type::Array(element) => self.supports_host_json_type(element),
-            Type::Tuple(elements) => elements
-                .iter()
-                .all(|element| self.supports_host_json_type(element)),
+            Type::Tuple(elements) => {
+                !elements.is_variadic()
+                    && elements
+                        .iter()
+                        .all(|element| self.supports_host_json_type(element))
+            }
             Type::Union(members)
                 if members
                     .iter()
@@ -200,7 +203,8 @@ impl TypeInfoTable {
                 self.type_info_matches_type(*element, expected, seen)
             }
             (TypeInfoKind::Tuple { elements, optional }, Type::Tuple(expected)) => {
-                *optional == expected.optional
+                !expected.is_variadic()
+                    && *optional == expected.optional
                     && elements.len() == expected.len()
                     && elements
                         .iter()
@@ -312,7 +316,7 @@ impl TypeInfoBuilder {
             Type::Array(element) => TypeInfoKind::Array {
                 element: self.intern_type(element),
             },
-            Type::Tuple(elements) => TypeInfoKind::Tuple {
+            Type::Tuple(elements) if !elements.is_variadic() => TypeInfoKind::Tuple {
                 optional: elements.optional,
                 elements: elements
                     .iter()

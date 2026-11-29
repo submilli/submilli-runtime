@@ -524,7 +524,7 @@ fn is_bare(ty: &Type, type_params: &[String]) -> bool {
 fn element_type(param: &Type, index: usize) -> Option<&Type> {
     match param {
         Type::Array(element) => Some(element),
-        Type::Tuple(elements) => elements.get(index),
+        Type::Tuple(elements) => elements.fixed_element(index),
         _ => None,
     }
 }

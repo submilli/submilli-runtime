@@ -562,6 +562,9 @@ impl Inferer<'_> {
         let Type::Tuple(elements) = spread_ty.peel() else {
             return Ok(None);
         };
+        if elements.is_variadic() {
+            return Ok(None);
+        }
         for (slot, element) in slots.iter().zip(elements) {
             if holds_error_type(element) {
                 continue;
@@ -625,7 +628,9 @@ impl Inferer<'_> {
             other => vec![other],
         };
         let mut tuples = members.into_iter().filter_map(|member| match member {
-            Type::Tuple(tuple) if tuple.elements.len() == len => Some(tuple.elements.clone()),
+            Type::Tuple(tuple) if !tuple.is_variadic() && tuple.elements.len() == len => {
+                Some(tuple.elements.clone())
+            }
             _ => None,
         });
         match (tuples.next(), tuples.next()) {
@@ -832,7 +837,7 @@ pub(super) fn holds_error_type(ty: &Type) -> bool {
         Type::Array(elem) | Type::Readonly(elem) | Type::Refined { ty: elem, .. } => {
             holds_error_type(elem)
         }
-        Type::Tuple(tuple) => tuple.elements.iter().any(holds_error_type),
+        Type::Tuple(tuple) => tuple.all_types().any(holds_error_type),
         Type::Union(members) => members.iter().any(holds_error_type),
         Type::Function { params, ret, .. } => {
             params.iter().any(holds_error_type) || holds_error_type(ret)

@@ -703,6 +703,7 @@ impl<'a> Inferer<'a> {
                 Type::Tuple(crate::types::TupleType {
                     elements: resolved,
                     optional,
+                    variadic: None,
                 })
             }
             TypeAnnotationKind::Optional(inner) => {

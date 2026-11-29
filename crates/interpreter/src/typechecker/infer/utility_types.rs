@@ -251,7 +251,7 @@ impl Evaluator<'_> {
                 }
                 let element = match member.peel() {
                     Type::Array(element) => Some(element.as_ref().clone()),
-                    Type::Tuple(tuple) => Some(Type::union(tuple.elements.clone())),
+                    Type::Tuple(tuple) => Some(tuple.element_union()),
                     _ => None,
                 };
                 results.push(match element {
@@ -579,6 +579,7 @@ impl Evaluator<'_> {
                     _ if !*has_rest => Ok(Type::Tuple(crate::TupleType {
                         elements: params.clone(),
                         optional: *optional,
+                        variadic: None,
                     })),
                     _ => match params.as_slice() {
                         [rest] => Ok(rest.clone()),
@@ -743,21 +744,66 @@ fn map_element(utility: Utility, element: &Type) -> Type {
 
 fn map_tuple(utility: Utility, tuple: &crate::TupleType) -> crate::TupleType {
     match utility {
-        Utility::Partial => crate::TupleType {
-            elements: tuple
-                .elements
-                .iter()
-                .map(|element| map_element(utility, element))
-                .collect(),
-            optional: tuple.elements.len(),
-        },
+        Utility::Partial => {
+            if let Some(variadic) = &tuple.variadic {
+                let prefix_len = tuple.fixed_prefix_len();
+                let mut elements: Vec<Type> = tuple.elements[..prefix_len]
+                    .iter()
+                    .map(|element| map_element(utility, element))
+                    .collect();
+                let (mapped_variadic, optional) = match variadic.ty.peel() {
+                    Type::Array(elem) => {
+                        let mut rest_members = vec![map_element(utility, elem)];
+                        for suffix in &tuple.elements[prefix_len..] {
+                            rest_members.push(map_element(utility, suffix));
+                        }
+                        (Type::Array(Box::new(Type::union(rest_members))), prefix_len)
+                    }
+                    other => {
+                        let mapped_inner = match other {
+                            Type::Tuple(inner) => Type::Tuple(map_tuple(utility, inner)),
+                            _ => variadic.ty.as_ref().clone(),
+                        };
+                        elements.extend(
+                            tuple.elements[prefix_len..]
+                                .iter()
+                                .map(|element| map_element(utility, element)),
+                        );
+                        let optional = if elements.len() == prefix_len {
+                            prefix_len
+                        } else {
+                            0
+                        };
+                        (mapped_inner, optional)
+                    }
+                };
+                crate::TupleType {
+                    elements,
+                    optional,
+                    variadic: Some(crate::Variadic {
+                        at: prefix_len,
+                        ty: Box::new(mapped_variadic),
+                    }),
+                }
+            } else {
+                crate::TupleType {
+                    elements: tuple
+                        .elements
+                        .iter()
+                        .map(|element| map_element(utility, element))
+                        .collect(),
+                    optional: tuple.elements.len(),
+                    variadic: None,
+                }
+            }
+        }
         Utility::Required => crate::TupleType {
             elements: tuple
                 .elements
                 .iter()
                 .enumerate()
                 .map(|(position, element)| {
-                    if position >= tuple.required_len() {
+                    if tuple.is_optional_prefix(position) {
                         strip_undefined(element)
                     } else {
                         element.clone()
@@ -765,6 +811,14 @@ fn map_tuple(utility: Utility, tuple: &crate::TupleType) -> crate::TupleType {
                 })
                 .collect(),
             optional: 0,
+            variadic: tuple.variadic.as_ref().map(|variadic| crate::Variadic {
+                at: variadic.at,
+                ty: Box::new(match variadic.ty.peel() {
+                    Type::Array(elem) => Type::Array(Box::new(strip_undefined(elem))),
+                    Type::Tuple(inner) => Type::Tuple(map_tuple(utility, inner)),
+                    _ => variadic.ty.as_ref().clone(),
+                }),
+            }),
         },
         _ => tuple.clone(),
     }
@@ -964,23 +1018,32 @@ impl Evaluator<'_> {
         };
         let key_ty = element_key.as_ref().unwrap_or(key.without_aliases());
         if let (Type::Tuple(tuple), Type::NumberLiteral(value)) = (object, key_ty) {
-            let position = value.0 as usize;
-            return match tuple.elements.get(position) {
-                Some(element) if value.0.fract() == 0.0 && value.0 >= 0.0 => Ok(
-                    ObjectField::widen_optional(position >= tuple.required_len(), element.clone()),
-                ),
-                _ => Err(format!(
-                    "Tuple type `{object}` of length {} has no element at index {}",
-                    tuple.elements.len(),
-                    crate::runtime::number::format_number_js(value.0)
-                )),
-            };
+            if value.0.fract() == 0.0 && value.0 >= 0.0 {
+                let position = value.0 as usize;
+                if let Some(element) = tuple.fixed_element(position) {
+                    return Ok(ObjectField::widen_optional(
+                        tuple.is_optional_prefix(position),
+                        element.clone(),
+                    ));
+                }
+                if let Some(variadic_elem) = tuple.variadic_read_type() {
+                    return Ok(variadic_elem);
+                }
+            }
+            return Err(format!(
+                "Tuple type `{object}` of length {} has no element at index {}",
+                tuple.elements.len(),
+                crate::runtime::number::format_number_js(value.0)
+            ));
         }
         // A tuple's length is each count its optional elements allow
         // (`[A, B?]["length"]` is `1 | 2`), as `t.length` reads it.
         if let (Type::Tuple(tuple), Type::StringLiteral(name)) = (object, key_ty)
             && name == "length"
         {
+            if tuple.is_variadic() {
+                return Ok(Type::Number);
+            }
             let lengths = (tuple.required_len()..=tuple.elements.len())
                 .map(|length| Type::NumberLiteral(crate::types::LiteralF64(length as f64)))
                 .collect();
@@ -1054,7 +1117,7 @@ fn builtin_view(ty: &Type) -> Option<(Option<Type>, Type)> {
     let interface = apparent_interface(ty)?;
     let element = match ty {
         Type::Array(element) => Some(element.as_ref().clone()),
-        Type::Tuple(tuple) => Some(Type::union(tuple.elements.clone())),
+        Type::Tuple(tuple) => Some(tuple.element_union()),
         Type::String | Type::StringLiteral(_) | Type::TemplateLiteral { .. } => Some(Type::String),
         Type::StringEnum { .. } => Some(Type::String),
         Type::Uint8Array => Some(Type::Number),
@@ -1150,6 +1213,9 @@ fn normalize_node(
     let mapped = match mapped {
         template @ Type::TemplateLiteral { .. } => {
             crate::property_keys::normalize_template(template, &mut types.limits.budget())?
+        }
+        tuple @ Type::Tuple(_) => {
+            crate::type_size::normalize_tuple(tuple, &mut types.limits.budget())?
         }
         other => other,
     };
@@ -1352,7 +1418,7 @@ pub(crate) fn keyof_type(ty: &Type, types: TypeResolver<'_>) -> Option<Type> {
     // A tuple's positions are keys too: `keyof [A, B]` holds `"0"` and `"1"`.
     if let Type::Tuple(tuple) = ty.peel() {
         keys.extend(
-            (0..tuple.elements.len()).flat_map(|position| key_literals(position.to_string())),
+            (0..tuple.fixed_prefix_len()).flat_map(|position| key_literals(position.to_string())),
         );
     }
     if numeric {
@@ -1489,6 +1555,11 @@ fn structure_known(utility: Utility, args: &[Type]) -> bool {
 fn known_shape(ty: &Type) -> bool {
     match ty.without_aliases() {
         Type::Union(members) => members.iter().all(known_shape),
+        Type::Readonly(inner) => known_shape(inner),
+        Type::Tuple(tuple) => tuple
+            .variadic
+            .as_ref()
+            .is_none_or(|variadic| known_shape(&variadic.ty)),
         Type::Refined { .. } => false,
         other => !other.lowers_to_erased_slot(),
     }

@@ -400,7 +400,7 @@ impl Inferer<'_> {
                     }
                     (**element).clone()
                 }
-                Type::Tuple(tuple) => Type::union(tuple.elements.clone()),
+                Type::Tuple(tuple) => tuple.element_union(),
                 Type::String | Type::StringLiteral(_) | Type::TemplateLiteral { .. } => {
                     Type::String
                 }

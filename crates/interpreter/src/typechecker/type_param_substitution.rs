@@ -532,6 +532,7 @@ impl TypeParamSubstitution {
                 let result = map_children(bound, |inner| {
                     self.apply_rec(inner, child, budget, substituting)
                 })?;
+                let result = crate::type_size::normalize_tuple(result, budget)?;
                 crate::property_keys::normalize_template(result, budget)
             });
         substituting.truncate(open_before);
@@ -992,21 +993,18 @@ impl<'a> Unifier<'a> {
             // its positions — the same element type that routing gives it. Without this,
             // `Array.from(pair)` and `xs.concat(pair)` reject a value `const a: number[] =
             // pair` accepts.
-            (Type::Array(a), Type::Tuple(elems)) => {
-                self.unify(a, &Type::union(elems.elements.clone()))
-            }
-            (Type::Tuple(aa), Type::Tuple(ab)) => {
-                if ab.required_len() < aa.required_len() || ab.len() > aa.len() {
-                    return Err(UnifyError::Mismatch {
+            (Type::Array(a), Type::Tuple(elems)) => self.unify(a, &elems.element_union()),
+            (Type::Tuple(aa), Type::Array(_)) if aa.elements.is_empty() => {
+                if let Some(va) = &aa.variadic {
+                    self.unify(&va.ty, arg_ty)
+                } else {
+                    Err(UnifyError::Mismatch {
                         expected: param_ty.clone(),
                         got: arg_ty.clone(),
-                    });
+                    })
                 }
-                for (a, b) in aa.iter().zip(ab.iter()) {
-                    self.unify(a, b)?;
-                }
-                Ok(())
             }
+            (Type::Tuple(aa), Type::Tuple(ab)) => self.unify_tuples(param_ty, arg_ty, aa, ab),
             (
                 Type::Function {
                     params: pa,
@@ -1370,6 +1368,96 @@ impl<'a> Unifier<'a> {
             expected: param_ty.clone(),
             got: arg_ty.clone(),
         })
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn unify_tuples(
+        &mut self,
+        param_ty: &Type,
+        arg_ty: &Type,
+        aa: &crate::TupleType,
+        ab: &crate::TupleType,
+    ) -> Result<(), UnifyError> {
+        let mismatch = || UnifyError::Mismatch {
+            expected: param_ty.clone(),
+            got: arg_ty.clone(),
+        };
+        match (&aa.variadic, &ab.variadic) {
+            (None, None) => {
+                if ab.required_len() < aa.required_len() || ab.len() > aa.len() {
+                    return Err(mismatch());
+                }
+                for (a, b) in aa.iter().zip(ab.iter()) {
+                    self.unify(a, b)?;
+                }
+                Ok(())
+            }
+            (Some(va), None) => {
+                let prefix = aa.fixed_prefix_len();
+                let suffix = aa.suffix_len();
+                if ab.required_len() < aa.required_len() {
+                    return Err(mismatch());
+                }
+                if suffix > 0 {
+                    for len in ab.required_len()..=ab.len() {
+                        if len < prefix + suffix {
+                            return Err(mismatch());
+                        }
+                        for (a, b) in aa.elements[..prefix]
+                            .iter()
+                            .zip(ab.elements[..prefix].iter())
+                        {
+                            self.unify(a, b)?;
+                        }
+                        let mid_end = len - suffix;
+                        for (a, b) in aa.elements[prefix..]
+                            .iter()
+                            .zip(ab.elements[mid_end..len].iter())
+                        {
+                            self.unify(a, b)?;
+                        }
+                        let mid = Type::Tuple(crate::TupleType {
+                            elements: ab.elements[prefix..mid_end].to_vec(),
+                            optional: 0,
+                            variadic: None,
+                        });
+                        self.unify(&va.ty, &mid)?;
+                    }
+                    return Ok(());
+                }
+                let prefix_cmp = prefix.min(ab.len());
+                for (a, b) in aa.elements[..prefix_cmp]
+                    .iter()
+                    .zip(ab.elements[..prefix_cmp].iter())
+                {
+                    self.unify(a, b)?;
+                }
+                let mid = ab.slice_middle(prefix, 0).ok_or_else(mismatch)?;
+                self.unify(&va.ty, &mid)
+            }
+            (Some(va), Some(_)) => {
+                if ab.required_len() < aa.required_len() {
+                    return Err(mismatch());
+                }
+                let prefix = aa.fixed_prefix_len();
+                let suffix = aa.suffix_len();
+                let mid = ab.slice_middle(prefix, suffix).ok_or_else(mismatch)?;
+                for (a, b) in aa.elements[..prefix]
+                    .iter()
+                    .zip(ab.elements[..prefix].iter())
+                {
+                    self.unify(a, b)?;
+                }
+                for (a, b) in aa.elements[prefix..]
+                    .iter()
+                    .zip(ab.elements[ab.len() - suffix..].iter())
+                {
+                    self.unify(a, b)?;
+                }
+                self.unify(&va.ty, &mid)
+            }
+            (None, Some(_)) => Err(mismatch()),
+        }
     }
 
     fn new(
@@ -2458,7 +2546,7 @@ fn holds_class_instance(ty: &Type) -> bool {
     match ty {
         Type::ClassRef { .. } => true,
         Type::Array(elem) | Type::Readonly(elem) => holds_class_instance(elem),
-        Type::Tuple(tuple) => tuple.elements.iter().any(holds_class_instance),
+        Type::Tuple(tuple) => tuple.all_types().any(holds_class_instance),
         Type::Union(elems) => elems.iter().any(holds_class_instance),
         Type::Function { ret, .. } => holds_class_instance(ret),
         Type::Object {
@@ -3052,6 +3140,140 @@ mod limit_tests {
         assert_eq!(
             deeper.apply(&pair_of_t(), &limits),
             Err(TypeTooLarge::Depth)
+        );
+    }
+
+    #[test]
+    fn variadic_tuple_instantiation_and_unification() {
+        let limits = TypeLimits::default();
+        let spread_u = Type::Tuple(crate::TupleType {
+            elements: vec![],
+            optional: 0,
+            variadic: Some(crate::Variadic {
+                at: 0,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let wrapped_u = Type::Tuple(crate::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+
+        let pair = Type::Tuple(vec![Type::Number, Type::String].into());
+        let sub_pair =
+            TypeParamSubstitution::instantiation(&["U".into()], std::slice::from_ref(&pair));
+        assert_eq!(sub_pair.apply(&spread_u, &limits).unwrap(), pair);
+        assert_eq!(
+            sub_pair.apply(&wrapped_u, &limits).unwrap(),
+            Type::Tuple(vec![Type::String, Type::Number, Type::String, Type::Boolean].into())
+        );
+
+        let num_arr = Type::Array(Box::new(Type::Number));
+        let sub_arr = TypeParamSubstitution::instantiation(
+            &["U".into()],
+            &[Type::Readonly(Box::new(num_arr.clone()))],
+        );
+        assert_eq!(sub_arr.apply(&spread_u, &limits).unwrap(), num_arr);
+        assert_eq!(
+            sub_arr.apply(&wrapped_u, &limits).unwrap(),
+            Type::Tuple(crate::TupleType {
+                elements: vec![Type::String, Type::Boolean],
+                optional: 0,
+                variadic: Some(crate::Variadic {
+                    at: 1,
+                    ty: Box::new(num_arr),
+                }),
+            })
+        );
+
+        // Unify [string, ...U, boolean] against [string, number, string, boolean] -> U = [number, string]
+        let mut inferred = TypeParamSubstitution::new();
+        let arg = Type::Tuple(vec![Type::String, Type::Number, Type::String, Type::Boolean].into());
+        super::Unifier::new(&mut inferred, None, &limits)
+            .unify(&wrapped_u, &arg)
+            .unwrap();
+        assert_eq!(inferred.get("U"), Some(&pair));
+
+        // Unify [...U] against number[] -> U = number[]
+        let mut inferred_arr = TypeParamSubstitution::new();
+        let num_arr = Type::Array(Box::new(Type::Number));
+        super::Unifier::new(&mut inferred_arr, None, &limits)
+            .unify(&spread_u, &num_arr)
+            .unwrap();
+        assert_eq!(inferred_arr.get("U"), Some(&num_arr));
+
+        // Unify [string, number?, ...U] against [string] -> U = []
+        let opt_prefix = Type::Tuple(crate::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: Some(crate::Variadic {
+                at: 2,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let mut inferred_empty = TypeParamSubstitution::new();
+        super::Unifier::new(&mut inferred_empty, None, &limits)
+            .unify(&opt_prefix, &Type::Tuple(vec![Type::String].into()))
+            .unwrap();
+        assert_eq!(inferred_empty.get("U"), Some(&Type::Tuple(vec![].into())));
+
+        // [string?, ...number[]] must not unify into [string | undefined, ...number[]]
+        let opt_variadic = Type::Tuple(crate::TupleType {
+            elements: vec![Type::union(vec![Type::String, Type::Undefined])],
+            optional: 1,
+            variadic: Some(crate::Variadic {
+                at: 1,
+                ty: Box::new(num_arr.clone()),
+            }),
+        });
+        let req_variadic = Type::Tuple(crate::TupleType {
+            elements: vec![Type::union(vec![Type::String, Type::Undefined])],
+            optional: 0,
+            variadic: Some(crate::Variadic {
+                at: 1,
+                ty: Box::new(num_arr),
+            }),
+        });
+        let mut rejected = TypeParamSubstitution::new();
+        assert!(
+            super::Unifier::new(&mut rejected, None, &limits)
+                .unify(&req_variadic, &opt_variadic)
+                .is_err()
+        );
+
+        // Optional trailing element [string, number, boolean?] must not unify into [string, ...U, boolean | undefined]
+        let suffixed_u = Type::Tuple(crate::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            optional: 0,
+            variadic: Some(crate::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let opt_trailing = Type::Tuple(crate::TupleType {
+            elements: vec![
+                Type::String,
+                Type::Number,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: None,
+        });
+        let mut rejected_suffix = TypeParamSubstitution::new();
+        assert!(
+            super::Unifier::new(&mut rejected_suffix, None, &limits)
+                .unify(&suffixed_u, &opt_trailing)
+                .is_err()
         );
     }
 }

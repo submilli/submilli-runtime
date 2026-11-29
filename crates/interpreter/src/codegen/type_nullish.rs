@@ -866,6 +866,9 @@ impl<'a> NullishQuery<'a> {
                 for elem in &tuple.elements {
                     acc = acc.union(self.flat_array_nullish(elem, next, depth + 1)?);
                 }
+                if let Some(variadic) = &tuple.variadic {
+                    acc = acc.union(self.flat_array_nullish(&variadic.ty, remaining, depth + 1)?);
+                }
                 Ok(acc)
             }
             Type::Union(members) => {

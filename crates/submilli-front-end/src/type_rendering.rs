@@ -18,8 +18,12 @@ enum ListKind {
     /// A function's parameters, named `argN`; items from `optional_from` on
     /// are optional, and the last is the rest parameter when `rest`.
     Params { rest: bool, optional_from: usize },
-    /// Tuple positions; items from `optional_from` on are optional.
-    Tuple { optional_from: usize },
+    /// Tuple positions; items from `optional_from` on are optional, and
+    /// `variadic_at` marks a `...T` spread position.
+    Tuple {
+        optional_from: usize,
+        variadic_at: Option<usize>,
+    },
 }
 
 /// An object type's index signatures, `index` then `more_indexes`.
@@ -138,8 +142,14 @@ pub fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError> {
                             push(&mut frames, Frame::Type(ty, depth))?;
                         }
                     }
-                    ListKind::Tuple { optional_from } => {
-                        if index >= optional_from {
+                    ListKind::Tuple {
+                        optional_from,
+                        variadic_at,
+                    } => {
+                        if variadic_at == Some(index) {
+                            out.push("...")?;
+                        } else if variadic_at.is_none_or(|at| index < at) && index >= optional_from
+                        {
                             out.push("(")?;
                             push(&mut frames, Frame::Text(")?"))?;
                         }
@@ -491,14 +501,29 @@ fn write_node<'a>(
         Type::Tuple(tuple) => {
             out.push("[")?;
             push(frames, Frame::Text("]"))?;
+            let (remaining, variadic_at) = match &tuple.variadic {
+                Some(variadic) => {
+                    let at = tuple.fixed_prefix_len();
+                    let suffix = tuple.elements.get(at..).unwrap_or(&[]);
+                    let prefix = tuple.elements.get(..at).unwrap_or(&[]);
+                    let mut items: Vec<&Type> =
+                        Vec::with_capacity(tuple.elements.len().saturating_add(1));
+                    items.extend(suffix.iter().rev());
+                    items.push(variadic.ty.as_ref());
+                    items.extend(prefix.iter().rev());
+                    (items, Some(at))
+                }
+                None => (tuple.elements.iter().rev().collect(), None),
+            };
             push(
                 frames,
                 Frame::List {
-                    remaining: tuple.elements.iter().rev().collect(),
+                    remaining,
                     index: 0,
                     separator: ", ",
                     kind: ListKind::Tuple {
-                        optional_from: tuple.required_len(),
+                        optional_from: tuple.required_prefix_len(),
+                        variadic_at,
                     },
                     depth: child,
                 },
@@ -867,6 +892,7 @@ mod tests {
         let repeated = Type::Tuple(crate::types::TupleType {
             elements: vec![Type::TypeVar("T".into()); 2],
             optional: 0,
+            variadic: None,
         });
         assert!(matches!(
             CopyBudget::default().check_substitution(&repeated, |name| sub.get(name)),
@@ -1080,6 +1106,7 @@ mod tests {
         let wide = Type::Tuple(crate::types::TupleType {
             elements: vec![Type::Number; 100_000],
             optional: 0,
+            variadic: None,
         });
         assert!(matches!(check_for_copy(&wide), Err(RenderError::Truncated)));
         assert!(check_for_copy(&Type::Number).is_ok());
@@ -1091,5 +1118,47 @@ mod tests {
         while let Type::Array(inner) = deep {
             deep = *inner;
         }
+    }
+
+    #[test]
+    fn variadic_tuples_render_spread_at_position() {
+        let u = || Box::new(Type::TypeVar("U".into()));
+        let only = Type::Tuple(crate::types::TupleType {
+            elements: vec![],
+            optional: 0,
+            variadic: Some(crate::types::Variadic { at: 0, ty: u() }),
+        });
+        assert_eq!(only.to_string(), "[...U]");
+
+        let middle = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::types::Variadic { at: 1, ty: u() }),
+        });
+        assert_eq!(middle.to_string(), "[string, ...U, boolean]");
+        assert_eq!(
+            Type::Readonly(Box::new(middle)).to_string(),
+            "readonly [string, ...U, boolean]"
+        );
+
+        let leading = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::types::Variadic { at: 0, ty: u() }),
+        });
+        assert_eq!(leading.to_string(), "[...U, boolean]");
+
+        let trailing_opt = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: Some(crate::types::Variadic { at: 2, ty: u() }),
+        });
+        assert_eq!(
+            trailing_opt.to_string(),
+            "[string, (number | undefined)?, ...U]"
+        );
     }
 }

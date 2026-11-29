@@ -302,7 +302,7 @@ fn holds_function(
         Type::Function { generics, .. } => accepts(generics),
         Type::Object { fields, .. } => fields.values().any(|field| nested(&field.ty)),
         Type::Array(element) => nested(element),
-        Type::Tuple(tuple) => tuple.elements.iter().any(nested),
+        Type::Tuple(tuple) => tuple.all_types().any(nested),
         Type::Union(members) => members.iter().any(nested),
         Type::InterfaceRef {
             mangled,
@@ -373,10 +373,12 @@ mod tests {
         let expected = crate::Type::Tuple(crate::types::TupleType {
             elements: vec![outer.clone(), outer.clone()],
             optional: 0,
+            variadic: None,
         });
         let got = crate::Type::Tuple(crate::types::TupleType {
             elements: vec![inner.clone(), outer],
             optional: 0,
+            variadic: None,
         });
         let (expected_name, got_name) = super::colliding_names(&expected, &got).unwrap().unwrap();
         assert_eq!(got_name, &inner);

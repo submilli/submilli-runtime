@@ -83,7 +83,7 @@ fn topo_visit_kind(
             topo_visit_kind(elem.peel(), entries, visited, sorted);
         }
         Type::Tuple(elements) => {
-            for inner in elements {
+            for inner in elements.all_types() {
                 topo_visit_kind(inner.peel(), entries, visited, sorted);
             }
         }

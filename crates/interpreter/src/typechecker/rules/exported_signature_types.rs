@@ -370,7 +370,12 @@ fn collect_signature_named_types(
                 collect_signature_named_types(package_name, child, out);
             });
         }
-        Type::Tuple(crate::types::TupleType { elements, .. }) | Type::Union(elements) => {
+        Type::Tuple(tuple) => {
+            for element in tuple.all_types() {
+                collect_signature_named_types(package_name, element, out);
+            }
+        }
+        Type::Union(elements) => {
             for element in elements {
                 collect_signature_named_types(package_name, element, out);
             }

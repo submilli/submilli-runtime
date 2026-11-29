@@ -6287,3 +6287,261 @@ fn class_method_override_with_extra_params_across_package_boundary() {
         .unwrap();
     assert_eq!(output, "ok");
 }
+
+#[test]
+fn variadic_tuple_reads_length_spread_for_of_and_casts() {
+    let source = r#"
+        function f<U extends number[]>(u: U): number {
+            const uArr: number[] = u;
+            const t: number[] = [...uArr];
+            return t.length + t[0];
+        }
+        function g<U extends unknown[]>(u: U): unknown[] {
+            const uArr: unknown[] = u;
+            return ["a", ...uArr, true];
+        }
+        function optionalChain<U extends number[]>(u: U, present: boolean): string {
+            const uArr: number[] = u;
+            const t: (string | number | boolean)[] | undefined = present ? ["a", ...uArr, true] : undefined;
+            const head: string | undefined = t?.[0] as string | undefined;
+            const mid: number | boolean | undefined = t?.[1] as number | boolean | undefined;
+            return `${head}:${mid}`;
+        }
+        function castCheck(x: unknown): string {
+            const t = x as unknown[];
+            return `${t[0]}:${t.length}:${t[t.length - 1]}`;
+        }
+        function castOptPrefix(x: unknown): number {
+            const t = x as unknown[];
+            return t.length;
+        }
+        function main(): string {
+            const r1 = f([1, 2]);
+            const r2 = g([10, 20]);
+            const spread = [...r2];
+            let count = 0;
+            for (const _item of r2) {
+                count = count + 1;
+            }
+            const opt = optionalChain([42], true);
+            const c1 = castCheck(["ok", true]);
+            const c2 = castCheck(["ok", 7, 8, true]);
+            let rejected = 0;
+            for (const bad of [["ok"] as unknown, [1, true] as unknown, ["ok", "nope", true] as unknown, ["ok", 1, "nope"] as unknown]) {
+                try {
+                    castCheck(bad);
+                } catch (_e) {
+                    rejected = rejected + 1;
+                }
+            }
+            const optLen1 = castOptPrefix(["a"]);
+            const optLen3 = castOptPrefix(["a", 1, true]);
+            const optLenUndef = castOptPrefix(["a", undefined, true]);
+            let optRejected = 0;
+            for (const bad of [[] as unknown, ["a", "bad"] as unknown, ["a", 1, "bad"] as unknown]) {
+                try {
+                    castOptPrefix(bad);
+                } catch (_e) {
+                    optRejected = optRejected + 1;
+                }
+            }
+            return `${r1}|${r2.length}|${r2[0]}|${r2[1]}|${r2[2]}|${r2[3]}|${spread.length}|${count}|${opt}|${c1}|${c2}|${rejected}|${optLen1}|${optLen3}|${optLenUndef}|${optRejected}`;
+        }
+    "#;
+    let output = run(source, |ast| {
+        let mut f_u_gp: Option<Type> = None;
+        let mut g_u_gp: Option<Type> = None;
+        let mut opt_u_gp: Option<Type> = None;
+        for func in &ast.functions {
+            if func.mangled_name.as_str() == "main#f" {
+                f_u_gp = func.params.first().map(|p| p.ty.clone());
+            } else if func.mangled_name.as_str() == "main#g" {
+                g_u_gp = func.params.first().map(|p| p.ty.clone());
+            } else if func.mangled_name.as_str() == "main#optionalChain" {
+                opt_u_gp = func.params.first().map(|p| p.ty.clone());
+            }
+        }
+        let f_u = f_u_gp.expect("f param U");
+        let g_u = g_u_gp.expect("g param U");
+        let opt_u = opt_u_gp.expect("optionalChain param U");
+
+        let variadic_f = Type::Tuple(submilli_engine::TupleType {
+            elements: vec![],
+            optional: 0,
+            variadic: Some(submilli_engine::Variadic {
+                at: 0,
+                ty: Box::new(f_u),
+            }),
+        });
+        let variadic_g = Type::Tuple(submilli_engine::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(submilli_engine::Variadic {
+                at: 1,
+                ty: Box::new(g_u),
+            }),
+        });
+        let variadic_opt = Type::union(vec![
+            Type::Tuple(submilli_engine::TupleType {
+                elements: vec![Type::String, Type::Boolean],
+                optional: 0,
+                variadic: Some(submilli_engine::Variadic {
+                    at: 1,
+                    ty: Box::new(opt_u),
+                }),
+            }),
+            Type::Undefined,
+        ]);
+        let variadic_cast = Type::Tuple(submilli_engine::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(submilli_engine::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let variadic_opt_prefix_cast = Type::Tuple(submilli_engine::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: Some(submilli_engine::Variadic {
+                at: 2,
+                ty: Box::new(Type::Array(Box::new(Type::Boolean))),
+            }),
+        });
+
+        let mut retyped_f = 0;
+        let mut retyped_opt = 0;
+        let mut retyped_cast = 0;
+        let func_bodies: Vec<(String, submilli_engine::StmtId)> = ast
+            .functions
+            .iter()
+            .map(|f| (f.mangled_name.as_str().to_string(), f.body))
+            .collect();
+        for func in &mut ast.functions {
+            if func.mangled_name.as_str() == "main#g" {
+                func.return_type = variadic_g.clone();
+            }
+        }
+        for (name, body_id) in func_bodies {
+            let stmts = match &ast.try_stmt(body_id).unwrap().kind {
+                TypedStmtKind::Block(stmts) => stmts.clone(),
+                _ => continue,
+            };
+            if name == "main#f" {
+                for stmt_id in stmts {
+                    let init_id = match &mut ast.try_stmt_mut(stmt_id).unwrap().kind {
+                        TypedStmtKind::Const {
+                            name, ty, value, ..
+                        } if name.name == "t" => {
+                            *ty = variadic_f.clone();
+                            retyped_f += 1;
+                            Some(*value)
+                        }
+                        _ => None,
+                    };
+                    if let Some(init_id) = init_id {
+                        ast.try_expr_mut(init_id).unwrap().ty = variadic_f.clone();
+                    }
+                }
+            } else if name == "main#g" {
+                for stmt_id in stmts {
+                    if let TypedStmtKind::Return(Some(expr_id)) =
+                        &ast.try_stmt(stmt_id).unwrap().kind
+                    {
+                        let expr_id = *expr_id;
+                        ast.try_expr_mut(expr_id).unwrap().ty = variadic_g.clone();
+                    }
+                }
+            } else if name == "main#optionalChain" {
+                for stmt_id in stmts {
+                    let init_id = match &mut ast.try_stmt_mut(stmt_id).unwrap().kind {
+                        TypedStmtKind::Const {
+                            name, ty, value, ..
+                        } if name.name == "t" => {
+                            *ty = variadic_opt.clone();
+                            retyped_opt += 1;
+                            Some(*value)
+                        }
+                        _ => None,
+                    };
+                    if let Some(init_id) = init_id {
+                        ast.try_expr_mut(init_id).unwrap().ty = variadic_opt.clone();
+                    }
+                }
+            } else if name == "main#castCheck" {
+                for stmt_id in stmts {
+                    let init_id = match &mut ast.try_stmt_mut(stmt_id).unwrap().kind {
+                        TypedStmtKind::Const {
+                            name, ty, value, ..
+                        } if name.name == "t" => {
+                            *ty = variadic_cast.clone();
+                            Some(*value)
+                        }
+                        _ => None,
+                    };
+                    if let Some(init_id) = init_id {
+                        let init_expr = ast.try_expr_mut(init_id).unwrap();
+                        init_expr.ty = variadic_cast.clone();
+                        if let TypedExprKind::Cast {
+                            target_ty, check, ..
+                        } = &mut init_expr.kind
+                        {
+                            *target_ty = variadic_cast.clone();
+                            *check = Some(Box::new(variadic_cast.clone()));
+                            retyped_cast += 1;
+                        }
+                    }
+                }
+            } else if name == "main#castOptPrefix" {
+                for stmt_id in stmts {
+                    let init_id = match &mut ast.try_stmt_mut(stmt_id).unwrap().kind {
+                        TypedStmtKind::Const {
+                            name, ty, value, ..
+                        } if name.name == "t" => {
+                            *ty = variadic_opt_prefix_cast.clone();
+                            Some(*value)
+                        }
+                        _ => None,
+                    };
+                    if let Some(init_id) = init_id {
+                        let init_expr = ast.try_expr_mut(init_id).unwrap();
+                        init_expr.ty = variadic_opt_prefix_cast.clone();
+                        if let TypedExprKind::Cast {
+                            target_ty, check, ..
+                        } = &mut init_expr.kind
+                        {
+                            *target_ty = variadic_opt_prefix_cast.clone();
+                            *check = Some(Box::new(variadic_opt_prefix_cast.clone()));
+                            retyped_cast += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // Update variable references inside `f`, `optionalChain`, and `castCheck` to carry the variadic tuple type.
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if let TypedExprKind::LocalRef { ident, .. } = &expr.kind
+                && ident.name == "t"
+            {
+                if matches!(expr.ty, Type::Array(ref elem) if **elem == Type::Number) {
+                    expr.ty = variadic_f.clone();
+                } else if matches!(expr.ty, Type::Array(ref elem) if **elem == Type::Unknown) {
+                    expr.ty = variadic_cast.clone();
+                } else if matches!(expr.ty, Type::Union(_)) {
+                    expr.ty = variadic_opt.clone();
+                }
+            }
+        }
+        assert_eq!(retyped_f, 1);
+        assert_eq!(retyped_opt, 1);
+        assert_eq!(retyped_cast, 2);
+    });
+    assert_eq!(
+        output,
+        "3|4|a|10|20|true|4|4|a:42|ok:2:true|ok:4:true|4|1|3|3|3"
+    );
+}

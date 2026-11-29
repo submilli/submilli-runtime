@@ -356,7 +356,9 @@ impl<'a> Inferer<'a> {
             let i = typed_args.len();
             if (i < fixed_count || !has_rest) && self.ast.call_spread_args.contains(arg) {
                 let (source, source_ty) = self.infer_expr(*arg, None)?;
-                if let Type::Tuple(tuple) = source_ty.peel() {
+                if let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
                     spread_sources.push(crate::TypedArrayElement::Spread(source));
                     dynamic_tuple = true;
                     typed_args.extend(self.project_checked_tuple_call_spread(

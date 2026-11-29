@@ -1268,15 +1268,28 @@ pub(super) fn assignable_rec(
             },
         ) => member.value == *value,
         (Type::Array(ae), Type::Array(ee)) => assignable_rec(ae, ee, types, seen),
-        (Type::Tuple(aa), Type::Tuple(ae)) => {
-            aa.required_len() >= ae.required_len()
-                && aa.len() <= ae.len()
-                && aa
-                    .iter()
-                    .zip(ae.iter())
-                    .all(|(a, e)| assignable_rec(a, e, types, seen))
+        (Type::Tuple(aa), Type::Tuple(ae)) => tuple_assignable(aa, ae, types, seen),
+        (Type::Tuple(aa), Type::Array(ee)) => {
+            aa.elements
+                .iter()
+                .all(|a| assignable_rec(a, ee, types, seen))
+                && aa.variadic.as_ref().is_none_or(|v| {
+                    // Spreading a `readonly` array or `U extends readonly T[]`
+                    // into a mutable tuple produces a mutable tuple; outer
+                    // `readonly [...]` mutability is already checked above.
+                    let expected_spread = Type::Readonly(Box::new(Type::Array(ee.clone())));
+                    assignable_rec(&v.ty, &expected_spread, types, seen)
+                })
         }
-        (Type::Tuple(aa), Type::Array(ee)) => aa.iter().all(|a| assignable_rec(a, ee, types, seen)),
+        (Type::Array(ae), Type::Tuple(ee)) => ee.variadic.as_ref().is_some_and(|v| {
+            !ee.has_suffix()
+                && ee.required_len() == 0
+                && ee
+                    .elements
+                    .iter()
+                    .all(|e| assignable_rec(ae, e, types, seen))
+                && assignable_rec(actual, &v.ty, types, seen)
+        }),
         (
             Type::InterfaceRef {
                 mangled: ma,
@@ -2097,6 +2110,104 @@ fn type_argument_depth(args: &[Type]) -> usize {
     args.iter().map(type_nesting_depth).max().unwrap_or(0)
 }
 
+fn tuple_assignable(
+    aa: &crate::TupleType,
+    ae: &crate::TupleType,
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> bool {
+    match (&aa.variadic, &ae.variadic) {
+        (None, None) => {
+            aa.required_len() >= ae.required_len()
+                && aa.len() <= ae.len()
+                && aa
+                    .iter()
+                    .zip(ae.iter())
+                    .all(|(a, e)| assignable_rec(a, e, types, seen))
+        }
+        (None, Some(ve)) => {
+            if aa.required_len() < ae.required_len() {
+                return false;
+            }
+            let prefix = ae.fixed_prefix_len();
+            let suffix = ae.suffix_len();
+            if suffix > 0 {
+                return (aa.required_len()..=aa.len()).all(|len| {
+                    len >= prefix + suffix
+                        && aa.elements[..prefix]
+                            .iter()
+                            .zip(ae.elements[..prefix].iter())
+                            .all(|(a, e)| assignable_rec(a, e, types, seen))
+                        && aa.elements[len - suffix..len]
+                            .iter()
+                            .zip(ae.elements[prefix..].iter())
+                            .all(|(a, e)| assignable_rec(a, e, types, seen))
+                        && {
+                            let mid = Type::Tuple(crate::TupleType {
+                                elements: aa.elements[prefix..len - suffix].to_vec(),
+                                optional: 0,
+                                variadic: None,
+                            });
+                            assignable_rec(&mid, &ve.ty, types, seen)
+                        }
+                });
+            }
+            let prefix_cmp = prefix.min(aa.len());
+            if !aa.elements[..prefix_cmp]
+                .iter()
+                .zip(ae.elements[..prefix_cmp].iter())
+                .all(|(a, e)| assignable_rec(a, e, types, seen))
+            {
+                return false;
+            }
+            let Some(mid) = aa.slice_middle(prefix, 0) else {
+                return false;
+            };
+            assignable_rec(&mid, &ve.ty, types, seen)
+        }
+        (Some(va), Some(ve)) => {
+            if aa.required_len() < ae.required_len() {
+                return false;
+            }
+            let prefix = ae.fixed_prefix_len();
+            let suffix = ae.suffix_len();
+            let expected_spread = match ve.ty.peel() {
+                arr @ Type::Array(_) => Type::Readonly(Box::new(arr.clone())),
+                _ => ve.ty.as_ref().clone(),
+            };
+            if let Some(mid) = aa.slice_middle(prefix, suffix) {
+                return aa.elements[..prefix]
+                    .iter()
+                    .zip(ae.elements[..prefix].iter())
+                    .all(|(a, e)| assignable_rec(a, e, types, seen))
+                    && aa.elements[aa.len() - suffix..]
+                        .iter()
+                        .zip(ae.elements[prefix..].iter())
+                        .all(|(a, e)| assignable_rec(a, e, types, seen))
+                    && assignable_rec(&mid, &expected_spread, types, seen);
+            }
+            if suffix == 0
+                && !aa.has_suffix()
+                && aa.fixed_prefix_len() < prefix
+                && matches!(ve.ty.peel(), Type::Array(_))
+            {
+                let aa_prefix = aa.fixed_prefix_len();
+                let va_elem = crate::types::variadic_element_type(&va.ty);
+                return aa.elements[..aa_prefix]
+                    .iter()
+                    .zip(ae.elements[..aa_prefix].iter())
+                    .all(|(a, e)| assignable_rec(a, e, types, seen))
+                    && ae.elements[aa_prefix..prefix]
+                        .iter()
+                        .all(|e| assignable_rec(&va_elem, e, types, seen))
+                    && assignable_rec(&va.ty, &expected_spread, types, seen);
+            }
+            false
+        }
+        (Some(_), None) => false,
+    }
+}
+
 fn type_nesting_depth(ty: &Type) -> usize {
     1 + match ty {
         Type::Array(element) | Type::Readonly(element) => type_nesting_depth(element),
@@ -2104,7 +2215,12 @@ fn type_nesting_depth(ty: &Type) -> usize {
         | Type::ClassRef { args, .. }
         | Type::AliasRef { args, .. }
         | Type::Alias { args, .. } => type_argument_depth(args),
-        Type::Tuple(elements) => type_argument_depth(elements),
+        Type::Tuple(elements) => type_argument_depth(&elements.elements).max(
+            elements
+                .variadic
+                .as_ref()
+                .map_or(0, |v| type_nesting_depth(&v.ty)),
+        ),
         Type::Union(elements) => type_argument_depth(elements),
         Type::Function { params, ret, .. } => {
             type_argument_depth(params).max(type_nesting_depth(ret))
@@ -3291,6 +3407,7 @@ mod tests {
                 Type::union(vec![Type::String, Type::Undefined]),
             ],
             optional: 1,
+            variadic: None,
         });
         let short = Type::Tuple(vec![Type::Number].into());
         let full = Type::Tuple(vec![Type::Number, Type::String].into());
@@ -3725,5 +3842,201 @@ mod tests {
             assignable_with(&iref("Logger"), &object, &ns),
             "method iface -> object"
         );
+    }
+
+    #[test]
+    fn variadic_tuple_assignability() {
+        let variadic = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let empty_mid = Type::Tuple(vec![Type::String, Type::Boolean].into());
+        let two_mid =
+            Type::Tuple(vec![Type::String, Type::Number, Type::Number, Type::Boolean].into());
+        let wrong_mid = Type::Tuple(vec![Type::String, Type::String, Type::Boolean].into());
+        let too_short = Type::Tuple(vec![Type::String].into());
+
+        assert!(assignable(&empty_mid, &variadic));
+        assert!(assignable(&two_mid, &variadic));
+        assert!(!assignable(&wrong_mid, &variadic));
+        assert!(!assignable(&too_short, &variadic));
+        assert!(!assignable(&variadic, &empty_mid));
+        assert!(assignable(
+            &variadic,
+            &Type::Array(Box::new(Type::union(vec![
+                Type::String,
+                Type::Number,
+                Type::Boolean
+            ])))
+        ));
+        assert!(!assignable(&variadic, &Type::Array(Box::new(Type::Number))));
+
+        // Optional prefix + variadic accepts shorter prefix tuples
+        let opt_prefix = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: Some(crate::types::Variadic {
+                at: 2,
+                ty: Box::new(Type::Array(Box::new(Type::Boolean))),
+            }),
+        });
+        assert!(assignable(
+            &Type::Tuple(vec![Type::String].into()),
+            &opt_prefix
+        ));
+        assert!(assignable(
+            &Type::Tuple(vec![Type::String, Type::Number, Type::Boolean].into()),
+            &opt_prefix
+        ));
+
+        // Optional variadic tuple cannot satisfy required variadic tuple
+        let req_prefix = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 2,
+                ty: Box::new(Type::Array(Box::new(Type::Boolean))),
+            }),
+        });
+        assert!(!assignable(&opt_prefix, &req_prefix));
+        assert!(assignable(&req_prefix, &opt_prefix));
+
+        // Optional trailing element cannot satisfy a variadic tuple with a suffix
+        let opt_trailing = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::Number,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: None,
+        });
+        let suffixed = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        assert!(!assignable(&opt_trailing, &suffixed));
+
+        // Array -> [number?, ...number[]] and [string, ...number[]] -> [string, number?, ...number[]]
+        let opt_num_variadic = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::union(vec![Type::Number, Type::Undefined])],
+            optional: 1,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        assert!(assignable(
+            &Type::Array(Box::new(Type::Number)),
+            &opt_num_variadic
+        ));
+        let str_then_nums = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let str_opt_num_nums = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: Some(crate::types::Variadic {
+                at: 2,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        assert!(assignable(&str_then_nums, &str_opt_num_nums));
+
+        // Generic variadic [string, ...U] must NOT be assignable to [string, unknown?, ...U]
+        let str_then_u = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let str_opt_unk_u = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String, Type::Unknown],
+            optional: 1,
+            variadic: Some(crate::types::Variadic {
+                at: 2,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        assert!(!assignable(&str_then_u, &str_opt_unk_u));
+
+        // Mutable `[string, ...U]` with `U extends readonly number[]` is assignable to
+        // mutable `(string | number)[]` and `[string, ...number[]]`, while outer `readonly`
+        // is still rejected for mutable targets.
+        let ns = TypeNamespace::default();
+        let registry = TypeRegistry::new();
+        let limits = crate::type_size::TypeLimits::default();
+        let gp_u = Type::GenericParam {
+            id: 1,
+            name: "U".into(),
+        };
+        let constraints = BTreeMap::from([(
+            1u32,
+            Type::Readonly(Box::new(Type::Array(Box::new(Type::Number)))),
+        )]);
+        let resolver = TypeResolver {
+            types: &ns,
+            registry: &registry,
+            limits: &limits,
+            strict_subtype: false,
+            generic_constraints: &constraints,
+        };
+        let mutable_with_readonly_u = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(gp_u),
+            }),
+        });
+        let readonly_with_readonly_u = Type::Readonly(Box::new(mutable_with_readonly_u.clone()));
+        let str_or_num_arr = Type::Array(Box::new(Type::union(vec![Type::String, Type::Number])));
+        assert!(super::assignable(
+            &mutable_with_readonly_u,
+            &str_or_num_arr,
+            resolver
+        ));
+        assert!(super::assignable(
+            &mutable_with_readonly_u,
+            &str_then_nums,
+            resolver
+        ));
+        assert!(!super::assignable(
+            &readonly_with_readonly_u,
+            &str_or_num_arr,
+            resolver
+        ));
+        assert!(!super::assignable(
+            &readonly_with_readonly_u,
+            &str_then_nums,
+            resolver
+        ));
     }
 }

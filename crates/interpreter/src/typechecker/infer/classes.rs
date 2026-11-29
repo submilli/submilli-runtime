@@ -2558,7 +2558,7 @@ impl<'a> Inferer<'a> {
         match ty.peel() {
             Type::Array(element) => record(element, subtree)?,
             Type::Tuple(elements) => {
-                for element in elements {
+                for element in elements.all_types() {
                     record(element, subtree)?;
                 }
             }
@@ -4675,7 +4675,7 @@ fn collect_runtime_carrier_candidates(ty: &Type, out: &mut Vec<Type>) {
     match ty {
         Type::Array(element) => collect_runtime_carrier_candidates(element, out),
         Type::Tuple(elements) => {
-            for element in elements {
+            for element in elements.all_types() {
                 collect_runtime_carrier_candidates(element, out);
             }
         }
@@ -5133,7 +5133,7 @@ fn type_mentions_erased_parameter(ty: &Type) -> bool {
     match ty.peel() {
         Type::TypeVar(_) | Type::GenericParam { .. } => true,
         Type::Array(elem) => type_mentions_erased_parameter(elem),
-        Type::Tuple(elems) => elems.iter().any(type_mentions_erased_parameter),
+        Type::Tuple(elems) => elems.all_types().any(type_mentions_erased_parameter),
         Type::Union(elems) => elems.iter().any(type_mentions_erased_parameter),
         Type::Object {
             fields,

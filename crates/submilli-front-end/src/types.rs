@@ -308,36 +308,255 @@ impl PredicateKind {
     }
 }
 
-/// Tuple positions and the number of trailing positions that may be omitted.
+/// A variadic spread element `...ty` inside a [`TupleType`], standing at
+/// position `at` between `elements[..at]` and `elements[at..]`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Variadic {
+    pub at: usize,
+    pub ty: Box<Type>,
+}
+
+/// Tuple positions, the number of trailing prefix positions that may be
+/// omitted, and an optional variadic spread element.
 /// Optional positions include `Undefined` in their element type.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TupleType {
     pub elements: Vec<Type>,
     pub optional: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variadic: Option<Variadic>,
 }
 
 impl TupleType {
     pub fn required_len(&self) -> usize {
-        self.elements.len().saturating_sub(self.optional)
-    }
-
-    pub fn map(&self, transform: impl FnMut(&Type) -> Type) -> Self {
-        Self {
-            elements: self.elements.iter().map(transform).collect(),
-            optional: self.optional,
+        if self.has_suffix() {
+            self.elements.len()
+        } else {
+            self.elements.len().saturating_sub(self.optional)
         }
     }
 
-    pub fn try_map<E>(&self, transform: impl FnMut(&Type) -> Result<Type, E>) -> Result<Self, E> {
+    pub fn is_variadic(&self) -> bool {
+        self.variadic.is_some()
+    }
+
+    /// Number of fixed elements before the variadic spread (or all elements
+    /// when non-variadic).
+    pub fn fixed_prefix_len(&self) -> usize {
+        match &self.variadic {
+            Some(variadic) => variadic.at.min(self.elements.len()),
+            None => self.elements.len(),
+        }
+    }
+
+    /// Number of trailing fixed elements after the variadic spread (0 when
+    /// non-variadic or when the variadic spread is at the end).
+    pub fn suffix_len(&self) -> usize {
+        self.elements.len().saturating_sub(self.fixed_prefix_len())
+    }
+
+    /// Whether this tuple has trailing fixed elements after a variadic spread.
+    pub fn has_suffix(&self) -> bool {
+        self.suffix_len() > 0
+    }
+
+    /// Number of guaranteed (non-optional) elements in the fixed prefix.
+    pub fn required_prefix_len(&self) -> usize {
+        if self.has_suffix() {
+            self.fixed_prefix_len()
+        } else {
+            self.required_len()
+        }
+    }
+
+    /// Whether `index` names an optional position in the fixed prefix.
+    pub fn is_optional_prefix(&self, index: usize) -> bool {
+        index >= self.required_prefix_len() && index < self.fixed_prefix_len()
+    }
+
+    /// The fixed element at `index`, only when `index` falls in the fixed
+    /// prefix before any variadic spread.
+    pub fn fixed_element(&self, index: usize) -> Option<&Type> {
+        (index < self.fixed_prefix_len())
+            .then(|| self.elements.get(index))
+            .flatten()
+    }
+
+    /// The type of reading this tuple at `index`: the fixed prefix element if
+    /// before the variadic spread, otherwise the variadic/suffix read type.
+    pub fn element_at(&self, index: usize) -> Option<Type> {
+        self.fixed_element(index)
+            .cloned()
+            .or_else(|| self.variadic_read_type())
+    }
+
+    /// Every direct child type of this tuple: all fixed elements plus the
+    /// variadic spread type, if any.
+    pub fn all_types(&self) -> impl Iterator<Item = &Type> {
+        self.elements
+            .iter()
+            .chain(self.variadic.iter().map(|variadic| variadic.ty.as_ref()))
+    }
+
+    /// The union of every element type this tuple can hold when read as an
+    /// array (for `Array` method routing, `for...of`, and array-like unions).
+    pub fn element_union(&self) -> Type {
+        let mut members = self.elements.clone();
+        if let Some(variadic) = &self.variadic {
+            members.push(variadic_element_type(&variadic.ty));
+        }
+        Type::union(members)
+    }
+
+    /// The type of an index read at or past the variadic spread: the variadic
+    /// element's element type unioned with any trailing fixed elements.
+    pub fn variadic_read_type(&self) -> Option<Type> {
+        let variadic = self.variadic.as_ref()?;
+        let at = self.fixed_prefix_len();
+        let mut members =
+            Vec::with_capacity(self.elements.len().saturating_sub(at).saturating_add(1));
+        members.push(variadic_element_type(&variadic.ty));
+        if let Some(suffix) = self.elements.get(at..) {
+            members.extend(suffix.iter().cloned());
+        }
+        Some(Type::union(members))
+    }
+
+    /// Extracts the middle portion of `self` after dropping `prefix` leading
+    /// elements and `suffix` trailing elements, for matching against a target
+    /// tuple's variadic spread. Returns `None` when `self` has fewer fixed
+    /// elements than required by `prefix`/`suffix`.
+    pub fn slice_middle(&self, prefix: usize, suffix: usize) -> Option<Type> {
+        match &self.variadic {
+            None => {
+                let mid_end = self.elements.len().checked_sub(suffix)?;
+                if suffix > 0 && prefix > mid_end {
+                    return None;
+                }
+                let mid_start = prefix.min(mid_end);
+                let mid_elements = self.elements.get(mid_start..mid_end)?.to_vec();
+                let mid_optional = if suffix == 0 {
+                    self.optional.min(mid_elements.len())
+                } else {
+                    0
+                };
+                Some(Type::Tuple(Self {
+                    elements: mid_elements,
+                    optional: mid_optional,
+                    variadic: None,
+                }))
+            }
+            Some(variadic) => {
+                let self_prefix = self.fixed_prefix_len();
+                let self_suffix = self.suffix_len();
+                if self_prefix < prefix || self_suffix < suffix {
+                    return None;
+                }
+                if self_prefix == prefix && self_suffix == suffix {
+                    return Some(variadic.ty.as_ref().clone());
+                }
+                let mid_prefix = self.elements.get(prefix..self_prefix)?;
+                let mid_suffix_end = self.elements.len().checked_sub(suffix)?;
+                let mid_suffix = self.elements.get(self_prefix..mid_suffix_end)?;
+                let mut mid_elements =
+                    Vec::with_capacity(mid_prefix.len().saturating_add(mid_suffix.len()));
+                mid_elements.extend(mid_prefix.iter().cloned());
+                mid_elements.extend(mid_suffix.iter().cloned());
+                let mid_optional = if suffix == 0 && mid_suffix.is_empty() {
+                    self.optional.min(mid_elements.len())
+                } else {
+                    0
+                };
+                Some(Type::Tuple(Self {
+                    elements: mid_elements,
+                    optional: mid_optional,
+                    variadic: Some(Variadic {
+                        at: mid_prefix.len(),
+                        ty: variadic.ty.clone(),
+                    }),
+                }))
+            }
+        }
+    }
+
+    /// Normalizes a variadic tuple after substitution, matching TypeScript's
+    /// `createNormalizedTupleType`:
+    /// - `[...never]` / `[A, ...never, B]` -> `never`
+    /// - `[A, ...(X | Y), B]` -> `[A, ...X, B] | [A, ...Y, B]`
+    /// - `[...T[]]` / `[...readonly T[]]` -> `T[]`
+    /// - `[A, ...[X, Y], B]` -> `[A, X, Y, B]`
+    pub fn normalize(self) -> Type {
+        crate::type_size::normalize_tuple_unbudgeted(self)
+    }
+
+    pub fn map(&self, mut transform: impl FnMut(&Type) -> Type) -> Self {
+        Self {
+            elements: self.elements.iter().map(&mut transform).collect(),
+            optional: self.optional,
+            variadic: self.variadic.as_ref().map(|variadic| Variadic {
+                at: variadic.at,
+                ty: Box::new(transform(&variadic.ty)),
+            }),
+        }
+    }
+
+    pub fn try_map<E>(
+        &self,
+        mut transform: impl FnMut(&Type) -> Result<Type, E>,
+    ) -> Result<Self, E> {
         Ok(Self {
             elements: self
                 .elements
                 .iter()
-                .map(transform)
+                .map(&mut transform)
                 .collect::<Result<_, _>>()?,
             optional: self.optional,
+            variadic: self
+                .variadic
+                .as_ref()
+                .map(|variadic| {
+                    Ok(Variadic {
+                        at: variadic.at,
+                        ty: Box::new(transform(&variadic.ty)?),
+                    })
+                })
+                .transpose()?,
         })
     }
+}
+
+/// The element type of a variadic spread operand `ty`.
+pub fn variadic_element_type(ty: &Type) -> Type {
+    let mut stack = vec![ty];
+    let mut members = Vec::new();
+    let mut steps: usize = 0;
+    while let Some(current) = stack.pop() {
+        steps = steps.saturating_add(1);
+        if steps > 64 {
+            members.push(Type::Unknown);
+            break;
+        }
+        match current.peel() {
+            Type::Array(elem) => members.push((**elem).clone()),
+            Type::Tuple(tuple) => {
+                members.extend(tuple.elements.iter().cloned());
+                if let Some(variadic) = &tuple.variadic {
+                    stack.push(&variadic.ty);
+                }
+            }
+            Type::Union(union_members) => {
+                for member in union_members {
+                    stack.push(member);
+                }
+            }
+            Type::Never => {}
+            _ => members.push(Type::IndexedAccess {
+                object: Box::new(current.clone()),
+                index: Box::new(Type::Number),
+            }),
+        }
+    }
+    Type::union(members)
 }
 
 impl From<Vec<Type>> for TupleType {
@@ -345,6 +564,7 @@ impl From<Vec<Type>> for TupleType {
         Self {
             elements,
             optional: 0,
+            variadic: None,
         }
     }
 }
@@ -1198,7 +1418,7 @@ impl Type {
             .iter()
             .map(|member| match member.peel() {
                 Type::Array(element) => Some((**element).clone()),
-                Type::Tuple(positions) => Some(Type::union(positions.elements.clone())),
+                Type::Tuple(positions) => Some(positions.element_union()),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
@@ -1769,7 +1989,7 @@ impl Type {
                 crate::mangle::prelude("Array"),
                 prelude,
                 "Array",
-                vec![Type::union(elements.elements.clone())],
+                vec![elements.element_union()],
             )),
             Type::Object { .. }
             | Type::NonPrimitive
@@ -2229,11 +2449,225 @@ mod tests {
         let tuple = super::TupleType {
             elements: vec![Type::NumberLiteral(super::LiteralF64(1.0)), Type::Undefined],
             optional: 1,
+            variadic: None,
         };
         let mapped = tuple.map(Type::widen_literal);
         assert_eq!(mapped.optional, 1);
         assert_eq!(mapped.required_len(), 1);
         assert_eq!(mapped.elements, vec![Type::Number, Type::Undefined]);
+    }
+
+    #[test]
+    fn variadic_tuple_serde_preserves_existing_json_and_roundtrips() {
+        let fixed = super::TupleType::from(vec![Type::Number, Type::String]);
+        let fixed_json = serde_json::to_string(&fixed).expect("serializes");
+        assert!(!fixed_json.contains("variadic"), "{fixed_json}");
+        let legacy = r#"{"elements":["Number","String"],"optional":0}"#;
+        assert_eq!(
+            serde_json::from_str::<super::TupleType>(legacy).expect("deserializes legacy"),
+            fixed
+        );
+
+        let variadic = super::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(super::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        };
+        let variadic_json = serde_json::to_string(&variadic).expect("serializes variadic");
+        assert!(variadic_json.contains("variadic"), "{variadic_json}");
+        assert_eq!(
+            serde_json::from_str::<super::TupleType>(&variadic_json).expect("roundtrips"),
+            variadic
+        );
+    }
+
+    #[test]
+    fn variadic_tuple_normalization_matches_typescript() {
+        let num_lit = |n: f64| Type::NumberLiteral(super::LiteralF64(n));
+        let num_arr = || Type::Array(Box::new(Type::Number));
+        let str_arr = || Type::Array(Box::new(Type::String));
+        let bool_arr = || Type::Array(Box::new(Type::Boolean));
+        let variadic_of = |elements: Vec<Type>, optional: usize, at: usize, ty: Type| {
+            super::TupleType {
+                elements,
+                optional,
+                variadic: Some(super::Variadic {
+                    at,
+                    ty: Box::new(ty),
+                }),
+            }
+            .normalize()
+        };
+
+        // [...[1, 2]] -> [1, 2]
+        let pair = Type::Tuple(vec![num_lit(1.0), num_lit(2.0)].into());
+        assert_eq!(variadic_of(vec![], 0, 0, pair.clone()), pair);
+
+        // [...number[]] -> number[]
+        assert_eq!(variadic_of(vec![], 0, 0, num_arr()), num_arr());
+
+        // [...readonly [1, 2]] -> [1, 2]
+        assert_eq!(
+            variadic_of(vec![], 0, 0, Type::Readonly(Box::new(pair.clone()))),
+            pair
+        );
+
+        // [...readonly number[]] -> number[]
+        assert_eq!(
+            variadic_of(vec![], 0, 0, Type::Readonly(Box::new(num_arr()))),
+            num_arr()
+        );
+
+        // [string, ...[number], boolean] -> [string, number, boolean]
+        assert_eq!(
+            variadic_of(
+                vec![Type::String, Type::Boolean],
+                0,
+                1,
+                Type::Tuple(vec![Type::Number].into())
+            ),
+            Type::Tuple(vec![Type::String, Type::Number, Type::Boolean].into())
+        );
+
+        // [string, ...[], boolean] -> [string, boolean]
+        assert_eq!(
+            variadic_of(
+                vec![Type::String, Type::Boolean],
+                0,
+                1,
+                Type::Tuple(vec![].into())
+            ),
+            Type::Tuple(vec![Type::String, Type::Boolean].into())
+        );
+
+        // [string, ...number[], boolean] stays variadic
+        let mid_arr = variadic_of(vec![Type::String, Type::Boolean], 0, 1, num_arr());
+        assert_eq!(mid_arr.to_string(), "[string, ...number[], boolean]");
+
+        // [string, number?, ...[boolean]] -> [string, number | undefined, boolean] (optional = 0)
+        let opt_num = Type::union(vec![Type::Number, Type::Undefined]);
+        assert_eq!(
+            variadic_of(
+                vec![Type::String, opt_num.clone()],
+                1,
+                2,
+                Type::Tuple(vec![Type::Boolean].into())
+            ),
+            Type::Tuple(super::TupleType {
+                elements: vec![Type::String, opt_num.clone(), Type::Boolean],
+                optional: 0,
+                variadic: None,
+            })
+        );
+
+        // [string, number?, ...boolean[]] keeps optional = 1
+        assert_eq!(
+            variadic_of(vec![Type::String, opt_num.clone()], 1, 2, bool_arr()),
+            Type::Tuple(super::TupleType {
+                elements: vec![Type::String, opt_num.clone()],
+                optional: 1,
+                variadic: Some(super::Variadic {
+                    at: 2,
+                    ty: Box::new(bool_arr()),
+                }),
+            })
+        );
+
+        // [string, ...[number, boolean?]] keeps optional = 1
+        let opt_bool = Type::union(vec![Type::Boolean, Type::Undefined]);
+        let inner_opt = Type::Tuple(super::TupleType {
+            elements: vec![Type::Number, opt_bool.clone()],
+            optional: 1,
+            variadic: None,
+        });
+        assert_eq!(
+            variadic_of(vec![Type::String], 0, 1, inner_opt.clone()),
+            Type::Tuple(super::TupleType {
+                elements: vec![Type::String, Type::Number, opt_bool.clone()],
+                optional: 1,
+                variadic: None,
+            })
+        );
+
+        // [...[number, boolean?], string] forces optional = 0
+        assert_eq!(
+            variadic_of(vec![Type::String], 0, 0, inner_opt),
+            Type::Tuple(super::TupleType {
+                elements: vec![Type::Number, opt_bool, Type::String],
+                optional: 0,
+                variadic: None,
+            })
+        );
+
+        // [string, ...never, boolean] -> never; [...never] -> never
+        assert_eq!(
+            variadic_of(vec![Type::String, Type::Boolean], 0, 1, Type::Never),
+            Type::Never
+        );
+        assert_eq!(variadic_of(vec![], 0, 0, Type::Never), Type::Never);
+
+        // [string, ...(number[] | string[]), boolean] distributes
+        assert_eq!(
+            variadic_of(
+                vec![Type::String, Type::Boolean],
+                0,
+                1,
+                Type::union(vec![num_arr(), str_arr()])
+            ),
+            Type::union(vec![
+                Type::Tuple(super::TupleType {
+                    elements: vec![Type::String, Type::Boolean],
+                    optional: 0,
+                    variadic: Some(super::Variadic {
+                        at: 1,
+                        ty: Box::new(num_arr()),
+                    }),
+                }),
+                Type::Tuple(super::TupleType {
+                    elements: vec![Type::String, Type::Boolean],
+                    optional: 0,
+                    variadic: Some(super::Variadic {
+                        at: 1,
+                        ty: Box::new(str_arr()),
+                    }),
+                }),
+            ])
+        );
+
+        // [...(number[] | [string])] -> number[] | [string]
+        assert_eq!(
+            variadic_of(
+                vec![],
+                0,
+                0,
+                Type::union(vec![num_arr(), Type::Tuple(vec![Type::String].into())])
+            ),
+            Type::union(vec![num_arr(), Type::Tuple(vec![Type::String].into())])
+        );
+
+        // [string, ...[number, ...boolean[]], boolean] -> [string, number, ...boolean[], boolean]
+        let nested_variadic = Type::Tuple(super::TupleType {
+            elements: vec![Type::Number],
+            optional: 0,
+            variadic: Some(super::Variadic {
+                at: 1,
+                ty: Box::new(bool_arr()),
+            }),
+        });
+        assert_eq!(
+            variadic_of(vec![Type::String, Type::Boolean], 0, 1, nested_variadic),
+            Type::Tuple(super::TupleType {
+                elements: vec![Type::String, Type::Number, Type::Boolean],
+                optional: 0,
+                variadic: Some(super::Variadic {
+                    at: 2,
+                    ty: Box::new(bool_arr()),
+                }),
+            })
+        );
     }
 
     #[test]
@@ -2263,6 +2697,7 @@ mod tests {
                 Type::union(vec![Type::String, Type::Undefined]),
             ],
             optional: 1,
+            variadic: None,
         });
         assert_eq!(tuple.to_string(), "[number, (string | undefined)?]");
     }

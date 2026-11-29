@@ -2260,7 +2260,7 @@ impl Inferer<'_> {
     /// tuple's end reads `undefined`.
     pub(super) fn pattern_index_flow_type(source: &Type, index: usize) -> Option<Type> {
         match source.peel() {
-            Type::Tuple(elems) => Some(elems.get(index).cloned().unwrap_or(Type::Undefined)),
+            Type::Tuple(elems) => Some(elems.element_at(index).unwrap_or(Type::Undefined)),
             Type::Array(elem) => Some((**elem).clone()),
             Type::Union(members) => members
                 .iter()
@@ -4289,10 +4289,7 @@ impl Inferer<'_> {
             Type::Array(elem) => Some(((**elem).clone(), crate::ForOfKind::Array)),
             // Tuples are `$Array` at runtime, so the array desugar reads them
             // directly; the positions' union is what each element can be.
-            Type::Tuple(elements) => Some((
-                Type::union(elements.elements.clone()),
-                crate::ForOfKind::Array,
-            )),
+            Type::Tuple(elements) => Some((elements.element_union(), crate::ForOfKind::Array)),
             // Strings, literal ones included, iterate by code point through
             // `String#iterator`.
             ty if ty.is_string_shaped() => Some((Type::String, crate::ForOfKind::Iterable)),

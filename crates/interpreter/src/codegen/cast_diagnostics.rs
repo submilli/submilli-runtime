@@ -456,7 +456,7 @@ fn is_named(ty: &crate::Type) -> bool {
         | Type::StringEnum { .. } => true,
         Type::Array(element) | Type::Readonly(element) => is_named(element),
         Type::Union(members) => named_with_primitives(members.iter()),
-        Type::Tuple(elements) => named_with_primitives(elements.iter()),
+        Type::Tuple(elements) => named_with_primitives(elements.all_types()),
         Type::Object {
             fields,
             index: Some(index),
