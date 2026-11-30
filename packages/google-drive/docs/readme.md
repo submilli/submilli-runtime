@@ -47,6 +47,30 @@ Use `@submilli/google-drive` to work with files in My Drive or Shared Drives:
 <!-- submilli:if capability="submilli/google-drive.removePermission" -->
 - remove permissions
 <!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-drive.listComments" -->
+- list file comments and replies (including comments on Google Docs, Sheets, and Slides)
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-drive.getComment" -->
+- inspect a single comment and its replies
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-drive.createComment" -->
+- create comments on Drive files
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-drive.updateComment" -->
+- edit comment text
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-drive.deleteComment" -->
+- delete comments
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-drive.createReply" -->
+- reply to, resolve, or reopen comments
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-drive.updateReply" -->
+- edit comment replies
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-drive.deleteReply" -->
+- delete comment replies
+<!-- submilli:endif -->
 
 Shared Drive flags are applied throughout.
 
@@ -58,8 +82,8 @@ Native Google files require an explicit export MIME type for downloads.
 
 <!-- submilli:if any="submilli/google-drive.trashFile submilli/google-drive.restoreFile" -->
 
-There is intentionally no permanent-delete operation. The supported lifecycle
-actions are:
+There is intentionally no permanent-delete operation for files. The supported
+file lifecycle actions are:
 
 <!-- submilli:if capability="submilli/google-drive.trashFile" -->
 - `trashFile`
@@ -102,7 +126,7 @@ A parent folder is one Drive ID.
 Credentials are supplied internally; never request, accept, or pass an access
 token in package calls. Failures throw `DriveError`.
 
-<!-- submilli:if any="submilli/google-drive.uploadFile submilli/google-drive.createFolder submilli/google-drive.copyFile submilli/google-drive.renameFile submilli/google-drive.moveFile submilli/google-drive.trashFile submilli/google-drive.restoreFile submilli/google-drive.shareFile submilli/google-drive.removePermission" -->
+<!-- submilli:if any="submilli/google-drive.uploadFile submilli/google-drive.createFolder submilli/google-drive.copyFile submilli/google-drive.renameFile submilli/google-drive.moveFile submilli/google-drive.trashFile submilli/google-drive.restoreFile submilli/google-drive.shareFile submilli/google-drive.removePermission submilli/google-drive.createComment submilli/google-drive.updateComment submilli/google-drive.deleteComment submilli/google-drive.createReply submilli/google-drive.updateReply submilli/google-drive.deleteReply" -->
 
 Do not blindly retry mutations when the outcome is uncertain.
 
@@ -133,6 +157,32 @@ function main(): string {
 <!-- submilli:if all="submilli/google-drive.downloadFile fs.write" -->
 
 Downloads also require the caller's `fs.write { path, max_bytes }` permission.
-The default download limit is 20 MB (override with `FileDownloadOptions.maxBytes`).
+The default download limit is 50 MiB (`52428800` bytes; override with `FileDownloadOptions.maxBytes`).
+
+<!-- submilli:endif -->
+
+<!-- submilli:if capability="submilli/google-drive.listComments" -->
+
+## Reading comments on a Doc, Sheet, or Drive file
+
+Comments on Google Docs, Sheets, Slides, and Drive files live in Google Drive's
+comments API (using the same `fileId` as a Docs `documentId` or Sheets `spreadsheetId`).
+
+```ts
+import drive from "@submilli/google-drive";
+
+function main(): string {
+    const page = drive.listComments("1abcDefGhiJkl", { limit: 20 });
+    const lines: string[] = [];
+    for (const comment of page.items) {
+        const state = comment.resolved ? "resolved" : "open";
+        lines.push("[" + state + "] " + comment.author.displayName + ": " + comment.content);
+        for (const reply of comment.replies) {
+            lines.push("  -> " + reply.author.displayName + ": " + reply.content);
+        }
+    }
+    return lines.join("\n");
+}
+```
 
 <!-- submilli:endif -->

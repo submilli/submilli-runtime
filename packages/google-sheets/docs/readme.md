@@ -23,6 +23,8 @@ Use `@submilli/google-sheets` to work with Google Spreadsheets through the Sheet
 
 Credentials are supplied internally by the package; never pass tokens to any function. Every spreadsheet-scoped function accepts either a raw `spreadsheetId` (same as `@submilli/google-drive` `file.id`) or a `https://docs.google.com/spreadsheets/d/<id>/...` URL. Failures throw `SheetsError` with `code` and `status`.
 
+Google Sheets comments and replies are exposed by Google's Drive API, not the Sheets API — use `@submilli/google-drive` (`listComments`, `getComment`, `createComment`, `createReply`, etc.) with the same `spreadsheetId` as `fileId`.
+
 <!-- submilli:if any="submilli/google-sheets.createSpreadsheet submilli/google-sheets.updateValues submilli/google-sheets.batchUpdateValues submilli/google-sheets.appendValues submilli/google-sheets.clearValues submilli/google-sheets.batchClearValues submilli/google-sheets.batchUpdate" -->
 
 Do not blindly retry mutations when the outcome is uncertain.
@@ -34,31 +36,24 @@ Do not blindly retry mutations when the outcome is uncertain.
 ## Reading rows as records and searching cells
 
 ```ts
-import {
-    findCells,
-    formatA1,
-    getSpreadsheet,
-    getValues,
-    toMarkdown,
-    toRecords,
-} from "@submilli/google-sheets";
+import sheets from "@submilli/google-sheets";
 
 function main(): void {
     const sheetUrl = "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit";
-    const meta = getSpreadsheet(sheetUrl);
+    const meta = sheets.getSpreadsheet(sheetUrl);
     if (meta !== null) {
         const firstTab = meta.sheets[0].properties.title;
-        const target = formatA1({
+        const target = sheets.formatA1({
             sheetName: firstTab,
             startRowIndex: 0,
             endRowIndex: 100,
             startColumnIndex: 0,
             endColumnIndex: 5,
         });
-        const range = getValues(meta.spreadsheetId, target);
-        const rows = toRecords(range.values);
-        const open = findCells(range.values, "Open", { sheetName: firstTab, exactMatch: true });
-        console.log(rows.length, open.length, toMarkdown(range.values));
+        const range = sheets.getValues(meta.spreadsheetId, target);
+        const rows = sheets.toRecords(range.values);
+        const open = sheets.findCells(range.values, "Open", { sheetName: firstTab, exactMatch: true });
+        console.log(rows.length, open.length, sheets.toMarkdown(range.values));
     }
 }
 ```
@@ -70,10 +65,10 @@ function main(): void {
 ## Creating a formatted workbook and appending rows
 
 ```ts
-import { appendValues, createSpreadsheet, fromRecords } from "@submilli/google-sheets";
+import sheets from "@submilli/google-sheets";
 
 function main(): void {
-    const workbook = createSpreadsheet("Q4 Pipeline", {
+    const workbook = sheets.createSpreadsheet("Q4 Pipeline", {
         timeZone: "UTC",
         sheets: [
             {
@@ -90,11 +85,11 @@ function main(): void {
         ],
     });
 
-    const extraRows = fromRecords(
+    const extraRows = sheets.fromRecords(
         [{ Account: "Initech", Stage: "Discovery", Amount: 25000, Owner: "Linus" }],
         ["Account", "Stage", "Amount", "Owner"],
     );
-    appendValues(workbook.spreadsheetId, "Deals!A:D", extraRows);
+    sheets.appendValues(workbook.spreadsheetId, "Deals!A:D", extraRows);
 }
 ```
 
@@ -105,15 +100,15 @@ function main(): void {
 ## Strongly-typed formatting, sorting, validation, and tabs with `batchUpdate`
 
 ```ts
-import { batchUpdate, getSheet, getSpreadsheet, SheetUpdate } from "@submilli/google-sheets";
+import sheets from "@submilli/google-sheets";
 
 function main(): void {
-    const doc = getSpreadsheet("1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms");
+    const doc = sheets.getSpreadsheet("1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms");
     if (doc !== null) {
-        const deals = getSheet(doc, "Deals");
+        const deals = sheets.getSheet(doc, "Deals");
         if (deals !== null) {
             const sheetId = deals.properties.sheetId;
-            const updates: SheetUpdate[] = [
+            sheets.batchUpdate(doc.spreadsheetId, [
                 {
                     kind: "repeatCell",
                     range: { sheetId: sheetId, startRowIndex: 1, endRowIndex: 50, startColumnIndex: 2, endColumnIndex: 3 },
@@ -151,8 +146,7 @@ function main(): void {
                     frozenRowCount: 1,
                     tabColor: "#1a73e8",
                 },
-            ];
-            batchUpdate(doc.spreadsheetId, updates);
+            ]);
         }
     }
 }
