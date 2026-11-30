@@ -825,3 +825,314 @@ test('denied capability check sends zero HTTP requests', () => {
     }, /Permission denied/);
     assert.equal(requests.length, 0);
 });
+
+test('getDocument includeComments auto-sets SUGGESTIONS_INLINE and parses comments, anchors, and suggestions', () => {
+    reset();
+    on('GET', /^documents\/doc1\?/, reply(200, {
+        documentId: 'doc1',
+        title: 'Risk Review',
+        revisionId: 'rev-7',
+        suggestionsViewMode: 'SUGGESTIONS_INLINE',
+        commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED',
+        tabs: [
+            {
+                tabProperties: { tabId: 't.0', title: 'Main', index: 0, nestingLevel: 0 },
+                documentTab: {
+                    body: {
+                        content: [
+                            {
+                                startIndex: 1,
+                                endIndex: 20,
+                                paragraph: {
+                                    elements: [{ startIndex: 1, endIndex: 20, textRun: { content: 'overdue risk items\n' } }],
+                                },
+                            },
+                        ],
+                    },
+                    commentAnchors: {
+                        'kix.abc123': {
+                            anchorId: 'kix.abc123',
+                            ranges: [{ startIndex: 1, endIndex: 19 }],
+                        },
+                    },
+                },
+            },
+        ],
+        comments: [
+            {
+                commentId: 'c-1',
+                anchorId: 'kix.abc123',
+                plainTextQuote: 'overdue risk items',
+                status: 'OPEN',
+                headPost: {
+                    postId: 'p-1',
+                    content: 'Please assign owners.',
+                    contentHtml: 'Please assign owners.',
+                    author: { displayName: 'Dana', user: 'users/42', anonymous: false, me: true },
+                    createTime: '2026-11-30T10:00:00Z',
+                    updateTime: '2026-11-30T10:00:00Z',
+                },
+                replies: [
+                    {
+                        postId: 'p-2',
+                        content: 'Done!',
+                        contentHtml: 'Done!',
+                        commentAction: 'RESOLVE',
+                        author: { displayName: 'Eli', anonymous: false, me: false },
+                        createTime: '2026-11-30T11:00:00Z',
+                        updateTime: '2026-11-30T11:00:00Z',
+                    },
+                ],
+            },
+        ],
+        suggestions: [
+            {
+                suggestionId: 'suggest.1',
+                status: 'OPEN',
+                summaryText: 'Replace "overdue" with "prioritized"',
+                summaryHtml: 'Replace &quot;overdue&quot; with &quot;prioritized&quot;',
+                headPost: {
+                    postId: 'sp-1',
+                    content: '',
+                    contentHtml: '',
+                    author: { displayName: 'Dana', anonymous: false, me: true },
+                    createTime: '2026-11-30T10:05:00Z',
+                    updateTime: '2026-11-30T10:05:00Z',
+                },
+                replies: [],
+            },
+        ],
+    }));
+    const doc = docs.getDocument('doc1', { includeComments: true });
+    assert.equal(requests.length, 1);
+    const url = new URL(requests[0].url);
+    assert.equal(url.searchParams.get('includeTabsContent'), 'true');
+    assert.equal(url.searchParams.get('commentsViewMode'), 'COMMENTS_VIEW_MODE_INCLUDED');
+    assert.equal(url.searchParams.get('suggestionsViewMode'), 'SUGGESTIONS_INLINE');
+
+    assert.equal(doc.commentsViewMode, 'COMMENTS_VIEW_MODE_INCLUDED');
+    assert.equal(doc.comments.length, 1);
+    assert.equal(doc.comments[0].commentId, 'c-1');
+    assert.equal(doc.comments[0].plainTextQuote, 'overdue risk items');
+    assert.equal(doc.comments[0].replies[0].commentAction, 'RESOLVE');
+    assert.equal(doc.suggestions.length, 1);
+    assert.equal(doc.suggestions[0].suggestionId, 'suggest.1');
+    const ranges = docs.getCommentRanges(doc, doc.comments[0]);
+    assert.deepEqual(ranges, [{ startIndex: 1, endIndex: 19, segmentId: undefined, tabId: 't.0' }]);
+});
+
+test('addComment, replyToComment, comment/suggestion batchUpdate, and writeMode SUGGEST encode and parse accurately', () => {
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        writeControl: { requiredRevisionId: 'rev-8' },
+        commentUpdateState: 'ALL_SAVED',
+        replies: [
+            {
+                insertComment: {
+                    commentThread: {
+                        commentId: 'c-new',
+                        anchorId: 'kix.new1',
+                        plainTextQuote: 'overdue risk items',
+                        status: 'OPEN',
+                        headPost: {
+                            postId: 'p-new',
+                            content: 'Follow up here',
+                            contentHtml: 'Follow up here',
+                            author: { displayName: 'Ada', me: true },
+                            createTime: '2026-11-30T12:00:00Z',
+                            updateTime: '2026-11-30T12:00:00Z',
+                        },
+                        replies: [],
+                    },
+                },
+            },
+        ],
+    }));
+    const thread = docs.addComment(
+        'https://docs.google.com/document/d/doc1/edit',
+        { startIndex: 1, endIndex: 19, tabId: 't.0', segmentId: '' },
+        'Follow up here',
+        { assigneeEmailAddress: 'owner@example.com', requiredRevisionId: 'rev-7' },
+    );
+    assert.equal(thread.commentId, 'c-new');
+    assert.equal(thread.anchorId, 'kix.new1');
+    assert.equal(thread.plainTextQuote, 'overdue risk items');
+    assert.deepEqual(checks[0], { capability: 'submilli/google-docs.addComment', context: { documentId: 'doc1' } });
+    assert.deepEqual(requests[0].body, {
+        requests: [
+            {
+                insertComment: {
+                    range: { startIndex: 1, endIndex: 19, tabId: 't.0' },
+                    content: 'Follow up here',
+                    assigneeEmailAddress: 'owner@example.com',
+                },
+            },
+        ],
+        writeControl: { requiredRevisionId: 'rev-7' },
+    });
+
+    // replyToComment
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        writeControl: { requiredRevisionId: 'rev-9' },
+        commentUpdateState: 'ALL_SAVED',
+        replies: [
+            {
+                addCommentReply: {
+                    post: {
+                        postId: 'p-rep',
+                        content: 'Addressed',
+                        contentHtml: 'Addressed',
+                        commentAction: 'RESOLVE',
+                        author: { displayName: 'Ada', me: true },
+                        createTime: '2026-11-30T12:05:00Z',
+                        updateTime: '2026-11-30T12:05:00Z',
+                    },
+                },
+            },
+        ],
+    }));
+    const post = docs.replyToComment('doc1', 'c-new', { content: 'Addressed', commentAction: 'RESOLVE' });
+    assert.equal(post.postId, 'p-rep');
+    assert.equal(post.commentAction, 'RESOLVE');
+    assert.deepEqual(checks[0], { capability: 'submilli/google-docs.replyToComment', context: { documentId: 'doc1' } });
+    assert.deepEqual(requests[0].body, {
+        requests: [
+            {
+                addCommentReply: {
+                    commentId: 'c-new',
+                    post: { content: 'Addressed', commentAction: 'RESOLVE' },
+                },
+            },
+        ],
+    });
+
+    // ALL_FAILED_UNKNOWN_REASON surfaces a DocsError on addComment
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        commentUpdateState: 'ALL_FAILED_UNKNOWN_REASON',
+        replies: [{}],
+    }));
+    assert.throws(
+        () => docs.addComment('doc1', { startIndex: 1, endIndex: 5 }, 'Fail me'),
+        (e) => e instanceof docs.DocsError && e.code === 'comment_failed',
+    );
+
+    // batchUpdate with writeMode: SUGGEST and full comment/suggestion mutations
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        writeControl: { requiredRevisionId: 'rev-10' },
+        commentUpdateState: 'ALL_SAVED',
+        replies: [{}, {}, {}, {}, {}, {}, {}],
+        suggestionResponses: [{ createdSuggestionIds: ['suggest.9'] }],
+    }));
+    const batch = docs.batchUpdate(
+        'doc1',
+        [
+            { kind: 'insertText', location: { index: 1 }, text: 'Suggested: ' },
+            { kind: 'updateCommentPost', commentId: 'c-new', postId: 'p-new', content: 'Updated comment' },
+            { kind: 'deleteCommentReply', commentId: 'c-new', postId: 'p-rep' },
+            { kind: 'deleteComment', commentId: 'c-new' },
+            { kind: 'acceptSuggestion', suggestionId: 'suggest.1' },
+            { kind: 'rejectSuggestion', suggestionId: 'suggest.2' },
+            { kind: 'deleteSuggestion', suggestionId: 'suggest.3' },
+        ],
+        { writeMode: 'SUGGEST', targetRevisionId: 'rev-9' },
+    );
+    assert.equal(batch.commentUpdateState, 'ALL_SAVED');
+    assert.deepEqual(batch.suggestionResponses[0].createdSuggestionIds, ['suggest.9']);
+    assert.deepEqual(requests[0].body.writeControl, { targetRevisionId: 'rev-9', writeMode: 'SUGGEST' });
+    assert.deepEqual(requests[0].body.requests[1], {
+        updateCommentPost: { commentId: 'c-new', postId: 'p-new', content: 'Updated comment' },
+    });
+    assert.deepEqual(requests[0].body.requests[2], {
+        deleteCommentReply: { commentId: 'c-new', postId: 'p-rep' },
+    });
+    assert.deepEqual(requests[0].body.requests[3], { deleteComment: { commentId: 'c-new' } });
+    assert.deepEqual(requests[0].body.requests[4], { acceptSuggestion: { suggestionId: 'suggest.1' } });
+    assert.deepEqual(requests[0].body.requests[5], { rejectSuggestion: { suggestionId: 'suggest.2' } });
+    assert.deepEqual(requests[0].body.requests[6], { deleteSuggestion: { suggestionId: 'suggest.3' } });
+
+    // Missing/malformed addCommentReply.post throws invalid_response rather than fabricating an empty CommentPost
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        commentUpdateState: 'ALL_SAVED',
+        replies: [{ addCommentReply: {} }],
+    }));
+    assert.throws(
+        () => docs.replyToComment('doc1', 'c-new', { content: 'Still here' }),
+        (e) => e instanceof docs.DocsError && e.code === 'invalid_response',
+    );
+
+    // Exact 2048-byte UTF-8 comment payloads (4-byte emoji and 3-byte lone surrogate) are accepted
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        commentUpdateState: 'ALL_SAVED',
+        replies: [
+            {
+                insertComment: {
+                    commentThread: {
+                        commentId: 'c-2048',
+                        anchorId: 'kix.b2048',
+                        plainTextQuote: 'x',
+                        status: 'OPEN',
+                        headPost: { postId: 'p-1', content: 'ok', contentHtml: 'ok', author: { displayName: 'A', me: true } },
+                        replies: [],
+                    },
+                },
+            },
+        ],
+    }));
+    assert.equal(docs.addComment('doc1', { startIndex: 1, endIndex: 2 }, '🚀'.repeat(512)).commentId, 'c-2048');
+    assert.equal(docs.addComment('doc1', { startIndex: 1, endIndex: 2 }, 'a'.repeat(2045) + '\ud800').commentId, 'c-2048');
+
+    // commentAnchors map uses JSON key even when anchorId is empty/omitted, and getCommentRanges walks nested childTabs
+    reset();
+    on('GET', /^documents\/doc1\?/, reply(200, {
+        documentId: 'doc1',
+        title: 'Nested Anchors',
+        revisionId: 'rev-11',
+        commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED',
+        suggestionsViewMode: 'SUGGESTIONS_INLINE',
+        tabs: [
+            {
+                tabProperties: { tabId: 't.0', title: 'Parent', index: 0, nestingLevel: 0 },
+                documentTab: { body: { content: [] }, commentAnchors: {} },
+                childTabs: [
+                    {
+                        tabProperties: { tabId: 't.child', title: 'Child', index: 0, nestingLevel: 1, parentTabId: 't.0' },
+                        documentTab: {
+                            body: { content: [] },
+                            commentAnchors: {
+                                'kix.child': { anchorId: '', ranges: [{ startIndex: 3, endIndex: 9 }] },
+                            },
+                        },
+                    },
+                ],
+            },
+        ],
+        comments: [
+            {
+                commentId: 'c-child',
+                anchorId: 'kix.child',
+                plainTextQuote: 'nested',
+                status: 'OPEN',
+                headPost: { postId: 'p-c', content: 'In child tab', contentHtml: 'In child tab', author: { displayName: 'A' } },
+                replies: [null, 'bad-item', { postId: 'p-r', content: 'Valid reply', contentHtml: 'Valid reply', author: { displayName: 'B' } }],
+            },
+        ],
+    }));
+    const nested = docs.getDocument('doc1', { includeComments: true });
+    assert.equal(nested.comments[0].replies.length, 1);
+    assert.equal(nested.comments[0].replies[0].postId, 'p-r');
+    assert.deepEqual(
+        docs.getCommentRanges(nested, nested.comments[0]),
+        [{ startIndex: 3, endIndex: 9, segmentId: undefined, tabId: 't.child' }],
+    );
+});

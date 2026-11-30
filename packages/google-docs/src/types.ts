@@ -24,6 +24,34 @@ export type SuggestionsViewMode =
     | "PREVIEW_SUGGESTIONS_ACCEPTED"
     | "PREVIEW_WITHOUT_SUGGESTIONS";
 
+/** How Google Docs returns comment and suggestion threads in `getDocument`. */
+export type CommentsViewMode =
+    | "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS"
+    | "COMMENTS_VIEW_MODE_OMITTED"
+    | "COMMENTS_VIEW_MODE_INCLUDED";
+
+/** Whether `batchUpdate` mutations apply directly or as suggested edits. */
+export type WriteMode = "EDIT" | "SUGGEST";
+
+/** Status of a Google Docs comment thread. */
+export type CommentThreadStatus = "OPEN" | "RESOLVED";
+
+/** Status of a Google Docs suggestion thread. */
+export type SuggestionThreadStatus = "OPEN" | "ACCEPTED" | "REJECTED";
+
+/** Action attached to a comment reply post. */
+export type CommentAction = "RESOLVE" | "REOPEN";
+
+/** Action recorded on a suggestion thread post. */
+export type SuggestionAction = "ACCEPT" | "REJECT";
+
+/** Overall status of comment updates in a `batchUpdate` response. */
+export type CommentUpdateState =
+    | "COMMENT_UPDATE_STATE_UNSPECIFIED"
+    | "NO_UPDATES_REQUESTED"
+    | "ALL_SAVED"
+    | "ALL_FAILED_UNKNOWN_REASON";
+
 /** Built-in paragraph named styles. */
 export type NamedStyleType =
     | "NAMED_STYLE_TYPE_UNSPECIFIED"
@@ -721,6 +749,88 @@ export interface TabProperties {
     iconEmoji?: string;
 }
 
+/** Author of a comment or suggestion post. */
+export interface PostAuthor {
+    /** Display name of the author; empty when anonymous. */
+    displayName: string;
+    /** Optional People API user resource name (`users/{user}`). */
+    user?: string;
+    /** True when the author is anonymous. */
+    anonymous: boolean;
+    /** True when the authenticated user authored this post. */
+    me: boolean;
+}
+
+/** A single post (head post or reply) inside a comment or suggestion thread. */
+export interface CommentPost {
+    /** Unique ID of this post. */
+    postId: string;
+    /** Plain-text body of the post. */
+    content: string;
+    /** HTML-rendered body of the post. */
+    contentHtml: string;
+    /** Author metadata. */
+    author: PostAuthor;
+    /** RFC 3339 creation timestamp. */
+    createTime: string;
+    /** RFC 3339 last update timestamp. */
+    updateTime: string;
+    /** True when the post has been deleted. */
+    deleted: boolean;
+    /** Comment thread state transition performed by this post, if any. */
+    commentAction?: CommentAction;
+    /** Suggestion thread state transition performed by this post, if any. */
+    suggestionAction?: SuggestionAction;
+    /** Email address newly assigned to the thread by this post, if any. */
+    assigneeEmail?: string;
+    /** True when the post came from an imported document. */
+    fromImportedDocument: boolean;
+    /** True when the post came from a copied document. */
+    fromCopiedDocument: boolean;
+    /** True when the post came from a document comparison. */
+    fromDocumentComparison: boolean;
+}
+
+/** Document ranges bound to a `CommentThread` via `anchorId`. */
+export interface CommentAnchor {
+    /** Anchor ID referenced by `CommentThread.anchorId`. */
+    anchorId: string;
+    /** UTF-16 ranges in the document tab highlighted by this anchor. */
+    ranges: DocRange[];
+}
+
+/** A native Google Docs comment thread (anchored to ranges via `anchorId`). */
+export interface CommentThread {
+    /** Unique ID of this comment thread. */
+    commentId: string;
+    /** ID of the `CommentAnchor` in the document tab; empty if unanchored. */
+    anchorId: string;
+    /** Plain-text snippet quoted from the document when the comment was created. */
+    plainTextQuote: string;
+    /** Whether the thread is `"OPEN"` or `"RESOLVED"`. */
+    status: CommentThreadStatus;
+    /** First post in the thread. */
+    headPost: CommentPost;
+    /** Replies to `headPost`, in chronological order. */
+    replies: CommentPost[];
+}
+
+/** A native Google Docs suggestion thread created in suggestion mode. */
+export interface SuggestionThread {
+    /** Unique ID of this suggestion thread. */
+    suggestionId: string;
+    /** Whether the suggestion is `"OPEN"`, `"ACCEPTED"`, or `"REJECTED"`. */
+    status: SuggestionThreadStatus;
+    /** Plain-text summary of the suggested change. */
+    summaryText: string;
+    /** HTML summary of the suggested change. */
+    summaryHtml: string;
+    /** Head post created with the suggestion. */
+    headPost: CommentPost;
+    /** Replies to `headPost`. */
+    replies: CommentPost[];
+}
+
 /** Content and resources belonging to one document tab. */
 export interface DocumentTab {
     /** Main body content of the tab. */
@@ -739,6 +849,8 @@ export interface DocumentTab {
     inlineObjects: Map<string, InlineObject>;
     /** Floating positioned objects keyed by `objectId`. */
     positionedObjects: Map<string, PositionedObject>;
+    /** Comment anchors keyed by `anchorId` (populated when comments are included). */
+    commentAnchors: Map<string, CommentAnchor>;
 }
 
 /** A tab in a Google Doc, optionally containing nested child tabs. */
@@ -761,8 +873,14 @@ export interface Document {
     revisionId: string;
     /** Suggestions view mode applied to this snapshot. */
     suggestionsViewMode: SuggestionsViewMode;
+    /** Comments view mode applied to this snapshot. */
+    commentsViewMode: CommentsViewMode;
     /** Top-level tabs (each may contain nested `childTabs`). */
     tabs: Tab[];
+    /** Comment threads in this document (populated when comments are included). */
+    comments: CommentThread[];
+    /** Suggestion threads in this document (populated when comments are included). */
+    suggestions: SuggestionThread[];
 }
 
 // ---------------------------------------------------------------------------
@@ -1436,6 +1554,92 @@ export interface UpdateDocumentTabPropertiesUpdate {
     properties: TabPropertiesPatch;
 }
 
+/** Insert a native range-anchored comment thread on a Google Doc. */
+export interface InsertCommentUpdate {
+    /** Discriminant: `"insertComment"`. */
+    kind: "insertComment";
+    /** UTF-16 range in the document to anchor and highlight this comment on. */
+    range: DocRange;
+    /** Plain-text comment body (non-empty, at most 2048 UTF-8 bytes). */
+    content: string;
+    /** Optional email address to assign this comment thread to (at most 2048 UTF-8 bytes). */
+    assigneeEmailAddress?: string;
+}
+
+/** Add a reply post to an existing comment or suggestion thread (optionally resolving/reopening). */
+export interface AddCommentReplyUpdate {
+    /** Discriminant: `"addCommentReply"`. */
+    kind: "addCommentReply";
+    /** Target comment thread ID; specify exactly one of `commentId` or `suggestionId`. */
+    commentId?: string;
+    /** Target suggestion thread ID; specify exactly one of `commentId` or `suggestionId`. */
+    suggestionId?: string;
+    /** Reply plain-text body (required unless `commentAction` is `"RESOLVE"` or `"REOPEN"`; at most 2048 UTF-8 bytes). */
+    content?: string;
+    /** Optional thread state transition (`"RESOLVE"` or `"REOPEN"`; only valid on comment threads, not suggestion threads). */
+    commentAction?: CommentAction;
+    /** Optional email address to reassign the comment thread to (only for assigned comment threads; cannot be combined with `commentAction`). */
+    assigneeEmail?: string;
+}
+
+/** Update the text content of an existing comment or suggestion post authored by the caller. */
+export interface UpdateCommentPostUpdate {
+    /** Discriminant: `"updateCommentPost"`. */
+    kind: "updateCommentPost";
+    /** Target comment thread ID; specify exactly one of `commentId` or `suggestionId`. */
+    commentId?: string;
+    /** Target suggestion thread ID; specify exactly one of `commentId` or `suggestionId`. */
+    suggestionId?: string;
+    /** ID of the post to update. */
+    postId: string;
+    /** Replacement plain-text content (non-empty, at most 2048 UTF-8 bytes). */
+    content: string;
+}
+
+/** Delete an entire comment thread authored by the caller. */
+export interface DeleteCommentUpdate {
+    /** Discriminant: `"deleteComment"`. */
+    kind: "deleteComment";
+    /** ID of the comment thread to delete. */
+    commentId: string;
+}
+
+/** Delete a reply post authored by the caller from a comment or suggestion thread. */
+export interface DeleteCommentReplyUpdate {
+    /** Discriminant: `"deleteCommentReply"`. */
+    kind: "deleteCommentReply";
+    /** Target comment thread ID; specify exactly one of `commentId` or `suggestionId`. */
+    commentId?: string;
+    /** Target suggestion thread ID; specify exactly one of `commentId` or `suggestionId`. */
+    suggestionId?: string;
+    /** ID of the reply post to delete. */
+    postId: string;
+}
+
+/** Accept a suggested edit (requires edit access). */
+export interface AcceptSuggestionUpdate {
+    /** Discriminant: `"acceptSuggestion"`. */
+    kind: "acceptSuggestion";
+    /** ID of the suggestion thread to accept. */
+    suggestionId: string;
+}
+
+/** Reject a suggested edit (requires edit access or being the suggestion author). */
+export interface RejectSuggestionUpdate {
+    /** Discriminant: `"rejectSuggestion"`. */
+    kind: "rejectSuggestion";
+    /** ID of the suggestion thread to reject. */
+    suggestionId: string;
+}
+
+/** Delete a suggested edit authored by the caller. */
+export interface DeleteSuggestionUpdate {
+    /** Discriminant: `"deleteSuggestion"`. */
+    kind: "deleteSuggestion";
+    /** ID of the suggestion thread to delete. */
+    suggestionId: string;
+}
+
 /**
  * Discriminated union of every mutation supported by Google Docs `batchUpdate`.
  * Style patches derive Google's `fields` mask automatically.
@@ -1478,11 +1682,33 @@ export type DocUpdate =
     | InsertPersonUpdate
     | AddDocumentTabUpdate
     | DeleteTabUpdate
-    | UpdateDocumentTabPropertiesUpdate;
+    | UpdateDocumentTabPropertiesUpdate
+    | InsertCommentUpdate
+    | AddCommentReplyUpdate
+    | UpdateCommentPostUpdate
+    | DeleteCommentUpdate
+    | DeleteCommentReplyUpdate
+    | AcceptSuggestionUpdate
+    | RejectSuggestionUpdate
+    | DeleteSuggestionUpdate;
 
 // ---------------------------------------------------------------------------
 // Write replies & batch results
 // ---------------------------------------------------------------------------
+
+/** Suggestions affected by one request in a `batchUpdate`. */
+export interface SuggestionResponse {
+    /** Suggestion IDs created by this request. */
+    createdSuggestionIds: string[];
+    /** Suggestion IDs deleted by this request. */
+    deletedSuggestionIds: string[];
+    /** Suggestion IDs accepted by this request. */
+    acceptedSuggestionIds: string[];
+    /** Suggestion IDs rejected by this request. */
+    rejectedSuggestionIds: string[];
+    /** Suggestion IDs whose summaries were updated by this request. */
+    updatedSummarySuggestionIds: string[];
+}
 
 /** Typed reply for one entry in `batchUpdate`'s `replies` array. */
 export type UpdateReply =
@@ -1493,7 +1719,9 @@ export type UpdateReply =
     | { kind: "createHeader"; headerId: string }
     | { kind: "createFooter"; footerId: string }
     | { kind: "createFootnote"; footnoteId: string }
-    | { kind: "addDocumentTab"; tabProperties: TabProperties };
+    | { kind: "addDocumentTab"; tabProperties: TabProperties }
+    | { kind: "insertComment"; commentThread: CommentThread }
+    | { kind: "addCommentReply"; post: CommentPost };
 
 /** Result returned by `batchUpdate`. */
 export interface BatchUpdateResult {
@@ -1503,6 +1731,10 @@ export interface BatchUpdateResult {
     revisionId: string;
     /** One typed reply per request sent, in the same order. */
     replies: UpdateReply[];
+    /** Status of comment updates applied in the batch, if reported by the API. */
+    commentUpdateState?: CommentUpdateState;
+    /** Per-request suggestion ID changes reported by the API. */
+    suggestionResponses: SuggestionResponse[];
 }
 
 // ---------------------------------------------------------------------------
@@ -1712,8 +1944,15 @@ export interface ReplaceTextResult {
 
 /** Options for `getDocument`. */
 export interface GetDocumentOptions {
-    /** How suggested edits are represented (default `DEFAULT_FOR_CURRENT_ACCESS`). */
+    /** How suggested edits are represented (default `DEFAULT_FOR_CURRENT_ACCESS`; automatically `SUGGESTIONS_INLINE` when comments are requested). */
     suggestionsViewMode?: SuggestionsViewMode;
+    /**
+     * How comment and suggestion threads are returned (default `COMMENTS_VIEW_MODE_OMITTED`).
+     * Passing `COMMENTS_VIEW_MODE_INCLUDED` automatically sets `suggestionsViewMode: "SUGGESTIONS_INLINE"` when omitted.
+     */
+    commentsViewMode?: CommentsViewMode;
+    /** Shorthand for `commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED"` (and `suggestionsViewMode: "SUGGESTIONS_INLINE"`). */
+    includeComments?: boolean;
 }
 
 /** Options for `createDocument`. */
@@ -1722,7 +1961,7 @@ export interface CreateDocumentOptions {
     blocks?: DocBlock[];
 }
 
-/** Optimistic concurrency control and default tab targeting for `batchUpdate`. */
+/** Optimistic concurrency control, write mode, and default tab targeting for `batchUpdate`. */
 export interface BatchUpdateOptions {
     /** Default tab ID applied to updates in this batch that omit `tabId`. */
     tabId?: string;
@@ -1730,6 +1969,32 @@ export interface BatchUpdateOptions {
     requiredRevisionId?: string;
     /** Apply the changes against this target revision ID. */
     targetRevisionId?: string;
+    /** Apply updates as direct `"EDIT"` changes (default) or as reviewable `"SUGGEST"` suggestions. */
+    writeMode?: WriteMode;
+}
+
+/** Optional concurrency control for comment mutation helpers. */
+export interface CommentMutationOptions {
+    /** Fail the request if the document's current revision does not match this ID. */
+    requiredRevisionId?: string;
+    /** Apply the changes against this target revision ID. */
+    targetRevisionId?: string;
+}
+
+/** Options for `addComment`. */
+export interface AddCommentOptions extends CommentMutationOptions {
+    /** Optional email address to assign this comment thread to (at most 2048 UTF-8 bytes). */
+    assigneeEmailAddress?: string;
+}
+
+/** Input for `replyToComment`. */
+export interface ReplyToCommentInput {
+    /** Reply plain-text body (required unless `commentAction` is `"RESOLVE"` or `"REOPEN"`; at most 2048 UTF-8 bytes). */
+    content?: string;
+    /** Optional thread state transition (`"RESOLVE"` or `"REOPEN"`). */
+    commentAction?: CommentAction;
+    /** Optional email address to reassign the comment thread to (only for assigned comment threads; cannot be combined with `commentAction`). */
+    assigneeEmail?: string;
 }
 
 /** Options for `appendBlocks` and `insertBlocks`. */

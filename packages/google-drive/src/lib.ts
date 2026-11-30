@@ -886,7 +886,10 @@ export function getComment(fileId: string, commentId: string, options: GetCommen
 }
 
 /**
- * Create a new comment on a Drive file (Google Docs, Sheets, Slides, or binary Drive file).
+ * Create a new comment on a Drive file (Google Sheets, Slides, or binary Drive file).
+ * Note: For Google Docs, prefer `@submilli/google-docs`'s `addComment` for native text-anchored
+ * comments; Drive API comments on Google Docs are unanchored (file-level) and Google normalizes
+ * `quotedFileContent.mimeType` to `"text/html"` in responses.
  * @param fileId Drive file ID.
  * @param input Comment content and optional `quotedFileContent` / `anchor`.
  * @returns The created comment.

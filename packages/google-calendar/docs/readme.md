@@ -24,6 +24,13 @@ All list methods return one explicit page and never paginate without a
 caller-selected bound.
 
 <!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-calendar.listEvents" -->
+
+In `listEvents`, passing `orderBy: "startTime"` automatically sets
+`singleEvents: true` when `singleEvents` is omitted (combining it with
+`singleEvents: false` throws `CalendarError` with code `invalid_order_by`).
+
+<!-- submilli:endif -->
 
 The default calendar is `primary`; pass an explicit calendar ID when operating
 elsewhere.

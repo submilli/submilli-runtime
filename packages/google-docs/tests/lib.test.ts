@@ -1,22 +1,26 @@
 import { label } from "submilli:test";
 import secrets from "submilli:secrets";
 import {
+    CommentAnchor,
     DocBlock,
     DocUpdate,
     DocsError,
     Document,
     DocumentSegment,
     ParagraphElement,
+    addComment,
     appendBlocks,
     batchUpdate,
     createDocument,
     extractTables,
     findText,
     flattenTabs,
+    getCommentRanges,
     getDocument,
     getTab,
     insertBlocks,
     replaceAllText,
+    replyToComment,
     toMarkdown,
     toPlainText,
 } from "@submilli/google-docs";
@@ -36,11 +40,17 @@ function textRun(startIndex: number, endIndex: number, text: string, bold?: bool
 }
 
 function sampleDocument(): Document {
+    const anchors = new Map<string, CommentAnchor>();
+    anchors.set("kix.anc1", {
+        anchorId: "kix.anc1",
+        ranges: [{ startIndex: 24, endIndex: 36 }],
+    });
     return {
         documentId: "doc-123",
         title: "Quarterly Plan",
         revisionId: "rev-1",
-        suggestionsViewMode: "DEFAULT_FOR_CURRENT_ACCESS",
+        suggestionsViewMode: "SUGGESTIONS_INLINE",
+        commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED",
         tabs: [
             {
                 tabProperties: { tabId: "t.0", title: "Overview", index: 0, nestingLevel: 0 },
@@ -175,6 +185,7 @@ function sampleDocument(): Document {
                     namedRanges: new Map(),
                     inlineObjects: new Map(),
                     positionedObjects: new Map(),
+                    commentAnchors: anchors,
                 },
                 childTabs: [
                     {
@@ -188,12 +199,35 @@ function sampleDocument(): Document {
                             namedRanges: new Map(),
                             inlineObjects: new Map(),
                             positionedObjects: new Map(),
+                            commentAnchors: new Map(),
                         },
                         childTabs: [],
                     },
                 ],
             },
         ],
+        comments: [
+            {
+                commentId: "c1",
+                anchorId: "kix.anc1",
+                plainTextQuote: "On Track Now",
+                status: "OPEN",
+                headPost: {
+                    postId: "p1",
+                    content: "Verify status",
+                    contentHtml: "Verify status",
+                    author: { displayName: "Ada", anonymous: false, me: true },
+                    createTime: "2026-11-30T10:00:00Z",
+                    updateTime: "2026-11-30T10:00:00Z",
+                    deleted: false,
+                    fromImportedDocument: false,
+                    fromCopiedDocument: false,
+                    fromDocumentComparison: false,
+                },
+                replies: [],
+            },
+        ],
+        suggestions: [],
     };
 }
 
@@ -270,6 +304,7 @@ function main(): void {
         title: "Unicode",
         revisionId: "r1",
         suggestionsViewMode: "DEFAULT_FOR_CURRENT_ACCESS",
+        commentsViewMode: "COMMENTS_VIEW_MODE_OMITTED",
         tabs: [
             {
                 tabProperties: { tabId: "t.0", title: "Main", index: 0, nestingLevel: 0 },
@@ -338,10 +373,13 @@ function main(): void {
                     namedRanges: new Map(),
                     inlineObjects: new Map(),
                     positionedObjects: new Map(),
+                    commentAnchors: new Map(),
                 },
                 childTabs: [],
             },
         ],
+        comments: [],
+        suggestions: [],
     };
     const fooCi = findText(unicodeDoc, "FOO", { matchCase: false });
     assert(fooCi.length === 1 && fooCi[0].startIndex === 3 && fooCi[0].endIndex === 6 && fooCi[0].text === "foo", "Unicode case expansion keeps exact indices");
@@ -505,6 +543,69 @@ function main(): void {
     }) === "invalid_input", "NaN insert index rejected");
     assert(failure(() => { replaceAllText("doc1", []); }) === "empty_updates", "empty replacements rejected");
     assert(failure(() => { replaceAllText("doc1", [{ find: "a", replace: "b" }], { tabIds: [] }); }) === "invalid_input", "empty default tabIds rejected");
+
+    label("getCommentRanges resolves anchor IDs across tabs and comment/suggestion validation rejects bad inputs");
+    const anchoredRanges = getCommentRanges(doc, doc.comments[0]);
+    assert(anchoredRanges.length === 1 && anchoredRanges[0].startIndex === 24 && anchoredRanges[0].endIndex === 36 && anchoredRanges[0].tabId === "t.0", "getCommentRanges resolves tab-qualified ranges");
+    assert(getCommentRanges(doc, "kix.missing").length === 0, "missing anchorId returns empty");
+    assert(getCommentRanges(doc, "").length === 0, "empty anchorId returns empty");
+    assert(failure(() => {
+        getDocument("doc1", { includeComments: true, commentsViewMode: "COMMENTS_VIEW_MODE_OMITTED" });
+    }) === "invalid_input", "conflicting includeComments and commentsViewMode rejected");
+    assert(failure(() => {
+        getDocument("doc1", { includeComments: true, commentsViewMode: "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS" });
+    }) === "invalid_input", "includeComments: true conflicts with COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS");
+    assert(failure(() => {
+        getDocument("doc1", { includeComments: false, commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED" });
+    }) === "invalid_input", "includeComments: false conflicts with COMMENTS_VIEW_MODE_INCLUDED");
+    assert(failure(() => {
+        getDocument("doc1", { includeComments: false, commentsViewMode: "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS" });
+    }) === "invalid_input", "includeComments: false conflicts with COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS");
+    assert(failure(() => {
+        getDocument("doc1", { commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED", suggestionsViewMode: "PREVIEW_WITHOUT_SUGGESTIONS" });
+    }) === "invalid_input", "COMMENTS_VIEW_MODE_INCLUDED requires SUGGESTIONS_INLINE");
+    assert(failure(() => {
+        getDocument("doc1", { commentsViewMode: "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS", suggestionsViewMode: "PREVIEW_SUGGESTIONS_ACCEPTED" });
+    }) === "invalid_input", "DEFAULT_FOR_CURRENT_ACCESS rejects PREVIEW_SUGGESTIONS_ACCEPTED");
+    assert(failure(() => {
+        addComment("doc1", { startIndex: 5, endIndex: 5 }, "Empty range");
+    }) === "invalid_range", "addComment rejects empty range");
+    assert(failure(() => {
+        addComment("doc1", { startIndex: 1, endIndex: 5 }, "   ");
+    }) === "invalid_input", "addComment rejects blank content");
+    assert(failure(() => {
+        addComment("doc1", { startIndex: 1, endIndex: 5 }, "🚀".repeat(513));
+    }) === "invalid_input", "addComment rejects content over 2048 UTF-8 bytes");
+    assert(failure(() => {
+        addComment("doc1", { startIndex: 1, endIndex: 5 }, "a".repeat(2045) + "🚀");
+    }) === "invalid_input", "addComment rejects 2049 UTF-8 bytes (2045 ASCII + 4-byte emoji)");
+    assert(failure(() => {
+        addComment("doc1", { startIndex: 1, endIndex: 5 }, "a".repeat(2046) + "\ud800");
+    }) === "invalid_input", "addComment counts lone surrogate as 3 UTF-8 bytes (2049 total rejected)");
+    assert(failure(() => {
+        replyToComment("doc1", "c1", {});
+    }) === "invalid_input", "replyToComment requires content or commentAction");
+    assert(failure(() => {
+        replyToComment("doc1", "c1", { commentAction: "RESOLVE", assigneeEmail: "a@example.com" });
+    }) === "invalid_input", "replyToComment rejects assigneeEmail combined with commentAction");
+    assert(failure(() => {
+        batchUpdate("doc1", [{ kind: "addCommentReply", commentId: "c1", suggestionId: "s1", content: "hi" }]);
+    }) === "invalid_input", "addCommentReply rejects both commentId and suggestionId");
+    assert(failure(() => {
+        batchUpdate("doc1", [{ kind: "addCommentReply", suggestionId: "s1", commentAction: "RESOLVE" }]);
+    }) === "invalid_input", "addCommentReply rejects commentAction on suggestion thread");
+    assert(failure(() => {
+        batchUpdate("doc1", [{ kind: "addCommentReply", suggestionId: "s1", content: "hi", assigneeEmail: "a@example.com" }]);
+    }) === "invalid_input", "addCommentReply rejects assigneeEmail on suggestion thread");
+    assert(failure(() => {
+        batchUpdate("doc1", [{ kind: "updateCommentPost", postId: "p1", content: "hi" }]);
+    }) === "invalid_input", "updateCommentPost requires commentId or suggestionId");
+    assert(failure(() => {
+        batchUpdate("doc1", [{ kind: "deleteComment", commentId: "   " }]);
+    }) === "invalid_input", "deleteComment rejects blank commentId");
+    assert(failure(() => {
+        batchUpdate("doc1", [{ kind: "acceptSuggestion", suggestionId: "" }]);
+    }) === "invalid_input", "acceptSuggestion rejects empty suggestionId");
 
     label("unbound access token is reported before any HTTP request");
     if (secrets.get("GOOGLE_ACCESS_TOKEN") === undefined) {

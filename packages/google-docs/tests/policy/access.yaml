@@ -20,6 +20,12 @@ permissions:
     - capability: submilli/google-docs.replaceAllText
       filter: documentId == "allowedDoc123"
       action: allow
+    - capability: submilli/google-docs.addComment
+      filter: documentId == "allowedDoc123"
+      action: allow
+    - capability: submilli/google-docs.replyToComment
+      filter: documentId == "allowedDoc123"
+      action: allow
     - capability: submilli/google-docs.createDocument
       action: allow
   # Deliberate sentinel: allowed calls must reach `secrets.get`, which is denied

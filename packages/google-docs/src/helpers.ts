@@ -1,5 +1,7 @@
 import {
     Bullet,
+    CommentThread,
+    DocRange,
     Document,
     DocumentTab,
     ExtractedTable,
@@ -141,6 +143,35 @@ export function findText(doc: Document, query: string, options: FindTextOptions 
             for (const seg of tab.documentTab.segments.values()) {
                 searchElements(seg.content, query, matchCase, tabId, seg.id, out);
             }
+        }
+    }
+    return out;
+}
+
+/**
+ * Resolve the anchored UTF-16 ranges for a comment thread (or raw `anchorId`)
+ * across all tabs of a document fetched with `includeComments: true`.
+ * @param doc Document returned by `getDocument(..., { includeComments: true })`.
+ * @param anchorIdOrComment Either a `CommentThread` or its `anchorId` string.
+ * @returns Anchored `DocRange` entries with `tabId` populated, or `[]` when unanchored/not found.
+ */
+export function getCommentRanges(doc: Document, anchorIdOrComment: string | CommentThread): DocRange[] {
+    const anchorId = typeof anchorIdOrComment === "string" ? anchorIdOrComment : anchorIdOrComment.anchorId;
+    if (anchorId.length === 0) return [];
+    const out: DocRange[] = [];
+    for (const tab of flattenTabs(doc)) {
+        const anchor = tab.documentTab.commentAnchors.get(anchorId);
+        if (anchor === undefined) continue;
+        const tabId = tab.tabProperties.tabId;
+        for (const range of anchor.ranges) {
+            out.push({
+                startIndex: range.startIndex,
+                endIndex: range.endIndex,
+                segmentId: range.segmentId,
+                tabId: range.tabId !== undefined && range.tabId.length > 0
+                    ? range.tabId
+                    : (tabId.length > 0 ? tabId : undefined),
+            });
         }
     }
     return out;

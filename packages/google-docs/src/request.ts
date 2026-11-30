@@ -1,11 +1,15 @@
 import { parse } from "submilli:url";
 import { validationError } from "./errors";
 import {
+    AddCommentReplyUpdate,
     ColorHex,
+    CommentAction,
+    CommentsViewMode,
     DocLocation,
     DocRange,
     DocUpdate,
     DocumentStylePatch,
+    GetDocumentOptions,
     IndexLocation,
     LinkInput,
     ParagraphBorderInput,
@@ -21,12 +25,14 @@ import {
     TableRange,
     TableRowStylePatch,
     TextStylePatch,
+    WriteMode,
 } from "./types";
 
 const DOC_ID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
 const DIGITS_PATTERN = /^[0-9]+$/;
 const HEX_SHORT = /^#[0-9A-Fa-f]{3}$/;
 const HEX_LONG = /^#[0-9A-Fa-f]{6}$/;
+const MAX_COMMENT_UTF8_BYTES = 2048;
 
 const VALID_SUGGESTIONS_MODES = [
     "DEFAULT_FOR_CURRENT_ACCESS",
@@ -34,6 +40,15 @@ const VALID_SUGGESTIONS_MODES = [
     "PREVIEW_SUGGESTIONS_ACCEPTED",
     "PREVIEW_WITHOUT_SUGGESTIONS",
 ];
+
+const VALID_COMMENTS_MODES = [
+    "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS",
+    "COMMENTS_VIEW_MODE_OMITTED",
+    "COMMENTS_VIEW_MODE_INCLUDED",
+];
+
+const VALID_WRITE_MODES = ["EDIT", "SUGGEST"];
+const VALID_COMMENT_ACTIONS = ["RESOLVE", "REOPEN"];
 
 // ---------------------------------------------------------------------------
 // Public entry points (helpers below callers)
@@ -64,9 +79,54 @@ export function normalizeDocumentId(docRef: string): string {
     return trimmed;
 }
 
-export function validateSuggestionsViewMode(mode: SuggestionsViewMode): SuggestionsViewMode {
-    if (!VALID_SUGGESTIONS_MODES.includes(mode)) {
-        throw validationError("invalid_input", "Unsupported suggestionsViewMode: " + JSON.stringify(mode));
+export interface ResolvedDocumentViewModes {
+    suggestionsViewMode?: SuggestionsViewMode;
+    commentsViewMode?: CommentsViewMode;
+}
+
+export function resolveDocumentViewModes(options: GetDocumentOptions): ResolvedDocumentViewModes {
+    let suggestionsViewMode = options.suggestionsViewMode !== undefined
+        ? validateSuggestionsViewMode(options.suggestionsViewMode)
+        : undefined;
+    let commentsViewMode = options.commentsViewMode !== undefined
+        ? validateCommentsViewMode(options.commentsViewMode)
+        : undefined;
+    if (options.includeComments === true) {
+        if (commentsViewMode !== undefined && commentsViewMode !== "COMMENTS_VIEW_MODE_INCLUDED") {
+            throw validationError("invalid_input", "includeComments: true conflicts with commentsViewMode: " + commentsViewMode);
+        }
+        commentsViewMode = "COMMENTS_VIEW_MODE_INCLUDED";
+    } else if (options.includeComments === false) {
+        if (commentsViewMode !== undefined && commentsViewMode !== "COMMENTS_VIEW_MODE_OMITTED") {
+            throw validationError("invalid_input", "includeComments: false conflicts with commentsViewMode: " + commentsViewMode);
+        }
+    }
+    if (commentsViewMode === "COMMENTS_VIEW_MODE_INCLUDED") {
+        if (suggestionsViewMode === undefined) {
+            suggestionsViewMode = "SUGGESTIONS_INLINE";
+        } else if (suggestionsViewMode !== "SUGGESTIONS_INLINE") {
+            throw validationError(
+                "invalid_input",
+                "commentsViewMode: COMMENTS_VIEW_MODE_INCLUDED requires suggestionsViewMode: SUGGESTIONS_INLINE",
+            );
+        }
+    } else if (commentsViewMode === "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS") {
+        if (suggestionsViewMode === "PREVIEW_WITHOUT_SUGGESTIONS" || suggestionsViewMode === "PREVIEW_SUGGESTIONS_ACCEPTED") {
+            throw validationError(
+                "invalid_input",
+                "commentsViewMode: COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS cannot be combined with suggestionsViewMode: " + suggestionsViewMode,
+            );
+        }
+    }
+    return {
+        suggestionsViewMode: suggestionsViewMode,
+        commentsViewMode: commentsViewMode,
+    };
+}
+
+export function validateWriteMode(mode: WriteMode): WriteMode {
+    if (!VALID_WRITE_MODES.includes(mode)) {
+        throw validationError("invalid_input", "Unsupported writeMode: " + JSON.stringify(mode));
     }
     return mode;
 }
@@ -104,6 +164,8 @@ export function encodeUpdate(update: DocUpdate, defaultTabId: string | undefined
     if (seg !== null) return seg;
     const tab = encodeChipAndTabUpdate(update, defaultTabId);
     if (tab !== null) return tab;
+    const commentOrSuggestion = encodeCommentAndSuggestionUpdate(update, defaultTabId);
+    if (commentOrSuggestion !== null) return commentOrSuggestion;
     throw validationError("invalid_input", "Unsupported DocUpdate kind");
 }
 
@@ -446,6 +508,162 @@ function encodeChipAndTabUpdate(update: DocUpdate, defaultTabId: string | undefi
         };
     }
     return null;
+}
+
+function encodeCommentAndSuggestionUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> | null {
+    if (update.kind === "insertComment") {
+        const payload: Record<string, unknown> = {
+            range: rangeApi(update.range, defaultTabId, false),
+            content: requireBoundedText(update.content, "insertComment.content"),
+        };
+        if (update.assigneeEmailAddress !== undefined) {
+            payload["assigneeEmailAddress"] = requireBoundedText(
+                update.assigneeEmailAddress,
+                "insertComment.assigneeEmailAddress",
+            );
+        }
+        return { insertComment: payload };
+    }
+    if (update.kind === "addCommentReply") {
+        return encodeAddCommentReply(update);
+    }
+    if (update.kind === "updateCommentPost") {
+        const payload: Record<string, unknown> = {
+            postId: requireNonEmpty(update.postId, "updateCommentPost.postId"),
+            content: requireBoundedText(update.content, "updateCommentPost.content"),
+        };
+        applyThreadTarget(payload, update.commentId, update.suggestionId, "updateCommentPost");
+        return { updateCommentPost: payload };
+    }
+    if (update.kind === "deleteComment") {
+        return { deleteComment: { commentId: requireNonEmpty(update.commentId, "deleteComment.commentId") } };
+    }
+    if (update.kind === "deleteCommentReply") {
+        const payload: Record<string, unknown> = {
+            postId: requireNonEmpty(update.postId, "deleteCommentReply.postId"),
+        };
+        applyThreadTarget(payload, update.commentId, update.suggestionId, "deleteCommentReply");
+        return { deleteCommentReply: payload };
+    }
+    if (update.kind === "acceptSuggestion") {
+        return { acceptSuggestion: { suggestionId: requireNonEmpty(update.suggestionId, "acceptSuggestion.suggestionId") } };
+    }
+    if (update.kind === "rejectSuggestion") {
+        return { rejectSuggestion: { suggestionId: requireNonEmpty(update.suggestionId, "rejectSuggestion.suggestionId") } };
+    }
+    if (update.kind === "deleteSuggestion") {
+        return { deleteSuggestion: { suggestionId: requireNonEmpty(update.suggestionId, "deleteSuggestion.suggestionId") } };
+    }
+    return null;
+}
+
+function encodeAddCommentReply(update: AddCommentReplyUpdate): Record<string, unknown> {
+    const payload: Record<string, unknown> = {};
+    const target = applyThreadTarget(payload, update.commentId, update.suggestionId, "addCommentReply");
+    const post: Record<string, unknown> = {};
+    let action: CommentAction | undefined;
+    if (update.commentAction !== undefined) {
+        if (target === "suggestion") {
+            throw validationError("invalid_input", "addCommentReply.commentAction cannot be set on a suggestion thread");
+        }
+        action = validateCommentAction(update.commentAction);
+        post["commentAction"] = action;
+    }
+    if (update.content !== undefined && update.content.trim().length > 0) {
+        post["content"] = requireBoundedUtf8(update.content, MAX_COMMENT_UTF8_BYTES, "addCommentReply.content");
+    } else if (action === undefined) {
+        throw validationError(
+            "invalid_input",
+            "addCommentReply requires non-empty content or commentAction (RESOLVE or REOPEN)",
+        );
+    }
+    if (update.assigneeEmail !== undefined) {
+        if (target === "suggestion") {
+            throw validationError("invalid_input", "addCommentReply.assigneeEmail cannot be set on a suggestion thread");
+        }
+        if (action !== undefined) {
+            throw validationError("invalid_input", "addCommentReply.assigneeEmail cannot be combined with commentAction");
+        }
+        post["assigneeEmail"] = requireBoundedText(update.assigneeEmail, "addCommentReply.assigneeEmail");
+    }
+    payload["post"] = post;
+    return { addCommentReply: payload };
+}
+
+function applyThreadTarget(
+    payload: Record<string, unknown>,
+    commentId: string | undefined,
+    suggestionId: string | undefined,
+    label: string,
+): "comment" | "suggestion" {
+    if (commentId !== undefined && suggestionId === undefined) {
+        payload["commentId"] = requireNonEmpty(commentId, label + ".commentId");
+        return "comment";
+    }
+    if (suggestionId !== undefined && commentId === undefined) {
+        payload["suggestionId"] = requireNonEmpty(suggestionId, label + ".suggestionId");
+        return "suggestion";
+    }
+    throw validationError("invalid_input", label + " requires exactly one of commentId or suggestionId");
+}
+
+function validateSuggestionsViewMode(mode: SuggestionsViewMode): SuggestionsViewMode {
+    if (!VALID_SUGGESTIONS_MODES.includes(mode)) {
+        throw validationError("invalid_input", "Unsupported suggestionsViewMode: " + JSON.stringify(mode));
+    }
+    return mode;
+}
+
+function validateCommentsViewMode(mode: CommentsViewMode): CommentsViewMode {
+    if (!VALID_COMMENTS_MODES.includes(mode)) {
+        throw validationError("invalid_input", "Unsupported commentsViewMode: " + JSON.stringify(mode));
+    }
+    return mode;
+}
+
+function validateCommentAction(action: CommentAction): CommentAction {
+    if (!VALID_COMMENT_ACTIONS.includes(action)) {
+        throw validationError("invalid_input", "Unsupported commentAction: " + JSON.stringify(action));
+    }
+    return action;
+}
+
+function requireBoundedText(value: string, label: string): string {
+    return requireBoundedUtf8(requireNonEmpty(value, label), MAX_COMMENT_UTF8_BYTES, label);
+}
+
+function requireBoundedUtf8(value: string, maxBytes: number, label: string): string {
+    const bytes = utf8ByteLength(value);
+    if (bytes > maxBytes) {
+        throw validationError(
+            "invalid_input",
+            label + " must not exceed " + maxBytes.toString() + " UTF-8 bytes (got " + bytes.toString() + ")",
+        );
+    }
+    return value;
+}
+
+function utf8ByteLength(value: string): number {
+    let bytes = 0;
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x7f) {
+            bytes += 1;
+        } else if (code <= 0x7ff) {
+            bytes += 2;
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+            const next = value.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+        } else {
+            bytes += 3;
+        }
+    }
+    return bytes;
 }
 
 // ---------------------------------------------------------------------------

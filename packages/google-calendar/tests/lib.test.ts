@@ -72,6 +72,20 @@ function main(): void {
     });
     assert(bracketed !== "invalid_timestamp:timeMin", "bracketed bounds pass normalization");
 
+    label("orderBy validation catches invalid values and startTime with singleEvents: false");
+    assert(
+        errorCode(() => { listEvents({ orderBy: "startTime", singleEvents: false }); }) === "invalid_order_by",
+        "startTime with singleEvents: false is rejected before any request",
+    );
+    assert(
+        errorCode(() => { listEvents({ orderBy: "summary" }); }) === "invalid_order_by",
+        "unsupported orderBy value is rejected before any request",
+    );
+    assert(
+        errorCode(() => { listEvents({ orderBy: "startTime", timeMin: "not-a-timestamp" }); }) === "invalid_timestamp:timeMin",
+        "orderBy: startTime without singleEvents passes orderBy validation without touching credentials",
+    );
+
     label("an unbound access token is reported before any request");
     assert(errorCode(() => { listEvents(); }) === "missing_token", "no token");
 }

@@ -1,12 +1,14 @@
 // Run through `submilli run --blueprint access.yaml`, not the allow-all build test runner.
 import {
     DocsError,
+    addComment,
     appendBlocks,
     batchUpdate,
     createDocument,
     getDocument,
     insertBlocks,
     replaceAllText,
+    replyToComment,
 } from "@submilli/google-docs";
 
 function deniedAt(capability: string, caller: string, action: () => void): void {
@@ -79,6 +81,20 @@ function main(): string {
     });
     deniedAt("submilli/google-docs.replaceAllText", "main", () => {
         replaceAllText("otherDoc999", [{ find: "a", replace: "b" }]);
+    });
+
+    reachesCredentialBoundary(() => {
+        addComment("https://docs.google.com/document/d/allowedDoc123/edit", { startIndex: 1, endIndex: 5 }, "Check this");
+    });
+    deniedAt("submilli/google-docs.addComment", "main", () => {
+        addComment("otherDoc999", { startIndex: 1, endIndex: 5 }, "Check this");
+    });
+
+    reachesCredentialBoundary(() => {
+        replyToComment("allowedDoc123", "comment-1", { content: "Done", commentAction: "RESOLVE" });
+    });
+    deniedAt("submilli/google-docs.replyToComment", "main", () => {
+        replyToComment("otherDoc999", "comment-1", { content: "Done" });
     });
 
     reachesCredentialBoundary(() => { createDocument("My Doc"); });

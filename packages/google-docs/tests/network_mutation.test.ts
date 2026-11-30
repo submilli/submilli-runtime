@@ -2,14 +2,17 @@ import { label } from "submilli:test";
 import secrets from "submilli:secrets";
 import { patch } from "submilli:http";
 import {
+    addComment,
     appendBlocks,
     batchUpdate,
     createDocument,
     extractTables,
     findText,
+    getCommentRanges,
     getDocument,
     getTab,
     replaceAllText,
+    replyToComment,
     toMarkdown,
     toPlainText,
 } from "@submilli/google-docs";
@@ -181,6 +184,28 @@ function main(): void {
             assert(toPlainText(multiTabDoc, { tabId: firstTabId, includeHeadersFooters: true }).includes("CONFIDENTIAL"), "header content readable");
             assert(toPlainText(multiTabDoc, { tabId: firstTabId }).includes("VERIFIED"), "named range replacement applied");
         }
+
+        // Attach a native anchored comment, verify readback + anchor ranges, reply/resolve, and delete
+        const verifiedMatches = multiTabDoc !== null ? findText(multiTabDoc, "VERIFIED", { tabId: firstTabId }) : [];
+        assert(verifiedMatches.length >= 1, "found VERIFIED for anchored comment");
+        const createdComment = addComment(docId, verifiedMatches[0], "Live anchored comment check");
+        assert(createdComment.commentId.length > 0, "created comment has commentId");
+        assert(createdComment.anchorId.length > 0, "created comment has non-empty anchorId");
+        assert(createdComment.plainTextQuote === "VERIFIED", "plainTextQuote matches anchored text");
+
+        const docWithComments = getDocument(docId, { includeComments: true });
+        assert(docWithComments !== null, "re-read doc with comments");
+        if (docWithComments !== null) {
+            const matchedThread = docWithComments.comments.find((c) => c.commentId === createdComment.commentId);
+            assert(matchedThread !== undefined, "created comment appears in doc.comments");
+            if (matchedThread !== undefined) {
+                const anchorRanges = getCommentRanges(docWithComments, matchedThread);
+                assert(anchorRanges.length >= 1, "getCommentRanges resolves live anchor");
+            }
+        }
+        const reply = replyToComment(docId, createdComment.commentId, { content: "Looks good", commentAction: "RESOLVE" });
+        assert(reply.postId.length > 0, "comment reply created");
+        batchUpdate(docId, [{ kind: "deleteComment", commentId: createdComment.commentId }]);
 
         // Delete named range, header, and second tab
         batchUpdate(docId, [
