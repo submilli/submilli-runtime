@@ -12,31 +12,14 @@
 //! `zendesk_ticket_rules_hold_against_a_fake_zendesk` cover those: each runs a
 //! copy of its package against a fake service on 127.0.0.1.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-/// Packages that ship policy scripts under `tests/policy/`.
-const PACKAGES: &[&str] = &[
-    "attio",
-    "browserbase-stagehand",
-    "firecrawl",
-    "github",
-    "gmail",
-    "google-calendar",
-    "google-docs",
-    "google-drive",
-    "jina",
-    "notion",
-    "posthog",
-    "salesforce",
-    "slack-bot",
-    "slack-user",
-    "zendesk",
-];
 
 /// Required build settings, as `--config` gives them. The policy blueprints deny the
 /// packages their secrets, so no request reaches these hosts.
@@ -57,27 +40,22 @@ const ZENDESK_ACCOUNT_SETTING: &str = "accountUrl=https://example.zendesk.com";
 fn policy_scripts_pass_under_their_blueprints() {
     let home = tempfile::tempdir().expect("package store");
     put_secret(home.path(), "policy-token", "policy-placeholder");
+    install_required_settings(home.path());
     let mut failures = Vec::new();
-    for package in PACKAGES {
-        let name = format!("@submilli/{package}");
-        let mut arguments = vec!["build", "publish-local", "-p", &name];
-        if let Some((_, setting)) = SETTINGS.iter().find(|(with, _)| with == package) {
-            arguments.extend(["--config", setting]);
+    for package in policy_packages() {
+        // Packages in `SETTINGS` were already published with `--config` above.
+        if !SETTINGS.iter().any(|(with, _)| *with == package) {
+            let name = format!("@submilli/{package}");
+            let published = submilli(&["build", "publish-local", "-p", &name], home.path());
+            if !published.status.success() {
+                failures.push(format!(
+                    "publishing {name} failed:\n{}",
+                    String::from_utf8_lossy(&published.stderr)
+                ));
+                continue;
+            }
         }
-        let published = submilli(&arguments, home.path());
-        if !published.status.success() {
-            failures.push(format!(
-                "publishing @submilli/{package} failed:\n{}",
-                String::from_utf8_lossy(&published.stderr)
-            ));
-            continue;
-        }
-        let scripts = policy_scripts(package);
-        if scripts.is_empty() {
-            failures.push(format!("@submilli/{package} has no policy script"));
-        }
-        for script in scripts {
-            let blueprint = script.with_extension("yaml");
+        for (script, blueprint) in policy_scripts(&package, &mut failures) {
             let run = submilli(
                 &[
                     "run",
@@ -948,21 +926,100 @@ fn secret_names(package_dirs: &[PathBuf]) -> Vec<String> {
     names
 }
 
-/// Every `<name>.ts` with a `<name>.yaml` beside it under the package's `tests/policy/`.
-fn policy_scripts(package: &str) -> Vec<PathBuf> {
+/// Every package under `packages/` that ships a `tests/policy/` directory.
+fn policy_packages() -> Vec<String> {
+    let packages_dir = repository_root().join("packages");
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&packages_dir)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", packages_dir.display()))
+    {
+        let entry = entry.expect("package directory entry");
+        let name = entry
+            .file_name()
+            .into_string()
+            .unwrap_or_else(|raw| panic!("non-UTF-8 package directory name: {raw:?}"));
+        if name.starts_with('.') || !entry.file_type().expect("package file type").is_dir() {
+            continue;
+        }
+        let policy_dir = entry.path().join("tests/policy");
+        match std::fs::symlink_metadata(&policy_dir) {
+            Ok(meta) if meta.is_dir() => names.push(name),
+            Ok(_) => panic!(
+                "{} must be a regular directory, not a file or symlink",
+                policy_dir.display()
+            ),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => panic!("reading {}: {error}", policy_dir.display()),
+        }
+    }
+    names.sort();
+    assert!(
+        !names.is_empty(),
+        "no packages with tests/policy/ found under {}",
+        packages_dir.display()
+    );
+    names
+}
+
+/// Every paired `(<name>.ts, <name>.yaml)` under the package's `tests/policy/`.
+/// Records a failure for any unpaired, unexpected, or non-regular entry.
+fn policy_scripts(package: &str, failures: &mut Vec<String>) -> Vec<(PathBuf, PathBuf)> {
     let directory = repository_root()
         .join("packages")
         .join(package)
         .join("tests/policy");
-    let mut scripts: Vec<PathBuf> = std::fs::read_dir(&directory)
+    let failures_before = failures.len();
+    let mut ts_files: BTreeMap<OsString, PathBuf> = BTreeMap::new();
+    let mut yaml_files: BTreeMap<OsString, PathBuf> = BTreeMap::new();
+    for entry in std::fs::read_dir(&directory)
         .unwrap_or_else(|error| panic!("reading {}: {error}", directory.display()))
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "ts"))
-        .filter(|path| path.with_extension("yaml").is_file())
-        .collect();
-    scripts.sort();
-    scripts
+    {
+        let entry = entry.expect("policy entry");
+        let path = entry.path();
+        if !entry.file_type().expect("policy file type").is_file() {
+            failures.push(format!(
+                "{} must be a regular file, not a directory or symlink",
+                path.display()
+            ));
+            continue;
+        }
+        match (
+            path.extension().and_then(|ext| ext.to_str()),
+            path.file_stem(),
+        ) {
+            (Some("ts"), Some(stem)) => {
+                ts_files.insert(stem.to_os_string(), path);
+            }
+            (Some("yaml"), Some(stem)) => {
+                yaml_files.insert(stem.to_os_string(), path);
+            }
+            _ => failures.push(format!(
+                "unexpected file in tests/policy/: {}",
+                path.display()
+            )),
+        }
+    }
+    let mut pairs = Vec::new();
+    for (stem, script) in ts_files {
+        if let Some(blueprint) = yaml_files.remove(&stem) {
+            pairs.push((script, blueprint));
+        } else {
+            failures.push(format!(
+                "policy script {} has no matching .yaml blueprint",
+                script.display()
+            ));
+        }
+    }
+    for (_, blueprint) in yaml_files {
+        failures.push(format!(
+            "policy blueprint {} has no matching .ts script",
+            blueprint.display()
+        ));
+    }
+    if pairs.is_empty() && failures.len() == failures_before {
+        failures.push(format!("@submilli/{package} has no policy script"));
+    }
+    pairs
 }
 
 fn submilli(args: &[&str], home: &Path) -> Output {
