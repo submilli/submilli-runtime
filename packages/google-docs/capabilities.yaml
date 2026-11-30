@@ -1,0 +1,37 @@
+namespace: submilli
+provides:
+- name: submilli/google-docs.appendBlocks
+  description: Append typed `DocBlock` content (headings, styled paragraphs, lists, tables, images, breaks) to the end of a document tab with zero manual UTF-16 index math.
+  fields:
+    documentId:
+      type: string
+- name: submilli/google-docs.batchUpdate
+  description: Apply an atomic batch of strongly-typed `DocUpdate` mutations to a Google Doc. Every style patch automatically computes Google's `fields` mask; pass `null` on a clearable property to clear/reset it. When applying multiple index-based edits in one batch, order them from highest `startIndex` to lowest so earlier edits do not shift later indices.
+  fields:
+    documentId:
+      type: string
+- name: submilli/google-docs.createDocument
+  description: Create a new Google Doc, optionally populating it immediately with typed `DocBlock` content.
+  fields: {}
+- name: submilli/google-docs.getDocument
+  description: Fetch a Google Doc with all tabs populated (`includeTabsContent=true`), returning `null` when absent. Accepts either a raw document ID (same as Drive `file.id`) or a `docs.google.com/document/d/<id>/...` URL.
+  fields:
+    documentId:
+      type: string
+- name: submilli/google-docs.insertBlocks
+  description: Insert typed `DocBlock` content at a specific index or end of a segment (body, header, footer, footnote) with zero manual UTF-16 index math.
+  fields:
+    documentId:
+      type: string
+- name: submilli/google-docs.replaceAllText
+  description: Replace one or more text patterns across a document (or selected tabs) in a single atomic batch. Ideal for filling template placeholders such as `{{customer}}` and `{{date}}`.
+  fields:
+    documentId:
+      type: string
+requires:
+- capability: http.get
+  filter: host == "docs.googleapis.com"
+- capability: http.post
+  filter: host == "docs.googleapis.com"
+- capability: secrets.get
+  filter: name == "GOOGLE_ACCESS_TOKEN"

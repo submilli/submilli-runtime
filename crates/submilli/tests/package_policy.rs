@@ -27,6 +27,7 @@ const PACKAGES: &[&str] = &[
     "github",
     "gmail",
     "google-calendar",
+    "google-docs",
     "google-drive",
     "jina",
     "notion",
