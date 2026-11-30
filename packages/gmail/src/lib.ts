@@ -7,7 +7,9 @@ import { check } from "submilli:security";
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
 const BATCH_API = "https://gmail.googleapis.com/batch/gmail/v1";
 const THREAD_PATH_PREFIX = "/gmail/v1/users/me/threads/";
-const BATCH_SIZE = 50;
+// Gmail caps per-user concurrency and quota (250 units/s; threads.get costs 10 units).
+// 20 keeps the default page size (20) in one batch without tripping concurrent-request 429s.
+const BATCH_SIZE = 20;
 const MAX_BODY_BYTES = 1048576;
 const MAX_ATTACHMENT_BYTES = 10485760;
 const DOWNLOAD_MAX_BYTES = 20000000;

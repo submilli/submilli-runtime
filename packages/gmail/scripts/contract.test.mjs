@@ -181,8 +181,8 @@ test('searchThreads skips batching when no threads match', () => {
     }
 });
 
-test('searchThreads chunks across exact 50-thread batch boundaries', () => {
-    for (const [count, expectedSizes] of [[50, [50]], [51, [50, 1]], [65, [50, 15]]]) {
+test('searchThreads chunks across exact 20-thread batch boundaries', () => {
+    for (const [count, expectedSizes] of [[20, [20]], [21, [20, 1]], [55, [20, 20, 15]]]) {
         host.reset();
         const threads = Array.from({ length: count }, (_, i) => ({
             id: i === 0 ? 'submilli_batch_0' : `t${i}`,
