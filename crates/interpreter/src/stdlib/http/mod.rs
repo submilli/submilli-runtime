@@ -589,6 +589,7 @@ fn read_download_options(
     val: &Val,
 ) -> wasmtime::Result<DownloadOptions> {
     let max_timeout_ms = caller.data().http_max_download_timeout_ms;
+    let max_download_size = caller.data().http_max_download_size;
     if max_timeout_ms == 0 {
         return Err(crate::runtime::host::fatal_host_error(
             "http.download: timeout cap must be at least 1 ms",
@@ -596,7 +597,7 @@ fn read_download_options(
     }
     let mut options = DownloadOptions {
         overwrite: false,
-        max_bytes: caller.data().http_max_response_size,
+        max_bytes: max_download_size,
         headers: Vec::new(),
         timeout_ms: DOWNLOAD_TIMEOUT_MS.min(max_timeout_ms),
         decompress: false,
@@ -609,7 +610,7 @@ fn read_download_options(
     }
     if let Some(v) = present_field(caller, val, "maxBytes")? {
         let n = read_boxed_number(caller, &v, "http.download (maxBytes)")?;
-        options.max_bytes = download_limit(n, 0, caller.data().http_max_response_size, "maxBytes")?;
+        options.max_bytes = download_limit(n, 0, max_download_size, "maxBytes")?;
     }
     if let Some(v) = present_field(caller, val, "headers")? {
         options.headers = read_headers(caller, &v)?;
@@ -624,18 +625,31 @@ fn read_download_options(
     Ok(options)
 }
 
+// 2^64: every finite non-negative integer f64 strictly below this converts losslessly to u64.
+const U64_UPPER_BOUND: f64 = 18_446_744_073_709_551_616.0;
+
 fn download_limit(value: f64, min: u64, ceiling: u64, name: &str) -> wasmtime::Result<u64> {
-    if !value.is_finite() || value < min as f64 || value.fract() != 0.0 || value > ceiling as f64 {
-        let hint = if value > ceiling as f64 {
-            "; use a smaller value"
+    let parsed =
+        if value.is_finite() && (0.0..U64_UPPER_BOUND).contains(&value) && value.fract() == 0.0 {
+            Some(value as u64)
         } else {
-            ""
+            None
         };
-        return Err(crate::runtime::host::range_error(format!(
-            "http.download: {name} must be a finite integer between {min} and {ceiling}{hint}"
-        )));
+    match parsed {
+        Some(int) if int >= min && int <= ceiling => Ok(int),
+        _ => {
+            let over_ceiling = parsed.is_some_and(|int| int > ceiling)
+                || (value.is_finite() && value >= U64_UPPER_BOUND);
+            let hint = if over_ceiling {
+                "; use a smaller value"
+            } else {
+                ""
+            };
+            Err(crate::runtime::host::range_error(format!(
+                "http.download: {name} must be a finite integer between {min} and {ceiling}{hint}"
+            )))
+        }
     }
-    Ok((value as u64).clamp(min, ceiling))
 }
 
 /// An options-bag field, `None` when absent — an omitted optional field may
@@ -2622,11 +2636,29 @@ function main(): void {
         for value in [-1.0, 0.5, f64::NAN, f64::INFINITY, 129.0] {
             assert!(super::download_limit(value, 0, 128, "maxBytes").is_err());
         }
+        let inf_err = super::download_limit(f64::INFINITY, 0, 128, "maxBytes")
+            .unwrap_err()
+            .to_string();
+        assert!(!inf_err.contains("use a smaller value"), "{inf_err}");
         assert_eq!(super::download_limit(0.0, 0, 128, "maxBytes").unwrap(), 0);
+        assert_eq!(super::download_limit(0.0, 0, 0, "maxBytes").unwrap(), 0);
+        assert!(super::download_limit(1.0, 0, 0, "maxBytes").is_err());
         assert_eq!(
             super::download_limit(128.0, 0, 128, "maxBytes").unwrap(),
             128
         );
+        // Ceilings above 2^53 whose `as f64` rounds up must still reject the rounded-up value.
+        let unrepresentable_ceiling = (1u64 << 53) + 3;
+        assert!(
+            super::download_limit(
+                unrepresentable_ceiling as f64,
+                0,
+                unrepresentable_ceiling,
+                "maxBytes"
+            )
+            .is_err()
+        );
+        assert!(super::download_limit(2.0_f64.powi(64), 0, u64::MAX, "maxBytes").is_err());
         assert!(super::download_limit(0.0, 1, 128, "timeout").is_err());
         assert_eq!(super::download_limit(1.0, 1, 128, "timeout").unwrap(), 1);
     }
@@ -2637,7 +2669,7 @@ function main(): void {
             import { download } from "submilli:http";
             function main(): void {
                 let caught = 0;
-                try { download("https://example.test/f", "/out", {maxBytes: 52428801}); }
+                try { download("https://example.test/f", "/out", {maxBytes: 524288001}); }
                 catch (e: RangeError) { caught += 1; }
                 try { download("https://example.test/f", "/out", {timeout: 60001}); }
                 catch (e: RangeError) { caught += 1; }
@@ -3997,7 +4029,7 @@ function main(): void {
                 "host": "evil.test",
                 "url_path": "/f",
                 "vfs_path": "/out.bin",
-                "max_bytes": 50 * 1024 * 1024,
+                "max_bytes": 500 * 1024 * 1024,
                 "overwrite": false,
                 "decompress": false,
             })
@@ -4159,5 +4191,130 @@ function main(): void {
                 .contains("timeout cap must be at least 1 ms"),
             "{err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn download_and_buffered_response_enforce_separate_limits() {
+        struct RecordingContextCheck(Arc<Mutex<Vec<(String, serde_json::Value)>>>);
+        impl SecurityCheck for RecordingContextCheck {
+            fn check(
+                &self,
+                _caller: &str,
+                capability: &str,
+                context: &serde_json::Value,
+            ) -> CheckOutcome {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((capability.to_string(), context.clone()));
+                CheckOutcome::Allow { rule: None }
+            }
+        }
+
+        let source = r#"
+            import { download, get } from "submilli:http";
+            function main(): void {
+                // Buffered GET passes http_max_response_size (64) to the transport.
+                const got = get("https://example.test/small");
+                assert(got.status === 200);
+
+                // Streaming download exceeds http_max_response_size (64) but fits
+                // within http_max_download_size (256), using it as default maxBytes.
+                const res = download("https://example.test/big", "/out.bin");
+                assert(res.status === 200);
+                assert(res.bytesWritten === 100);
+
+                // Explicit maxBytes above http_max_download_size (256) throws RangeError.
+                let overCap = false;
+                try {
+                    download("https://example.test/big", "/out2.bin", { maxBytes: 257 });
+                } catch (e: RangeError) {
+                    overCap = true;
+                }
+                assert(overCap, "download maxBytes cannot exceed http_max_download_size");
+
+                // A body exceeding http_max_download_size (256) fails during streaming.
+                let streamOversize = false;
+                try {
+                    download("https://example.test/huge", "/out3.bin");
+                } catch (e: Error) {
+                    assert(
+                        e.message.includes("256")
+                            || e.message.includes("limit")
+                            || e.message.includes("too large"),
+                        "expected oversize error, got: " + e.message
+                    );
+                    streamOversize = true;
+                }
+                assert(streamOversize, "streaming download enforces http_max_download_size");
+            }
+        "#;
+        let compiled = crate::compile_script(source, "test.ts", crate::FileId(0), &[], &[])
+            .expect("compile clean");
+        let cfg = RuntimeConfig {
+            http_max_response_size: 64,
+            http_max_download_size: 256,
+            ..RuntimeConfig::default()
+        };
+        let engine = cfg.engine().expect("engine");
+        let root = tempfile::tempdir().expect("tempdir");
+        let vfs = Vfs::external(root.path().to_path_buf()).expect("vfs");
+        let mut data = StoreData::with_vfs_and_config("test-run".into(), vfs, &cfg);
+        assert_eq!(data.http_max_response_size, 64);
+        assert_eq!(data.http_max_download_size, 256);
+        let client = Arc::new(MockHttpClient::new(vec![
+            HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![],
+                body: b"ok".to_vec(),
+                final_url: "https://example.test/small".into(),
+            },
+            HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![],
+                body: vec![b'x'; 100],
+                final_url: "https://example.test/big".into(),
+            },
+            HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![],
+                body: vec![b'y'; 300],
+                final_url: "https://example.test/huge".into(),
+            },
+        ]));
+        let checks = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        data.security_check = Arc::new(RecordingContextCheck(Arc::clone(&checks)));
+        data.http_client = client.clone();
+        let mut store = cfg.store_async(&engine, data).expect("store");
+        let module = wasmtime::Module::new(&engine, &compiled.wasm).expect("module");
+        let mut linker = wasmtime::Linker::<StoreData>::new(&engine);
+        install_runtime_async(&mut linker, &mut store)
+            .await
+            .expect("install");
+        let inst = linker
+            .instantiate_async(&mut store, &module)
+            .await
+            .expect("instantiate");
+        dispatch_main_async(&mut store, &inst)
+            .await
+            .expect("script succeeds");
+        let seen = client.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].max_response_size, 64);
+        assert_eq!(seen[1].max_response_size, 256);
+        assert_eq!(seen[2].max_response_size, 256);
+        let recorded = checks.lock().unwrap();
+        assert_eq!(recorded[1].0, "http.download");
+        assert_eq!(recorded[1].1["max_bytes"], serde_json::json!(256));
+        assert_eq!(recorded[2].0, "fs.write");
+        assert_eq!(recorded[2].1["max_bytes"], serde_json::json!(256));
+        assert_eq!(
+            std::fs::read(root.path().join("out.bin")).expect("downloaded file"),
+            vec![b'x'; 100]
+        );
+        assert!(!root.path().join("out3.bin").exists());
     }
 }

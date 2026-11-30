@@ -217,6 +217,22 @@ pub struct Cli {
     #[arg(long, value_name = "KIBIBYTES")]
     max_execution_stack: Option<u64>,
 
+    /// Maximum buffered HTTP response body size for `submilli:http` requests
+    /// (every verb except `download`), in megabytes. Note that response strings
+    /// are UTF-16 (~2x ASCII bytes in the Wasm heap), so raising this may also
+    /// require raising `--max-execution-memory`. [default: 50]
+    /// Env: `$SUBMILLI_HTTP_MAX_RESPONSE_SIZE`, which outranks the config file.
+    #[arg(long, value_name = "MEGABYTES")]
+    http_max_response_size: Option<u64>,
+
+    /// Default and maximum streaming download size for `submilli:http.download`
+    /// transfers into the VFS, in megabytes. Calls that omit `maxBytes` use
+    /// this value as both the limit and the `max_bytes` context checked by
+    /// Blueprint rules. [default: 500]
+    /// Env: `$SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE`, which outranks the config file.
+    #[arg(long, value_name = "MEGABYTES")]
+    http_max_download_size: Option<u64>,
+
     /// Tokens every live execution's `submilli:llm` calls may spend *in total*.
     /// This is the ceiling on what the server can spend against the operator's
     /// provider credential: reservations cover the prompt plus the reserved

@@ -390,3 +390,39 @@ async fn recorded_run_reopens(threshold: Option<usize>) {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn restore_limits_preserves_accepted_http_size_caps_across_config_changes() {
+    let admitted = RuntimeConfig {
+        http_max_response_size: 16 * 1024 * 1024,
+        http_max_download_size: 256 * 1024 * 1024,
+        ..RuntimeConfig::default()
+    };
+    let mut svc = services();
+    let blueprint = submilli_blueprint::parse("name: durable\ndefault: deny\n").unwrap();
+    let program = capture_program("function main() {}".into(), blueprint, &svc, &admitted);
+    assert_eq!(program.limits.http_max_response_size, 16 * 1024 * 1024);
+    assert_eq!(program.limits.http_max_download_size, 256 * 1024 * 1024);
+
+    let updated = RuntimeConfig {
+        http_max_response_size: 128 * 1024 * 1024,
+        http_max_download_size: 1024 * 1024 * 1024,
+        ..RuntimeConfig::default()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::AppState::new(crate::ServerConfig {
+        volume_root: Some(root.path().to_path_buf()),
+        package_store_root: Some(root.path().join("packages")),
+        ..crate::ServerConfig::default()
+    })
+    .await
+    .unwrap();
+    let restored = super::durable::restore_limits(
+        &updated,
+        &program.limits,
+        state.session_manager(),
+        &mut svc,
+    );
+    assert_eq!(restored.http_max_response_size, 16 * 1024 * 1024);
+    assert_eq!(restored.http_max_download_size, 256 * 1024 * 1024);
+}

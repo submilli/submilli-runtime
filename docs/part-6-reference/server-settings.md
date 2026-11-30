@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "283c68941f280530b83afaff6bb4b98ed742e46c3643f9f24ae4332f18afad3b"
+  contentHash: "6bc69ac6a37999bd574eb377b092a83794f5c388a080a3e6ac42a0408541e232"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -58,6 +58,8 @@ flat names listed. A dash means the form doesn't exist.
 | `max_execution_time` | `--max-execution-time` | `SUBMILLI_MAX_EXECUTION_TIME` | seconds | `0`, no limit | Time one run may take. |
 | `max_execution_fuel` | `--max-execution-fuel` | `SUBMILLI_MAX_EXECUTION_FUEL` | count, at least 1 | `1T` | Fuel one run may burn. |
 | `max_execution_stack` | `--max-execution-stack` | `SUBMILLI_MAX_EXECUTION_STACK` | kibibytes, 1 to 16384 | `512` | Stack one run may use. |
+| `http_max_response_size` | `--http-max-response-size` | `SUBMILLI_HTTP_MAX_RESPONSE_SIZE` | megabytes, at least 1 | `50` | Maximum buffered `submilli:http` response body size (every verb except `download`). |
+| `http_max_download_size` | `--http-max-download-size` | `SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE` | megabytes, at least 1 | `500` | Default and maximum streaming `submilli:http.download` size into the VFS (also the default `max_bytes` context checked by Blueprint rules when `maxBytes` is omitted). |
 | `max_llm_tokens` | `--max-llm-tokens` | `SUBMILLI_MAX_LLM_TOKENS` | count, at least 1 | `20M` | Model tokens across all runs. |
 | `max_execution_llm_tokens` | `--max-execution-llm-tokens` | `SUBMILLI_MAX_EXECUTION_LLM_TOKENS` | count, at least 1 | `1M` | Model tokens one run may spend. |
 | `max_llm_concurrency` | `--max-llm-concurrency` | `SUBMILLI_MAX_LLM_CONCURRENCY` | prompts, at least 1 | `4` | Prompts of one `llm.batch` in flight at once. |
@@ -287,8 +289,8 @@ or in another container through its address, with `allow_ip`.
 
 ## Limits
 
-The `max_*` settings bound each run and the server as a whole, and a
-Blueprint can't raise them. [Errors and
+The `max_*` and `http_max_*` settings bound each run and the server as a whole,
+and a Blueprint can't raise them. [Errors and
 limits](/docs/reference/errors-and-limits) lists what each one bounds and
 what a program sees. [Set limits](/docs/server/set-limits) shows how to
 choose them.
@@ -538,6 +540,16 @@ Options:
           Wasm stack one execution may use, in kibibytes; deeper recursion ends with `call stack
           exhausted`. [default: 512] Env: `$SUBMILLI_MAX_EXECUTION_STACK`, which outranks the config
           file
+      --http-max-response-size <MEGABYTES>
+          Maximum buffered HTTP response body size for `submilli:http` requests (every verb except
+          `download`), in megabytes. Note that response strings are UTF-16 (~2x ASCII bytes in the
+          Wasm heap), so raising this may also require raising `--max-execution-memory`. [default:
+          50] Env: `$SUBMILLI_HTTP_MAX_RESPONSE_SIZE`, which outranks the config file
+      --http-max-download-size <MEGABYTES>
+          Default and maximum streaming download size for `submilli:http.download` transfers into
+          the VFS, in megabytes. Calls that omit `maxBytes` use this value as both the limit and the
+          `max_bytes` context checked by Blueprint rules. [default: 500] Env:
+          `$SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE`, which outranks the config file
       --max-llm-tokens <TOKENS>
           Tokens every live execution's `submilli:llm` calls may spend *in total*. This is the
           ceiling on what the server can spend against the operator's provider credential:
