@@ -18,6 +18,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/github`](github/readme.md) | GitHub repositories, files, commits, branches, issues, pull requests, teams, releases, and search. |
 | [`@submilli/gmail`](gmail/readme.md) | Gmail search, threads, messages, drafts, labels, attachments, and sending mail. |
 | [`@submilli/google-calendar`](google-calendar/readme.md) | Google Calendar calendars, events, agendas, free/busy queries, and free-time searches. |
+| [`@submilli/google-docs`](google-docs/readme.md) | Google Docs full typed document components, typed batch updates, structured block writers, and Markdown/table/range helpers. |
 | [`@submilli/google-drive`](google-drive/readme.md) | Google Drive files, folders, Shared Drives, uploads, downloads, and sharing. |
 | [`@submilli/jina`](jina/readme.md) | Jina Reader and Search for web pages and search results as Markdown or structured data. |
 | [`@submilli/linear`](linear/readme.md) | Linear issues, comments, teams, projects, users, and agent sessions. |
