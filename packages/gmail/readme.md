@@ -138,7 +138,7 @@ An allow rule naming an alias therefore rejects a missing sender. Metadata is
 read before the send check; denial prevents the send request.
 
 ```sh
-node --test packages/gmail/scripts/contract.test.mjs
+node --js-base-64 --test packages/gmail/scripts/contract.test.mjs
 ```
 
 ## Download destination policy

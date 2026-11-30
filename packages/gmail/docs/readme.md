@@ -157,8 +157,8 @@ draft edited between the read and the send goes out as edited.
 
 ## Example
 
-Summarize unread threads: search returns lightweight refs; fetch the full
-thread only for the ones you need.
+Summarize unread threads: search returns lightweight refs with `id`, `subject`,
+and `snippet`; fetch the full thread only for the ones you need.
 
 ```ts
 import gmail from "@submilli/gmail";
@@ -171,7 +171,7 @@ function main(): string {
         const thread = gmail.getThread(ref.id);
         if (thread === null) continue;
         const count = thread.messages.length;
-        lines.push(ref.snippet + " (" + count.toString() + " messages)");
+        lines.push(ref.subject + " — " + ref.snippet + " (" + count.toString() + " messages)");
     }
     return lines.join("\n");
 }
