@@ -94,8 +94,13 @@ pub fn emit_cast(
             restore_span(emitter, enclosing);
             return Ok(());
         }
-        // Statically-proven upcast: box then narrow representation, no runtime test.
+        // Statically-proven upcast: coerce function slots directly so trailing
+        // optional and rest adapters are wrapped without erasing the source type;
+        // otherwise box then narrow representation with no runtime test.
         emit_expr(emitter, ctx, value)?;
+        if matches!(target_ty.lowered(), Type::Function { .. }) {
+            return cast::emit_coerce_to_slot(emitter, ctx, &source_ty, target_ty);
+        }
         cast::emit_box(emitter, ctx, &source_ty)?;
         cast::emit_cast_to(emitter, ctx, target_ty)?;
         return Ok(());

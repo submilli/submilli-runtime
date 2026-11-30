@@ -271,6 +271,8 @@ impl ClassPlan {
     pub fn collect(
         ta: &TypedAst,
         imported: &BTreeMap<MangledName, ImportedClassLayout>,
+        symbols: &SymbolTable,
+        validator_bodies: Option<&super::recursive_validators::ValidatorBodies>,
     ) -> Result<Self, crate::compiler_error::CompilerFailure> {
         let by_mangled: BTreeMap<&MangledName, &TypedClassDecl> = ta
             .types
@@ -419,7 +421,16 @@ impl ClassPlan {
             let mut methods: Vec<SlotDraft> = parent_methods;
             for (m, _, accessor) in &sorted_methods {
                 let param_tys: Vec<crate::Type> = m.params.iter().map(|p| p.ty.clone()).collect();
-                let argument_metadata = super::call_arguments::typed_metadata(&m.params);
+                let argument_metadata = if accessor.is_none() {
+                    let key = crate::mangle::extend(&decl.mangled_name, &m.name.name);
+                    super::call_arguments::typed_metadata(
+                        &m.params,
+                        symbols.authored_fn_param_types(&key),
+                        validator_bodies,
+                    )?
+                } else {
+                    None
+                };
                 if let Some(slot) = methods
                     .iter_mut()
                     .find(|s| s.name == m.name.name && s.accessor == *accessor)
@@ -1551,10 +1562,14 @@ impl ClassPlan {
         super::field_guards::bind_receiver(&mut emitter, ctx, this_slot, &class.mangled)?;
 
         {
-            emitter.set_return_target(ReturnTarget::Slot(match abi.ret {
-                Some(ty) => ty,
-                None => ctx.symbols.slot_value_type(&method.return_type)?,
-            }));
+            let (val, rest_function) = match abi.ret {
+                Some(ty) => (ty, abi.ret_rest_function),
+                None => (
+                    ctx.symbols.slot_value_type(&method.return_type)?,
+                    super::closure_coercions::is_rest_function(&method.return_type),
+                ),
+            };
+            emitter.set_return_target(ReturnTarget::Slot { val, rest_function });
         }
         stmt::emit_statement(&mut emitter, ctx, body)?;
         emit_body_end(&mut emitter, ctx, &method.return_type)?;
@@ -1853,6 +1868,7 @@ impl ClassPlan {
                 // Forward from the rebound local, whose Wasm type is `p.ty`'s —
                 // what the coercion takes as its source.
                 let parent_slots = ctor_slot_types(ctx, parent)?;
+                let parent_param_tys = ctx.symbols.class_ctor_param_types(parent);
                 emitter.instruction(Instruction::LocalGet(this_slot));
                 if param_slots.len() != class.ctor_params.len() {
                     return Err(internal_failure(
@@ -1862,7 +1878,15 @@ impl ClassPlan {
                 for (i, (p, local)) in class.ctor_params.iter().zip(&param_slots).enumerate() {
                     emitter.instruction(Instruction::LocalGet(*local));
                     if let Some(slot) = parent_slots.get(i).copied() {
-                        cast::emit_coerce_to_wasm_slot(&mut emitter, ctx, &p.ty, slot)?;
+                        cast::emit_coerce_to_wasm_slot_with_rest(
+                            &mut emitter,
+                            ctx,
+                            &p.ty,
+                            slot,
+                            parent_param_tys
+                                .get(i)
+                                .is_some_and(super::closure_coercions::is_rest_function),
+                        )?;
                     }
                 }
                 emitter.instruction(Instruction::Call(parent_init));
@@ -2402,12 +2426,14 @@ pub(crate) fn extend_vtable_slots(
         let inherited = slots
             .iter()
             .find(|s| s.active && s.name == name && s.accessor == candidate.accessor)
-            .map(|s| (s.abi.ret, s.abi.types));
-        let abi = if let Some((origin_ret, active_types)) = inherited {
+            .map(|s| (s.abi.ret, s.abi.ret_rest_function, s.abi.types));
+        let abi = if let Some((origin_ret, origin_ret_rest, active_types)) = inherited {
             let abi = MethodSlotAbi {
                 params: vec![erased_param; candidate.arity],
+                rest_function_params: Vec::new(),
                 has_rest: candidate.has_rest,
                 ret: origin_ret,
+                ret_rest_function: origin_ret_rest,
                 types: active_types || candidate.generic,
             };
             for slot in slots
@@ -2434,8 +2460,11 @@ pub(crate) fn extend_vtable_slots(
             };
             MethodSlotAbi {
                 params: vec![erased_param; candidate.arity],
+                rest_function_params: Vec::new(),
                 has_rest: candidate.has_rest,
                 ret: results.first().copied(),
+                ret_rest_function: candidate.accessor != Some(crate::AccessorKind::Get)
+                    && super::closure_coercions::is_rest_function(candidate.ret_ty),
                 types: candidate.generic,
             }
         };
@@ -3407,7 +3436,8 @@ mod closure_adapter_invariant_tests {
             crate::FileId(0),
         );
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        let plan = ClassPlan::collect(&ta, &BTreeMap::new()).unwrap();
+        let plan =
+            ClassPlan::collect(&ta, &BTreeMap::new(), &SymbolTable::default(), None).unwrap();
         let class = &plan.classes[0];
         let slot = &class.methods[0];
         let mut symbols = crate::codegen::tests::mock_symbols_with_intrinsics();
@@ -3425,7 +3455,9 @@ mod closure_adapter_invariant_tests {
                 types: false,
                 has_rest: false,
                 params: vec![],
+                rest_function_params: vec![],
                 ret: Some(ValType::F64),
+                ret_rest_function: false,
             },
         );
         with_context(&ta, &symbols, |ctx| {
@@ -3467,7 +3499,8 @@ mod layout_invariant_tests {
         let source = "class A { x: number = 1 } class B extends A { y: number = 2 } \
                       function main(): number { return new B().x; }";
         let intact = typed(source);
-        let plan = ClassPlan::collect(&intact, &BTreeMap::new()).unwrap();
+        let plan =
+            ClassPlan::collect(&intact, &BTreeMap::new(), &SymbolTable::default(), None).unwrap();
         let b = plan.classes.iter().find(|class| class.name == "B").unwrap();
         assert_eq!(b.fields.len(), 2, "B inherits A's field prefix");
 
@@ -3476,12 +3509,22 @@ mod layout_invariant_tests {
         orphan
             .types
             .retain(|decl| !matches!(decl, TypedTypeDecl::Class(class) if class.name.name == "A"));
-        assert_internal(ClassPlan::collect(&orphan, &BTreeMap::new()));
+        assert_internal(ClassPlan::collect(
+            &orphan,
+            &BTreeMap::new(),
+            &SymbolTable::default(),
+            None,
+        ));
 
         let mut cyclic = intact;
         let b_name = class_mut(&mut cyclic, "B").mangled_name.clone();
         class_mut(&mut cyclic, "A").extends = Some(crate::ClassExtends::plain(b_name));
-        assert_internal(ClassPlan::collect(&cyclic, &BTreeMap::new()));
+        assert_internal(ClassPlan::collect(
+            &cyclic,
+            &BTreeMap::new(),
+            &SymbolTable::default(),
+            None,
+        ));
     }
 
     #[test]

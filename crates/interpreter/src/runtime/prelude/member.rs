@@ -122,7 +122,13 @@ async fn lookup(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmtime:
             Some(interface) => interface,
             None => host::read_string_arg(caller, abi_arg(params, 2)?, "interface")?,
         };
-        format!("{interface}#{name}")
+        let member_name =
+            if name == "iterator" && interface == crate::mangle::prelude("Array").as_str() {
+                "values"
+            } else {
+                name.as_str()
+            };
+        format!("{interface}#{member_name}")
     };
     let key = Val::AnyRef(Some(
         host::write_submilli_string_struct(caller, &key)?.to_anyref(),
@@ -276,10 +282,7 @@ fn defaults_fit(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmtime:
             && if ends_in_rest {
                 original.ends_in_rest(caller, argument_count)?
             } else {
-                // As in assignability (spec §1.4), a rest function stands for a
-                // fixed-arity type only with a different number of parameters.
-                !original.ends_in_rest(caller, argument_count)?
-                    && original.accepts_arguments(caller, argument_count)?
+                original.accepts_arguments(caller, argument_count)?
             }
     };
     box_result(caller, Val::I32(i32::from(fits)))
@@ -295,7 +298,7 @@ async fn invoke_defaults(
     let args = super::array::read_array(caller, abi_arg(params, 2)?, "arguments")?;
     let function = super::closure::original(caller, *abi_arg(params, 0)?)?;
     super::closure::read(caller, &function, "function")?
-        .call_with_arguments(caller, *abi_arg(params, 1)?, &args)
+        .call_with_receiver(caller, *abi_arg(params, 1)?, &args)
         .await
 }
 
@@ -411,18 +414,9 @@ static BUILTIN_PARAMETERS: LazyLock<HashMap<String, Parameters>> = LazyLock::new
         for (key, signature) in members {
             let key = key.as_str().to_owned();
             parameters.entry(key).or_insert_with(|| {
-                signature
-                    .params
-                    .iter()
-                    .map(|param| {
-                        (
-                            param.default.clone().or_else(|| {
-                                param.optional.then_some(crate::DefaultValue::Undefined)
-                            }),
-                            param.rest,
-                        )
-                    })
-                    .collect()
+                crate::codegen::call_arguments::param_call_params(&signature.params).expect(
+                    "built-in prelude parameter types stay within type depth and work limits",
+                )
             });
         }
     }
@@ -731,7 +725,7 @@ fn native_method_length(interface: &str, name: &str, parameters: &Parameters) ->
         ("Uint8Array", "copyWithin" | "slice" | "subarray" | "with") => 2,
         _ => parameters
             .iter()
-            .take_while(|(default, rest)| default.is_none() && !*rest)
+            .take_while(|param| param.default.is_none() && !param.rest)
             .count(),
     }
 }

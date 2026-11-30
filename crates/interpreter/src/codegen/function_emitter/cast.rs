@@ -210,7 +210,10 @@ pub fn emit_coerce_to_slot(
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let source_val = ctx.symbols.value_type(source_ty)?;
     let target_val = ctx.symbols.value_type(target_ty)?;
-    if source_val == target_val {
+    let target_is_rest = crate::codegen::closure_coercions::is_rest_function(target_ty);
+    if source_val == target_val
+        && !crate::codegen::closure_coercions::packs_rest_arguments(source_ty, target_is_rest)
+    {
         return Ok(());
     }
     // Never: the call already threw, but the wasm validator still needs a
@@ -219,9 +222,7 @@ pub fn emit_coerce_to_slot(
         emit_cast_to(emitter, ctx, target_ty)?;
         return Ok(());
     }
-    emit_coerce_to_wasm_slot(emitter, ctx, source_ty, target_val)?;
-
-    Ok(())
+    emit_coerce_to_wasm_slot_with_rest(emitter, ctx, source_ty, target_val, target_is_rest)
 }
 
 /// Coerce a `source_ty`-typed value into an already-known Wasm slot type.
@@ -238,8 +239,22 @@ pub fn emit_coerce_to_wasm_slot(
     source_ty: &Type,
     target_val: ValType,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_coerce_to_wasm_slot_with_rest(emitter, ctx, source_ty, target_val, false)
+}
+
+/// [`emit_coerce_to_wasm_slot`] with an explicit flag for whether `target_val`
+/// holds a rest-parameter function type.
+pub fn emit_coerce_to_wasm_slot_with_rest(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    source_ty: &Type,
+    target_val: ValType,
+    target_is_rest: bool,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let source_val = ctx.symbols.value_type(source_ty)?;
-    if source_val == target_val {
+    let packs_same_arity_rest =
+        crate::codegen::closure_coercions::packs_rest_arguments(source_ty, target_is_rest);
+    if source_val == target_val && !packs_same_arity_rest {
         return Ok(());
     }
     // A `never`-typed argument comes from a call that always throws, so this
@@ -250,7 +265,13 @@ pub fn emit_coerce_to_wasm_slot(
         emitter.instruction(Instruction::Unreachable);
         return Ok(());
     }
-    if crate::codegen::closure_coercions::emit_coercion(emitter, ctx, source_ty, target_val)? {
+    if crate::codegen::closure_coercions::emit_coercion(
+        emitter,
+        ctx,
+        source_ty,
+        target_val,
+        target_is_rest,
+    )? {
         return Ok(());
     }
     if source_ty == &Type::Unknown && target_val == ctx.symbols.value_type(&Type::String)? {
@@ -365,7 +386,7 @@ pub fn emit_alias_reference_as_body(
     let Some(body) = alias_reference_body(ctx, ty)? else {
         return Ok(ty.clone());
     };
-    emit_coerce_to_wasm_slot(emitter, ctx, ty, ctx.symbols.value_type(&body)?)?;
+    emit_coerce_to_slot(emitter, ctx, ty, &body)?;
     Ok(body)
 }
 
@@ -382,7 +403,7 @@ pub fn emit_alias_reference_to(
     if alias_reference_body(ctx, read_ty)?.is_none() {
         return Ok(());
     }
-    emit_coerce_to_wasm_slot(emitter, ctx, read_ty, ctx.symbols.value_type(target_ty)?)
+    emit_coerce_to_slot(emitter, ctx, read_ty, target_ty)
 }
 
 /// Coerce the returned value on top of the stack (static type `source_ty`) into
@@ -397,7 +418,9 @@ pub fn emit_coerce_to_return_slot(
     source_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     match emitter.return_target().clone() {
-        ReturnTarget::Slot(slot) => emit_coerce_to_wasm_slot(emitter, ctx, source_ty, slot)?,
+        ReturnTarget::Slot { val, rest_function } => {
+            emit_coerce_to_wasm_slot_with_rest(emitter, ctx, source_ty, val, rest_function)?;
+        }
         ReturnTarget::Declared(ret) => emit_coerce_to_slot(emitter, ctx, source_ty, &ret)?,
         ReturnTarget::NoResult => {}
     };

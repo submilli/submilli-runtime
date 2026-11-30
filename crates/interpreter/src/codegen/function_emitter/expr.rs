@@ -258,6 +258,7 @@ fn emit_expr_value(
             })?;
             emitter.instruction(Instruction::LocalGet(this));
             let ctor_abi = ctx.symbols.class_ctor_abi(parent).map(<[ValType]>::to_vec);
+            let ctor_param_tys = ctx.symbols.class_ctor_param_types(parent);
             let init = ctx
                 .symbols
                 .class_ctor_init_func_idx(parent)
@@ -267,7 +268,18 @@ fn emit_expr_value(
             if args.is_empty() {
                 emit_discarded_call_arguments(emitter, ctx, expr.span)?;
             }
-            emit_args_into_slots_with_defaults(emitter, ctx, args, ctor_abi.as_deref(), &defaults)?;
+            emit_args_into_slots_with_defaults(
+                emitter,
+                ctx,
+                args,
+                ctor_abi.as_deref(),
+                |i| {
+                    ctor_param_tys
+                        .get(i)
+                        .is_some_and(crate::codegen::closure_coercions::is_rest_function)
+                },
+                &defaults,
+            )?;
             emitter.instruction(Instruction::Call(init));
             // Own field initializers / parameter-property copies run right after
             // the parent is initialized, before the rest of the constructor body.
@@ -982,7 +994,19 @@ fn emit_symbol_call(
         let Type::ClassRef { mangled: class, .. } = result_ty.lowered() else {
             return Err(crate::codegen::internal_failure("constructor class"));
         };
-        emit_args_into_slots(emitter, ctx, args, ctx.symbols.class_ctor_abi(class))?;
+        emit_args_into_slots_with_defaults(
+            emitter,
+            ctx,
+            args,
+            ctx.symbols.class_ctor_abi(class),
+            |i| {
+                target
+                    .params
+                    .get(i)
+                    .is_some_and(crate::codegen::closure_coercions::is_rest_function)
+            },
+            &[],
+        )?;
         crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty)?;
         emitter.instruction(Instruction::Call(target.wasm_idx));
     } else {
@@ -1003,7 +1027,6 @@ fn emit_symbol_call(
         if !result_ty.is_void()
             && !target.ret.is_void()
             && cast::alias_reference_body(ctx, &target.ret)?.is_none()
-            && ctx.symbols.value_type(&target.ret)? != ctx.symbols.value_type(result_ty)?
         {
             cast::emit_coerce_to_slot(emitter, ctx, &target.ret, result_ty)?;
         }
@@ -2044,7 +2067,16 @@ fn emit_closure_value(
     if generic {
         crate::codegen::generic_binding::emit_creation_wrapper(emitter, ctx)?;
     }
-    if let Some(metadata) = crate::codegen::call_arguments::typed_metadata(params) {
+    let closure_sig = ctx
+        .ta
+        .source_type(id)
+        .map_err(crate::codegen::arena_failure)?;
+    if let Some(metadata) = crate::codegen::call_arguments::closure_metadata(
+        params,
+        closure_sig,
+        ctx.symbols.authored_closure_param_types(id),
+        Some(ctx.validator_bodies),
+    )? {
         crate::codegen::call_arguments::wrap(emitter, ctx, &metadata)?;
     }
 
@@ -6185,6 +6217,7 @@ fn emit_direct_call(
                 ctx,
                 &arg_ty,
                 ctx.symbols.value_type(param_ty)?,
+                crate::codegen::closure_coercions::is_rest_function(param_ty),
                 default,
             )?;
         }
@@ -7003,7 +7036,14 @@ fn emit_method_call_with_receiver_on_stack(
             call_ret_ty,
         )?;
         let defaults = ctx.symbols.host_call_defaults(func_idx, args.len());
-        emit_args_into_slots_with_defaults(emitter, ctx, args, Some(&abi.params), defaults)?;
+        emit_args_into_slots_with_defaults(
+            emitter,
+            ctx,
+            args,
+            Some(&abi.params),
+            |i| abi.param_is_rest_function(i),
+            defaults,
+        )?;
         // A runtime-generic host method (`Response#json<T>`) takes its type
         // arguments' descriptors after the declared arguments, as a generic
         // function does.
@@ -7078,11 +7118,14 @@ fn emit_method_call_with_receiver_on_stack(
         emit_generic_interface_method_via_shape(
             emitter,
             ctx,
-            method,
             args,
-            type_args,
-            call_ret_ty,
-            None,
+            ShapeMethodCall {
+                method,
+                type_args,
+                call_ret_ty,
+                slot_index_local: None,
+                unwrap_adapters: call_span.is_some_and(|span| ctx.ta.is_rest_packed_call(span)),
+            },
         )?;
         return Ok(());
     }
@@ -7177,12 +7220,24 @@ pub(in crate::codegen) fn emit_interface_method_via_shape_with_receiver_on_stack
     emit_generic_interface_method_via_shape(
         emitter,
         ctx,
-        method,
         args,
-        &[],
-        call_ret_ty,
-        slot_index_local,
+        ShapeMethodCall {
+            method,
+            type_args: &[],
+            call_ret_ty,
+            slot_index_local,
+            unwrap_adapters: false,
+        },
     )
+}
+
+#[derive(Clone, Copy)]
+struct ShapeMethodCall<'a> {
+    method: &'a str,
+    type_args: &'a [Type],
+    call_ret_ty: &'a Type,
+    slot_index_local: Option<u32>,
+    unwrap_adapters: bool,
 }
 
 /// [`emit_interface_method_via_shape_with_receiver_on_stack`] for a generic
@@ -7190,26 +7245,15 @@ pub(in crate::codegen) fn emit_interface_method_via_shape_with_receiver_on_stack
 fn emit_generic_interface_method_via_shape(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    method: &str,
     args: &[ExprId],
-    type_args: &[Type],
-    call_ret_ty: &Type,
-    slot_index_local: Option<u32>,
+    call: ShapeMethodCall<'_>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let args: Vec<_> = args
         .iter()
         .copied()
         .map(ShapeArgument::Expression)
         .collect();
-    emit_shape_method_with_type_arguments(
-        emitter,
-        ctx,
-        method,
-        &args,
-        type_args,
-        call_ret_ty,
-        slot_index_local,
-    )?;
+    emit_shape_method_with_type_arguments(emitter, ctx, &args, call)?;
     Ok(())
 }
 
@@ -7257,23 +7301,30 @@ fn emit_shape_method_with_arguments(
     emit_shape_method_with_type_arguments(
         emitter,
         ctx,
-        method,
         args,
-        &[],
-        call_ret_ty,
-        slot_index_local,
+        ShapeMethodCall {
+            method,
+            type_args: &[],
+            call_ret_ty,
+            slot_index_local,
+            unwrap_adapters: false,
+        },
     )
 }
 
 fn emit_shape_method_with_type_arguments(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    method: &str,
     args: &[ShapeArgument],
-    type_args: &[Type],
-    call_ret_ty: &Type,
-    slot_index_local: Option<u32>,
+    call: ShapeMethodCall<'_>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let ShapeMethodCall {
+        method,
+        type_args,
+        call_ret_ty,
+        slot_index_local,
+        unwrap_adapters,
+    } = call;
     let intrinsics = ctx
         .symbols
         .intrinsic_type_indices()
@@ -7364,7 +7415,7 @@ fn emit_shape_method_with_type_arguments(
         emitter,
         ctx,
         crate::codegen::closures::ClosureSig::of(args.len(), call_ret_ty)?,
-        false,
+        unwrap_adapters,
         method_value,
     )?;
     emitter.instruction(Instruction::LocalTee(closure_local));
@@ -7525,7 +7576,7 @@ pub(super) fn emit_args_into_slots(
     args: &[ExprId],
     slots: Option<&[ValType]>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_args_into_slots_with_defaults(emitter, ctx, args, slots, &[])
+    emit_args_into_slots_with_defaults(emitter, ctx, args, slots, |_| false, &[])
 }
 
 /// Direct `super.toString()` targeting a global-scope built-in prototype whose
@@ -7575,7 +7626,9 @@ fn emit_super_prototype_to_string(
         types: false,
         has_rest: false,
         params: Vec::new(),
+        rest_function_params: Vec::new(),
         ret: Some(ctx.symbols.value_type(&Type::String)?),
+        ret_rest_function: false,
     };
     emit_slot_return_cast(emitter, ctx, call_ret_ty, Some(&abi))?;
     Ok(())
@@ -7586,6 +7639,7 @@ fn emit_args_into_slots_with_defaults(
     ctx: &CodegenCtx,
     args: &[ExprId],
     slots: Option<&[ValType]>,
+    param_is_rest_function: impl Fn(usize) -> bool,
     defaults: &[Option<crate::DefaultValue>],
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     if slots.is_some_and(|slots| slots.len() != args.len()) {
@@ -7620,6 +7674,7 @@ fn emit_args_into_slots_with_defaults(
                     .map_err(crate::codegen::arena_failure)?
                     .ty,
                 slot,
+                param_is_rest_function(i),
                 defaults.get(i).and_then(Option::as_ref),
             )?;
         }
@@ -7674,12 +7729,15 @@ fn wrapper_abi_for_call(
                 })
             })
             .collect::<Result<_, _>>()?,
+        rest_function_params: Vec::new(),
         ret: match return_cast {
             Some(_) => Some(erased),
             None => (!call_ret_ty.is_void())
                 .then(|| ctx.symbols.value_type(call_ret_ty))
                 .transpose()?,
         },
+        ret_rest_function: return_cast.is_none()
+            && crate::codegen::closure_coercions::is_rest_function(call_ret_ty),
     })
 }
 
@@ -7702,7 +7760,12 @@ fn emit_slot_return_cast(
         emit_undefined(emitter, ctx)?;
     }
     let target_is_untyped = matches!(call_ret_ty.lowered(), Type::Void | Type::Unknown);
-    if target_is_untyped || slot_ret != Some(ctx.symbols.value_type(call_ret_ty)?) {
+    let call_ret_is_rest = crate::codegen::closure_coercions::is_rest_function(call_ret_ty);
+    let rest_convention_differs = abi.is_some_and(|abi| abi.ret_rest_function != call_ret_is_rest);
+    if target_is_untyped
+        || slot_ret != Some(ctx.symbols.value_type(call_ret_ty)?)
+        || rest_convention_differs
+    {
         match slot_ret {
             Some(ValType::F64) => cast::emit_box(emitter, ctx, &Type::Number)?,
             Some(ValType::I32) => cast::emit_box(emitter, ctx, &Type::Boolean)?,
@@ -7801,6 +7864,7 @@ fn emit_class_method_dispatch(
 
     let evaluated = emit_evaluated_args(emitter, ctx, args)?;
 
+    let abi = ctx.symbols.class_method_abi(class, method).cloned();
     let result_vt = ctx.symbols.value_type(call_ret_ty)?;
     emitter.instruction(Instruction::LocalGet(own_slot));
     emitter.instruction(Instruction::I32Const(0));
@@ -7809,14 +7873,16 @@ fn emit_class_method_dispatch(
     emit_invoke_own_method_value(
         emitter,
         ctx,
-        rcv_shape,
-        own_val,
         &evaluated,
-        type_args,
-        call_ret_ty,
+        OwnMethodCall {
+            rcv_shape,
+            own_val,
+            type_args,
+            call_ret_ty,
+            unwrap_adapters: abi.as_ref().is_some_and(|a| a.has_rest),
+        },
     )?;
     emitter.emit_else();
-    let abi = ctx.symbols.class_method_abi(class, method).cloned();
     if let Some(abi) = &abi
         && abi.params.len() != evaluated.len()
     {
@@ -7888,11 +7954,14 @@ fn emit_class_universal_method_dispatch(
     emit_invoke_own_method_value(
         emitter,
         ctx,
-        rcv_shape,
-        own_val,
         &evaluated,
-        type_args,
-        call_ret_ty,
+        OwnMethodCall {
+            rcv_shape,
+            own_val,
+            type_args,
+            call_ret_ty,
+            unwrap_adapters: false,
+        },
     )?;
     emitter.emit_else();
     emitter.instruction(Instruction::LocalGet(rcv_shape));
@@ -7965,17 +8034,30 @@ fn emit_evaluated_args(
     Ok(evaluated)
 }
 
+#[derive(Clone, Copy)]
+struct OwnMethodCall<'a> {
+    rcv_shape: u32,
+    own_val: u32,
+    type_args: &'a [Type],
+    call_ret_ty: &'a Type,
+    unwrap_adapters: bool,
+}
+
 /// Invoke an own-property value (`own_val`, already fetched from `rcv_shape`)
 /// with pre-evaluated arguments, binding `rcv_shape` as `this`.
 fn emit_invoke_own_method_value(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    rcv_shape: u32,
-    own_val: u32,
     evaluated: &[(u32, Type)],
-    type_args: &[Type],
-    call_ret_ty: &Type,
+    call: OwnMethodCall<'_>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let OwnMethodCall {
+        rcv_shape,
+        own_val,
+        type_args,
+        call_ret_ty,
+        unwrap_adapters,
+    } = call;
     let intrinsics = ctx
         .symbols
         .intrinsic_type_indices()
@@ -8020,7 +8102,7 @@ fn emit_invoke_own_method_value(
         emitter,
         ctx,
         closure_sig,
-        false,
+        unwrap_adapters,
         own_val,
     )?;
     emitter.instruction(Instruction::LocalTee(closure_local));

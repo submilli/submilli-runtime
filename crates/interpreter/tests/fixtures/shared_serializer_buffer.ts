@@ -20,7 +20,7 @@ function main(): void {
     assert((value as unknown[]).toString() === "x");
     let object: unknown = "x";
     for (let i = 0; i < 16; i++) { object = new Node(object); }
-    assert(JSON.stringify([object]) === "[" + '{"child":'.repeat(16) + '"x"' + "}".repeat(16) + "]");
+    assert(JSON.stringify([object]) === "[" + '{"child":'.repeat(16) + '"x"' + ',"hidden":9}'.repeat(16) + "]");
     const counter = new Counter();
     const custom: unknown[] = [new CustomJson(counter), [new InheritedCustom(counter)]];
     assert(JSON.stringify(custom) === '[{"custom":true},[{"custom":true}]]');

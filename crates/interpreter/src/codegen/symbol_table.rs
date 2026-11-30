@@ -157,6 +157,12 @@ pub struct SymbolTable {
     /// Physical signature of each Direct/Static-dispatch interface wrapper,
     /// keyed by its `iface#method` dispatch key.
     iface_method_abi: BTreeMap<MangledName, MethodSlotAbi>,
+    /// Authored (pre-widening) parameter types of local/imported functions and
+    /// class methods, keyed by their mangled symbol name.
+    authored_fn_param_types: BTreeMap<MangledName, Vec<Type>>,
+    /// Authored (pre-widening) parameter types of local closures, keyed by
+    /// closure `ExprId`.
+    authored_closure_param_types: BTreeMap<crate::ExprId, Vec<Type>>,
     // Members declared `intrinsic` — codegen emits them inline; nothing imports.
     intrinsic_members: BTreeSet<MangledName>,
 }
@@ -188,10 +194,18 @@ pub struct TopLevelFn {
 pub struct MethodSlotAbi {
     /// User parameters; the leading `self` is excluded.
     pub params: Vec<ValType>,
+    /// For slots whose parameters are concrete Wasm types (interface wrappers),
+    /// whether each parameter's type is a rest-parameter function (`(...x) => R`).
+    /// Empty for erased class method vtable slots.
+    pub rest_function_params: Vec<bool>,
     /// Whether the last entry of `params` is a packed rest `$Array`.
     pub has_rest: bool,
     /// `None` for a void slot.
     pub ret: Option<ValType>,
+    /// Whether the originating slot's return type is a rest-parameter function
+    /// type (`Type::Function { has_rest: true, .. }`). Preserved across class
+    /// method overrides alongside `ret`.
+    pub ret_rest_function: bool,
     /// Whether the slot takes a trailing `$types` environment after its
     /// parameters: a class method slot declared or overridden by a generic
     /// method, whose descendants all keep it.
@@ -205,6 +219,13 @@ impl MethodSlotAbi {
         self.params.len() == other.params.len()
             && self.has_rest == other.has_rest
             && self.types == other.types
+    }
+
+    pub(crate) fn param_is_rest_function(&self, index: usize) -> bool {
+        self.rest_function_params
+            .get(index)
+            .copied()
+            .unwrap_or(false)
     }
 }
 
@@ -454,6 +475,11 @@ impl SymbolTable {
 
     pub fn class_ctor_abi(&self, class: &MangledName) -> Option<&[ValType]> {
         self.class_ctor_abi.get(class).map(Vec::as_slice)
+    }
+
+    pub fn class_ctor_param_types(&self, class: &MangledName) -> &[crate::Type] {
+        self.top_level_fn(&crate::mangle::extend(class, "constructor"))
+            .map_or(&[], |ctor| ctor.params.as_slice())
     }
 
     pub fn class_field_slot(&self, class: &MangledName, field: &str) -> Option<u32> {
@@ -1064,6 +1090,24 @@ impl SymbolTable {
 
     pub fn iface_method_abi(&self, method_key: &MangledName) -> Option<&MethodSlotAbi> {
         self.iface_method_abi.get(method_key)
+    }
+
+    pub fn record_authored_fn_param_types(&mut self, mangled: MangledName, params: Vec<Type>) {
+        self.authored_fn_param_types.insert(mangled, params);
+    }
+
+    pub fn authored_fn_param_types(&self, mangled: &MangledName) -> Option<&[Type]> {
+        self.authored_fn_param_types.get(mangled).map(Vec::as_slice)
+    }
+
+    pub fn record_authored_closure_param_types(&mut self, id: crate::ExprId, params: Vec<Type>) {
+        self.authored_closure_param_types.insert(id, params);
+    }
+
+    pub fn authored_closure_param_types(&self, id: crate::ExprId) -> Option<&[Type]> {
+        self.authored_closure_param_types
+            .get(&id)
+            .map(Vec::as_slice)
     }
 
     pub fn record_intrinsic_member(&mut self, mangled: MangledName) {

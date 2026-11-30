@@ -3576,6 +3576,7 @@ impl Inferer<'_> {
         self.apply_loop_entry_adjustments(body, body_span, &mut entry_env)?;
         let diag_len = self.diagnostics.len();
         let mats_len = self.pending_post_if_materializations.len();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         let (breaks_len, continues_len) = self
             .pending_joins
             .last()
@@ -3610,6 +3611,7 @@ impl Inferer<'_> {
             // the widened state.
             self.diagnostics.truncate(diag_len);
             self.pending_post_if_materializations.truncate(mats_len);
+            self.typed_ast.rest_packed_calls = rest_packed_before.clone();
             if let Some(frame) = self.pending_joins.last_mut() {
                 frame.breaks.truncate(breaks_len);
                 frame.continues.truncate(continues_len);
@@ -3910,6 +3912,7 @@ impl Inferer<'_> {
     ) -> Result<ConditionEffects, CompilerFailure> {
         let diag_len = self.diagnostics.len();
         let mats_len = self.pending_post_if_materializations.len();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         self.enter_loop_head(state, body_span)?;
         let (typed_condition, _) = self.infer_expr(condition, None)?;
         self.absorb_missing_in_test(typed_condition)?;
@@ -3922,6 +3925,7 @@ impl Inferer<'_> {
         let writes = self.leave_loop_head()?;
         self.diagnostics.truncate(diag_len);
         self.pending_post_if_materializations.truncate(mats_len);
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         Ok(ConditionEffects { writes, after })
     }
 
@@ -4057,6 +4061,7 @@ impl Inferer<'_> {
         condition: ExprId,
     ) -> Result<FirstConditionCheck, CompilerFailure> {
         let diagnostics_from = self.diagnostics.len();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         self.clause_write_scopes.push(Default::default());
         let (typed, ty) = self.infer_expr(condition, None)?;
         self.absorb_missing_in_test(typed)?;
@@ -4072,6 +4077,8 @@ impl Inferer<'_> {
             .pop()
             .ok_or_else(|| super::inference_failure("condition write collector"))?;
         let (true_env, _) = self.predicate_envs(typed)?;
+        // The loop-head recheck replaces this speculative check's typed tree.
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         Ok(FirstConditionCheck {
             condition,
             true_env,
@@ -4282,6 +4289,15 @@ impl Inferer<'_> {
         &mut self,
         iter_ty: &Type,
     ) -> Option<(Type, crate::ForOfKind)> {
+        let mut seen_generics = std::collections::BTreeSet::new();
+        self.classify_for_of_source_inner(iter_ty, &mut seen_generics)
+    }
+
+    fn classify_for_of_source_inner(
+        &mut self,
+        iter_ty: &Type,
+        seen_generics: &mut std::collections::BTreeSet<u32>,
+    ) -> Option<(Type, crate::ForOfKind)> {
         match iter_ty.peel() {
             ty if ty.is_regexp_match_array() => {
                 Some((Type::regexp_element(), crate::ForOfKind::Array))
@@ -4297,18 +4313,68 @@ impl Inferer<'_> {
             Type::Uint8Array => Some((Type::Number, crate::ForOfKind::Iterable)),
             // A union of arrays and tuples is one `$Array` at runtime too. It
             // follows the string arm, which takes unions of string literals.
-            Type::Union(_) => {
+            Type::Union(members) => {
                 if let Some(element) = iter_ty.array_like_union_element() {
                     return Some((element, crate::ForOfKind::Array));
                 }
-                // A union of strings with arrays has no shared representation;
-                // the desugar picks the string's or the array's iterator.
-                let arrays = iter_ty.string_or_array_union_arrays()?;
-                let (element, _) = self.classify_for_of_source(&arrays)?;
-                Some((
-                    Type::union(vec![Type::String, element]),
-                    crate::ForOfKind::Iterable,
-                ))
+                if members.is_empty() {
+                    return None;
+                }
+                let mut elements = Vec::with_capacity(members.len());
+                let mut all_iterators = true;
+                let mut any_iterator = false;
+                for member in members {
+                    let (element, kind) =
+                        self.classify_for_of_source_inner(member, seen_generics)?;
+                    if kind == crate::ForOfKind::Iterator {
+                        any_iterator = true;
+                    } else {
+                        all_iterators = false;
+                    }
+                    elements.push(element);
+                }
+                if all_iterators {
+                    Some((Type::union(elements), crate::ForOfKind::Iterator))
+                } else if !any_iterator {
+                    Some((Type::union(elements), crate::ForOfKind::Iterable))
+                } else {
+                    None
+                }
+            }
+            Type::Intersection(members) => {
+                let mut iterator_element = None;
+                for member in members {
+                    match self.classify_for_of_source_inner(member, seen_generics) {
+                        Some((element, crate::ForOfKind::Array | crate::ForOfKind::Iterable)) => {
+                            return Some((element, crate::ForOfKind::Iterable));
+                        }
+                        Some((element, crate::ForOfKind::Iterator))
+                            if iterator_element.is_none() =>
+                        {
+                            iterator_element = Some(element);
+                        }
+                        _ => {}
+                    }
+                }
+                iterator_element.map(|element| (element, crate::ForOfKind::Iterator))
+            }
+            Type::GenericParam { id, .. } => {
+                let id = *id;
+                let bound = self.generic_constraints.get(&id).cloned()?;
+                if !seen_generics.insert(id) {
+                    return None;
+                }
+                let classified = self.classify_for_of_source_inner(&bound, seen_generics);
+                seen_generics.remove(&id);
+                match classified {
+                    Some((element, crate::ForOfKind::Array | crate::ForOfKind::Iterable)) => {
+                        Some((element, crate::ForOfKind::Iterable))
+                    }
+                    Some((element, crate::ForOfKind::Iterator)) => {
+                        Some((element, crate::ForOfKind::Iterator))
+                    }
+                    _ => None,
+                }
             }
             // Exact-name match keeps Iterator<U> on its own desugar path
             // (it declares `next()`, not `iterator()`, so it fails the structural check below).

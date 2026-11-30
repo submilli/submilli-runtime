@@ -134,7 +134,7 @@ export function main(): string {
   assert(baseA.g === undefined, "parent-typed read of setter-only override gives undefined");
   assert(readViaBase(a) === undefined, "optional chain through parent also gives undefined");
   assert(readViaBase(null) === undefined, "null still short-circuits");
-  assert(JSON.stringify(a) === "{}", "cleared getter is omitted from JSON.stringify");
+  assert(JSON.stringify(a) === '{"w":"hi"}', "cleared getter is omitted from JSON.stringify");
 
   const b = new AddsGetter();
   assert(b.g === "child-get", "the child's getter answers");

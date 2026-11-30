@@ -2704,6 +2704,7 @@ impl Inferer<'_> {
             });
         let diagnostics_before = self.diagnostics.len();
         let errors_before = self.error_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         let first = self.infer_generic_argument_with(arg_id, param_ty, hint, arguments, sub)?;
         // An object or array literal widens only what other literals bound,
         // as in tsc: one is checked against what a non-literal inferred.
@@ -2719,6 +2720,8 @@ impl Inferer<'_> {
         // Inferred without it, an argument that fits is not reported. A
         // callback's parameters stay fixed, as tsc fixes them.
         let first_diagnostics = self.diagnostics.split_off(diagnostics_before);
+        let first_rest_packed =
+            std::mem::replace(&mut self.typed_ast.rest_packed_calls, rest_packed_before);
         let mut loose = sub.without_candidate_bindings();
         for name in arguments.inferred_generics {
             if let Some(bound) = sub.get(name).filter(|_| takes_in_callback(param_ty, name)) {
@@ -2733,6 +2736,7 @@ impl Inferer<'_> {
         }
         self.diagnostics.truncate(diagnostics_before);
         self.diagnostics.extend(first_diagnostics);
+        self.typed_ast.rest_packed_calls = first_rest_packed;
         Ok(first)
     }
 
@@ -2918,8 +2922,10 @@ impl Inferer<'_> {
             more_indexes: Vec::new(),
         };
         let diagnostics_before = self.diagnostics.len();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         let scratch = self.infer_expr(arg_id, Some(&shape));
         self.diagnostics.truncate(diagnostics_before);
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         let (_, scratch_ty) = scratch?;
         // A member that conflicts with what an earlier one bound is then
         // reported against that binding, as tsc reports it.

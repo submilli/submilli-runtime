@@ -188,7 +188,7 @@ function readMixed(x: HasA | ASub): string {
   return x.a;
 }
 
-// Serialization reads public getters and omits private backing fields.
+// Serialization reads public getters and own data fields (including private ones).
 class SerAcc {
   private sn: number = 4;
   get area(): number {
@@ -242,8 +242,8 @@ function main(): void {
   assert(readMixed(new APlain()) === "plain", "a union receiver, interface arm");
 
   assert(
-    JSON.stringify(new SerAcc()) === '{"area":4}',
-    "an accessor-backed class serializes its public property",
+    JSON.stringify(new SerAcc()) === '{"area":4,"sn":4}',
+    "an accessor-backed class serializes its public getter and own backing field",
   );
   assert(JSON.stringify(new ASub()) === '{"a":"sub"}', "an inherited getter uses the override");
 

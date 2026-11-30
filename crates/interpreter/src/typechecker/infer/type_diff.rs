@@ -388,13 +388,6 @@ fn write_rest_function_diff(
         (**element).clone(),
         spread_len.saturating_sub(fixed.len()),
     ));
-    let fits = spread.len() == a.len() && a == spread.as_slice() && ar == br;
-    if a.len() == b.len() && fits {
-        return out.format(format_args!(
-            "a function with a rest parameter can't stand for one with as many parameters ({})",
-            a.len()
-        ));
-    }
     write_function_diff(out, a, ar, &spread, br)
 }
 

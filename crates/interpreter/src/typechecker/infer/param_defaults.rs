@@ -410,6 +410,7 @@ impl Inferer<'_> {
         let initializations = self.typed_ast.parameter_initializations.clone();
         let prologues = self.typed_ast.parameter_default_prologues.clone();
         let authored_types = self.typed_ast.authored_parameter_types.clone();
+        let rest_packed_calls = self.typed_ast.rest_packed_calls.clone();
         let flow = keeps_narrowing.then(|| self.copy_narrowing());
         if !keeps_narrowing {
             self.enter_function_declaration_narrow_boundary();
@@ -433,6 +434,7 @@ impl Inferer<'_> {
         self.typed_ast.parameter_initializations = initializations;
         self.typed_ast.parameter_default_prologues = prologues;
         self.typed_ast.authored_parameter_types = authored_types;
+        self.typed_ast.rest_packed_calls = rest_packed_calls;
         let types = result?;
         restored?;
         self.diagnostics.truncate(diagnostics);
