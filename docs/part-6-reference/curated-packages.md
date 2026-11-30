@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "711febf773e2f20081725dc9cc7e5ef83fb963cc4f86a0dd6ffcca6b4a6e3956"
+  contentHash: "92b539c1d14d9371206856707e28952ca37cceb1b5ed418ee9d32917bea17b34"
   confirmedAt: "2026-10-05T13:07:41.890Z"
 ---
 
