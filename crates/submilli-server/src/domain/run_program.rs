@@ -29,6 +29,8 @@ pub struct RunLimits {
     pub memory_guard_size: u64,
     pub memory_reservation_for_growth: u64,
     pub max_store_bytes: u64,
+    pub http_max_response_size: u64,
+    pub http_max_download_size: u64,
     pub timeout: Option<Duration>,
     pub async_yield_fuel: Option<u64>,
     pub llm: Option<ModelLimits>,

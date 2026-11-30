@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "e427087074357c49856235eb4a7e8cc5562a7dda9543f5e7f4a7ac72745f98eb"
+  contentHash: "a7cc8eff8b1785c6184bc0b0cfee6d06446340e7f5e0d40846dd2a95b8ac5a6b"
   confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
@@ -69,8 +69,10 @@ With `--blueprint`, they list only those the Blueprint lets it use.
 - HTTPS, unless the Blueprint sets `allow_insecure_http: true`.
 - Redirects, up to 10, are each checked against the caller's rules before
   they are sent. A redirect to another origin drops the credential headers.
-- A request times out after 30 seconds and a download after 60. A
-  response body may be up to 50 MB, and a download up to its `maxBytes`.
+- A request times out after 30 seconds and a download after 60. A buffered
+  response body is limited by `http_max_response_size` (50 MB by default), and
+  a streaming download defaults to and is capped by `http_max_download_size`
+  (500 MB by default; narrowable per call via `maxBytes`).
 - On a server, hosts that resolve to private addresses are refused unless the
   server allows them ([Server settings](/docs/reference/server-settings)).
 

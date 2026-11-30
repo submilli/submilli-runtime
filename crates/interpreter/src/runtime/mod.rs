@@ -165,7 +165,10 @@ pub struct StoreData {
     pub security_check: Arc<dyn SecurityCheck>,
     pub fs_max_read_size: u64,
     pub http_client: Arc<dyn HttpClient>,
+    /// Ceiling on buffered `submilli:http` response bodies (all verbs except `download`).
     pub http_max_response_size: u64,
+    /// Default and ceiling for streaming `http.download` transfers into the VFS.
+    pub http_max_download_size: u64,
     /// Operator ceiling for a download, including streaming its body.
     pub http_max_download_timeout_ms: u64,
     pub auth_proxy: Arc<dyn AuthProxy>,
@@ -323,6 +326,8 @@ pub const DEFAULT_FS_MAX_READ_SIZE: u64 = 50 * 1024 * 1024;
 
 pub const DEFAULT_HTTP_MAX_RESPONSE_SIZE: u64 = 50 * 1024 * 1024;
 
+pub const DEFAULT_HTTP_MAX_DOWNLOAD_SIZE: u64 = 500 * 1024 * 1024;
+
 #[derive(Clone, Copy)]
 pub struct LinkedPackageModule<'a> {
     pub module: &'a Module,
@@ -333,6 +338,13 @@ pub struct LinkedPackageModule<'a> {
 impl StoreData {
     pub fn with_vfs(run_id: RunId, vfs: Vfs) -> Self {
         Self::with_vfs_and_cap(run_id, vfs, DEFAULT_MAX_STORE_BYTES)
+    }
+
+    pub fn with_vfs_and_config(run_id: RunId, vfs: Vfs, config: &RuntimeConfig) -> Self {
+        let mut data = Self::with_vfs_and_cap(run_id, vfs, config.max_store_bytes);
+        data.http_max_response_size = config.http_max_response_size;
+        data.http_max_download_size = config.http_max_download_size;
+        data
     }
 
     pub fn with_vfs_and_cap(run_id: RunId, vfs: Vfs, max_store_bytes: u64) -> Self {
@@ -358,6 +370,7 @@ impl StoreData {
             fs_max_read_size: DEFAULT_FS_MAX_READ_SIZE,
             http_client: crate::stdlib::http::default_http_client(),
             http_max_response_size: DEFAULT_HTTP_MAX_RESPONSE_SIZE,
+            http_max_download_size: DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
             http_max_download_timeout_ms: 60_000,
             auth_proxy: crate::stdlib::http::default_auth_proxy(),
             variables: Arc::default(),
@@ -550,6 +563,8 @@ pub struct RuntimeConfig {
     pub memory_guard_size: u64,
     pub memory_reservation_for_growth: u64,
     pub max_store_bytes: u64,
+    pub http_max_response_size: u64,
+    pub http_max_download_size: u64,
     pub timeout: Option<Duration>,
     pub async_yield_fuel: Option<u64>,
 }
@@ -568,6 +583,8 @@ impl Default for RuntimeConfig {
             memory_guard_size: 64 * 1024,
             memory_reservation_for_growth: 16 * 1024 * 1024,
             max_store_bytes: DEFAULT_MAX_STORE_BYTES,
+            http_max_response_size: DEFAULT_HTTP_MAX_RESPONSE_SIZE,
+            http_max_download_size: DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
             timeout: None,
             // 10K fuel ≈ ~10K wasm instructions. At the default fuel budget a
             // CPU-bound full-budget call yields thousands of times before
@@ -722,8 +739,7 @@ impl RuntimeConfig {
         type_info: Option<TypeInfoTable>,
     ) -> wasmtime::Result<RunResult> {
         let buf = Arc::new(Mutex::new(Vec::new()));
-        let mut data =
-            StoreData::with_vfs_and_cap(RunId::generate()?, Vfs::tempdir()?, self.max_store_bytes);
+        let mut data = StoreData::with_vfs_and_config(RunId::generate()?, Vfs::tempdir()?, self);
         data.console = Box::new(ConsoleSink(Arc::clone(&buf)));
         if let Some(type_info) = type_info {
             data.install_type_info(type_info);

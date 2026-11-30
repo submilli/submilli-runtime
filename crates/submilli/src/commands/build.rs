@@ -1112,11 +1112,7 @@ mod test_runner {
             .map_err(|err| anyhow::anyhow!("compiling {filename}: {err}"))?;
 
         let outcome = rt.block_on(async {
-            let mut data = StoreData::with_vfs_and_cap(
-                RunId::generate()?,
-                Vfs::tempdir()?,
-                cfg.max_store_bytes,
-            );
+            let mut data = StoreData::with_vfs_and_config(RunId::generate()?, Vfs::tempdir()?, cfg);
             data.secret_provider = secret_provider.clone();
             // Every package test has its own temporary filesystem and a fixed commit author.
             data.git = Some(interpreter::stdlib::git::GitConfig {

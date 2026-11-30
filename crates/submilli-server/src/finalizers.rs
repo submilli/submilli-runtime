@@ -171,10 +171,10 @@ async fn host_services(
         .finalizer_vfs(&invocation.session_id, blueprint, &variables)
         .await
         .map_err(|_| FinalizerFailure::Execution)?;
-    let mut data = StoreData::with_vfs_and_cap(
+    let mut data = StoreData::with_vfs_and_config(
         RunId::generate().map_err(|_| FinalizerFailure::Execution)?,
         vfs,
-        state.runtime().max_store_bytes,
+        state.runtime(),
     );
     data.vfs_info = vfs_info;
     data.git = submilli_shared::resolve_git(blueprint, &variables)
