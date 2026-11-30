@@ -137,7 +137,10 @@ function main(): void {
         batchUpdate(spreadsheetId, [{ kind: "deleteSheet", sheetId: notesSheetId }]);
 
         const finalDoc = getSpreadsheet(spreadsheetId, { includeGridData: true, ranges: ["Deals!A1:C4"] });
-        assert(finalDoc !== null && getSheet(finalDoc, "Deals") !== null, "final readback found Deals");
+        if (finalDoc === null) {
+            throw new Error("final readback returned null");
+        }
+        assert(getSheet(finalDoc, "Deals") !== null, "final readback found Deals");
         assert(getSheet(finalDoc, "Notes") === null, "Notes tab deleted");
         assert(finalDoc.namedRanges.length === 1 && finalDoc.namedRanges[0].name === "DealAmounts", "named range persisted");
     } finally {
