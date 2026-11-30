@@ -1,0 +1,59 @@
+namespace: submilli
+provides:
+- name: submilli/google-sheets.appendValues
+  description: 'Append rows to the end of a table detected at `range` (e.g. `"Sheet1!A:D"` or `"Sheet1"`). Defaults to `valueInputOption: "USER_ENTERED"` and `insertDataOption: "INSERT_ROWS"`.'
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.batchClearValues
+  description: Clear cell values from multiple A1 ranges in one request while preserving formatting.
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.batchGetValues
+  description: Read cell values from multiple A1 ranges in a single HTTP request.
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.batchUpdate
+  description: Apply an atomic batch of strongly-typed `SheetUpdate` mutations (tabs, formatting, borders, merges, dimensions, sorting, filters, validation, named ranges, conditional formatting, protection, and charts). Every style and property patch computes Google's `fields` mask automatically; pass `null` on clearable properties to reset them.
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.batchUpdateValues
+  description: Write cell values to multiple A1 ranges in a single atomic request.
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.clearValues
+  description: Clear cell values from a single A1 range while preserving formatting, notes, and data validation.
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.createSpreadsheet
+  description: Create a new Google Spreadsheet, optionally defining initial tabs with headers, data rows, frozen/styled header rows, and auto-resized columns.
+  fields: {}
+- name: submilli/google-sheets.getSpreadsheet
+  description: Fetch a Google Spreadsheet's metadata (and optionally cell grid data), returning `null` when absent. Accepts either a raw spreadsheet ID (same as Drive `file.id`) or a `docs.google.com/spreadsheets/d/<id>/...` URL.
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.getValues
+  description: Read cell values from a single A1 range (e.g. `"Sheet1!A1:D20"` or `"Leads"`).
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.updateValues
+  description: 'Overwrite cell values in a single A1 range. Defaults to `valueInputOption: "USER_ENTERED"` so numbers, dates, booleans, and `=FORMULAS` work as typed in the Sheets UI.'
+  fields:
+    spreadsheetId:
+      type: string
+requires:
+- capability: http.get
+  filter: host == "sheets.googleapis.com"
+- capability: http.post
+  filter: host == "sheets.googleapis.com"
+- capability: http.put
+  filter: host == "sheets.googleapis.com"
+- capability: secrets.get
+  filter: name == "GOOGLE_ACCESS_TOKEN"
