@@ -27,6 +27,10 @@ Every operation accepts either a raw `documentId` (same as Google Drive
 URL. Dimensions use plain numbers in points (`*Pt`), and colors accept CSS hex
 strings such as `"#1a73e8"` (or `null` in style patches to clear).
 
+Google Docs comments and replies are exposed by Google's Drive API, not the Docs
+API — use `@submilli/google-drive` (`listComments`, `getComment`, `createComment`,
+`createReply`, etc.) with the same `documentId` as `fileId`.
+
 <!-- submilli:if capability="submilli/google-docs.getDocument" -->
 
 `getDocument` always fetches all tabs (`includeTabsContent=true`) and returns

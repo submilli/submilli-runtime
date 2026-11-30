@@ -9,7 +9,7 @@ permissions:
       filter: path != "/downloads/business-denied"
       action: allow
     - capability: fs.write
-      filter: path glob "/downloads/*" and max_bytes <= 20000000
+      filter: path glob "/downloads/*" and max_bytes <= 52428800
       action: allow
   # An allowed path stops before credentials or network access.
   '@submilli/google-drive': []

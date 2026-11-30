@@ -1,7 +1,7 @@
 # @submilli/google-drive
 
 Synchronous Google Drive helpers for files, folders, Shared Drives, resumable
-uploads, downloads, organization, trash/restore, and permissions.
+uploads, downloads, organization, trash/restore, permissions, and comments/replies.
 
 ## Google and blueprint setup
 
@@ -58,6 +58,8 @@ blueprints of the same name, without a token or network:
   principal beside the checked one is rejected; that `emailAddress` is read
   once; and that `uploadFile`, `copyFile`, and `moveFile` are held to a rule on
   `parentId`.
+- `comments.ts` verifies capability checks and pre-network validation for
+  comment and reply read/write operations.
 
 `cargo test -p submilli --test package_policy` runs them.
 
@@ -83,7 +85,7 @@ or remote requests. Grant `main` a write rule for the intended VFS folder; this
 check normalizes relative paths and `..` segments. The package's download
 capability keeps its original `path` field for existing filters.
 
-Drive downloads default to 20 MB. An explicit `FileDownloadOptions.maxBytes`
+Drive downloads default to 50 MiB (`52428800` bytes). An explicit `FileDownloadOptions.maxBytes`
 is checked and passed unchanged to the transfer; it must be a non-negative safe
 integer. The runtime tier limit still applies.
 
