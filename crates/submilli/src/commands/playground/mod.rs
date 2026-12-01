@@ -652,21 +652,23 @@ impl Args {
     /// Whether this invocation serves the playground in this process, where no
     /// CLI telemetry may run: the server's runs would otherwise reach it.
     pub fn serves(&self) -> bool {
-        let start = match &self.cmd {
-            None => &self.start,
-            Some(PlaygroundCmd::Start(start)) => start,
-            Some(_) => return false,
-        };
-        start.child || start.foreground
+        self.start_args()
+            .is_some_and(|start| start.child || start.foreground)
     }
 
     /// Whether this is the detached child a `start` re-executes to serve the
     /// playground, rather than a command a person ran.
     pub fn is_child(&self) -> bool {
+        self.start_args().is_some_and(|start| start.child)
+    }
+
+    /// The options of a `start`, which a bare `playground` also is. `None`
+    /// for any other subcommand.
+    fn start_args(&self) -> Option<&StartArgs> {
         match &self.cmd {
-            None => self.start.child,
-            Some(PlaygroundCmd::Start(start)) => start.child,
-            Some(_) => false,
+            None => Some(&self.start),
+            Some(PlaygroundCmd::Start(start)) => Some(start),
+            Some(_) => None,
         }
     }
 

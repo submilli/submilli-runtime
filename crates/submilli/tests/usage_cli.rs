@@ -5,15 +5,22 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn usage(home: &Path, args: &[&str], vars: &[(&str, &str)]) -> Output {
-    Command::new(PathBuf::from(env!("CARGO_BIN_EXE_submilli")))
+/// `submilli usage` with `args`, in `home`, and nothing inherited from this
+/// process: no `CI`, no `DO_NOT_TRACK`.
+fn usage_command(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_submilli")));
+    command
         .arg("usage")
         .args(args)
-        // Nothing inherited: no `CI`, no `DO_NOT_TRACK`.
         .env_clear()
         .env("SUBMILLI_HOME", home)
         .env("HOME", home)
-        .env("SUBMILLI_TELEMETRY", "0")
+        .env("SUBMILLI_TELEMETRY", "0");
+    command
+}
+
+fn usage(home: &Path, args: &[&str], vars: &[(&str, &str)]) -> Output {
+    usage_command(home, args)
         .envs(vars.iter().copied())
         .output()
         .expect("invoke submilli usage")
@@ -91,6 +98,46 @@ fn status_names_each_opt_out_in_the_environment() {
     assert!(on.contains("but it stays off: DO_NOT_TRACK is set"), "{on}");
     // Asking writes nothing.
     assert!(!home.path().join("usage.json").exists());
+}
+
+/// A value that isn't UTF-8, read by the binary from its real environment,
+/// counts as set.
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_utf8_counts_as_set() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let home = tempfile::tempdir().unwrap();
+    for (name, reason) in [
+        ("DO_NOT_TRACK", "DO_NOT_TRACK is set"),
+        ("CI", "CI is set, so this is a CI run"),
+    ] {
+        let output = usage_command(home.path(), &["status"])
+            .env(name, OsString::from_vec(b"\xff\xfe".to_vec()))
+            .output()
+            .expect("invoke submilli usage");
+        assert!(output.status.success(), "{output:?}");
+        let status = stdout(&output);
+        assert!(status.starts_with("usage count: off\n"), "{status}");
+        assert!(status.contains(reason), "{name}: {status}");
+    }
+}
+
+/// A state directory that is a file is one reason, and `status` doesn't
+/// offer `usage off` or `on`, which fail there.
+#[test]
+fn a_state_directory_that_is_a_file_is_reported_once() {
+    let home = tempfile::tempdir().unwrap();
+    let state_dir = home.path().join("state");
+    std::fs::write(&state_dir, "").unwrap();
+
+    let status = stdout(&usage(&state_dir, &["status"], &[]));
+    assert!(status.starts_with("usage count: off\n"), "{status}");
+    assert!(status.contains("is not a directory"), "{status}");
+    assert!(!status.contains("cannot be read"), "{status}");
+    assert!(!status.contains("replaces it"), "{status}");
+    assert!(!usage(&state_dir, &["off"], &[]).status.success());
 }
 
 #[test]

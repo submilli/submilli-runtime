@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "981a98ea26c41e1f7faac187a8c6135a11ada46715eedcab9b6aaadffd93f9f3"
+  contentHash: "0ebb044135d8fb4d728257eb4bfd5b58ec560e0fa0929d8e04828fe5d8b43dff"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -140,20 +140,29 @@ empty, otherwise under `~/.submilli`.
 | `github_token` | The stored GitHub token. Owner-only (`0600`) | `github authenticate`, and removed by `github deauthenticate` |
 | `skill-release.json` | The cached result of the daily skill-release check | `skill sync` |
 | `cli-release.json` | The cached result of the daily CLI-release check | `skill sync` |
-| `usage.json`, `usage.lock` | The [usage count](#usage-data)'s random install id and the last day it counted, or `{"usage":"off"}` after `usage off`, and the lock that guards them | Every command except `usage`, unless the count is off. `usage off` writes the off setting and `usage on` removes it |
+| `usage.json`, `usage.lock` | The [usage count](#usage-data)'s random install id and its latest day's event, or `{"usage":"off"}` after `usage off`, and the lock that guards them. Without `SUBMILLI_HOME`, they are in `$HOME/.submilli` on Linux and macOS and in `%USERPROFILE%\.submilli` on Windows | Every command except `usage`, unless the count is off. `usage off` writes the off setting and `usage on` removes it |
 | `server/` | A local `submilli-server`'s own state. The CLI never reads or writes it | `submilli-server` |
 
 The secret store is not encrypted. A separate `secrets/` and `server/`
 keep the CLI's plaintext store and a local server's encrypted store
 apart.
 
+Without `SUBMILLI_HOME`, `~` is `$HOME`. When `HOME` is unset too, the CLI
+keeps its state in `submilli` in the system's temporary directory, such as
+`%TEMP%\submilli` on Windows. The usage files never move there. On Windows they use
+`%USERPROFILE%\.submilli`, and without a home directory nothing is
+counted. [Usage data](/docs/reference/usage-data#state-files) lists them
+for each system.
+
 ## Usage data
 
-Release builds of `submilli` send an anonymous usage count at most once a
-day (UTC) per installation, naming the top-level command, such as `run`,
-and never its arguments, flags, or paths. The first count prints one line
-about it to standard error. [`submilli usage`](#submilli-usage) shows
-whether the count is on, turns it off or on, and prints the event.
+Release builds of `submilli` send an anonymous usage count, which PostHog
+stores as at most one event per installation and UTC day. The event names
+the top-level command, such as `run`, and never its arguments, flags, or
+paths. The first count prints one line about it to standard error, and the
+first command of each day can take up to 300 ms longer while it sends the
+event. [`submilli usage`](#submilli-usage) shows whether the count is on,
+turns it off or on, and prints the event.
 [Usage data](/docs/reference/usage-data) lists each field of the event,
 when it is sent, and each way to turn it off.
 

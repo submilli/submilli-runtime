@@ -151,8 +151,8 @@ async fn serve_opened(
     crate::metrics::server_start();
     // Only a server that started counts: after logging, the runtime, and the
     // bind succeeded.
-    if usage_count && let Some(state_dir) = submilli_shared::usage::server_state_dir() {
-        submilli_shared::usage::report_server(&state_dir);
+    if usage_count {
+        submilli_shared::usage::report_server();
     }
     tracing::info!(addr = %bound, protocol = if tls.is_some() { "https" } else { "http" }, "submilli-server listening");
 

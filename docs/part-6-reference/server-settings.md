@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "2268272bc6df59b86a43de79771f0c3368c08a7ec1452aca09847288d9d183cf"
+  contentHash: "5d6bdcf92e11008bcdd2928540fefdea414fb4c92691b62aaf9fe6b1b16b94a6"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -340,10 +340,12 @@ does.
 ## `usage`
 
 On by default. Once it is listening, a release build of the server sends
-an anonymous usage count once per UTC day it runs. The count names the
-clients whose requests it accepted, by short name, such as `submilli` for
-the Python SDK. The server keeps a random install id, and the client names
-it hasn't sent yet, in `$SUBMILLI_HOME/server/usage.json`. The first time,
+an anonymous usage count, which PostHog stores as at most one event per
+UTC day it runs. The count names the clients whose requests it accepted, by
+short name, such as `submilli` for the Python SDK. The server keeps a
+random install id, its latest day's event, and the client names it hasn't
+sent yet, in `server/usage.json` in its
+[state directory](/docs/reference/usage-data#state-files). The first time,
 it prints one line about the count to standard error.
 
 `usage: false` turns the count off:

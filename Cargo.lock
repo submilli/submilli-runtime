@@ -5828,6 +5828,7 @@ dependencies = [
  "http 1.4.0",
  "httpmock",
  "insta",
+ "jiff 0.2.27",
  "rcgen",
  "reqwest",
  "rmcp",

@@ -236,6 +236,11 @@ jobs:
       - name: Run chart-testing (install)
         run: |
           # Validate the selected release chart even on a retry with no diff.
-          # SUBMILLI_USAGE keeps the published image's pods out of the usage count.
+          # SUBMILLI_USAGE keeps the published image's pods out of the usage
+          # count. `--set-json` replaces the whole `extraEnv` list (Helm has no
+          # flag that appends to one), so it would drop an `extraEnv` that a
+          # charts/submilli/ci values file sets. None sets one. To add one, put
+          # SUBMILLI_USAGE in it and in each other values file, and remove
+          # this flag.
           ct install --config .github/ci/ct.yaml --all \
             --helm-extra-set-args '--set-json=extraEnv=[{"name":"SUBMILLI_USAGE","value":"0"}]'

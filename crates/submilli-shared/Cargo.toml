@@ -43,6 +43,7 @@ tar = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true }
 getrandom = "0.2"
+jiff = { workspace = true, features = ["serde"] }
 
 rustls.workspace = true
 webpki-roots.workspace = true

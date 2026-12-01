@@ -76,21 +76,26 @@ fn main() -> anyhow::Result<ExitCode> {
         commands::skill::warn_if_outdated();
     }
     record_invocation(&cli.cmd);
-    if let (Some(command), Some(state_dir)) = (
-        command_name(&cli.cmd),
-        submilli_shared::usage::cli_state_dir(),
-    ) {
-        submilli_shared::usage::report_cli(&state_dir, command);
-    }
+    let usage_send = command_name(&cli.cmd).and_then(submilli_shared::usage::report_cli);
     // Compilation recurses with program nesting and needs the interpreter's
     // documented stack; the main thread's size is platform-dependent.
-    std::thread::Builder::new()
+    let outcome = std::thread::Builder::new()
         .name("submilli-command".into())
         .stack_size(interpreter::compiler_limits::COMPILER_STACK_BYTES)
         .spawn(move || execute(cli.cmd))
-        .map_err(|error| anyhow::anyhow!("cannot start the command thread: {error}"))?
-        .join()
-        .map_err(|_| anyhow::anyhow!("the command thread panicked"))?
+        .map_err(|error| anyhow::anyhow!("cannot start the command thread: {error}"))
+        .and_then(|command| {
+            command
+                .join()
+                .map_err(|_| anyhow::anyhow!("the command thread panicked"))
+        })
+        .and_then(|result| result);
+    // The command that claimed the day's usage count gives its event up to
+    // 300 ms more to arrive. Every other command exits at once.
+    if let Some(sending) = usage_send {
+        sending.wait();
+    }
+    outcome
 }
 
 fn execute(cmd: Cmd) -> anyhow::Result<ExitCode> {
