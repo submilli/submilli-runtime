@@ -73,6 +73,10 @@ fn main() -> anyhow::Result<ExitCode> {
         commands::skill::warn_if_outdated();
     }
     record_invocation(&cli.cmd);
+    submilli_shared::usage::report_cli(
+        command_name(&cli.cmd),
+        &submilli_build::default_data_root(),
+    );
     // Compilation recurses with program nesting and needs the interpreter's
     // documented stack; the main thread's size is platform-dependent.
     std::thread::Builder::new()
@@ -101,6 +105,27 @@ fn execute(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Github(cmd) => commands::github::execute(cmd),
         Cmd::Server(cmd) => commands::server::execute(cmd),
         Cmd::Playground(args) => commands::playground::execute(args),
+    }
+}
+
+/// The top-level subcommand, the only part of a command the usage count sends.
+fn command_name(cmd: &Cmd) -> &'static str {
+    match cmd {
+        Cmd::Run(_) => "run",
+        Cmd::Check(_) => "check",
+        Cmd::Build(_) => "build",
+        Cmd::Install(_) => "install",
+        Cmd::Docs(_) => "docs",
+        Cmd::Search(_) => "search",
+        Cmd::Builtins(_) => "builtins",
+        Cmd::Skill(_) => "skill",
+        Cmd::Upgrade(_) => "upgrade",
+        Cmd::Blueprint(_) => "blueprint",
+        Cmd::Secret(_) => "secret",
+        Cmd::Mcp(_) => "mcp",
+        Cmd::Github(_) => "github",
+        Cmd::Server(_) => "server",
+        Cmd::Playground(_) => "playground",
     }
 }
 

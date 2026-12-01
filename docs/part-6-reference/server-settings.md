@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "6bc69ac6a37999bd574eb377b092a83794f5c388a080a3e6ac42a0408541e232"
+  contentHash: "4fd25e80ab03421f894c3b86542d20fe0ebdb0bedfb35538f511df59df9175d0"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -332,6 +332,14 @@ Off by default. When on, the server reports to the Submilli maintainers:
 | Crashes; usage counters (sessions opened, programs run by outcome, Package and built-in lookups, Blueprint changes, calls denied because their approval couldn't be asked, by approver and why); for each failed program, its error `kind` and the first line of its message | `telemetry` is on |
 | The failed program's source and its full error, including the backtrace or the diagnostics that quote its lines | `telemetry` and `telemetry_include_source` are both on |
 | Client IP addresses, request headers, the hosts of programs' outbound calls | Never |
+
+Separately from `telemetry`, a release build of the server sends an
+anonymous usage count when it starts and on each later day it runs, at most
+once a day: its version, OS, and architecture, and the short names of the
+clients it served, such as `submilli` for the Python SDK, under a random id
+kept in `~/.submilli/server/usage.json` (`SUBMILLI_HOME` moves its base).
+`SUBMILLI_USAGE=0` or `DO_NOT_TRACK=1` turns it off, and it is never sent in
+CI. [Usage data](/docs/reference/cli#usage-data) lists exactly what is sent.
 
 ## Health and status
 

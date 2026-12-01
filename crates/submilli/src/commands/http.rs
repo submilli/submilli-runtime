@@ -146,6 +146,8 @@ fn server_agent(
 ) -> Result<ureq::Agent> {
     let tls = super::server::trust::prepare(base)?;
     let mut config = ureq::Agent::config_builder()
+        // Names the CLI among the server's clients in its usage count.
+        .user_agent(concat!("submilli-cli/", env!("CARGO_PKG_VERSION")))
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(timeout);

@@ -41,6 +41,7 @@ ureq = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
+uuid = { workspace = true }
 
 rustls.workspace = true
 webpki-roots.workspace = true

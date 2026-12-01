@@ -1621,15 +1621,26 @@ impl Routes {
             // Layered on the method router rather than each handler, so a
             // request with a method the path does not serve is refused for its
             // missing token before it learns which methods exist.
-            Access::User | Access::Admin => handlers.layer(middleware::from_fn_with_state(
-                Guard::new(self.auth.clone(), access, self.audit.clone()),
-                crate::auth::require,
-            )),
+            // The usage count's client layer sits inside the guard, so only
+            // callers it admits are counted, never a probe or a scanner.
+            Access::User | Access::Admin => handlers.layer(middleware::from_fn(note_client)).layer(
+                middleware::from_fn_with_state(
+                    Guard::new(self.auth.clone(), access, self.audit.clone()),
+                    crate::auth::require,
+                ),
+            ),
         };
         self.router = self.router.route(path, handlers);
         self.table.push((path, access));
         self
     }
+}
+
+/// Notes which client sent an admitted request, for the daily usage count.
+async fn note_client(request: Request, next: Next) -> Response {
+    let user_agent = request.headers().get(axum::http::header::USER_AGENT);
+    submilli_shared::usage::record_client(user_agent.and_then(|value| value.to_str().ok()));
+    next.run(request).await
 }
 
 fn selected_stdlib_declarations(names: &BTreeSet<String>) -> Vec<PackageDeclaration> {

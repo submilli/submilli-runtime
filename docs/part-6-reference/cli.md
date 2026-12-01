@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "760fe654d64df554390b14e5933693a60603e73fc8d7cf65ef7e93b33c281df0"
+  contentHash: "b34dde8e32755ab9732849596e7ed39c8201c1931cc794c78bd30c7538ce3d31"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -124,6 +124,8 @@ An error that stopped the command before it could report one begins with
 | `SUBMILLI_SKILL_SOURCE` | `skill sync` | Repository URL skill releases are downloaded from. Must be `https`, or `http` on loopback |
 | `SUBMILLI_RELEASE_SOURCE` | `upgrade`, `skill sync` | Repository URL CLI releases are downloaded from. Must be `https`, or `http` on loopback. Default `https://github.com/submilli/submilli-runtime` |
 | `SUBMILLI_TELEMETRY` | Every command | `1`, `true`, `yes`, or `on` sends crash reports and per-command counters (command name and which flags were set, never their values). Off by default |
+| `SUBMILLI_USAGE` | Every command | `0`, `false`, `no`, or `off` turns off the [usage count](#usage-data) |
+| `DO_NOT_TRACK` | Every command | Any value other than `0`, `false`, `no`, or `off` turns off the [usage count](#usage-data) |
 
 ## State directory
 
@@ -138,11 +140,52 @@ empty, otherwise under `~/.submilli`.
 | `github_token` | The stored GitHub token. Owner-only (`0600`) | `github authenticate`, and removed by `github deauthenticate` |
 | `skill-release.json` | The cached result of the daily skill-release check | `skill sync` |
 | `cli-release.json` | The cached result of the daily CLI-release check | `skill sync` |
+| `usage.json` | The random install id and the last day the [usage count](#usage-data) was sent | Every command, unless the count is off |
 | `server/` | A local `submilli-server`'s own state. The CLI never reads or writes it | `submilli-server` |
 
 The secret store is not encrypted. A separate `secrets/` and `server/`
 keep the CLI's plaintext store and a local server's encrypted store
 apart.
+
+## Usage data
+
+Release builds of `submilli` and `submilli-server` send an anonymous usage
+count, at most once a day (UTC) per installation, so the maintainers can tell
+how many installations are in use. The first time, the command prints one line
+about it to standard error. The CLI sends the count when it runs a command.
+The server sends it when it starts and, while it runs, on each later day. The
+count is one `runtime_active` event sent to PostHog, and it holds only these
+properties:
+
+| Property | Value |
+| --- | --- |
+| `version` | The Submilli version, such as `0.6.4` |
+| `os`, `arch` | The operating system and CPU architecture, such as `linux` and `x86_64` |
+| `binary` | `cli` or `server` |
+| `command` | The `submilli` subcommand, such as `run`, without its arguments or flags. CLI only |
+| `clients` | The clients whose requests the server accepted since its previous count, by short name, sorted: `submilli` (the Python SDK), `@submilli/sdk`, `langchain-submilli`, `openai-agents-submilli`, `@submilli/ai-sdk`, `@submilli/mastra`, `claude-agent-sdk`, `submilli-cli`, or `other`. The name comes from the request's `User-Agent`, which is never sent itself. Server only |
+| `first_run` | `true` until a count has been sent from this installation |
+| `schema_version` | `1` |
+
+It is sent under a random id kept in `usage.json` in the state directory
+(`server/usage.json` for the server, which also keeps the client names
+until they are sent). The id is not derived from the
+machine, the user, a path, or a network address. The event asks PostHog
+not to look up a location from the IP address (`$geoip_disable`) and not to
+build a person profile (`$process_person_profile`). Sending runs in the
+background with a 2-second limit. It never delays or fails a command and
+prints no errors.
+
+Nothing is sent, and no `usage.json` is written, when any of these hold:
+
+- `SUBMILLI_USAGE` is `0`, `false`, `no`, or `off`.
+- `DO_NOT_TRACK` is set to any value other than `0`, `false`, `no`, or `off`.
+- `CI` is set to any value other than `false` or `0`, or another CI
+  variable is set, such as `GITHUB_ACTIONS`, `GITLAB_CI`, or `BUILDKITE`.
+- The build carries no usage key, as in a build from source.
+
+`SUBMILLI_TELEMETRY` is separate and stays off by default: it controls crash
+reports and per-command counters, not this count.
 
 ## Package projects (`submilli build`)
 

@@ -5845,6 +5845,7 @@ dependencies = [
  "tracing",
  "ureq",
  "url",
+ "uuid",
  "webpki-roots",
  "x509-parser",
 ]
