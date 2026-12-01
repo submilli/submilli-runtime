@@ -48,6 +48,20 @@ keywords = ["google", "drive", "files", "shared-drives", "api"]
 path = "packages/google-drive"
 
 [[package]]
+name = "@submilli/google-docs"
+version = "0.1.0"
+description = "Google Docs client with full types for every document component and batchUpdate mutation, zero-index-math structured block writers, and Markdown/text/table/range helpers."
+keywords = ["google", "docs", "documents", "markdown", "tables", "api"]
+path = "packages/google-docs"
+
+[[package]]
+name = "@submilli/google-sheets"
+version = "0.1.0"
+description = "Google Sheets API v4 client with typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers."
+keywords = ["google", "sheets", "spreadsheets", "tables", "agents", "api"]
+path = "packages/google-sheets"
+
+[[package]]
 name = "@submilli/notion"
 version = "0.1.0"
 description = "Native Notion client for agent discovery, enhanced Markdown, pages, data sources, views, comments, blocks, and file uploads."

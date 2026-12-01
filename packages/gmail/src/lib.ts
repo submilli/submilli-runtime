@@ -5,6 +5,11 @@ import secrets from "submilli:secrets";
 import { check } from "submilli:security";
 
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
+const BATCH_API = "https://gmail.googleapis.com/batch/gmail/v1";
+const THREAD_PATH_PREFIX = "/gmail/v1/users/me/threads/";
+// Gmail caps per-user concurrency and quota (250 units/s; threads.get costs 10 units).
+// 20 keeps the default page size (20) in one batch without tripping concurrent-request 429s.
+const BATCH_SIZE = 20;
 const MAX_BODY_BYTES = 1048576;
 const MAX_ATTACHMENT_BYTES = 10485760;
 const DOWNLOAD_MAX_BYTES = 20000000;
@@ -22,6 +27,15 @@ const TRAILING_DOTS = /\.+$/;
 
 // A line break, CRLF or LF, and the space or tab that makes it folding.
 const FOLD = /\r?\n([ \t])/g;
+
+// RFC 2047 §2 forbids ASCII whitespace and `?` inside encoded-text.
+const ENCODED_WORD_FORBIDDEN = /[ \t\r\n?]/;
+
+// RFC 2047 Q-encoding: every `=` must introduce a two-hex-digit byte escape.
+const VALID_Q_ENCODING = /^(?:[^=]|=[0-9A-Fa-f]{2})*$/;
+
+const BASE64_WORD_PREFIX = "=?UTF-8?B?";
+const QUOTED_WORD_PREFIX = "=?UTF-8?Q?";
 
 /** A Gmail API or message-construction error with stable fields. */
 export class GmailError extends Error {
@@ -132,6 +146,8 @@ export interface Thread {
 export interface ThreadRef {
     /** Thread ID; pass to `getThread` for the full thread. */
     id: string;
+    /** Decoded Subject header of the thread; empty when absent. */
+    subject: string;
     /** Short plain-text excerpt of the thread; empty if not provided. */
     snippet: string;
     /** Mailbox history ID of the thread's last change; empty if not provided. */
@@ -291,6 +307,29 @@ interface ApiThread {
     snippet?: string | null;
 }
 
+interface ApiThreadMetadata {
+    id?: string | null;
+    messages?: ApiMetadataMessage[] | null;
+}
+
+interface ApiMetadataMessage {
+    payload?: ApiMetadataPayload | null;
+}
+
+interface ApiMetadataPayload {
+    headers?: ApiHeader[] | null;
+}
+
+interface HeaderBodySplit {
+    headers: string;
+    body: string;
+}
+
+interface HttpStatusLine {
+    status: number;
+    statusText: string;
+}
+
 interface ApiDraft {
     id: string;
     message: ApiMessage;
@@ -383,7 +422,7 @@ export function getProfile(): Profile {
  * Search Gmail threads using Gmail's query syntax.
  * @param query Gmail search query, such as `from:dana@example.com is:unread newer_than:7d`.
  * @param options Optional page size (1-100, default 20), continuation token, and spam/trash inclusion; omit it to use the defaults.
- * @returns One page of lightweight thread results (ID, snippet, history ID) matching the query; `items` is empty when nothing matches and `nextPageToken` is empty on the last page.
+ * @returns One page of lightweight thread results (ID, subject, snippet, history ID) matching the query; `items` is empty when nothing matches and `nextPageToken` is empty on the last page.
  * @capability submilli/gmail.searchThreads {}
  */
 export function searchThreads(query: string, options: SearchOptions = {}): Page<ThreadRef> {
@@ -397,9 +436,17 @@ export function searchThreads(query: string, options: SearchOptions = {}): Page<
     const data = gmailGet("/threads", params).json<ThreadListResponse>();
     const items: ThreadRef[] = [];
     const threads = data.threads;
-    if (threads) {
+    if (threads && threads.length > 0) {
+        const ids: string[] = [];
+        for (const item of threads) ids.push(item.id);
+        const subjects = fetchThreadSubjects(ids);
         for (const item of threads) {
-            items.push({ id: item.id, snippet: item.snippet ?? "", historyId: item.historyId ?? "" });
+            items.push({
+                id: item.id,
+                subject: subjects.get(item.id) ?? "",
+                snippet: item.snippet ?? "",
+                historyId: item.historyId ?? "",
+            });
         }
     }
     return { items: items, nextPageToken: data.nextPageToken ?? "" };
@@ -408,7 +455,7 @@ export function searchThreads(query: string, options: SearchOptions = {}): Page<
 /**
  * Return a bounded page of unread inbox threads.
  * @param options Optional page size (1-50, default 20) and continuation token; omit it to use the defaults.
- * @returns One page of unread inbox threads (lightweight references) and a `nextPageToken` that is empty on the last page.
+ * @returns One page of unread inbox threads (lightweight references with ID, subject, snippet, and history ID) and a `nextPageToken` that is empty on the last page.
  * @capability submilli/gmail.triage {}
  */
 export function triage(options: PageOptions = {}): TriageResult {
@@ -1038,7 +1085,7 @@ function parsePartBody(
 
 function headersFrom(values: ApiHeader[] | null | undefined): Header[] {
     const headers: Header[] = [];
-    if (values) for (const header of values) headers.push({ name: header.name, value: decodeHeader(header.value) });
+    if (values) for (const header of values) headers.push({ name: header.name, value: decodeHeader(unfold(header.value)) });
     return headers;
 }
 
@@ -1069,33 +1116,69 @@ function draftSender(headers: Header[]): string | null {
 }
 
 function unfold(value: string): string {
-    return value.replaceAll("\r\n", "").replaceAll("\r", " ").replaceAll("\n", " ");
+    return value.replace(FOLD, "$1").replaceAll("\r", " ").replaceAll("\n", " ");
 }
 
 function decodeHeader(value: string): string {
-    const upper = value.toUpperCase();
-    const base64Marker = "=?UTF-8?B?";
-    const quotedMarker = "=?UTF-8?Q?";
-    const base64Start = upper.indexOf(base64Marker);
-    const quotedStart = upper.indexOf(quotedMarker);
-    let start = base64Start;
-    let marker = base64Marker;
-    if (start < 0 || (quotedStart >= 0 && quotedStart < start)) {
-        start = quotedStart;
-        marker = quotedMarker;
+    let result = "";
+    let position = 0;
+    let decodedPrevious = false;
+
+    while (position < value.length) {
+        const start = nextEncodedWordStart(value, position);
+        if (start < 0) return result + value.slice(position);
+        const encodedStart = start + BASE64_WORD_PREFIX.length;
+        const end = value.indexOf("?=", encodedStart);
+        if (end < 0) return result + value.slice(position);
+
+        const isBase64 = value.slice(start, encodedStart).toUpperCase() === BASE64_WORD_PREFIX;
+        const decoded = decodeEncodedWord(value.slice(encodedStart, end), isBase64);
+        const between = value.slice(position, start);
+        if (decoded === null) {
+            // Advance past `=?` rather than `?=` so an unclosed word cannot swallow a later valid one.
+            result += between + "=?";
+            decodedPrevious = false;
+            position = start + 2;
+            continue;
+        }
+        // RFC 2047 §6.2: linear whitespace between two adjacent decoded encoded-words is ignored.
+        if (!(decodedPrevious && trimSpacesAndTabs(between) === "")) {
+            result += between;
+        }
+        result += decoded;
+        decodedPrevious = true;
+        position = end + 2;
     }
-    if (start < 0) return value;
-    const encodedStart = start + marker.length;
-    const end = value.indexOf("?=", encodedStart);
-    if (end < 0) return value;
-    const encoded = value.slice(encodedStart, end);
-    let decoded = "";
-    if (marker === base64Marker) {
-        decoded = new TextDecoder().decode(Uint8Array.fromBase64(encoded));
-    } else {
-        decoded = decodeComponent(encoded.replaceAll("_", " ").replaceAll("=", "%"));
+
+    return result;
+}
+
+// Scans `value` directly and uppercases only the fixed 10-char ASCII prefix so Unicode
+// case-folding (such as `ß` -> `SS`) cannot shift indices into `value`.
+function nextEncodedWordStart(value: string, from: number): number {
+    let search = from;
+    while (search < value.length) {
+        const candidate = value.indexOf("=?", search);
+        if (candidate < 0) return -1;
+        const prefix = value.slice(candidate, candidate + BASE64_WORD_PREFIX.length).toUpperCase();
+        if (prefix === BASE64_WORD_PREFIX || prefix === QUOTED_WORD_PREFIX) return candidate;
+        search = candidate + 2;
     }
-    return value.slice(0, start) + decoded + decodeHeader(value.slice(end + 2));
+    return -1;
+}
+
+function decodeEncodedWord(encoded: string, isBase64: boolean): string | null {
+    if (ENCODED_WORD_FORBIDDEN.test(encoded)) return null;
+    if (!isBase64 && !VALID_Q_ENCODING.test(encoded)) return null;
+    try {
+        if (isBase64) {
+            return new TextDecoder().decode(Uint8Array.fromBase64(encoded));
+        }
+        // Escape literal `%` before converting Q-encoding `=` escapes so `decodeComponent` keeps `%` intact.
+        return decodeComponent(encoded.replaceAll("%", "%25").replaceAll("_", " ").replaceAll("=", "%"));
+    } catch {
+        return null;
+    }
 }
 
 function encodeHeader(value: string): string {
@@ -1356,27 +1439,342 @@ function authHeaders(): Map<string, string> {
     return headers;
 }
 
-function requireOk(response: Response): Response {
-    if (response.ok) return response;
-    let code = response.status === 401 ? "unauthorized" : "http_error";
-    let message = "Gmail request failed: HTTP " + response.status.toString() + " " + response.statusText;
-    if (response.body.startsWith("{")) {
-        const envelope = response.json<GoogleErrorEnvelope>();
-        const body = envelope.error;
-        if (body !== undefined) {
-            const errors = body.errors;
-            const bodyStatus = body.status;
-            const bodyMessage = body.message;
-            if (errors !== undefined && errors.length > 0) {
-                const reason = errors[0].reason;
-                if (reason !== undefined) code = reason;
-            } else if (bodyStatus !== undefined) {
-                code = bodyStatus;
+function fetchThreadSubjects(threadIds: string[]): Map<string, string> {
+    const subjects = new Map<string, string>();
+    const uniqueIds: string[] = [];
+    appendUnseen(uniqueIds, threadIds, new Set<string>());
+    const query = threadSubjectQuery();
+    for (let offset = 0; offset < uniqueIds.length; offset += BATCH_SIZE) {
+        const chunk = uniqueIds.slice(offset, offset + BATCH_SIZE);
+        fetchThreadSubjectBatch(chunk, query, subjects);
+    }
+    return subjects;
+}
+
+function fetchThreadSubjectBatch(chunk: string[], query: string, subjects: Map<string, string>): void {
+    const encodedIds: string[] = [];
+    for (const id of chunk) encodedIds.push(encodeComponent(id));
+    const boundary = batchBoundary(encodedIds);
+    const parts: string[] = [];
+    for (let i = 0; i < chunk.length; i += 1) {
+        parts.push(
+            "--" + boundary + "\r\n"
+            + "Content-Type: application/http\r\n"
+            + "Content-ID: <item-" + i.toString() + ">\r\n"
+            + "\r\n"
+            + "GET " + THREAD_PATH_PREFIX + encodedIds[i] + "?" + query + " HTTP/1.1\r\n"
+            + "\r\n",
+        );
+    }
+    parts.push("--" + boundary + "--\r\n");
+    const headers = authHeaders();
+    headers.set("Content-Type", "multipart/mixed; boundary=" + boundary);
+    const response = post(BATCH_API, parts.join(""), headers);
+    requireOk(response);
+    parseThreadSubjectBatch(response, chunk, subjects);
+}
+
+function threadSubjectQuery(): string {
+    const query = new Map<string, string>();
+    query.set("format", "metadata");
+    query.set("metadataHeaders", "Subject");
+    query.set("fields", "id,messages(payload/headers)");
+    return encodeQuery(query);
+}
+
+function batchBoundary(encodedIds: string[]): string {
+    let boundary = "submilli_batch";
+    while (anyContains(encodedIds, boundary)) boundary += "_x";
+    return boundary;
+}
+
+function anyContains(values: string[], needle: string): boolean {
+    for (const value of values) if (value.includes(needle)) return true;
+    return false;
+}
+
+function parseThreadSubjectBatch(response: Response, chunk: string[], subjects: Map<string, string>): void {
+    const boundary = multipartBoundary(response.headers.get("content-type"));
+    if (boundary === null) {
+        throw new GmailError("invalid_batch_response", "Gmail batch response is missing a multipart boundary", response.status);
+    }
+    const parts = splitMultipartParts(response.body, boundary);
+    if (parts === null || parts.length === 0) {
+        throw new GmailError("invalid_batch_response", "Gmail batch response has malformed multipart framing", response.status);
+    }
+    const requested = new Set<string>();
+    for (const id of chunk) requested.add(id);
+    const resolved = new Set<string>();
+    for (const part of parts) {
+        const outer = splitHeaderBody(part);
+        if (outer === null) {
+            throw new GmailError("invalid_batch_response", "Gmail batch part is malformed", response.status);
+        }
+        const inner = splitInnerHttpResponse(outer.body);
+        if (inner === null) {
+            throw new GmailError("invalid_batch_response", "Gmail batch sub-response is malformed", response.status);
+        }
+        const statusLine = parseHttpStatusLine(inner.headers);
+        if (statusLine === null) {
+            throw new GmailError("invalid_batch_response", "Gmail batch sub-response is missing an HTTP status line", response.status);
+        }
+        // A thread can be deleted between `threads.list` and the metadata batch.
+        if (statusLine.status === 404) {
+            const vanishedId = contentIdThread(mimeHeaderValue(outer.headers, "content-id"), chunk);
+            if (vanishedId === null || resolved.has(vanishedId)) {
+                throw new GmailError("invalid_batch_response", "Gmail batch 404 sub-response could not be matched to a unique requested thread", response.status);
             }
-            if (bodyMessage !== undefined) message = bodyMessage;
+            resolved.add(vanishedId);
+            continue;
+        }
+        if (statusLine.status < 200 || statusLine.status >= 300) {
+            throw gmailHttpError(statusLine.status, statusLine.statusText, inner.body);
+        }
+        const metadata = parseThreadMetadata(inner.body, response.status);
+        const id = metadata.id;
+        let threadId: string | null = null;
+        if (id !== null && id !== undefined && id.length > 0) {
+            threadId = requested.has(id) ? id : null;
+        } else {
+            threadId = contentIdThread(mimeHeaderValue(outer.headers, "content-id"), chunk);
+        }
+        if (threadId === null || resolved.has(threadId)) {
+            throw new GmailError("invalid_batch_response", "Gmail batch sub-response could not be matched to a unique requested thread", response.status);
+        }
+        resolved.add(threadId);
+        subjects.set(threadId, threadSubject(metadata.messages));
+    }
+    if (resolved.size !== chunk.length) {
+        throw new GmailError("invalid_batch_response", "Gmail batch response did not cover every requested thread", response.status);
+    }
+}
+
+function parseThreadMetadata(body: string, status: number): ApiThreadMetadata {
+    try {
+        return JSON.parse(body.trim()) as ApiThreadMetadata;
+    } catch {
+        throw new GmailError("invalid_batch_response", "Gmail batch sub-response body is not valid thread metadata JSON", status);
+    }
+}
+
+function threadSubject(messages: ApiMetadataMessage[] | null | undefined): string {
+    if (!messages) return "";
+    for (const message of messages) {
+        const headers = message.payload?.headers;
+        if (!headers) continue;
+        for (const header of headers) {
+            if (header.name.toLowerCase() !== "subject") continue;
+            const subject = decodeHeader(unfold(header.value));
+            if (subject.length > 0) return subject;
         }
     }
-    throw new GmailError(code, message, response.status);
+    return "";
+}
+
+function multipartBoundary(contentType: string | undefined): string | null {
+    if (contentType === undefined) return null;
+    const firstSemi = contentType.indexOf(";");
+    if (firstSemi < 0) return null;
+    if (!contentType.slice(0, firstSemi).trim().toLowerCase().startsWith("multipart/")) return null;
+    let position = firstSemi + 1;
+    while (position < contentType.length) {
+        while (position < contentType.length && (contentType.charAt(position) === ";" || isSpaceOrTab(contentType.charCodeAt(position)))) {
+            position += 1;
+        }
+        if (position >= contentType.length) break;
+        const equals = contentType.indexOf("=", position);
+        const nextSemi = contentType.indexOf(";", position);
+        if (equals < 0 || (nextSemi >= 0 && nextSemi < equals)) {
+            if (nextSemi < 0) break;
+            position = nextSemi + 1;
+            continue;
+        }
+        const key = contentType.slice(position, equals).trim().toLowerCase();
+        let valueStart = equals + 1;
+        while (valueStart < contentType.length && isSpaceOrTab(contentType.charCodeAt(valueStart))) valueStart += 1;
+        let value = "";
+        if (valueStart < contentType.length && contentType.charAt(valueStart) === "\"") {
+            let cursor = valueStart + 1;
+            let closed = false;
+            while (cursor < contentType.length) {
+                const ch = contentType.charAt(cursor);
+                if (ch === "\\" && cursor + 1 < contentType.length) {
+                    value += contentType.charAt(cursor + 1);
+                    cursor += 2;
+                    continue;
+                }
+                if (ch === "\"") {
+                    closed = true;
+                    cursor += 1;
+                    break;
+                }
+                value += ch;
+                cursor += 1;
+            }
+            if (!closed) return null;
+            const after = contentType.indexOf(";", cursor);
+            position = after < 0 ? contentType.length : after + 1;
+        } else {
+            const end = contentType.indexOf(";", valueStart);
+            value = contentType.slice(valueStart, end < 0 ? contentType.length : end).trim();
+            position = end < 0 ? contentType.length : end + 1;
+        }
+        if (key === "boundary") return value.length > 0 ? value : null;
+    }
+    return null;
+}
+
+function splitMultipartParts(body: string, boundary: string): string[] | null {
+    const delimiter = "--" + boundary;
+    const parts: string[] = [];
+    let partStart = -1;
+    let lineStart = 0;
+
+    while (lineStart < body.length) {
+        const nextLf = body.indexOf("\n", lineStart);
+        const rawLineEnd = nextLf < 0 ? body.length : nextLf;
+        const lineEnd = rawLineEnd > lineStart && body.charCodeAt(rawLineEnd - 1) === 0x0d
+            ? rawLineEnd - 1
+            : rawLineEnd;
+        const line = body.slice(lineStart, lineEnd);
+
+        if (line.startsWith(delimiter)) {
+            const rest = line.slice(delimiter.length);
+            const isClose = rest.startsWith("--") && trimSpacesAndTabs(rest.slice(2)) === "";
+            const isOpen = trimSpacesAndTabs(rest) === "";
+            if (isClose || isOpen) {
+                if (partStart >= 0) {
+                    const partEnd = Math.max(partStart, prevLineEnd(body, lineStart));
+                    parts.push(body.slice(partStart, partEnd));
+                }
+                if (isClose) return parts;
+                if (nextLf < 0) return null;
+                partStart = nextLf + 1;
+            }
+        }
+
+        if (nextLf < 0) break;
+        lineStart = nextLf + 1;
+    }
+
+    return null;
+}
+
+function prevLineEnd(body: string, lineStart: number): number {
+    if (lineStart >= 2 && body.charCodeAt(lineStart - 2) === 0x0d && body.charCodeAt(lineStart - 1) === 0x0a) {
+        return lineStart - 2;
+    }
+    if (lineStart >= 1 && body.charCodeAt(lineStart - 1) === 0x0a) {
+        return lineStart - 1;
+    }
+    return lineStart;
+}
+
+// An empty-body inner HTTP response immediately before `--boundary` loses its blank-line
+// terminator when `splitMultipartParts` strips the boundary's leading CRLF/LF, leaving a
+// single trailing line break at the end of the headers.
+function splitInnerHttpResponse(text: string): HeaderBodySplit | null {
+    const split = splitHeaderBody(text);
+    if (split !== null) return split;
+    if (text.endsWith("\r\n")) return { headers: text.slice(0, text.length - 2), body: "" };
+    if (text.endsWith("\n")) return { headers: text.slice(0, text.length - 1), body: "" };
+    return null;
+}
+
+function splitHeaderBody(text: string): HeaderBodySplit | null {
+    const crlf = text.indexOf("\r\n\r\n");
+    const lf = text.indexOf("\n\n");
+    if (crlf >= 0 && (lf < 0 || crlf < lf)) {
+        return { headers: text.slice(0, crlf), body: text.slice(crlf + 4) };
+    }
+    if (lf >= 0) {
+        return { headers: text.slice(0, lf), body: text.slice(lf + 2) };
+    }
+    return null;
+}
+
+function mimeHeaderValue(headers: string, name: string): string {
+    const expected = name.toLowerCase();
+    for (const rawLine of headers.split("\n")) {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, rawLine.length - 1) : rawLine;
+        const colon = line.indexOf(":");
+        if (colon < 0) continue;
+        if (line.slice(0, colon).trim().toLowerCase() !== expected) continue;
+        return line.slice(colon + 1).trim();
+    }
+    return "";
+}
+
+function parseHttpStatusLine(headers: string): HttpStatusLine | null {
+    const cr = headers.indexOf("\r");
+    const lf = headers.indexOf("\n");
+    let end = headers.length;
+    if (cr >= 0 && cr < end) end = cr;
+    if (lf >= 0 && lf < end) end = lf;
+    const line = headers.slice(0, end).trim();
+    if (!line.startsWith("HTTP/")) return null;
+    const firstSpace = line.indexOf(" ");
+    if (firstSpace < 0) return null;
+    const rest = line.slice(firstSpace + 1).trim();
+    const secondSpace = rest.indexOf(" ");
+    const codeText = secondSpace < 0 ? rest : rest.slice(0, secondSpace);
+    if (!/^[0-9]{3}$/.test(codeText)) return null;
+    const status = parseInt(codeText, 10);
+    if (status < 100 || status > 599) return null;
+    const statusText = secondSpace < 0 ? "" : rest.slice(secondSpace + 1).trim();
+    return { status: status, statusText: statusText };
+}
+
+function contentIdThread(contentId: string, chunk: string[]): string | null {
+    let value = stripAngleBrackets(contentId.trim());
+    if (value.startsWith("response-")) {
+        value = stripAngleBrackets(value.slice("response-".length).trim());
+    }
+    if (!value.startsWith("item-")) return null;
+    const indexText = value.slice("item-".length);
+    if (!/^[0-9]+$/.test(indexText)) return null;
+    const index = parseInt(indexText, 10);
+    if (index < 0 || index >= chunk.length) return null;
+    return chunk[index];
+}
+
+function stripAngleBrackets(value: string): string {
+    if (value.startsWith("<") && value.endsWith(">")) {
+        return value.slice(1, value.length - 1).trim();
+    }
+    return value;
+}
+
+function requireOk(response: Response): Response {
+    if (response.ok) return response;
+    throw gmailHttpError(response.status, response.statusText, response.body);
+}
+
+function gmailHttpError(status: number, statusText: string, rawBody: string): GmailError {
+    let code = status === 401 ? "unauthorized" : "http_error";
+    let message = "Gmail request failed: HTTP " + status.toString() + " " + statusText;
+    const trimmed = rawBody.trim();
+    if (trimmed.startsWith("{")) {
+        try {
+            const envelope = JSON.parse(trimmed) as GoogleErrorEnvelope;
+            const body = envelope.error;
+            if (body !== undefined) {
+                const errors = body.errors;
+                const bodyStatus = body.status;
+                const bodyMessage = body.message;
+                if (errors !== undefined && errors.length > 0) {
+                    const reason = errors[0].reason;
+                    if (reason !== undefined) code = reason;
+                } else if (bodyStatus !== undefined) {
+                    code = bodyStatus;
+                }
+                if (bodyMessage !== undefined) message = bodyMessage;
+            }
+        } catch {
+            // Fall back to the HTTP status message when the error body is not a GoogleErrorEnvelope.
+        }
+    }
+    return new GmailError(code, message, status);
 }
 
 function applyPage(query: Map<string, string>, limit: number | undefined, pageToken: string | undefined, fallback: number, max: number): void {

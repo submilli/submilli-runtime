@@ -3687,6 +3687,7 @@ impl<'a> Inferer<'a> {
                 owner,
                 name,
                 args: typed_args,
+                type_args: Vec::new(),
             },
             sig.ret,
         ))

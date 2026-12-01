@@ -1001,8 +1001,40 @@ pub fn replace_worktree(snapshot: &Snapshot, next: &Entries) -> Result<()> {
             continue;
         }
         let (mode, id) = *entry;
-        snapshot.stage_worktree_file(path, mode, &blob_contents(snapshot, id)?)?;
-        change.place.push(path.clone());
+        let contents = blob_contents(snapshot, id)?;
+        snapshot.stage_worktree_file(path, mode, &contents)?;
+        change.place.push(super::stage::StagedWorktreeFile::new(
+            path.clone(),
+            mode,
+            contents.len(),
+        ));
+    }
+    write_index(snapshot, next)?;
+    *pending = Some(change);
+    Ok(())
+}
+
+/// Stages the initial checkout for a fresh `Repository.clone` into a
+/// verified-empty directory. `next` must already have been validated by
+/// [`tree_entries`].
+pub fn checkout_fresh_worktree(snapshot: &Snapshot, next: &Entries) -> Result<()> {
+    let mut pending = snapshot
+        .pending_worktree
+        .try_borrow_mut()
+        .map_err(|_| invariant_trap("git: pending worktree already borrowed"))?;
+    let mut change = super::stage::WorktreeChange {
+        remove: Vec::new(),
+        place: Vec::with_capacity(next.len()),
+    };
+    for (path, &(mode, id)) in next {
+        snapshot.check_cancelled()?;
+        let contents = blob_contents(snapshot, id)?;
+        snapshot.stage_worktree_file(path, mode, &contents)?;
+        change.place.push(super::stage::StagedWorktreeFile::new(
+            path.clone(),
+            mode,
+            contents.len(),
+        ));
     }
     write_index(snapshot, next)?;
     *pending = Some(change);

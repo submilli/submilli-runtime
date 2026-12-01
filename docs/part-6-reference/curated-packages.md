@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "711febf773e2f20081725dc9cc7e5ef83fb963cc4f86a0dd6ffcca6b4a6e3956"
+  contentHash: "fbe79d8f25e6396d5bba67bf42cd4273317f9bc180e5ddfe2fb6693c614a4985"
   confirmedAt: "2026-10-05T13:07:41.890Z"
 ---
 
@@ -32,7 +32,9 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/github`](#submilligithub) | GitHub.com repositories, file contents, commits, branches, issues, pull requests, teams, releases, and search. | `GITHUB_TOKEN` | `api.github.com` |
 | [`@submilli/gmail`](#submilligmail) | Gmail profiles, thread search and triage, messages, drafts, sending and replying, labels, and attachment downloads. | `GOOGLE_ACCESS_TOKEN` | `gmail.googleapis.com` |
 | [`@submilli/google-calendar`](#submilligoogle-calendar) | Google Calendar calendars, events, agendas, free/busy queries, and bounded free-time searches. | `GOOGLE_ACCESS_TOKEN` | `www.googleapis.com` |
+| [`@submilli/google-docs`](#submilligoogle-docs) | Google Docs full typed document components, typed batch updates with automatic field masks, structured block writers, and Markdown/text/table/range helpers. | `GOOGLE_ACCESS_TOKEN` | `docs.googleapis.com` |
 | [`@submilli/google-drive`](#submilligoogle-drive) | Google Drive files and folders in My Drive and Shared Drives: search, read, download, upload, organize, and share. | `GOOGLE_ACCESS_TOKEN` | `www.googleapis.com` |
+| [`@submilli/google-sheets`](#submilligoogle-sheets) | Google Sheets typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers. | `GOOGLE_ACCESS_TOKEN` | `sheets.googleapis.com` |
 | [`@submilli/jina`](#submillijina) | Web pages and search results as Markdown or structured data, through Jina Reader and Search. | `JINA_API_KEY` | `r.jina.ai`, `s.jina.ai` |
 | [`@submilli/linear`](#submillilinear) | Linear issues, comments, teams, projects, users, and agent sessions, through Linear's GraphQL API. | `LINEAR_API_KEY` | `api.linear.app` |
 | [`@submilli/notion`](#submillinotion) | Notion search, pages as enhanced Markdown, databases, data sources, views, comments, users, blocks, and file uploads. | `NOTION_ACCESS_TOKEN` | `api.notion.com` |
@@ -273,6 +275,26 @@ submilli blueprint capability list @submilli/google-calendar
 submilli blueprint capability add submilli/google-calendar.listEvents
 ```
 
+## @submilli/google-docs
+
+Google Docs full typed document components, typed batch updates with automatic field masks, structured block writers, and Markdown/text/table/range helpers.
+
+| | |
+| --- | --- |
+| Secret | `GOOGLE_ACCESS_TOKEN` |
+| Credential | A Google OAuth access token with a Google Docs scope (`documents` covers every operation; `documents.readonly` covers reads). The Package doesn't refresh it |
+| Without the secret | Throws `DocsError` with code `missing_token` |
+| HTTP | `docs.googleapis.com`: GET, POST |
+| Filesystem | None |
+| Readme | [`packages/google-docs/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/google-docs/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/google-docs
+submilli blueprint add-package @submilli/google-docs --no-capabilities
+submilli blueprint capability list @submilli/google-docs
+submilli blueprint capability add submilli/google-docs.getDocument
+```
+
 ## @submilli/google-drive
 
 Google Drive files and folders in My Drive and Shared Drives: search, read, download, upload, organize, and share.
@@ -291,6 +313,26 @@ submilli install submilli/submilli-runtime @submilli/google-drive
 submilli blueprint add-package @submilli/google-drive --no-capabilities
 submilli blueprint capability list @submilli/google-drive
 submilli blueprint capability add submilli/google-drive.searchFiles
+```
+
+## @submilli/google-sheets
+
+Google Sheets typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers.
+
+| | |
+| --- | --- |
+| Secret | `GOOGLE_ACCESS_TOKEN` |
+| Credential | A Google OAuth access token with a Google Sheets scope (`spreadsheets` covers every operation; `spreadsheets.readonly` covers reads). The Package doesn't refresh it |
+| Without the secret | Throws `SheetsError` with code `missing_token` |
+| HTTP | `sheets.googleapis.com`: GET, POST, PUT |
+| Filesystem | None |
+| Readme | [`packages/google-sheets/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/google-sheets/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/google-sheets
+submilli blueprint add-package @submilli/google-sheets --no-capabilities
+submilli blueprint capability list @submilli/google-sheets
+submilli blueprint capability add submilli/google-sheets.getValues
 ```
 
 ## @submilli/jina

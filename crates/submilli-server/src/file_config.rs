@@ -40,8 +40,9 @@ use submilli_server::config::{
     default_secret_store_dir, default_session_store_dir, default_volume_root, validate_volumes,
 };
 use submilli_server::{
-    ApiToken, AuthConfig, DEFAULT_MAX_EXECUTION_TOKENS, DEFAULT_MAX_STORE_BYTES, KeySource,
-    LlmLimits, NetworkPolicy, Role, RuntimeConfig, ServerConfig,
+    ApiToken, AuthConfig, DEFAULT_HTTP_MAX_DOWNLOAD_SIZE, DEFAULT_HTTP_MAX_RESPONSE_SIZE,
+    DEFAULT_MAX_EXECUTION_TOKENS, DEFAULT_MAX_STORE_BYTES, KeySource, LlmLimits, NetworkPolicy,
+    Role, RuntimeConfig, ServerConfig,
 };
 use submilli_shared::github::GithubToken;
 use submilli_shared::secret_store::check_key;
@@ -124,6 +125,10 @@ pub struct FileConfig {
     pub max_execution_fuel: Option<u64>,
     /// Kibibytes of Wasm stack one execution may use.
     pub max_execution_stack: Option<u64>,
+    /// Megabytes allowed for one buffered `submilli:http` response body.
+    pub http_max_response_size: Option<u64>,
+    /// Megabytes allowed (and default limit) for one streaming `submilli:http.download`.
+    pub http_max_download_size: Option<u64>,
     /// Tokens every live execution's `submilli:llm` calls may spend in total.
     /// Bounds the process against the operator's provider credential, where
     /// `max_execution_llm_tokens` bounds a single run.
@@ -300,6 +305,8 @@ pub(crate) struct EnvConfig {
     max_execution_time: Option<String>,
     max_execution_fuel: Option<String>,
     max_execution_stack: Option<String>,
+    http_max_response_size: Option<String>,
+    http_max_download_size: Option<String>,
     max_llm_tokens: Option<String>,
     max_execution_llm_tokens: Option<String>,
     max_llm_concurrency: Option<String>,
@@ -394,6 +401,8 @@ impl EnvConfig {
             max_execution_time: var("SUBMILLI_MAX_EXECUTION_TIME"),
             max_execution_fuel: var("SUBMILLI_MAX_EXECUTION_FUEL"),
             max_execution_stack: var("SUBMILLI_MAX_EXECUTION_STACK"),
+            http_max_response_size: var("SUBMILLI_HTTP_MAX_RESPONSE_SIZE"),
+            http_max_download_size: var("SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE"),
             max_llm_tokens: var("SUBMILLI_MAX_LLM_TOKENS"),
             max_execution_llm_tokens: var("SUBMILLI_MAX_EXECUTION_LLM_TOKENS"),
             max_llm_concurrency: var("SUBMILLI_MAX_LLM_CONCURRENCY"),
@@ -535,6 +544,8 @@ fn preflight(cli: &Cli, file: &FileConfig, env: &EnvConfig) -> Result<()> {
     max_execution_time(cli, file, env)?;
     max_execution_fuel(cli, file, env)?;
     max_execution_stack(cli, file, env)?;
+    http_max_response_size(cli, file, env)?;
+    http_max_download_size(cli, file, env)?;
     max_llm_tokens(cli, file, env)?;
     max_execution_llm_tokens(cli, file, env)?;
     max_llm_concurrency(cli, file, env)?;
@@ -761,6 +772,49 @@ fn max_execution_memory(cli: &Cli, file: &FileConfig, env: &EnvConfig) -> Result
         anyhow::bail!("max execution memory must be at least 1 MB, got 0");
     }
     Ok(mb.saturating_mul(1024 * 1024))
+}
+
+/// Maximum buffered `submilli:http` response body size, in bytes.
+fn http_max_response_size(cli: &Cli, file: &FileConfig, env: &EnvConfig) -> Result<u64> {
+    resolve_http_size_mb(
+        "http max response size",
+        "SUBMILLI_HTTP_MAX_RESPONSE_SIZE",
+        cli.http_max_response_size,
+        env.http_max_response_size.as_ref(),
+        file.http_max_response_size,
+        DEFAULT_HTTP_MAX_RESPONSE_SIZE,
+    )
+}
+
+/// Default and maximum streaming `submilli:http.download` size, in bytes.
+fn http_max_download_size(cli: &Cli, file: &FileConfig, env: &EnvConfig) -> Result<u64> {
+    resolve_http_size_mb(
+        "http max download size",
+        "SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE",
+        cli.http_max_download_size,
+        env.http_max_download_size.as_ref(),
+        file.http_max_download_size,
+        DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
+    )
+}
+
+fn resolve_http_size_mb(
+    label: &str,
+    env_name: &str,
+    cli: Option<u64>,
+    env: Option<&String>,
+    file: Option<u64>,
+    default_bytes: u64,
+) -> Result<u64> {
+    let env_mb = parse_env(env_name, "a whole number of megabytes", env)?;
+    let Some(mb) = explicit(cli, env_mb, file) else {
+        return Ok(default_bytes);
+    };
+    if mb == 0 {
+        anyhow::bail!("{label} must be at least 1 MB, got 0");
+    }
+    mb.checked_mul(1024 * 1024)
+        .ok_or_else(|| anyhow::anyhow!("{label} ({mb} MB) overflows byte limit"))
 }
 
 /// How much fuel one execution may burn before it stops with `fuel exhausted`.
@@ -1068,6 +1122,8 @@ fn merge(cli: Cli, file: FileConfig, env: EnvConfig) -> Result<(SocketAddr, Serv
     let mcp_allowed_hosts = resolve_mcp_allowed_hosts(&cli, &file, &env);
     let runtime = RuntimeConfig {
         max_store_bytes: max_execution_memory(&cli, &file, &env)?,
+        http_max_response_size: http_max_response_size(&cli, &file, &env)?,
+        http_max_download_size: http_max_download_size(&cli, &file, &env)?,
         timeout: max_execution_time(&cli, &file, &env)?,
         fuel: max_execution_fuel(&cli, &file, &env)?,
         max_wasm_stack: max_execution_stack(&cli, &file, &env)?,
@@ -1512,7 +1568,12 @@ mod tests {
             let file = serde_yml::from_str(&format!("{field}: 0K")).unwrap();
             assert!(preflight(&empty_cli(), &file, &EnvConfig::default()).is_err());
         }
-        for field in ["max_execution_memory", "max_execution_stack"] {
+        for field in [
+            "max_execution_memory",
+            "max_execution_stack",
+            "http_max_response_size",
+            "http_max_download_size",
+        ] {
             assert!(serde_yml::from_str::<FileConfig>(&format!("{field}: 1K")).is_err());
         }
     }
@@ -1541,6 +1602,8 @@ mod tests {
             max_execution_time: None,
             max_execution_fuel: None,
             max_execution_stack: None,
+            http_max_response_size: None,
+            http_max_download_size: None,
             max_llm_tokens: None,
             max_execution_llm_tokens: None,
             max_llm_concurrency: None,
@@ -2855,6 +2918,147 @@ network:
             let bytes = max_execution_memory(&cli, &file, &env).unwrap();
             assert_eq!(bytes, expected, "{tier} should have won");
         }
+    }
+
+    #[test]
+    fn http_size_limits_walk_the_ladder_and_reject_invalid() {
+        const MB: u64 = 1024 * 1024;
+        let file = || FileConfig {
+            http_max_response_size: Some(80),
+            http_max_download_size: Some(800),
+            ..FileConfig::default()
+        };
+        let with_flag = Cli {
+            http_max_response_size: Some(120),
+            http_max_download_size: Some(1200),
+            ..empty_cli()
+        };
+        let env = || {
+            env_from(&[
+                ("SUBMILLI_HTTP_MAX_RESPONSE_SIZE", "60"),
+                ("SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE", "600"),
+            ])
+        };
+
+        for (cli, file, env, expected_resp, expected_dl, tier) in [
+            (with_flag, file(), env(), 120 * MB, 1200 * MB, "the flag"),
+            (empty_cli(), file(), env(), 60 * MB, 600 * MB, "the env var"),
+            (
+                empty_cli(),
+                file(),
+                EnvConfig::default(),
+                80 * MB,
+                800 * MB,
+                "the config file",
+            ),
+            (
+                empty_cli(),
+                FileConfig::default(),
+                EnvConfig::default(),
+                DEFAULT_HTTP_MAX_RESPONSE_SIZE,
+                DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
+                "the default",
+            ),
+        ] {
+            assert_eq!(
+                http_max_response_size(&cli, &file, &env).unwrap(),
+                expected_resp,
+                "response size: {tier} should have won"
+            );
+            assert_eq!(
+                http_max_download_size(&cli, &file, &env).unwrap(),
+                expected_dl,
+                "download size: {tier} should have won"
+            );
+        }
+
+        // Zero, negative, non-integer env, and byte-overflow values are refused.
+        let zero_resp = Cli {
+            http_max_response_size: Some(0),
+            ..empty_cli()
+        };
+        assert!(
+            http_max_response_size(&zero_resp, &FileConfig::default(), &EnvConfig::default())
+                .is_err()
+        );
+        let zero_dl = Cli {
+            http_max_download_size: Some(0),
+            ..empty_cli()
+        };
+        assert!(
+            http_max_download_size(&zero_dl, &FileConfig::default(), &EnvConfig::default())
+                .is_err()
+        );
+        for (var_name, val) in [
+            ("SUBMILLI_HTTP_MAX_RESPONSE_SIZE", "0"),
+            ("SUBMILLI_HTTP_MAX_RESPONSE_SIZE", "-1"),
+            ("SUBMILLI_HTTP_MAX_RESPONSE_SIZE", "50MB"),
+            ("SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE", "0"),
+            ("SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE", "-1"),
+            ("SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE", "500MB"),
+        ] {
+            let bad = env_from(&[(var_name, val)]);
+            assert!(
+                preflight(&empty_cli(), &FileConfig::default(), &bad).is_err(),
+                "{var_name}={val} must fail preflight"
+            );
+        }
+        let max_mb = u64::MAX / MB;
+        let max_valid = FileConfig {
+            http_max_response_size: Some(max_mb),
+            http_max_download_size: Some(max_mb),
+            ..FileConfig::default()
+        };
+        assert_eq!(
+            http_max_response_size(&empty_cli(), &max_valid, &EnvConfig::default()).unwrap(),
+            max_mb * MB
+        );
+        assert_eq!(
+            http_max_download_size(&empty_cli(), &max_valid, &EnvConfig::default()).unwrap(),
+            max_mb * MB
+        );
+        for overflow in [
+            FileConfig {
+                http_max_response_size: Some(max_mb + 1),
+                ..FileConfig::default()
+            },
+            FileConfig {
+                http_max_download_size: Some(max_mb + 1),
+                ..FileConfig::default()
+            },
+        ] {
+            assert!(preflight(&empty_cli(), &overflow, &EnvConfig::default()).is_err());
+        }
+
+        // CLI flag parsing and YAML parsing (valid integers, null, zero, negative).
+        let parsed_cli = <Cli as clap::Parser>::try_parse_from([
+            "submilli-server",
+            "--http-max-response-size",
+            "75",
+            "--http-max-download-size",
+            "750",
+        ])
+        .unwrap();
+        assert_eq!(parsed_cli.http_max_response_size, Some(75));
+        assert_eq!(parsed_cli.http_max_download_size, Some(750));
+
+        let yaml_ok: FileConfig =
+            serde_yml::from_str("http_max_response_size: 90\nhttp_max_download_size: 900\n")
+                .unwrap();
+        assert_eq!(yaml_ok.http_max_response_size, Some(90));
+        assert_eq!(yaml_ok.http_max_download_size, Some(900));
+        let yaml_null: FileConfig =
+            serde_yml::from_str("http_max_response_size: null\nhttp_max_download_size: null\n")
+                .unwrap();
+        assert!(yaml_null.http_max_response_size.is_none());
+        assert!(yaml_null.http_max_download_size.is_none());
+        assert!(serde_yml::from_str::<FileConfig>("http_max_response_size: -1\n").is_err());
+        assert!(serde_yml::from_str::<FileConfig>("http_max_download_size: -1\n").is_err());
+
+        // Merged ServerConfig.runtime carries both resolved values.
+        let (_, merged) = merge(empty_cli(), file(), EnvConfig::default()).unwrap();
+        assert_eq!(merged.runtime.http_max_response_size, 80 * MB);
+        assert_eq!(merged.runtime.http_max_download_size, 800 * MB);
     }
 
     #[test]

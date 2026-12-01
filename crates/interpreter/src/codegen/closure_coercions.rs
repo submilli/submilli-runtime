@@ -416,12 +416,15 @@ fn emit_default_adapter_call(
 }
 
 /// Normalize reference values to a concrete closure slot, preserving the
-/// underlying function identity across return-convention and default adapters.
+/// underlying function identity across return-convention and default adapters,
+/// with an explicit flag for whether the target closure slot represents a
+/// rest-parameter function type.
 pub fn emit_coercion(
     emitter: &mut FunctionEmitter<'_>,
     ctx: &CodegenCtx<'_>,
     source: &crate::Type,
     target_slot: ValType,
+    target_is_rest: bool,
 ) -> Result<bool, crate::compiler_error::CompilerFailure> {
     if !matches!(ctx.symbols.value_type(source)?, ValType::Ref(_)) {
         return Ok(false);
@@ -440,41 +443,70 @@ pub fn emit_coercion(
     let Some(target) = target else {
         return Ok(false);
     };
-    if takes_fewer_arguments(source, target) || packs_rest_arguments(source, target) {
+    if takes_fewer_arguments(source, target)
+        || omits_optional_arguments(source, target)
+        || packs_rest_arguments(source, target_is_rest)
+    {
         let original =
             emitter.add_anonymous_local(ctx.symbols.value_type(&crate::Type::Unknown)?)?;
         emitter.instruction(Instruction::LocalSet(original));
         emit_wrap(emitter, ctx, target, original)?;
     } else {
-        emit_erased_cast(emitter, ctx, target, false)?;
+        emit_erased_cast(emitter, ctx, target, target_is_rest)?;
     }
     Ok(true)
 }
 
-/// A function with a rest parameter in a slot of another arity stands for a
-/// fixed-arity function: a rest function type it fits has as many parameters.
-/// Its adapter binds the arguments through the host, which packs the rest.
-fn packs_rest_arguments(source: &crate::Type, target: ClosureSig) -> bool {
+/// Whether `ty` is a rest-parameter function type whose trailing Wasm argument
+/// slot holds the packed rest array.
+pub(crate) fn is_rest_function(ty: &crate::Type) -> bool {
+    matches!(ty.lowered(), crate::Type::Function { has_rest: true, .. })
+}
+
+/// A function with a rest parameter placed in a non-rest closure slot needs a
+/// packing adapter regardless of whether the parameter counts match: at equal
+/// arity, a direct call would otherwise pass the trailing argument unpacked.
+pub(crate) fn packs_rest_arguments(source: &crate::Type, target_is_rest: bool) -> bool {
+    !target_is_rest && is_rest_function(source)
+}
+
+/// A function statically known to declare trailing optional parameters past
+/// `target`'s arity needs the adapter to pass `undefined` (or its default) for
+/// each omitted trailing parameter.
+fn omits_optional_arguments(source: &crate::Type, target: ClosureSig) -> bool {
     matches!(
         source.lowered(),
-        crate::Type::Function { params, has_rest: true, .. } if params.len() != usize::from(target.arity)
+        crate::Type::Function {
+            params,
+            optional,
+            has_rest: false,
+            ..
+        } if params.len() > usize::from(target.arity)
+            && params.len().saturating_sub(*optional) <= usize::from(target.arity)
     )
 }
 
 /// Whether a cast from `source` to `target` adapts a union call's callee to
 /// the fixed-arity signature the call passes arguments by, when the union has
-/// a member with a rest parameter. Such a member may have `target`'s arity and
-/// still expect its rest arguments packed, which only the adapter's call
-/// through the host does.
+/// a member with a rest parameter or trailing optional parameters beyond
+/// `target`'s arity. Such a member needs the adapter to pack its rest argument
+/// or supply `undefined`/defaults for its omitted trailing parameters.
 pub fn is_union_call_cast(source: &crate::Type, target: &crate::Type) -> bool {
-    matches!(
-        target.lowered(),
-        crate::Type::Function {
-            has_rest: false,
-            ..
-        }
-    ) && matches!(source.lowered(), crate::Type::Union(members) if members.iter().any(|member| {
-        matches!(member.lowered(), crate::Type::Function { has_rest: true, .. })
+    let crate::Type::Function {
+        params: target_params,
+        has_rest: false,
+        ..
+    } = target.lowered()
+    else {
+        return false;
+    };
+    matches!(source.lowered(), crate::Type::Union(members) if members.iter().any(|member| {
+        is_rest_function(member)
+            || matches!(
+                member.lowered(),
+                crate::Type::Function { params, has_rest: false, .. }
+                    if params.len() > target_params.len()
+            )
     }))
 }
 
@@ -552,7 +584,11 @@ pub fn emit_erased_cast_of(
     // can canonicalize to the same Wasm type. Prefer the target before testing
     // the opposite signature so compatible calls do not gain adapter frames.
     emitter.emit_if(wasm_encoder::BlockType::Result(ValType::I32));
-    emitter.instruction(Instruction::I32Const(0));
+    if unwrap_adapters {
+        emitter.instruction(Instruction::I32Const(0));
+    } else {
+        emit_is_same_arity_rest_closure(emitter, ctx, original, target, target_struct)?;
+    }
     emitter.emit_else();
     emitter.instruction(Instruction::LocalGet(original));
     emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
@@ -578,6 +614,48 @@ pub fn emit_erased_cast_of(
     )));
     emitter.emit_end();
 
+    Ok(())
+}
+
+/// Pushes whether `original` (known to be a non-null `target_struct`) is an
+/// unwrapped rest closure of `target.arity` and therefore needs a packing
+/// adapter when placed into a fixed-arity closure slot.
+fn emit_is_same_arity_rest_closure(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    original: u32,
+    target: ClosureSig,
+    target_struct: u32,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let object = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics"))?
+        .object;
+    let adapter_vtable = ctx.symbols.closure_coercion_vtable_type()?;
+    emitter.instruction(Instruction::LocalGet(original));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: object,
+        field_index: 0,
+    });
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        adapter_vtable,
+    )));
+    emitter.emit_if(wasm_encoder::BlockType::Result(ValType::I32));
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.emit_else();
+    emit_may_have_argument_metadata(emitter, ctx, original, target_struct)?;
+    emitter.emit_if(wasm_encoder::BlockType::Result(ValType::I32));
+    emit_defaults_fit(
+        emitter,
+        ctx,
+        original,
+        DefaultsFitTarget::any_convention_rest(target.arity),
+    )?;
+    emitter.emit_else();
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.emit_end();
+    emitter.emit_end();
     Ok(())
 }
 
@@ -629,6 +707,16 @@ impl DefaultsFitTarget {
             arity,
             is_void: None,
             ends_in_rest: false,
+        }
+    }
+
+    /// A closure of `arity` arguments, returning by either convention and
+    /// ending in a rest parameter.
+    fn any_convention_rest(arity: u8) -> Self {
+        Self {
+            arity,
+            is_void: None,
+            ends_in_rest: true,
         }
     }
 

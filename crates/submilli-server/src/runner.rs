@@ -358,8 +358,7 @@ async fn run_inner(
     crate::metrics::compile_phases(&compiled.timings);
 
     let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let mut data =
-        StoreData::with_vfs_and_cap(runtime.run_id.clone(), vfs, runtime.config.max_store_bytes);
+    let mut data = StoreData::with_vfs_and_config(runtime.run_id.clone(), vfs, runtime.config);
     data.effects = services.effects;
     if let Some(filesystem) = services.filesystem {
         data.filesystem = filesystem;

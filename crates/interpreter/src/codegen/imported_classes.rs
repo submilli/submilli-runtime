@@ -174,6 +174,7 @@ pub fn reconstruct(
     ta: &TypedAst,
     usage: &DependencyUsage,
     intrinsics: IntrinsicTypeIndices,
+    validator_bodies: &super::recursive_validators::ValidatorBodies,
     file: crate::FileId,
     types: &mut TypeSection,
     next_type_idx: &mut u32,
@@ -193,6 +194,7 @@ pub fn reconstruct(
             class,
             &layouts,
             intrinsics,
+            validator_bodies,
             file,
             types,
             next_type_idx,
@@ -450,6 +452,7 @@ fn reconstruct_one(
     class: &ClassInfo<'_>,
     layouts: &BTreeMap<MangledName, ImportedClassLayout>,
     intrinsics: IntrinsicTypeIndices,
+    validator_bodies: &super::recursive_validators::ValidatorBodies,
     file: crate::FileId,
     types: &mut TypeSection,
     next_type_idx: &mut u32,
@@ -559,17 +562,11 @@ fn reconstruct_one(
         .unwrap_or_default();
     for (name, (param_tys, ret_ty, accessor)) in &methods {
         let argument_metadata = match class.methods.get(name) {
-            Some(sig) if accessor.is_none() => {
-                super::call_arguments::metadata(sig.params.iter().map(|param| {
-                    (
-                        param
-                            .default
-                            .as_ref()
-                            .or(param.optional.then_some(&crate::DefaultValue::Undefined)),
-                        param.rest,
-                    )
-                }))
-            }
+            Some(sig) if accessor.is_none() => super::call_arguments::param_metadata(
+                &sig.params,
+                symbols.authored_fn_param_types(&crate::mangle::extend(mangled, name)),
+                Some(validator_bodies),
+            )?,
             _ => None,
         };
         let generic = accessor.is_none()

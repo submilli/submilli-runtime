@@ -85,6 +85,8 @@ requires:
 - capability: http.post
   filter: host == "gmail.googleapis.com"
 - capability: http.post
+  filter: host == "gmail.googleapis.com" and path == "/batch/gmail/v1"
+- capability: http.post
   filter: host == "gmail.googleapis.com" and path == "/gmail/v1/users/me/drafts"
 - capability: http.post
   filter: host == "gmail.googleapis.com" and path == "/gmail/v1/users/me/drafts/send"

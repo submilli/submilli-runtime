@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "65df52a34e0aedaae368899d34e21aeb99a6faa3aba55662becb29c41360b833"
-  confirmedAt: "2026-11-29T11:00:00.000Z"
+  contentHash: "e3754ea839b706fa759e11abfb7aad5abc803cd782a8af4183cd5d374fad4e7e"
+  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 This page lists the limits on a program's run, the fixed limits inside the
@@ -34,6 +34,8 @@ gives all three forms and their precedence. A Blueprint can't raise them.
 | Time | `max_execution_time` | none (`0`) | seconds | One run | `timeout exceeded`, `kind` `timeout` | No |
 | Memory | `max_execution_memory` | 50 | megabytes (1,048,576 bytes) | One run | `memory exhausted`, `kind` `memory_exhausted` | No |
 | Stack | `max_execution_stack` | 512, at most 16,384 | kibibytes | One run | `call stack exhausted`, `kind` `runtime_error` | No |
+| Buffered HTTP response | `http_max_response_size` | 50 | megabytes (1,048,576 bytes) | One `submilli:http` request (except `download`) | `RangeError`, whose message suggests `http.download` | Yes |
+| Streaming HTTP download | `http_max_download_size` | 500 | megabytes (1,048,576 bytes) | One `http.download` call (default and ceiling for `maxBytes`) | `RangeError` | Yes |
 | Model tokens, one run | `max_execution_llm_tokens` | 1,000,000 | count, with suffixes | One run | `QuotaExceededError` | Yes, unless `0` |
 | Model tokens, all runs | `max_llm_tokens` | 20,000,000 | count, with suffixes | All live runs on the server | `QuotaExceededError` | Yes |
 | Prompts in flight | `max_llm_concurrency` | 4 | prompts | One `llm.batch` or `llm.texts` call | Further prompts wait | — |
@@ -138,15 +140,18 @@ time, so they handle files larger than the memory limit.
 
 | Limit | Value | When passed |
 | --- | --- | --- |
-| A response body (`http.get` and the other verbs) | 52,428,800 bytes | `RangeError`, whose message suggests `http.download` |
-| `http.download` body | 52,428,800 bytes, or the call's `maxBytes` | `RangeError` |
 | Redirects followed | 10 | `Error` |
 | A request | 30 seconds | `Error` |
 | `http.download` | 60 seconds, or the call's `timeout` | `Error` |
 
-`http.download` writes to a file, so `maxBytes` has no upper bound. The
-filesystem's size limit bounds it. A Blueprint can bound it per call
-with a `max_bytes` filter on `http.download`.
+Buffered response bodies (`http_max_response_size`, 50 MB default) and
+streaming `http.download` transfers (`http_max_download_size`, 500 MB default)
+are operator-configured server limits listed in
+[Limits set by the operator](#limits-set-by-the-operator). `http.download`
+streams to a file, so its default and `maxBytes` ceiling sit at
+`http_max_download_size`; the filesystem's size limit also bounds it, and a
+Blueprint can narrow it per call with a `max_bytes` filter on `http.download`
+or `fs.write`.
 
 ### `submilli:git`
 
@@ -159,7 +164,7 @@ counts against the filesystem's `size_limit`, not against memory.
 | Directory nesting | 64 levels | Error |
 | A new branch or remote name | 250 bytes | Error |
 | A history page | 1 to 1,000 commits, 50 by default | Error |
-| Clone, fetch, and pull history | `clone` and an empty-repository `fetch` default to 50 commits. Later `fetch` and `pull` calls preserve existing shallow or full history. Pass `{ depth }`, `{ shallow: true }`, or `{ shallow: false }` to override | Stops history at the shallow boundary until deepened or unshallowed |
+| Clone, fetch, and pull history | `clone` defaults to shallow single-branch history (50 commits, `singleBranch: true`), and an empty-repository `fetch` defaults to 50 commits. Later `fetch` and `pull` calls preserve existing shallow or full history. Pass `{ depth }`, `{ full: false }`, `{ full: true }`, or `{ singleBranch }` (on `clone`) to override | Stops history at the shallow boundary until deepened or unshallowed |
 | Concurrent Git workers | 4 per server, shared among all programs. Operations have no fixed per-call timeout and stop on caller cancellation (`max_execution_time` ends the run after the call returns) | Waits for a worker until cancelled |
 | A fetch | Half of what the `size_limit` leaves, or 4 GiB without one | Error |
 

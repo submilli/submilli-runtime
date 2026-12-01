@@ -58,10 +58,10 @@ impl Closure {
     }
 
     /// Whether `supplied` arguments can call this function through its
-    /// argument metadata: every parameter past them has a default or is the
-    /// rest parameter, and any beyond its parameters are dropped, as
-    /// JavaScript drops them. A function without argument metadata has neither
-    /// defaults nor a rest parameter, so only its arity matters.
+    /// argument metadata: every parameter past them has a default, is the rest
+    /// parameter, or has a trailing type accepting `undefined`, and any beyond
+    /// its parameters are dropped, as JavaScript drops them. A function without
+    /// argument metadata has none of those, so only its arity matters.
     pub(crate) fn accepts_arguments(
         &self,
         caller: &mut Caller<'_, StoreData>,
@@ -74,7 +74,7 @@ impl Closure {
         Ok(params
             .iter()
             .skip(supplied)
-            .all(|(default, rest)| *rest || default.is_some()))
+            .all(|param| param.rest || param.default.is_some() || param.accepts_undefined))
     }
 
     /// Whether this function declares `count` parameters, the last of them a
@@ -86,7 +86,7 @@ impl Closure {
     ) -> wasmtime::Result<bool> {
         Ok(
             super::arguments::metadata(caller, &self.env)?.is_some_and(|params| {
-                params.len() == count && params.last().is_some_and(|(_, rest)| *rest)
+                params.len() == count && params.last().is_some_and(|param| param.rest)
             }),
         )
     }
@@ -149,7 +149,7 @@ impl Closure {
     ) -> wasmtime::Result<usize> {
         let declared = self.declared_arity(caller)?;
         Ok(match super::arguments::metadata(caller, &self.env)? {
-            Some(params) if params.iter().any(|(_, rest)| *rest) => usize::MAX,
+            Some(params) if params.iter().any(|param| param.rest) => usize::MAX,
             Some(params) => params.len(),
             None => declared,
         })
@@ -170,7 +170,7 @@ impl Closure {
         Ok(match super::arguments::metadata(caller, &self.env)? {
             Some(params) => params
                 .iter()
-                .take_while(|(default, rest)| default.is_none() && !*rest)
+                .take_while(|param| param.default.is_none() && !param.rest)
                 .count(),
             None => declared,
         })
@@ -618,10 +618,8 @@ mod tests {
             move |mut caller, _, _| {
                 Box::new(async move {
                     let ty = super::super::arguments::metadata_type(&mut caller)?;
-                    let encoded = crate::runtime::host::write_submilli_string_struct(
-                        &mut caller,
-                        "[[null,false]]",
-                    )?;
+                    let encoded =
+                        crate::runtime::host::write_submilli_string_struct(&mut caller, "[{}]")?;
                     let pre = wasmtime::StructRefPre::new(&mut caller, ty);
                     let wrapper = wasmtime::StructRef::new(
                         &mut caller,

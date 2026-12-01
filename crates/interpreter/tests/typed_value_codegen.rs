@@ -1524,6 +1524,7 @@ fn super_method_call_reaches_global_prototype_to_string() {
                         span: expr.span,
                     },
                     args: vec![],
+                    type_args: vec![],
                 };
                 replaced += 1;
             }
@@ -1584,6 +1585,7 @@ fn super_method_call_reaches_global_prototype_to_string() {
                         span: expr.span,
                     },
                     args: args.clone(),
+                    type_args: vec![],
                 };
                 replaced += 1;
             }
@@ -1731,6 +1733,7 @@ fn super_accessor_and_prototype_invalid_targets_fail_cleanly() {
                             span: expr.span,
                         },
                         args: vec![],
+                        type_args: vec![],
                     };
                 }
             }
@@ -6544,4 +6547,649 @@ fn variadic_tuple_reads_length_spread_for_of_and_casts() {
         output,
         "3|4|a|10|20|true|4|4|a:42|ok:2:true|ok:4:true|4|1|3|3|3"
     );
+}
+
+#[test]
+fn sub_2432_rest_tuple_union_and_intersection_at_equal_arity() {
+    let source = r#"
+        function k4(a: number, ...args: number[]): number {
+            return a + args[0] * 10 + args.length * 100;
+        }
+        function fOpt(...args: (number | string | undefined)[]): number {
+            return args.length;
+        }
+        function fUnion(...xs: (number | string)[]): string {
+            return String(xs.length) + xs[0];
+        }
+        function fInter(...xs: number[]): string {
+            return String(xs.length);
+        }
+        function applyTwo(f: (a: number, b: number) => number): number {
+            return f(1, 2);
+        }
+        function main(): string {
+            const r1 = applyTwo(k4);
+            const h: (a: number) => number = fOpt;
+            const r2 = h(9);
+            const g1: (a: number) => string = fUnion;
+            const r3 = g1(7);
+            const g2: (a: number) => string = fInter;
+            const r4 = g2(1);
+            return `${r1}|${r2}|${r3}|${r4}`;
+        }
+    "#;
+    let tuple_one = Type::Tuple(submilli_engine::TupleType {
+        elements: vec![Type::Number],
+        optional: 0,
+        variadic: None,
+    });
+    let tuple_opt = Type::Tuple(submilli_engine::TupleType {
+        elements: vec![
+            Type::Number,
+            Type::union(vec![Type::String, Type::Undefined]),
+        ],
+        optional: 1,
+        variadic: None,
+    });
+    let tuple_union = Type::Union(vec![
+        tuple_one.clone(),
+        Type::Tuple(submilli_engine::TupleType {
+            elements: vec![Type::String, Type::String],
+            optional: 0,
+            variadic: None,
+        }),
+    ]);
+    let arr_intersection = Type::Intersection(vec![
+        Type::Array(Box::new(Type::Number)),
+        Type::Object {
+            fields: std::collections::BTreeMap::from([(
+                "tag".to_string(),
+                submilli_engine::ObjectField::optional(Type::Number),
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+    ]);
+    let output = run(source, move |ast| {
+        let mut retyped = 0;
+        for func in &mut ast.functions {
+            match func.mangled_name.as_str() {
+                "main#k4" => {
+                    func.params[1].ty = tuple_one.clone();
+                    retyped += 1;
+                }
+                "main#fOpt" => {
+                    func.params[0].ty = tuple_opt.clone();
+                    retyped += 1;
+                }
+                "main#fUnion" => {
+                    func.params[0].ty = tuple_union.clone();
+                    retyped += 1;
+                }
+                "main#fInter" => {
+                    func.params[0].ty = arr_intersection.clone();
+                    retyped += 1;
+                }
+                _ => {}
+            }
+        }
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if let TypedExprKind::FunctionRef { mangled, .. } = &expr.kind
+                && let Type::Function { params, .. } = &mut expr.ty
+            {
+                match mangled.as_str() {
+                    "main#k4" => params[1] = tuple_one.clone(),
+                    "main#fOpt" => params[0] = tuple_opt.clone(),
+                    "main#fUnion" => params[0] = tuple_union.clone(),
+                    "main#fInter" => params[0] = arr_intersection.clone(),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(retyped, 4);
+    });
+    assert_eq!(output, "121|1|17|1");
+}
+
+#[test]
+fn sub_2436_closure_with_signature_optional_but_unmarked_param() {
+    let source = r#"
+        function call(f: (s: number) => string): string { return f(1); }
+        type A = { f: (s: readonly string[]) => string };
+        type B = { f: (s: readonly string[], n?: number) => string };
+        function run(v: A | B): string { return v.f(["x"]); }
+        function main(): string {
+            const g: (s: number, n?: number) => string = (s, n) => "x" + (n === undefined ? "u" : n);
+            const b: B = { f: (s, n) => s[0] + (n === undefined ? "u" : n) };
+            return call(g) + "|" + run(b);
+        }
+    "#;
+    let output = run(source, |ast| {
+        // Simulate an alternate front end that leaves `TypedParam.optional = false`
+        // while keeping `optional: 1` on the closure's `Type::Function`.
+        let mut cleared = 0;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if let TypedExprKind::Closure { params, .. } = &mut expr.kind
+                && params.len() == 2
+            {
+                params[1].optional = false;
+                params[1].default = None;
+                cleared += 1;
+            }
+        }
+        assert_eq!(cleared, 2);
+    });
+    assert_eq!(output, "xu|xu");
+}
+
+#[test]
+fn sub_2456_for_of_intersection_and_erased_mapped_bounds() {
+    let source = r#"
+        function walkArrIntersection(xs: number[]): number {
+            let n = 0;
+            for (const _v of xs) n += 1;
+            return n;
+        }
+        function walkGenericArr<T>(xs: T[]): number {
+            let n = 0;
+            for (const _v of xs) n += 1;
+            return n;
+        }
+        function walkReadonlySet(xs: Set<number>): number {
+            let sum = 0;
+            for (const v of xs) sum += v;
+            return sum;
+        }
+        function walkReadonlyMap(xs: Map<string, number>): number {
+            let sum = 0;
+            for (const [, v] of xs) sum += v;
+            return sum;
+        }
+        function walkRequiredString(xs: string): string {
+            let out = "";
+            for (const ch of xs) out = ch + out;
+            return out;
+        }
+        function walkTaggedSet(xs: Set<number>): number {
+            let sum = 0;
+            for (const v of xs) sum += v;
+            return sum;
+        }
+        function walkTaggedMap(xs: Map<string, number>): number {
+            let sum = 0;
+            for (const [, v] of xs) sum += v;
+            return sum;
+        }
+        function walkTaggedIterator(it: Iterator<number>): number {
+            let sum = 0;
+            for (const v of it) sum += v;
+            return sum;
+        }
+        function walkIterAndIterable(xs: Set<number>): number {
+            let sum = 0;
+            for (const v of xs) sum += v;
+            return sum;
+        }
+        function main(): string {
+            const a = walkArrIntersection([10, 20]);
+            const b = walkGenericArr([1, 2, 3]);
+            const c = walkReadonlySet(new Set([1, 2]));
+            const d = walkReadonlyMap(new Map([["a", 1], ["b", 2]]));
+            const e = walkRequiredString("abc");
+            const f = walkTaggedSet(new Set([4, 5]));
+            const g = walkTaggedMap(new Map([["x", 2], ["y", 3]]));
+            const h = walkTaggedIterator([6, 7].values());
+            const i = walkIterAndIterable(new Set([8, 9]));
+            return `${a}|${b}|${c}|${d}|${e}|${f}|${g}|${h}|${i}`;
+        }
+    "#;
+    let arr_inter = Type::Intersection(vec![
+        Type::Array(Box::new(Type::Number)),
+        Type::Array(Box::new(Type::String)),
+    ]);
+    let generic_inter = Type::Intersection(vec![
+        Type::TypeVar("T".to_string()),
+        Type::Array(Box::new(Type::Unknown)),
+    ]);
+    let tag_obj = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "tag".to_string(),
+            submilli_engine::ObjectField::optional(Type::Number),
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let tagged_set = Type::Intersection(vec![
+        Type::prelude_interface("Set", vec![Type::Number]),
+        tag_obj.clone(),
+    ]);
+    let tagged_map = Type::Intersection(vec![
+        Type::prelude_interface("Map", vec![Type::String, Type::Number]),
+        tag_obj.clone(),
+    ]);
+    let tagged_iterator = Type::Intersection(vec![
+        Type::prelude_interface("Iterator", vec![Type::Number]),
+        tag_obj,
+    ]);
+    let iter_and_iterable = Type::Intersection(vec![
+        Type::prelude_interface("Iterator", vec![Type::Number]),
+        Type::prelude_interface("Iterable", vec![Type::Number]),
+    ]);
+    let mapped_erased = |target: Type| Type::Mapped {
+        key: "K".to_string(),
+        constraint: Box::new(Type::KeyOf(Box::new(target.clone()))),
+        name: None,
+        template: Box::new(Type::IndexedAccess {
+            object: Box::new(target),
+            index: Box::new(Type::TypeVar("K".to_string())),
+        }),
+        readonly: submilli_engine::types::MappedModifier::Add,
+        optional: submilli_engine::types::MappedModifier::Keep,
+    };
+    let readonly_set = mapped_erased(Type::prelude_interface("Set", vec![Type::Number]));
+    let readonly_map = mapped_erased(Type::prelude_interface(
+        "Map",
+        vec![Type::String, Type::Number],
+    ));
+    let required_str = mapped_erased(Type::String);
+
+    let output = run(source, move |ast| {
+        let mut rewritten = 0;
+        let targets = [
+            ("main#walkArrIntersection", arr_inter),
+            ("main#walkGenericArr", generic_inter),
+            ("main#walkReadonlySet", readonly_set),
+            ("main#walkReadonlyMap", readonly_map),
+            ("main#walkRequiredString", required_str),
+            ("main#walkTaggedSet", tagged_set),
+            ("main#walkTaggedMap", tagged_map),
+            ("main#walkTaggedIterator", tagged_iterator),
+            ("main#walkIterAndIterable", iter_and_iterable),
+        ];
+        for (fn_name, new_ty) in targets {
+            let body = ast
+                .functions
+                .iter_mut()
+                .find(|f| f.mangled_name.as_str() == fn_name)
+                .map(|f| {
+                    f.params[0].ty = new_ty.clone();
+                    f.body
+                })
+                .unwrap();
+            let stmts = match &ast.try_stmt(body).unwrap().kind {
+                TypedStmtKind::Block(stmts) => stmts.clone(),
+                _ => panic!("expected block"),
+            };
+            for stmt_id in stmts {
+                let iter_expr = match &mut ast.try_stmt_mut(stmt_id).unwrap().kind {
+                    TypedStmtKind::ForOf { iter, kind, .. } => {
+                        *kind = if fn_name == "main#walkTaggedIterator" {
+                            submilli_engine::ForOfKind::Iterator
+                        } else {
+                            submilli_engine::ForOfKind::Iterable
+                        };
+                        Some(*iter)
+                    }
+                    _ => None,
+                };
+                if let Some(iter_id) = iter_expr {
+                    ast.try_expr_mut(iter_id).unwrap().ty = new_ty.clone();
+                    rewritten += 1;
+                }
+            }
+        }
+        assert_eq!(rewritten, 9);
+    });
+    assert_eq!(output, "2|3|3|3|cba|9|5|13|17");
+}
+
+#[test]
+fn sub_2459_switch_unboxed_discriminant_with_mismatched_literal_cases() {
+    let source = r#"
+        enum NumEnum { A = 1, B = 2 }
+        function onNumber(x: number): number {
+            switch (x) {
+                case 5: return 10;
+                default: return 2;
+            }
+        }
+        function onBoolean(b: boolean): number {
+            switch (b) {
+                case true: return 11;
+                default: return 3;
+            }
+        }
+        function onEnum(e: NumEnum): number {
+            switch (e) {
+                case NumEnum.A: return 12;
+                default: return 4;
+            }
+        }
+        function onString(s: string): number {
+            switch (s) {
+                case "ok": return 13;
+                default: return 5;
+            }
+        }
+        function main(): string {
+            return [
+                onNumber(1),
+                onNumber(5),
+                onBoolean(false),
+                onBoolean(true),
+                onEnum(NumEnum.B),
+                onEnum(NumEnum.A),
+                onString("no"),
+                onString("ok"),
+            ].join("|");
+        }
+    "#;
+    let output = run(source, |ast| {
+        let mut injected = 0;
+        for func in ast.functions.clone() {
+            let extra_cases: Vec<submilli_engine::TypedSwitchValue> =
+                match func.mangled_name.as_str() {
+                    "main#onNumber" | "main#onEnum" => vec![
+                        submilli_engine::TypedSwitchValue::Null { span: func.span },
+                        submilli_engine::TypedSwitchValue::Undefined { span: func.span },
+                        submilli_engine::TypedSwitchValue::String {
+                            value: "1".to_string(),
+                            span: func.span,
+                        },
+                        submilli_engine::TypedSwitchValue::Boolean {
+                            value: true,
+                            span: func.span,
+                        },
+                    ],
+                    "main#onBoolean" => vec![
+                        submilli_engine::TypedSwitchValue::Null { span: func.span },
+                        submilli_engine::TypedSwitchValue::Undefined { span: func.span },
+                        submilli_engine::TypedSwitchValue::Number {
+                            value: 1.0,
+                            span: func.span,
+                        },
+                        submilli_engine::TypedSwitchValue::String {
+                            value: "a".to_string(),
+                            span: func.span,
+                        },
+                    ],
+                    "main#onString" => vec![
+                        submilli_engine::TypedSwitchValue::Null { span: func.span },
+                        submilli_engine::TypedSwitchValue::Undefined { span: func.span },
+                        submilli_engine::TypedSwitchValue::Number {
+                            value: 1.0,
+                            span: func.span,
+                        },
+                        submilli_engine::TypedSwitchValue::Boolean {
+                            value: true,
+                            span: func.span,
+                        },
+                    ],
+                    _ => continue,
+                };
+            let stmts = match &ast.try_stmt(func.body).unwrap().kind {
+                TypedStmtKind::Block(stmts) => stmts.clone(),
+                _ => continue,
+            };
+            let bad_val = ast
+                .try_push_expr(TypedExpr {
+                    kind: TypedExprKind::Number(99.0),
+                    span: func.span,
+                    ty: Type::Number,
+                })
+                .unwrap();
+            let bad_ret = ast
+                .try_push_stmt(submilli_engine::TypedStmt {
+                    kind: TypedStmtKind::Return(Some(bad_val)),
+                    span: func.span,
+                })
+                .unwrap();
+            for stmt_id in stmts {
+                if let TypedStmtKind::Switch { cases, .. } =
+                    &mut ast.try_stmt_mut(stmt_id).unwrap().kind
+                {
+                    cases.insert(
+                        0,
+                        submilli_engine::TypedSwitchCase {
+                            values: extra_cases.clone(),
+                            body: bad_ret,
+                            span: func.span,
+                        },
+                    );
+                    injected += 1;
+                }
+            }
+        }
+        assert_eq!(injected, 4);
+    });
+    assert_eq!(output, "2|10|3|11|4|12|5|13");
+}
+
+#[test]
+fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
+    use std::collections::BTreeMap;
+    use submilli_engine::{
+        Dispatch, GenericParameters, MethodOverload, MethodSig, PackageDeclaration, Param, Span,
+        TypeKind, TypeSymbol,
+    };
+
+    let mut dep = PackageDeclaration::with_package("@test/overloads");
+    let make_param = |name: &str, ty: Type, rest: bool| Param {
+        name: name.into(),
+        ty,
+        optional: false,
+        default: None,
+        rest,
+    };
+    dep.types.insert(
+        "OverloadedFailRest".into(),
+        TypeSymbol {
+            name: "OverloadedFailRest".into(),
+            mangled_name: submilli_engine::mangle::package_symbol(
+                "@test/overloads",
+                "OverloadedFailRest",
+            ),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Interface {
+                extends: vec![],
+                generics: GenericParameters::default(),
+                methods: BTreeMap::from([(
+                    "f".into(),
+                    MethodSig {
+                        generics: GenericParameters::default(),
+                        params: vec![
+                            make_param("a", Type::String, false),
+                            make_param("r", Type::Array(Box::new(Type::String)), true),
+                        ],
+                        ret: Type::Number,
+                        predicate: None,
+                        optional: false,
+                        overloads: vec![MethodOverload {
+                            generics: GenericParameters::default(),
+                            params: vec![
+                                make_param("a", Type::Number, false),
+                                make_param("b", Type::Number, false),
+                            ],
+                            ret: Type::Number,
+                            predicate: None,
+                        }],
+                        doc: None,
+                    },
+                )]),
+                properties: BTreeMap::new(),
+                index: None,
+                more_indexes: vec![],
+                call: None,
+                construct: None,
+                dispatch: Dispatch::VTable,
+                doc: None,
+            },
+        },
+    );
+    dep.types.insert(
+        "OptionalOverloadedRest".into(),
+        TypeSymbol {
+            name: "OptionalOverloadedRest".into(),
+            mangled_name: submilli_engine::mangle::package_symbol(
+                "@test/overloads",
+                "OptionalOverloadedRest",
+            ),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Interface {
+                extends: vec![],
+                generics: GenericParameters::default(),
+                methods: BTreeMap::from([(
+                    "f".into(),
+                    MethodSig {
+                        generics: GenericParameters::default(),
+                        params: vec![],
+                        ret: Type::Number,
+                        predicate: None,
+                        optional: true,
+                        overloads: vec![
+                            MethodOverload {
+                                generics: GenericParameters::default(),
+                                params: vec![make_param("a", Type::String, false)],
+                                ret: Type::Number,
+                                predicate: None,
+                            },
+                            MethodOverload {
+                                generics: GenericParameters::default(),
+                                params: vec![
+                                    make_param("a", Type::Number, false),
+                                    make_param("r", Type::Array(Box::new(Type::Number)), true),
+                                ],
+                                ret: Type::Number,
+                                predicate: None,
+                            },
+                        ],
+                        doc: None,
+                    },
+                )]),
+                properties: BTreeMap::new(),
+                index: None,
+                more_indexes: vec![],
+                call: None,
+                construct: None,
+                dispatch: Dispatch::VTable,
+                doc: None,
+            },
+        },
+    );
+
+    let source = r#"
+        import type { OverloadedFailRest, OptionalOverloadedRest } from "@test/overloads";
+
+        function callOptionalChain(v: OverloadedFailRest | undefined): number | undefined {
+            return v?.f("x", "a", "b");
+        }
+
+        function callDoubleOptional(v: OptionalOverloadedRest | undefined): number | undefined {
+            return v?.f?.(1, 2, 3);
+        }
+
+        function main(): string {
+            const o: OverloadedFailRest = {
+                f: (a: string | number, ...r: (string | number)[]): number =>
+                    typeof a === "number" ? a + r.length * 100 + (r[0] as number) : r.length,
+            };
+            const opt: OptionalOverloadedRest = {
+                f: (a?: string | number, ...r: number[]): number =>
+                    typeof a === "number" ? a + r.length * 100 + (r.length > 0 ? r[0] : 0) : 7,
+            };
+            let spreadRuns = 0;
+            function emptyArgs(): Parameters<() => void> {
+                spreadRuns += 1;
+                return [];
+            }
+            const zeroRes = opt.f?.(...emptyArgs());
+            return [
+                o.f(1, 2),
+                o.f("x", "a", "b"),
+                callOptionalChain(o),
+                opt.f?.(1, 2, 3),
+                callDoubleOptional(opt),
+                zeroRes,
+                spreadRuns,
+            ].join("|");
+        }
+    "#;
+
+    let compiled = submilli_engine::compile::compile_script_checked(
+        source,
+        "overloaded-rest.ts",
+        FileId(0),
+        &[&dep],
+        &[],
+    )
+    .expect("overloaded rest interface script compiles");
+    let output = pollster::block_on(RuntimeConfig::default().run_compiled(&compiled))
+        .expect("overloaded rest interface script runs")
+        .value
+        .expect("main returns string");
+    assert_eq!(output, "103|2|2|203|203|7|1");
+}
+
+// `super.m(...)` of a method with type parameters of its own passes the call's
+// type arguments as the body's `$types` environment, so the body's run-time
+// check of `U` sees them. The engine front end rejects the call and a cast to
+// `U`, so the test supplies both nodes in place of markers.
+fn super_parse(type_arg: Type) -> String {
+    let source = r#"
+        function castMarker(value: unknown): unknown { return value; }
+        function superParseMarker(value: unknown): unknown { return value; }
+        class A {
+            parse<U>(value: unknown): unknown { return castMarker(value); }
+        }
+        class B extends A {
+            run(): unknown { return superParseMarker(5); }
+        }
+        function main(): string {
+            try {
+                return String(new B().run());
+            } catch (e: TypeError) {
+                return e.message.indexOf("expected U") >= 0 ? "mismatch" : e.message;
+            }
+        }
+    "#;
+    run(source, move |ast| {
+        let mut replaced = 0;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr(id).unwrap().clone();
+            let TypedExprKind::Call { mangled, args, .. } = &expr.kind else {
+                continue;
+            };
+            match mangled.as_str() {
+                "main#castMarker" => {
+                    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::Cast {
+                        value: args[0],
+                        target_ty: Type::TypeVar("U".into()),
+                        check: Some(Box::new(Type::TypeVar("U".into()))),
+                    };
+                }
+                "main#superParseMarker" => {
+                    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::SuperMethodCall {
+                        owner: submilli_engine::mangle::package_symbol("main", "A"),
+                        name: Ident {
+                            name: "parse".into(),
+                            span: expr.span,
+                        },
+                        args: args.clone(),
+                        type_args: vec![type_arg.clone()],
+                    };
+                }
+                _ => continue,
+            }
+            replaced += 1;
+        }
+        assert_eq!(replaced, 2);
+    })
+}
+
+#[test]
+fn super_method_call_passes_the_methods_type_arguments() {
+    assert_eq!(super_parse(Type::Number), "5");
+    assert_eq!(super_parse(Type::String), "mismatch");
 }

@@ -5,6 +5,7 @@ import {
     ReplyInput,
     LabelChanges,
     SearchOptions,
+    ThreadRef,
     Header,
     replyRecipients,
     draftRecipients,
@@ -30,10 +31,12 @@ function main(): void {
     const reply: ReplyInput = { messageId: "m1", text: "Thanks", replyAll: true };
     const labels: LabelChanges = { addLabelIds: ["STARRED"], removeLabelIds: ["UNREAD"] };
     const search: SearchOptions = { limit: 20, includeSpamTrash: false };
+    const threadRef: ThreadRef = { id: "t1", subject: "Hello", snippet: "Plain body", historyId: "1" };
     assert(email.attachments !== undefined && email.attachments.length === 1, "VFS attachments are represented");
     assert(reply.replyAll === true, "reply-all is explicit");
     assert(labels.addLabelIds !== undefined && labels.addLabelIds.length === 1, "label changes are explicit");
     assert(search.limit === 20, "searches are bounded");
+    assert(threadRef.subject === "Hello", "thread search results include subject");
 
     label("an unbound access token is reported before any request");
     let tokenFailure = "none";

@@ -510,8 +510,8 @@ fn execute_on_this_thread(
         }
         vfs = vfs.with_measured_limit(limit, measured.ok());
     }
-    // Use with_vfs_and_cap directly rather than RuntimeConfig::run to keep console output streaming, not buffered.
-    let mut data = StoreData::with_vfs_and_cap(RunId::generate()?, vfs, cfg.max_store_bytes);
+    // Use with_vfs_and_config directly rather than RuntimeConfig::run to keep console output streaming, not buffered.
+    let mut data = StoreData::with_vfs_and_config(RunId::generate()?, vfs, &cfg);
     data.variables = Arc::clone(&variables);
     data.vfs_info.size_limit = size_limit;
     data.install_type_info(compiled.type_info.clone());

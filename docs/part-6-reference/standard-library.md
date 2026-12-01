@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "605e5e76db635111115a9a240e7163d8d988b769a53e09a438eb8a01c176d3ba"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
+  contentHash: "a7cc8eff8b1785c6184bc0b0cfee6d06446340e7f5e0d40846dd2a95b8ac5a6b"
+  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 This page describes what each `submilli:` module does, the capabilities
@@ -69,8 +69,10 @@ With `--blueprint`, they list only those the Blueprint lets it use.
 - HTTPS, unless the Blueprint sets `allow_insecure_http: true`.
 - Redirects, up to 10, are each checked against the caller's rules before
   they are sent. A redirect to another origin drops the credential headers.
-- A request times out after 30 seconds and a download after 60. A
-  response body may be up to 50 MB, and a download up to its `maxBytes`.
+- A request times out after 30 seconds and a download after 60. A buffered
+  response body is limited by `http_max_response_size` (50 MB by default), and
+  a streaming download defaults to and is capped by `http_max_download_size`
+  (500 MB by default; narrowable per call via `maxBytes`).
 - On a server, hosts that resolve to private addresses are refused unless the
   server allows them ([Server settings](/docs/reference/server-settings)).
 
@@ -101,15 +103,15 @@ Blueprint's `git` block sets the identity that authors every commit and the
 | Method | Capability | Behavior |
 | --- | --- | --- |
 | `Repository.init` | `git.init` | Creates the directory and refuses an existing repository. Does not require `git.open` |
-| `Repository.clone` | `git.clone` | Shallow (50 commits) by default. Pass `{ depth }` to change the depth, or `{ shallow: false }` for full history. Needs no `git.init`, `git.open`, `git.fetch` or `fs.*` rule |
+| `Repository.clone` | `git.clone` | Shallow single-branch (50 commits, `singleBranch: true`) by default. Pass `{ depth }` to change the depth, `{ singleBranch: false }` to fetch all remote branches, or `{ full: true }` for full history of all branches (`branch` implies `singleBranch: true`). Needs no `git.init`, `git.open`, `git.fetch` or `fs.*` rule |
 | `Repository.open`, constructor | `git.open` | Opens `path`'s `.git` directory. A denial is the same whether the repository exists. Checked again for the current caller on every later call |
 | `status`, `log`, `diff`, `show`, `ls`, `branches`, `remotes` | `git.read` | Read only. `ls` lists one directory at a commit; `log` can start at a ref and keep only commits that changed one file |
 | `add` | `git.write` | At most 10,000 paths per call, `.` selects the working tree, and deletions are staged |
 | `commit` | `git.commit` (`branch` is the current branch) | Refuses an empty message, and an empty commit unless `allowEmpty` is true. Does not require `git.write` |
 | `createBranch`, `switchBranch` | `git.write` | `createBranch` never overwrites an existing branch. `switchBranch` requires a clean working tree, untracked files included |
 | `addRemote`, `setRemoteUrl` | `git.write` | HTTPS URLs only |
-| `fetch` | `git.fetch` | Defaults to `origin`. With no branch, fetches every remote branch and checks each. Empty repositories default to 50 commits, and later calls preserve existing history unless `{ depth }`, `{ shallow: true }`, or `{ shallow: false }` is passed. Does not require `git.write` |
-| `pull` | `git.fetch` | Fetches and fast-forwards the current branch, preserving existing shallow or full history unless `{ depth }`, `{ shallow: true }`, or `{ shallow: false }` is passed. Refuses divergence and a dirty working tree |
+| `fetch` | `git.fetch` | Defaults to `origin`. With no branch, fetches every remote branch and checks each. Empty repositories default to 50 commits, and later calls preserve existing history unless `{ depth }`, `{ full: false }`, or `{ full: true }` is passed. Does not require `git.write` |
+| `pull` | `git.fetch` | Fetches and fast-forwards the current branch, preserving existing shallow or full history unless `{ depth }`, `{ full: false }`, or `{ full: true }` is passed. Refuses divergence and a dirty working tree |
 | `push` | `git.push` | Defaults to `origin` and the current branch. Fast-forward and new branches only; refuses detached `HEAD` and non-fast-forward updates |
 
 
@@ -539,7 +541,7 @@ A repository under the VFS root.
 
 | Member | Capability | Description |
 | --- | --- | --- |
-| `static clone(url: string, path: string, options?: { branch?: string; depth?: number; shallow?: boolean }): Repository` | `git.clone { path, remote: $url, remoteName: "origin", branch: string }` | Shallow-clone an HTTPS repository (default depth 50, pass { depth } to change it or { shallow: false } for full history) into an empty VFS directory, following remote HEAD unless branch is specified. |
+| `static clone(url: string, path: string, options?: { branch?: string; depth?: number; full?: boolean; singleBranch?: boolean }): Repository` | `git.clone { path, remote: $url, remoteName: "origin", branch: string }` | Shallow single-branch clone of an HTTPS repository (default depth 50, singleBranch true) into an empty VFS directory, following remote HEAD unless branch is specified. Pass { depth } to change depth, { singleBranch: false } to fetch all remote branches, or { full: true } for full history of all branches (branch implies singleBranch true). |
 | `static init(path: string, options?: { branch?: string }): Repository` | `git.init { path }` | Initialize a repository, default branch main. |
 | `static open(path: string): Repository` | `git.open { path }` | Open an ordinary repository under the VFS root. |
 | `constructor(path: string)` |  |  |
@@ -549,10 +551,10 @@ A repository under the VFS root.
 | `commit(message: string, options?: { allowEmpty?: boolean }): string` | `git.commit { path: string, branch: string }` | Commit staged changes with Blueprint identity and return the commit ID. |
 | `createBranch(name: string, start?: string): void` | `git.write { path: string }` | Create a branch without overwriting an existing branch. |
 | `diff(options?: { from?: string; mode?: string; to?: string }): { binaryPaths: string[]; patch: string }` | `git.read { path: string }` | Compare working (default), staged, or refs (requires from and to). |
-| `fetch(remote?: string, branch?: string, options?: { depth?: number; shallow?: boolean }): { branches: string[] }` | `git.fetch { path: string, remoteName: $remote, remote: string, branch: string }` | Fetch remote-tracking branches, defaulting to shallow depth 50 in an empty repository and preserving existing shallow or full history otherwise; pass { depth } or { shallow: true } for a shallow fetch, or { shallow: false } for full history / unshallowing. |
+| `fetch(remote?: string, branch?: string, options?: { depth?: number; full?: boolean }): { branches: string[] }` | `git.fetch { path: string, remoteName: $remote, remote: string, branch: string }` | Fetch remote-tracking branches, defaulting to shallow depth 50 in an empty repository and preserving existing shallow or full history otherwise; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. |
 | `log(options?: { limit?: number; offset?: number; path?: string; ref?: string }): { commits: { authorEmail: string; authorName: string; id: string; message: string }[]; nextOffset?: number }` | `git.read { path: string }` | Read history, default 50 commits from HEAD; limit 1..1000, nonnegative integer offset; path keeps commits that changed that file and ref starts at that commit. |
 | `ls(ref: string, path?: string): { kind: string; path: string }[]` | `git.read { path: string }` | List files and directories in a repository-relative directory at a commit. |
-| `pull(remote?: string, branch?: string, options?: { depth?: number; shallow?: boolean }): { current: string; previous: string }` | `git.fetch { path: string, remoteName: $remote, remote: string, branch: string }` | Fetch and fast-forward the current branch under git.fetch, preserving existing shallow or full history by default; pass { depth } or { shallow: true } for a shallow fetch, or { shallow: false } for full history / unshallowing. |
+| `pull(remote?: string, branch?: string, options?: { depth?: number; full?: boolean }): { current: string; previous: string }` | `git.fetch { path: string, remoteName: $remote, remote: string, branch: string }` | Fetch and fast-forward the current branch under git.fetch, preserving existing shallow or full history by default; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. |
 | `push(remote?: string, branch?: string): { branch: string; current: string; previous?: string; upToDate: boolean }` | `git.push { path: string, remoteName: $remote, remote: string, branch: string }` | Push a local branch to an HTTPS remote under git.push. |
 | `remotes(): { name: string; url: string }[]` | `git.read { path: string }` | List named remotes without credentials. |
 | `setRemoteUrl(name: string, url: string): void` | `git.write { path: string }` | Update an existing remote's HTTPS URL. |

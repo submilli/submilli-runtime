@@ -16,6 +16,7 @@ TypedAst {
     nested_function_names: {},
     placeholder_closures: {},
     authored_arguments: {},
+    rest_packed_calls: {},
     authored_parameter_types: {
         (
             0,

@@ -1276,42 +1276,56 @@ fn emit_case_comparison(
         emit_boxed_case_comparison(emitter, ctx, disc_local, &case_ty, value)?;
         return Ok(());
     }
-    match value {
-        TypedSwitchValue::Expr { comparison, .. } => {
+    match (value, disc_val) {
+        (TypedSwitchValue::Expr { comparison, .. }, _) => {
             emit_expr(emitter, ctx, *comparison)?;
         }
-        TypedSwitchValue::Undefined { .. } => {
+        (TypedSwitchValue::Undefined { .. }, ValType::Ref(_)) => {
             emitter.instruction(Instruction::LocalGet(disc_local));
             super::expr::emit_is_undefined(emitter, ctx)?;
         }
-        TypedSwitchValue::Null { .. } => {
-            // case null: accepted only when discriminant can hold null (nullable ref)
+        (TypedSwitchValue::Null { .. }, ValType::Ref(_)) => {
             emitter.instruction(Instruction::LocalGet(disc_local));
             emitter.instruction(Instruction::RefIsNull);
         }
-        TypedSwitchValue::Number { value, .. } => {
+        (
+            TypedSwitchValue::Number { value, .. }
+            | TypedSwitchValue::Enum {
+                value: EnumVariantPayload::Number(value),
+                ..
+            },
+            ValType::F64,
+        ) => {
             emitter.instruction(Instruction::LocalGet(disc_local));
             emitter.instruction(Instruction::F64Const((*value).into()));
             emitter.instruction(Instruction::F64Eq);
         }
-        TypedSwitchValue::Boolean { value, .. } => {
+        (TypedSwitchValue::Boolean { value, .. }, ValType::I32) => {
             emitter.instruction(Instruction::LocalGet(disc_local));
-            emitter.instruction(Instruction::I32Const(if *value { 1 } else { 0 }));
+            emitter.instruction(Instruction::I32Const(i32::from(*value)));
             emitter.instruction(Instruction::I32Eq);
         }
-        TypedSwitchValue::String { value, .. } => {
+        (
+            TypedSwitchValue::String { value, .. }
+            | TypedSwitchValue::Enum {
+                value: EnumVariantPayload::String(value),
+                ..
+            },
+            ValType::Ref(_),
+        ) => {
             emit_string_compare(emitter, ctx, disc_local, disc_val, value)?;
         }
-        TypedSwitchValue::Enum { value: payload, .. } => match payload {
-            EnumVariantPayload::Number(n) => {
-                emitter.instruction(Instruction::LocalGet(disc_local));
-                emitter.instruction(Instruction::F64Const((*n).into()));
-                emitter.instruction(Instruction::F64Eq);
-            }
-            EnumVariantPayload::String(s) => {
-                emit_string_compare(emitter, ctx, disc_local, disc_val, s)?;
-            }
-        },
+        (
+            TypedSwitchValue::Undefined { .. }
+            | TypedSwitchValue::Null { .. }
+            | TypedSwitchValue::Number { .. }
+            | TypedSwitchValue::Boolean { .. }
+            | TypedSwitchValue::String { .. }
+            | TypedSwitchValue::Enum { .. },
+            _,
+        ) => {
+            emitter.instruction(Instruction::I32Const(0));
+        }
     };
     Ok(())
 }

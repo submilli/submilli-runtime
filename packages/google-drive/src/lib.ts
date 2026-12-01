@@ -18,7 +18,7 @@ const GOOGLE_API = "https://www.googleapis.com/";
 const API = GOOGLE_API + "drive/v3";
 const UPLOAD_API = GOOGLE_API + "upload/drive/v3";
 const CHUNK_SIZE = 8388608;
-const DOWNLOAD_MAX_BYTES = 20000000;
+const DOWNLOAD_MAX_BYTES = 52428800;
 // Exactly one `@` between two runs of printable ASCII, without the characters RFC 5322 reserves
 // for address syntax, `()<>[]:;\,"`, so one value names one account.
 const BARE_ADDRESS = /^[!#-'*+\-.\/0-9=?A-Z^_`a-z{|}~]+@[!#-'*+\-.\/0-9=?A-Z^_`a-z{|}~]+$/;
@@ -27,7 +27,12 @@ const DOMAIN_NAME = /^[A-Za-z0-9.-]+$/;
 const TRAILING_DOTS = /\.+$/;
 // One Drive file or folder ID, or an alias such as `root`.
 const DRIVE_ID = /^[A-Za-z0-9_-]+$/;
+// Drive comment and reply IDs (allows dots for legacy IDs, excluding `.` and `..`).
+const COMMENT_RESOURCE_ID = /^[A-Za-z0-9._-]+$/;
 const FILE_FIELDS = "id,name,mimeType,size,createdTime,modifiedTime,webViewLink,webContentLink,parents,trashed,starred,driveId,description";
+const AUTHOR_FIELDS = "author(displayName,emailAddress,photoLink,me)";
+const REPLY_FIELDS = "id,content,htmlContent,createdTime,modifiedTime,deleted,action," + AUTHOR_FIELDS;
+const COMMENT_FIELDS = "id,content,htmlContent,createdTime,modifiedTime,deleted,resolved,anchor,quotedFileContent(mimeType,value)," + AUTHOR_FIELDS + ",replies(" + REPLY_FIELDS + ")";
 
 /** A Google Drive API or file-transfer error with stable fields. */
 export class DriveError extends Error {
@@ -154,7 +159,7 @@ export interface FileDownloadOptions {
     exportMimeType?: string;
     /** Replace the destination VFS file if it already exists. */
     overwrite?: boolean;
-    /** Non-negative integer byte limit; defaults to 20 MB. The runtime tier limit still applies. */
+    /** Non-negative integer byte limit; defaults to 50 MiB (52428800). The runtime tier limit still applies. */
     maxBytes?: number;
 }
 
@@ -251,6 +256,168 @@ interface PermissionCreateBody {
     emailAddress?: string;
     domain?: string;
     allowFileDiscovery?: boolean;
+}
+
+/** Author of a Drive comment or reply. */
+export interface CommentAuthor {
+    /** Display name of the user; empty string when absent. */
+    displayName: string;
+    /** Email address of the user; empty string when omitted by Drive. */
+    emailAddress: string;
+    /** Profile photo URL; empty string when absent. */
+    photoLink: string;
+    /** Whether this user is the authenticated user. */
+    me: boolean;
+}
+
+/** Snippet of file content quoted by a comment for context. */
+export interface QuotedFileContent {
+    /** MIME type of the quoted content (e.g. `"text/html"` or `"text/plain"`). */
+    mimeType: string;
+    /** Quoted content snippet. */
+    value: string;
+}
+
+/** Action a comment reply can perform on its parent comment. */
+export type ReplyAction = "resolve" | "reopen";
+
+/** A reply on a Google Drive comment (Docs, Sheets, Slides, and Drive files). */
+export interface CommentReply {
+    /** Stable reply ID. */
+    id: string;
+    /** Plain-text content of the reply; may be empty for action-only resolve/reopen replies. */
+    content: string;
+    /** HTML-formatted content of the reply; empty string when absent. */
+    htmlContent: string;
+    /** Creation time, RFC 3339; empty string when absent. */
+    createdTime: string;
+    /** Last modification time, RFC 3339; empty string when absent. */
+    modifiedTime: string;
+    /** Whether the reply has been deleted. */
+    deleted: boolean;
+    /** Action performed on the parent comment (`"resolve"`, `"reopen"`, or `""`). */
+    action: string;
+    /** Author of the reply. */
+    author: CommentAuthor;
+}
+
+/** A comment on a Google Drive file (including Google Docs, Sheets, and Slides). */
+export interface DriveComment {
+    /** Stable comment ID. */
+    id: string;
+    /** Plain-text content of the comment. */
+    content: string;
+    /** HTML-formatted content of the comment; empty string when absent. */
+    htmlContent: string;
+    /** Creation time, RFC 3339; empty string when absent. */
+    createdTime: string;
+    /** Last modification time, RFC 3339; empty string when absent. */
+    modifiedTime: string;
+    /** Whether the comment has been deleted. */
+    deleted: boolean;
+    /** Whether the comment has been resolved. */
+    resolved: boolean;
+    /** Opaque Drive region anchor string; empty string for unanchored comments. */
+    anchor: string;
+    /** Quoted file snippet for context, or `null` when absent. */
+    quotedFileContent: QuotedFileContent | null;
+    /** Author of the comment. */
+    author: CommentAuthor;
+    /** Replies to this comment in Drive order. */
+    replies: CommentReply[];
+}
+
+/** Options for listing comments on a Drive file. */
+export interface ListCommentsOptions {
+    /** Include deleted comments (returned with `deleted: true`); defaults to `false`. */
+    includeDeleted?: boolean;
+    /** Minimum `modifiedTime` filter (RFC 3339 timestamp). */
+    startModifiedTime?: string;
+    /** Maximum comments per page, 1-100; default 20. */
+    limit?: number;
+    /** Continuation token from a previous page's `nextPageToken`. */
+    pageToken?: string;
+}
+
+/** Options for fetching a single comment. */
+export interface GetCommentOptions {
+    /** Return the comment even if deleted; defaults to `false`. */
+    includeDeleted?: boolean;
+}
+
+/** Input for creating a new comment on a Drive file. */
+export interface CreateCommentInput {
+    /** Plain-text content of the comment (must be non-empty). */
+    content: string;
+    /** Optional quoted snippet from the file for context. */
+    quotedFileContent?: QuotedFileContent;
+    /** Optional opaque Drive anchor string positioning the comment. */
+    anchor?: string;
+}
+
+/** Input for replying to, resolving, or reopening a Drive comment. */
+export interface CreateReplyInput {
+    /** Plain-text reply body; required unless `action` is `"resolve"` or `"reopen"`. */
+    content?: string;
+    /** Optional action to `"resolve"` or `"reopen"` the parent comment. */
+    action?: ReplyAction;
+}
+
+interface ApiCommentAuthor {
+    displayName?: string | null;
+    emailAddress?: string | null;
+    photoLink?: string | null;
+    me?: boolean | null;
+}
+
+interface ApiQuotedFileContent {
+    mimeType?: string | null;
+    value?: string | null;
+}
+
+interface ApiCommentReply {
+    id: string;
+    content?: string | null;
+    htmlContent?: string | null;
+    createdTime?: string | null;
+    modifiedTime?: string | null;
+    deleted?: boolean | null;
+    action?: string | null;
+    author?: ApiCommentAuthor | null;
+}
+
+interface ApiComment {
+    id: string;
+    content?: string | null;
+    htmlContent?: string | null;
+    createdTime?: string | null;
+    modifiedTime?: string | null;
+    deleted?: boolean | null;
+    resolved?: boolean | null;
+    anchor?: string | null;
+    quotedFileContent?: ApiQuotedFileContent | null;
+    author?: ApiCommentAuthor | null;
+    replies?: ApiCommentReply[] | null;
+}
+
+interface CommentListResponse {
+    comments?: ApiComment[];
+    nextPageToken?: string;
+}
+
+interface CommentCreateBody {
+    content: string;
+    quotedFileContent?: QuotedFileContent;
+    anchor?: string;
+}
+
+interface ContentUpdateBody {
+    content: string;
+}
+
+interface ReplyCreateBody {
+    content?: string;
+    action?: ReplyAction;
 }
 
 interface GoogleErrorEnvelope {
@@ -525,7 +692,7 @@ export function moveFile(fileId: string, parentId: string): DriveFile {
 }
 
 /**
- * Move a file to trash. This package intentionally has no permanent-delete API.
+ * Move a file to trash. This package intentionally has no permanent-delete API for files.
   * @param fileId ID of the file to trash.
   * @returns The file's metadata, with `trashed` set to true.
  * @capability submilli/google-drive.trashFile { fileId: string }
@@ -667,6 +834,214 @@ export function removePermission(fileId: string, permissionId: string): void {
     if (response.status !== 404) requireOk(response);
 }
 
+/**
+ * List comments (and their replies) on a Drive file, including Google Docs, Sheets, and Slides.
+ * @param fileId Drive file ID (same as a Google Docs `documentId` or Google Sheets `spreadsheetId`).
+ * @param options Optional `includeDeleted`, `startModifiedTime` (RFC 3339), `limit` (1-100, default 20; values above 100 are clamped to 100), and `pageToken`.
+ * @returns One page of comments with inline replies; `nextPageToken` is empty on the last page.
+ * @capability submilli/google-drive.listComments { fileId: string }
+ */
+export function listComments(fileId: string, options: ListCommentsOptions = {}): Page<DriveComment> {
+    requireFileId(fileId);
+    const { includeDeleted, startModifiedTime, limit, pageToken } = options;
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
+        throw new DriveError("invalid_limit", "limit must be a positive integer", 0);
+    }
+    let normalizedStartTime: string | undefined = undefined;
+    if (startModifiedTime !== undefined) {
+        normalizedStartTime = startModifiedTime.trim();
+        if (normalizedStartTime.length === 0) {
+            throw new DriveError("invalid_input", "startModifiedTime must be an RFC 3339 timestamp", 0);
+        }
+    }
+    check("submilli/google-drive.listComments", { fileId: fileId });
+    const query = fieldsQuery("nextPageToken,comments(" + COMMENT_FIELDS + ")");
+    query.set("pageSize", bounded(limit, 20, 1, 100).toString());
+    if (includeDeleted === true) query.set("includeDeleted", "true");
+    putQuery(query, "startModifiedTime", normalizedStartTime);
+    putQuery(query, "pageToken", pageToken);
+    const data = driveGet(commentPath(fileId), query).json<CommentListResponse>();
+    return commentPage(data);
+}
+
+/**
+ * Fetch one comment (and its replies) on a Drive file, or `null` when not found.
+ * @param fileId Drive file ID (same as a Google Docs `documentId` or Google Sheets `spreadsheetId`).
+ * @param commentId Comment ID from `DriveComment.id`.
+ * @param options Optional `includeDeleted` flag.
+ * @returns The comment with its replies, or `null` on HTTP 404.
+ * @capability submilli/google-drive.getComment { fileId: string, commentId: string }
+ */
+export function getComment(fileId: string, commentId: string, options: GetCommentOptions = {}): DriveComment | null {
+    requireFileId(fileId);
+    requireCommentId(commentId, "commentId");
+    const { includeDeleted } = options;
+    check("submilli/google-drive.getComment", { fileId: fileId, commentId: commentId });
+    const query = fieldsQuery(COMMENT_FIELDS);
+    if (includeDeleted === true) query.set("includeDeleted", "true");
+    const response = driveRawGet(commentPath(fileId, commentId), query);
+    if (response.status === 404) return null;
+    requireOk(response);
+    return commentFrom(response.json<ApiComment>());
+}
+
+/**
+ * Create a new comment on a Drive file (Google Sheets, Slides, or binary Drive file).
+ * Note: For Google Docs, prefer `@submilli/google-docs`'s `addComment` for native text-anchored
+ * comments; Drive API comments on Google Docs are unanchored (file-level) and Google normalizes
+ * `quotedFileContent.mimeType` to `"text/html"` in responses.
+ * @param fileId Drive file ID.
+ * @param input Comment content and optional `quotedFileContent` / `anchor`.
+ * @returns The created comment.
+ * @capability submilli/google-drive.createComment { fileId: string }
+ */
+export function createComment(fileId: string, input: CreateCommentInput): DriveComment {
+    requireFileId(fileId);
+    const { content, quotedFileContent, anchor } = input;
+    if (content.trim().length === 0) {
+        throw new DriveError("invalid_comment", "comment content must be non-empty", 0);
+    }
+    const body: CommentCreateBody = { content: content };
+    if (quotedFileContent !== undefined) {
+        const { mimeType, value } = quotedFileContent;
+        const trimmedMime = mimeType.trim();
+        if (trimmedMime.length === 0 || value.length === 0) {
+            throw new DriveError("invalid_comment", "quotedFileContent requires non-empty mimeType and value", 0);
+        }
+        body.quotedFileContent = { mimeType: trimmedMime, value: value };
+    }
+    if (anchor !== undefined) {
+        if (anchor.trim().length === 0) {
+            throw new DriveError("invalid_comment", "anchor must be non-empty when provided", 0);
+        }
+        body.anchor = anchor;
+    }
+    check("submilli/google-drive.createComment", { fileId: fileId });
+    const response = post(
+        API + commentPath(fileId) + "?" + encodeQuery(fieldsQuery(COMMENT_FIELDS)),
+        body,
+        authHeaders(),
+    );
+    requireOk(response);
+    return commentFrom(response.json<ApiComment>());
+}
+
+/**
+ * Update the text of an existing Drive comment.
+ * @param fileId Drive file ID.
+ * @param commentId Comment ID from `DriveComment.id`.
+ * @param content Replacement plain-text content (must be non-empty).
+ * @returns The updated comment.
+ * @capability submilli/google-drive.updateComment { fileId: string, commentId: string }
+ */
+export function updateComment(fileId: string, commentId: string, content: string): DriveComment {
+    requireFileId(fileId);
+    requireCommentId(commentId, "commentId");
+    if (content.trim().length === 0) {
+        throw new DriveError("invalid_comment", "comment content must be non-empty", 0);
+    }
+    check("submilli/google-drive.updateComment", { fileId: fileId, commentId: commentId });
+    const body: ContentUpdateBody = { content: content };
+    const response = patch(
+        API + commentPath(fileId, commentId) + "?" + encodeQuery(fieldsQuery(COMMENT_FIELDS)),
+        body,
+        authHeaders(),
+    );
+    requireOk(response);
+    return commentFrom(response.json<ApiComment>());
+}
+
+/**
+ * Delete a comment on a Drive file; an already-absent comment (HTTP 404) is not an error.
+ * @param fileId Drive file ID.
+ * @param commentId Comment ID from `DriveComment.id`.
+ * @capability submilli/google-drive.deleteComment { fileId: string, commentId: string }
+ */
+export function deleteComment(fileId: string, commentId: string): void {
+    requireFileId(fileId);
+    requireCommentId(commentId, "commentId");
+    check("submilli/google-drive.deleteComment", { fileId: fileId, commentId: commentId });
+    const response = delete(API + commentPath(fileId, commentId), authHeaders());
+    if (response.status !== 404) requireOk(response);
+}
+
+/**
+ * Create a reply on a Drive comment, optionally resolving or reopening the comment.
+ * @param fileId Drive file ID.
+ * @param commentId Parent comment ID.
+ * @param input Reply `content` and/or `action` (`"resolve"` or `"reopen"`).
+ * @returns The created reply.
+ * @capability submilli/google-drive.createReply { fileId: string, commentId: string }
+ */
+export function createReply(fileId: string, commentId: string, input: CreateReplyInput): CommentReply {
+    requireFileId(fileId);
+    requireCommentId(commentId, "commentId");
+    const { content, action } = input;
+    if (action !== undefined && action !== "resolve" && action !== "reopen") {
+        throw new DriveError("invalid_reply", "reply action must be resolve or reopen", 0);
+    }
+    if (content !== undefined && content.trim().length === 0) {
+        throw new DriveError("invalid_reply", "reply content must be non-empty when provided", 0);
+    }
+    if (content === undefined && action === undefined) {
+        throw new DriveError("invalid_reply", "reply requires content or an action (resolve or reopen)", 0);
+    }
+    check("submilli/google-drive.createReply", { fileId: fileId, commentId: commentId });
+    const body: ReplyCreateBody = {};
+    if (content !== undefined) body.content = content;
+    if (action !== undefined) body.action = action;
+    const response = post(
+        API + replyPath(fileId, commentId) + "?" + encodeQuery(fieldsQuery(REPLY_FIELDS)),
+        body,
+        authHeaders(),
+    );
+    requireOk(response);
+    return replyFrom(response.json<ApiCommentReply>());
+}
+
+/**
+ * Update the text of an existing reply on a Drive comment.
+ * @param fileId Drive file ID.
+ * @param commentId Parent comment ID.
+ * @param replyId Reply ID from `CommentReply.id`.
+ * @param content Replacement plain-text content (must be non-empty).
+ * @returns The updated reply.
+ * @capability submilli/google-drive.updateReply { fileId: string, commentId: string, replyId: string }
+ */
+export function updateReply(fileId: string, commentId: string, replyId: string, content: string): CommentReply {
+    requireFileId(fileId);
+    requireCommentId(commentId, "commentId");
+    requireCommentId(replyId, "replyId");
+    if (content.trim().length === 0) {
+        throw new DriveError("invalid_reply", "reply content must be non-empty", 0);
+    }
+    check("submilli/google-drive.updateReply", { fileId: fileId, commentId: commentId, replyId: replyId });
+    const body: ContentUpdateBody = { content: content };
+    const response = patch(
+        API + replyPath(fileId, commentId, replyId) + "?" + encodeQuery(fieldsQuery(REPLY_FIELDS)),
+        body,
+        authHeaders(),
+    );
+    requireOk(response);
+    return replyFrom(response.json<ApiCommentReply>());
+}
+
+/**
+ * Delete a reply on a Drive comment; an already-absent reply (HTTP 404) is not an error.
+ * @param fileId Drive file ID.
+ * @param commentId Parent comment ID.
+ * @param replyId Reply ID from `CommentReply.id`.
+ * @capability submilli/google-drive.deleteReply { fileId: string, commentId: string, replyId: string }
+ */
+export function deleteReply(fileId: string, commentId: string, replyId: string): void {
+    requireFileId(fileId);
+    requireCommentId(commentId, "commentId");
+    requireCommentId(replyId, "replyId");
+    check("submilli/google-drive.deleteReply", { fileId: fileId, commentId: commentId, replyId: replyId });
+    const response = delete(API + replyPath(fileId, commentId, replyId), authHeaders());
+    if (response.status !== 404) requireOk(response);
+}
+
 // The folder a file is placed in: one Drive ID, or "" when the caller names none. Drive reads
 // `addParents` as a comma-separated list, so anything but one ID could name a folder the check
 // never saw.
@@ -759,6 +1134,93 @@ function permissionFrom(item: ApiPermission): Permission {
     };
 }
 
+function commentPage(data: CommentListResponse): Page<DriveComment> {
+    const items: DriveComment[] = [];
+    const comments = data.comments;
+    if (comments !== undefined) {
+        for (const comment of comments) items.push(commentFrom(comment));
+    }
+    return { items: items, nextPageToken: data.nextPageToken ?? "" };
+}
+
+function commentFrom(item: ApiComment): DriveComment {
+    const replies: CommentReply[] = [];
+    const rawReplies = item.replies;
+    if (rawReplies !== undefined && rawReplies !== null) {
+        for (const reply of rawReplies) replies.push(replyFrom(reply));
+    }
+    const rawQuoted = item.quotedFileContent;
+    const quotedFileContent: QuotedFileContent | null = rawQuoted !== undefined && rawQuoted !== null
+        ? { mimeType: rawQuoted.mimeType ?? "", value: rawQuoted.value ?? "" }
+        : null;
+    return {
+        id: item.id,
+        content: item.content ?? "",
+        htmlContent: item.htmlContent ?? "",
+        createdTime: item.createdTime ?? "",
+        modifiedTime: item.modifiedTime ?? "",
+        deleted: item.deleted === true,
+        resolved: item.resolved === true,
+        anchor: item.anchor ?? "",
+        quotedFileContent: quotedFileContent,
+        author: authorFrom(item.author),
+        replies: replies,
+    };
+}
+
+function replyFrom(item: ApiCommentReply): CommentReply {
+    return {
+        id: item.id,
+        content: item.content ?? "",
+        htmlContent: item.htmlContent ?? "",
+        createdTime: item.createdTime ?? "",
+        modifiedTime: item.modifiedTime ?? "",
+        deleted: item.deleted === true,
+        action: item.action ?? "",
+        author: authorFrom(item.author),
+    };
+}
+
+function authorFrom(author: ApiCommentAuthor | null | undefined): CommentAuthor {
+    if (author === undefined || author === null) {
+        return { displayName: "", emailAddress: "", photoLink: "", me: false };
+    }
+    return {
+        displayName: author.displayName ?? "",
+        emailAddress: author.emailAddress ?? "",
+        photoLink: author.photoLink ?? "",
+        me: author.me === true,
+    };
+}
+
+function requireFileId(fileId: string): void {
+    if (!DRIVE_ID.test(fileId)) {
+        throw new DriveError("invalid_id", "fileId must be a raw Drive file ID (letters, digits, _ or -)", 0);
+    }
+}
+
+function requireCommentId(id: string, label: string): void {
+    if (!COMMENT_RESOURCE_ID.test(id) || id === "." || id === "..") {
+        throw new DriveError("invalid_id", label + " must be a valid Drive comment or reply ID", 0);
+    }
+}
+
+function commentPath(fileId: string, commentId?: string): string {
+    const base = "/files/" + encodeComponent(fileId) + "/comments";
+    return commentId === undefined ? base : base + "/" + encodeComponent(commentId);
+}
+
+function replyPath(fileId: string, commentId: string, replyId?: string): string {
+    const base = commentPath(fileId, commentId) + "/replies";
+    return replyId === undefined ? base : base + "/" + encodeComponent(replyId);
+}
+
+function fieldsQuery(fields: string): Map<string, string> {
+    const query = new Map<string, string>();
+    query.set("fields", fields);
+    return query;
+}
+
 function applySharedDrive(query: Map<string, string>, driveId: string | undefined): void {
     query.set("includeItemsFromAllDrives", "true");
     query.set("supportsAllDrives", "true");
@@ -828,7 +1290,9 @@ function putQuery(query: Map<string, string>, name: string, value: string | unde
 
 function bounded(value: number | undefined, fallback: number, min: number, max: number): number {
     const actual = value ?? fallback;
-    if (actual < min) return min;
-    if (actual > max) return max;
-    return actual;
+    if (!Number.isFinite(actual)) return fallback;
+    const whole = Math.trunc(actual);
+    if (whole < min) return min;
+    if (whole > max) return max;
+    return whole;
 }

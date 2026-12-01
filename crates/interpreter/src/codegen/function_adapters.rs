@@ -249,6 +249,7 @@ pub fn emit_bodies(
                 ctx,
                 &Type::Unknown,
                 object_ref,
+                false,
                 default,
             )?;
             crate::codegen::cast_check::emit_checked_parameter_cast_on_stack(

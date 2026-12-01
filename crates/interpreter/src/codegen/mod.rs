@@ -179,6 +179,7 @@ fn import_value_symbol(
     value: &ValueSymbol,
     defs: &PackageDeclaration,
     intrinsics: &intrinsics::IntrinsicTypeIndices,
+    validator_bodies: &recursive_validators::ValidatorBodies,
     next_type_idx: &mut u32,
     next_func_idx: &mut u32,
     next_global_idx: &mut u32,
@@ -309,15 +310,11 @@ fn import_value_symbol(
                 value.mangled_name.as_str(),
                 EntityType::Function(sig_idx),
             );
-            if let Some(metadata) = call_arguments::metadata(abi_params.iter().map(|param| {
-                (
-                    param
-                        .default
-                        .as_ref()
-                        .or(param.optional.then_some(&crate::DefaultValue::Undefined)),
-                    param.rest,
-                )
-            })) {
+            if let Some(metadata) = call_arguments::param_metadata(
+                &abi_params,
+                symbols.authored_fn_param_types(&value.mangled_name),
+                Some(validator_bodies),
+            )? {
                 symbols
                     .function_argument_metadata
                     .insert(value.mangled_name.clone(), metadata);
@@ -393,6 +390,11 @@ fn declared_wrapper_abi(
     if let Some(imported) = symbols.top_level_fn(mangled)
         && sig.params.len().checked_add(receiver_offset) == Some(imported.params.len())
     {
+        let ret = if symbols.resultless_functions.contains(&imported.wasm_idx) {
+            None
+        } else {
+            symbols.wasm_result(&imported.ret)?.first().copied()
+        };
         return Ok(symbol_table::MethodSlotAbi {
             types: false,
             has_rest: sig.params.last().is_some_and(|p| p.rest),
@@ -402,13 +404,21 @@ fn declared_wrapper_abi(
                 .skip(receiver_offset)
                 .map(|ty| symbols.value_type(ty))
                 .collect::<Result<_, _>>()?,
-            ret: if symbols.resultless_functions.contains(&imported.wasm_idx) {
-                None
-            } else {
-                symbols.wasm_result(&imported.ret)?.first().copied()
-            },
+            rest_function_params: imported
+                .params
+                .iter()
+                .skip(receiver_offset)
+                .map(closure_coercions::is_rest_function)
+                .collect(),
+            ret_rest_function: ret.is_some() && closure_coercions::is_rest_function(&imported.ret),
+            ret,
         });
     }
+    let ret = if is_resultless(mangled.as_str(), &sig.ret) {
+        None
+    } else {
+        symbols.wasm_result(&sig.ret)?.first().copied()
+    };
     Ok(symbol_table::MethodSlotAbi {
         types: false,
         has_rest: sig.params.last().is_some_and(|p| p.rest),
@@ -417,11 +427,13 @@ fn declared_wrapper_abi(
             .iter()
             .map(|p| symbols.value_type(&p.ty))
             .collect::<Result<_, _>>()?,
-        ret: if is_resultless(mangled.as_str(), &sig.ret) {
-            None
-        } else {
-            symbols.wasm_result(&sig.ret)?.first().copied()
-        },
+        rest_function_params: sig
+            .params
+            .iter()
+            .map(|p| closure_coercions::is_rest_function(&p.ty))
+            .collect(),
+        ret_rest_function: ret.is_some() && closure_coercions::is_rest_function(&sig.ret),
+        ret,
     })
 }
 
@@ -966,9 +978,11 @@ fn codegen_inner(
             .map_err(|error| error.into_compiler_failure(CompilerStage::Codegen))?;
         debug_sources.location(stmt.span)?;
     }
-    let lowered = runtime_values::lower(ta, dependencies)?;
+    let original_ta = ta;
+    let lowered = runtime_values::lower(original_ta, dependencies)?;
     let ta = &lowered;
-    let lowered_dependencies: Vec<_> = dependencies
+    let original_dependencies = dependencies;
+    let lowered_dependencies: Vec<_> = original_dependencies
         .iter()
         .map(|defs| runtime_values::lower_declaration(defs))
         .collect::<Result<_, _>>()?;
@@ -983,6 +997,7 @@ fn codegen_inner(
     let mut types = TypeSection::new();
     let mut import_section = ImportSection::new();
     let mut symbols = SymbolTable::default();
+    record_authored_param_types(original_ta, original_dependencies, &mut symbols)?;
     let mut next_type_idx: u32 = 0;
     let mut next_func_idx: u32 = 0;
 
@@ -1032,9 +1047,11 @@ fn codegen_inner(
     // discover them up front so their internal object shapes contribute field-name
     // globals even when no literal of that shape appears in the program.
     let dependency_types = dependency_usage.dependency_types(dependencies);
-    let validator_bodies =
+    let mut validator_bodies =
         recursive_validators::ValidatorBodies::collect(ta, dependency_types.iter())
             .map_err(|limit| limit.into_failure(CompilerStage::Codegen, None))?;
+    validator_bodies.register_imported_aliases(original_dependencies);
+    let validator_bodies = validator_bodies;
     let recursive_validators =
         recursive_validators::discover(ta, dependency_types.iter(), &validator_bodies)?;
     let mut all_shapes = ta.shapes.clone();
@@ -1119,6 +1136,7 @@ fn codegen_inner(
         ta,
         &dependency_usage,
         intrinsics,
+        &validator_bodies,
         file,
         &mut types,
         &mut next_type_idx,
@@ -1130,7 +1148,12 @@ fn codegen_inner(
 
     // Class rec group last among types so class field slots can resolve string /
     // array / closure / box field types via `value_type`.
-    let mut class_plan = classes::ClassPlan::collect(ta, &imported_class_layouts)?;
+    let mut class_plan = classes::ClassPlan::collect(
+        ta,
+        &imported_class_layouts,
+        &symbols,
+        Some(&validator_bodies),
+    )?;
     class_plan.reserve_and_emit_types(
         &imported_class_layouts,
         &mut types,
@@ -1152,6 +1175,7 @@ fn codegen_inner(
             value.symbol,
             defs,
             &intrinsics,
+            &validator_bodies,
             &mut next_type_idx,
             &mut next_func_idx,
             &mut next_global_idx,
@@ -1579,7 +1603,11 @@ fn codegen_inner(
         let func_idx = next_func_idx;
         crate::codegen::next_index(&mut next_func_idx)?;
         let param_types: Vec<Type> = f.params.iter().map(|p| p.ty.clone()).collect();
-        if let Some(metadata) = call_arguments::typed_metadata(&f.params) {
+        if let Some(metadata) = call_arguments::typed_metadata(
+            &f.params,
+            symbols.authored_fn_param_types(&f.mangled_name),
+            Some(&validator_bodies),
+        )? {
             symbols
                 .function_argument_metadata
                 .insert(f.mangled_name.clone(), metadata);
@@ -2357,6 +2385,75 @@ fn codegen_inner(
         runtime_globals: runtime_values::global_types(ta),
         closure_caches: exported_closure_caches.into_keys().collect(),
     })
+}
+
+/// Preserve the authored (pre-widening) parameter types of local/imported
+/// functions, class methods, and closures so `call_arguments` never mistakes a
+/// `runtime_values`-widened `Type::Unknown` slot for an authored `unknown`.
+fn record_authored_param_types(
+    original_ta: &TypedAst,
+    original_dependencies: &[&PackageDeclaration],
+    symbols: &mut SymbolTable,
+) -> Result<(), CompilerFailure> {
+    for f in &original_ta.functions {
+        symbols.record_authored_fn_param_types(
+            f.mangled_name.clone(),
+            f.params.iter().map(|p| p.ty.clone()).collect(),
+        );
+    }
+    for decl in &original_ta.types {
+        if let crate::TypedTypeDecl::Class(class) = decl {
+            for method in &class.methods {
+                symbols.record_authored_fn_param_types(
+                    crate::mangle::extend(&class.mangled_name, &method.name.name),
+                    method.params.iter().map(|p| p.ty.clone()).collect(),
+                );
+            }
+        }
+    }
+    for id in original_ta.expr_ids().map_err(arena_failure)? {
+        if let crate::TypedExprKind::Closure { params, .. } =
+            &original_ta.try_expr(id).map_err(arena_failure)?.kind
+        {
+            symbols.record_authored_closure_param_types(
+                id,
+                params.iter().map(|p| p.ty.clone()).collect(),
+            );
+        }
+    }
+    for defs in original_dependencies {
+        if defs.runtime_functions.is_empty() {
+            continue;
+        }
+        for value in defs.values.values() {
+            if let ValueKind::Function {
+                params, overloads, ..
+            } = &value.kind
+                && overloads.is_empty()
+                && defs.runtime_functions.contains_key(&value.mangled_name)
+            {
+                symbols.record_authored_fn_param_types(
+                    value.mangled_name.clone(),
+                    params.iter().map(|p| p.ty.clone()).collect(),
+                );
+            }
+        }
+        for symbol in defs.types.values().chain(defs.runtime_types.values()) {
+            let TypeKind::Class { methods, .. } = &symbol.kind else {
+                continue;
+            };
+            for (name, method) in methods {
+                let key = crate::mangle::extend(&symbol.mangled_name, name);
+                if defs.runtime_functions.contains_key(&key) {
+                    symbols.record_authored_fn_param_types(
+                        key,
+                        method.params.iter().map(|p| p.ty.clone()).collect(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Backtrace names for functions without a source name: the start function,

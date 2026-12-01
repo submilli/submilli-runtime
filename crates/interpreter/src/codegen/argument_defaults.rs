@@ -11,25 +11,32 @@ pub(super) fn emit_argument(
     ctx: &CodegenCtx<'_>,
     source: &Type,
     slot: ValType,
+    target_is_rest: bool,
     default: Option<&DefaultValue>,
 ) -> Result<(), CompilerFailure> {
     let source_slot = ctx.symbols.value_type(source)?;
     let Some(default) = default
         .filter(|default| matches!(source_slot, ValType::Ref(_)) && default.replaces_undefined())
     else {
-        return cast::emit_coerce_to_wasm_slot(emitter, ctx, source, slot);
+        return cast::emit_coerce_to_wasm_slot_with_rest(
+            emitter,
+            ctx,
+            source,
+            slot,
+            target_is_rest,
+        );
     };
     if matches!(source.peel(), Type::Undefined) {
         emitter.instruction(Instruction::Drop);
         let ty = emit_default(emitter, ctx, default)?;
-        return cast::emit_coerce_to_wasm_slot(emitter, ctx, &ty, slot);
+        return cast::emit_coerce_to_wasm_slot_with_rest(emitter, ctx, &ty, slot, target_is_rest);
     }
     let saved = emitter.add_anonymous_local(ctx.symbols.value_type(source)?)?;
     emitter.instruction(Instruction::LocalTee(saved));
     expr::emit_is_undefined(emitter, ctx)?;
     emitter.emit_if(BlockType::Result(slot));
     let ty = emit_default(emitter, ctx, default)?;
-    cast::emit_coerce_to_wasm_slot(emitter, ctx, &ty, slot)?;
+    cast::emit_coerce_to_wasm_slot_with_rest(emitter, ctx, &ty, slot, target_is_rest)?;
     emitter.emit_else();
     emitter.instruction(Instruction::LocalGet(saved));
     // The value is known not to be `undefined` here, so a primitive slot
@@ -38,7 +45,7 @@ pub(super) fn emit_argument(
     if present != *source {
         cast::emit_cast_to(emitter, ctx, &present)?;
     }
-    cast::emit_coerce_to_wasm_slot(emitter, ctx, &present, slot)?;
+    cast::emit_coerce_to_wasm_slot_with_rest(emitter, ctx, &present, slot, target_is_rest)?;
     emitter.emit_end();
     Ok(())
 }
