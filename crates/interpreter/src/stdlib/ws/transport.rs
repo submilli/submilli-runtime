@@ -35,6 +35,16 @@ const CLOSE_FLUSH_CAP: Duration = Duration::from_millis(250);
 /// Per-address TCP connect slice when trying multiple resolved addresses so a
 /// blackholed IPv6 route does not starve IPv4 for the entire exchange deadline.
 const PER_ADDR_CONNECT_CAP: Duration = Duration::from_secs(5);
+/// Maximum follow-up steps allowed in one multi-step exchange (8 steps total including initial).
+pub(crate) const MAX_FOLLOW_UPS: usize = 7;
+/// Maximum total outbound messages across initial frames and follow-up steps.
+pub(crate) const MAX_OUTBOUND_MESSAGES: usize = 16;
+/// Maximum total outbound payload bytes across initial frames and follow-up steps.
+pub(crate) const MAX_OUTBOUND_BYTES: usize = 1_048_576;
+/// Maximum dot-separated path segments allowed in `followUps[i].injectJson`.
+pub(crate) const MAX_JSON_PATH_SEGMENTS: usize = 8;
+/// Maximum byte length of a single string scalar extracted by `injectJson`.
+pub(crate) const MAX_INJECT_VALUE_BYTES: usize = 4_096;
 
 /// Headers managed by the WebSocket handshake or HTTP/1.1 framing that caller
 /// code must not override.
@@ -155,6 +165,26 @@ pub(crate) fn matches_json_object(
     })
 }
 
+/// One bounded follow-up send/receive step executed on the same WebSocket connection.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WsFollowUp {
+    pub message: WsFrame,
+    pub match_json: Option<BTreeMap<String, MatchScalar>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inject_json: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_step: Option<u32>,
+}
+
+/// One matched reply captured during a multi-step exchange.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WsReply {
+    pub kind: WsFrameKind,
+    #[serde(with = "crate::runtime::effects::binary")]
+    pub payload: Vec<u8>,
+    pub skipped_frames: u32,
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct WsRequest {
     pub url: String,
@@ -162,6 +192,8 @@ pub struct WsRequest {
     pub subprotocols: Vec<String>,
     pub messages: Vec<WsFrame>,
     pub match_json: Option<BTreeMap<String, MatchScalar>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<WsFollowUp>,
     pub timeout_ms: u64,
     pub max_bytes: u64,
     pub max_frames: u32,
@@ -176,6 +208,8 @@ pub struct WsOutcome {
     pub payload: Vec<u8>,
     pub subprotocol: Option<String>,
     pub skipped_frames: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<WsReply>,
 }
 
 /// Progress counters observed across an exchange so host fuel settles inbound
@@ -479,6 +513,218 @@ fn is_tchar(byte: u8) -> bool {
                 | b'|'
                 | b'~'
         )
+}
+
+fn validate_json_path<'a>(path: &'a str, label: &str) -> Result<Vec<&'a str>, WsError> {
+    if path.is_empty() {
+        return Err(WsError::TypeError(format!(
+            "ws.exchange: {label} JSON path must not be empty"
+        )));
+    }
+    let segments: Vec<&str> = path.split('.').collect();
+    if segments.len() > MAX_JSON_PATH_SEGMENTS {
+        return Err(WsError::RangeError(format!(
+            "ws.exchange: {label} JSON path exceeds maximum depth of {MAX_JSON_PATH_SEGMENTS}"
+        )));
+    }
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return Err(WsError::TypeError(format!(
+            "ws.exchange: {label} JSON path must not contain empty segments"
+        )));
+    }
+    Ok(segments)
+}
+
+/// Validate follow-up steps: count, outbound message/byte bounds, `fromStep` range,
+/// and `injectJson` paths and target JSON object syntax.
+pub(crate) fn validate_follow_ups(
+    initial_messages: &[WsFrame],
+    follow_ups: &[WsFollowUp],
+) -> Result<(), WsError> {
+    if follow_ups.len() > MAX_FOLLOW_UPS {
+        return Err(WsError::RangeError(format!(
+            "ws.exchange: at most {MAX_FOLLOW_UPS} follow-up steps allowed (got {})",
+            follow_ups.len()
+        )));
+    }
+    let total_messages = initial_messages.len().saturating_add(follow_ups.len());
+    if total_messages > MAX_OUTBOUND_MESSAGES {
+        return Err(WsError::RangeError(format!(
+            "ws.exchange: at most {MAX_OUTBOUND_MESSAGES} total outbound messages allowed (got {total_messages})"
+        )));
+    }
+    let mut total_bytes: usize = initial_messages.iter().map(WsFrame::byte_len).sum();
+    for (idx, step) in follow_ups.iter().enumerate() {
+        let step_num = idx + 1;
+        total_bytes = total_bytes.saturating_add(step.message.byte_len());
+        if total_bytes > MAX_OUTBOUND_BYTES {
+            return Err(WsError::RangeError(format!(
+                "ws.exchange: outbound message payload exceeds limit of {MAX_OUTBOUND_BYTES} bytes"
+            )));
+        }
+        if let Some(from) = step.from_step
+            && (from as usize) >= step_num
+        {
+            return Err(WsError::RangeError(format!(
+                "ws.exchange: followUps[{idx}].fromStep must reference an earlier step (0..{})",
+                step_num - 1
+            )));
+        }
+        if !step.inject_json.is_empty() {
+            let WsFrame::Text(text) = &step.message else {
+                return Err(WsError::TypeError(format!(
+                    "ws.exchange: followUps[{idx}] with injectJson must use a JSON object text message"
+                )));
+            };
+            let parsed: serde_json::Value = serde_json::from_str(text).map_err(|_| {
+                WsError::TypeError(format!(
+                    "ws.exchange: followUps[{idx}] with injectJson must use a valid JSON object message"
+                ))
+            })?;
+            if !parsed.is_object() {
+                return Err(WsError::TypeError(format!(
+                    "ws.exchange: followUps[{idx}] with injectJson must use a JSON object message"
+                )));
+            }
+            for (target_path, source_path) in &step.inject_json {
+                validate_json_path(target_path, "injectJson target")?;
+                validate_json_path(source_path, "injectJson source")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn lookup_json_scalar<'a>(
+    value: &'a serde_json::Value,
+    segments: &[&str],
+) -> Result<&'a serde_json::Value, WsError> {
+    let mut current = value;
+    for &segment in segments {
+        let Some(next) = current.as_object().and_then(|obj| obj.get(segment)) else {
+            return Err(WsError::Protocol(
+                "ws.exchange: followUp injectJson source path not found in prior reply".into(),
+            ));
+        };
+        current = next;
+    }
+    match current {
+        serde_json::Value::String(s) => {
+            if s.len() > MAX_INJECT_VALUE_BYTES {
+                return Err(WsError::Protocol(format!(
+                    "ws.exchange: followUp injectJson value exceeds limit of {MAX_INJECT_VALUE_BYTES} bytes"
+                )));
+            }
+            Ok(current)
+        }
+        serde_json::Value::Number(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => {
+            Ok(current)
+        }
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => Err(WsError::Protocol(
+            "ws.exchange: followUp injectJson source path must resolve to a JSON scalar".into(),
+        )),
+    }
+}
+
+fn set_json_path(
+    root: &mut serde_json::Value,
+    segments: &[&str],
+    inserted: serde_json::Value,
+) -> Result<(), WsError> {
+    let Some((last, parents)) = segments.split_last() else {
+        return Err(WsError::TypeError(
+            "ws.exchange: injectJson target JSON path must not be empty".into(),
+        ));
+    };
+    let mut current = root;
+    for &segment in parents {
+        let Some(obj) = current.as_object_mut() else {
+            return Err(WsError::Protocol(
+                "ws.exchange: followUp injectJson target parent is not a JSON object".into(),
+            ));
+        };
+        current = obj
+            .entry(segment.to_string())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    }
+    let Some(obj) = current.as_object_mut() else {
+        return Err(WsError::Protocol(
+            "ws.exchange: followUp injectJson target parent is not a JSON object".into(),
+        ));
+    };
+    obj.insert((*last).to_string(), inserted);
+    Ok(())
+}
+
+fn resolve_follow_up_frame(
+    step: &WsFollowUp,
+    step_num: usize,
+    replies: &[WsReply],
+    parsed_replies: &mut [Option<serde_json::Value>],
+    progress: &WsProgress,
+    remaining_outbound_bytes: usize,
+) -> Result<WsFrame, WsError> {
+    if step.inject_json.is_empty() {
+        return Ok(step.message.clone());
+    }
+    let source_idx = step.from_step.map_or(step_num - 1, |idx| idx as usize);
+    let Some(source_reply) = replies.get(source_idx) else {
+        return Err(WsError::Protocol(
+            "ws.exchange: followUp fromStep references unavailable reply".into(),
+        ));
+    };
+    if parsed_replies[source_idx].is_none() {
+        if source_reply.kind != WsFrameKind::Text {
+            return Err(WsError::Protocol(
+                "ws.exchange: followUp injectJson requires a UTF-8 JSON text reply".into(),
+            ));
+        }
+        let text = std::str::from_utf8(&source_reply.payload).map_err(|_| {
+            WsError::Protocol("ws.exchange: prior reply was not valid UTF-8".into())
+        })?;
+        progress.record_json_inspected(source_reply.payload.len() as u64);
+        let parsed: serde_json::Value = serde_json::from_str(text).map_err(|_| {
+            WsError::Protocol(
+                "ws.exchange: followUp injectJson prior reply was not valid JSON".into(),
+            )
+        })?;
+        parsed_replies[source_idx] = Some(parsed);
+    }
+    let Some(source_json) = parsed_replies[source_idx].as_ref() else {
+        return Err(WsError::Internal("parsed reply cache missing".into()));
+    };
+
+    let WsFrame::Text(template) = &step.message else {
+        return Err(WsError::TypeError(
+            "ws.exchange: followUp with injectJson must use a JSON object text message".into(),
+        ));
+    };
+    let mut target_json: serde_json::Value = serde_json::from_str(template).map_err(|_| {
+        WsError::TypeError(
+            "ws.exchange: followUp with injectJson must use a valid JSON object message".into(),
+        )
+    })?;
+    if !target_json.is_object() {
+        return Err(WsError::TypeError(
+            "ws.exchange: followUp with injectJson must use a JSON object message".into(),
+        ));
+    }
+
+    for (target_path, source_path) in &step.inject_json {
+        let source_segments = validate_json_path(source_path, "injectJson source")?;
+        let target_segments = validate_json_path(target_path, "injectJson target")?;
+        let scalar = lookup_json_scalar(source_json, &source_segments)?.clone();
+        set_json_path(&mut target_json, &target_segments, scalar)?;
+    }
+
+    let serialized = serde_json::to_string(&target_json)
+        .map_err(|_| WsError::Internal("failed to serialize follow-up JSON message".into()))?;
+    if serialized.len() > remaining_outbound_bytes {
+        return Err(WsError::RangeError(format!(
+            "ws.exchange: outbound message payload exceeds limit of {MAX_OUTBOUND_BYTES} bytes"
+        )));
+    }
+    Ok(WsFrame::Text(serialized))
 }
 
 static DEFAULT_TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
@@ -849,28 +1095,36 @@ where
     Ok(())
 }
 
+#[derive(Default)]
+struct RecvBudget {
+    total_inbound: u64,
+    total_skipped: u32,
+    control_frames: u32,
+}
+
 async fn receive_reply<S>(
     ws: &mut tokio_tungstenite::WebSocketStream<S>,
-    req: &WsRequest,
+    matcher: Option<&BTreeMap<String, MatchScalar>>,
+    max_bytes: u64,
+    max_frames: u32,
+    budget: &mut RecvBudget,
     deadline: &Deadline,
     progress: &WsProgress,
-) -> Result<(WsFrameKind, Vec<u8>, u32), WsError>
+) -> Result<(WsReply, Option<serde_json::Value>), WsError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut total_inbound: u64 = 0;
-    let mut skipped_frames: u32 = 0;
-    let mut control_frames: u32 = 0;
+    let mut step_skipped: u32 = 0;
 
     loop {
         let Some(frame) = with_deadline(deadline, ws.next()).await? else {
             return Err(WsError::ClosedBeforeReply { code: None });
         };
-        let frame = frame.map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
+        let frame = frame.map_err(|err| map_tungstenite_error(err, max_bytes))?;
         match frame {
             Message::Ping(_) => {
-                control_frames = control_frames.saturating_add(1);
-                if control_frames > MAX_CONTROL_FRAMES {
+                budget.control_frames = budget.control_frames.saturating_add(1);
+                if budget.control_frames > MAX_CONTROL_FRAMES {
                     return Err(WsError::Protocol(
                         "WebSocket peer exceeded control-frame limit".into(),
                     ));
@@ -879,11 +1133,11 @@ where
                 // flush it under the shared deadline without sending a duplicate Pong.
                 with_deadline(deadline, ws.flush())
                     .await?
-                    .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
+                    .map_err(|err| map_tungstenite_error(err, max_bytes))?;
             }
             Message::Pong(_) => {
-                control_frames = control_frames.saturating_add(1);
-                if control_frames > MAX_CONTROL_FRAMES {
+                budget.control_frames = budget.control_frames.saturating_add(1);
+                if budget.control_frames > MAX_CONTROL_FRAMES {
                     return Err(WsError::Protocol(
                         "WebSocket peer exceeded control-frame limit".into(),
                     ));
@@ -897,15 +1151,20 @@ where
             Message::Text(text) => {
                 let len = text.len() as u64;
                 progress.record_inbound(len);
-                total_inbound = total_inbound.saturating_add(len);
-                if total_inbound > req.max_bytes {
-                    return Err(WsError::TooLarge {
-                        limit: req.max_bytes,
-                    });
+                budget.total_inbound = budget.total_inbound.saturating_add(len);
+                if budget.total_inbound > max_bytes {
+                    return Err(WsError::TooLarge { limit: max_bytes });
                 }
-                match &req.match_json {
+                match matcher {
                     None => {
-                        return Ok((WsFrameKind::Text, text.as_bytes().to_vec(), skipped_frames));
+                        return Ok((
+                            WsReply {
+                                kind: WsFrameKind::Text,
+                                payload: text.as_bytes().to_vec(),
+                                skipped_frames: step_skipped,
+                            },
+                            None,
+                        ));
                     }
                     Some(matcher) => {
                         progress.record_json_inspected(len);
@@ -913,15 +1172,19 @@ where
                             && matches_json_object(matcher, &parsed)
                         {
                             return Ok((
-                                WsFrameKind::Text,
-                                text.as_bytes().to_vec(),
-                                skipped_frames,
+                                WsReply {
+                                    kind: WsFrameKind::Text,
+                                    payload: text.as_bytes().to_vec(),
+                                    skipped_frames: step_skipped,
+                                },
+                                Some(parsed),
                             ));
                         }
-                        skipped_frames = skipped_frames.saturating_add(1);
-                        if skipped_frames >= req.max_frames {
+                        step_skipped = step_skipped.saturating_add(1);
+                        budget.total_skipped = budget.total_skipped.saturating_add(1);
+                        if budget.total_skipped >= max_frames {
                             return Err(WsError::NoMatchingFrame {
-                                skipped: skipped_frames,
+                                skipped: budget.total_skipped,
                             });
                         }
                     }
@@ -930,19 +1193,25 @@ where
             Message::Binary(bytes) => {
                 let len = bytes.len() as u64;
                 progress.record_inbound(len);
-                total_inbound = total_inbound.saturating_add(len);
-                if total_inbound > req.max_bytes {
-                    return Err(WsError::TooLarge {
-                        limit: req.max_bytes,
-                    });
+                budget.total_inbound = budget.total_inbound.saturating_add(len);
+                if budget.total_inbound > max_bytes {
+                    return Err(WsError::TooLarge { limit: max_bytes });
                 }
-                if req.match_json.is_none() {
-                    return Ok((WsFrameKind::Binary, bytes.to_vec(), skipped_frames));
+                if matcher.is_none() {
+                    return Ok((
+                        WsReply {
+                            kind: WsFrameKind::Binary,
+                            payload: bytes.to_vec(),
+                            skipped_frames: step_skipped,
+                        },
+                        None,
+                    ));
                 }
-                skipped_frames = skipped_frames.saturating_add(1);
-                if skipped_frames >= req.max_frames {
+                step_skipped = step_skipped.saturating_add(1);
+                budget.total_skipped = budget.total_skipped.saturating_add(1);
+                if budget.total_skipped >= max_frames {
                     return Err(WsError::NoMatchingFrame {
-                        skipped: skipped_frames,
+                        skipped: budget.total_skipped,
                     });
                 }
             }
@@ -990,15 +1259,76 @@ where
     .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
 
     let subprotocol = validate_handshake_response(&response, &req.subprotocols)?;
+    let mut budget = RecvBudget::default();
+
     send_messages(&mut ws, &req.messages, deadline, req.max_bytes).await?;
-    let (kind, payload, skipped_frames) = receive_reply(&mut ws, req, deadline, progress).await?;
+    let (reply0, parsed0) = receive_reply(
+        &mut ws,
+        req.match_json.as_ref(),
+        req.max_bytes,
+        req.max_frames,
+        &mut budget,
+        deadline,
+        progress,
+    )
+    .await?;
+
+    if req.follow_ups.is_empty() {
+        send_graceful_close(&mut ws, deadline).await;
+        return Ok(WsOutcome {
+            kind: reply0.kind,
+            payload: reply0.payload,
+            subprotocol,
+            skipped_frames: reply0.skipped_frames,
+            replies: Vec::new(),
+        });
+    }
+
+    let total_steps = 1 + req.follow_ups.len();
+    let mut replies = Vec::with_capacity(total_steps);
+    let mut parsed_replies = Vec::with_capacity(total_steps);
+    replies.push(reply0);
+    parsed_replies.push(parsed0);
+
+    let mut sent_bytes: usize = req.messages.iter().map(WsFrame::byte_len).sum();
+    for (idx, step) in req.follow_ups.iter().enumerate() {
+        let step_num = idx + 1;
+        let remaining_out = MAX_OUTBOUND_BYTES.saturating_sub(sent_bytes);
+        let frame = resolve_follow_up_frame(
+            step,
+            step_num,
+            &replies,
+            &mut parsed_replies,
+            progress,
+            remaining_out,
+        )?;
+        sent_bytes = sent_bytes.saturating_add(frame.byte_len());
+        send_messages(&mut ws, &[frame], deadline, req.max_bytes).await?;
+        let (reply, parsed) = receive_reply(
+            &mut ws,
+            step.match_json.as_ref(),
+            req.max_bytes,
+            req.max_frames,
+            &mut budget,
+            deadline,
+            progress,
+        )
+        .await?;
+        replies.push(reply);
+        parsed_replies.push(parsed);
+    }
+
     send_graceful_close(&mut ws, deadline).await;
 
+    let last = replies
+        .last()
+        .ok_or_else(|| WsError::Internal("multi-step exchange produced no replies".into()))?;
     Ok(WsOutcome {
-        kind,
-        payload,
+        kind: last.kind,
+        payload: last.payload.clone(),
         subprotocol,
-        skipped_frames,
+        skipped_frames: budget.total_skipped,
+        replies,
     })
 }
 
@@ -1019,6 +1349,7 @@ impl WsClient for TungsteniteWsClient {
         self.check_scheme_policy(&url, req.transport_policy.as_deref())?;
         validate_headers(&req.headers)?;
         validate_subprotocols(&req.subprotocols)?;
+        validate_follow_ups(&req.messages, &req.follow_ups)?;
 
         let deadline = Deadline::new(req.timeout_ms);
         let addrs = self.resolve_addrs(&url, &deadline).await?;

@@ -8,7 +8,23 @@ import { check } from "submilli:security";
 import * as kv from "submilli:session";
 import { get as getVariable } from "submilli:variables";
 import { encodeComponent } from "submilli:url";
-import { ExchangeResult, exchange } from "submilli:ws";
+import { ExchangeResult, ExchangeStep, exchange } from "submilli:ws";
+import {
+    InspectAccessibilityOptions,
+    InspectNodeOptions,
+    InspectedNode,
+    AccessibilitySummary,
+    buildAttachToTargetRequest,
+    buildDescribeNodeRequest,
+    buildGetFullAXTreeRequest,
+    buildGetPartialAXTreeRequest,
+    buildGetTargetsRequest,
+    checkedBackendNodeId,
+    checkedMaxAxNodes,
+    normalizeAccessibilityTreeReply,
+    normalizeGetTargetsJson,
+    normalizeInspectNodeReplies,
+} from "./inspect";
 import {
     ActOptions,
     ActResult,
@@ -102,6 +118,17 @@ export {
     ExtractOptions,
     ExtractResult,
 } from "./stagehand";
+export {
+    InspectNodeOptions,
+    InspectAccessibilityOptions,
+    PortableLocatorKind,
+    PortableLocator,
+    NodeAttribute,
+    NodeStates,
+    InspectedNode,
+    AccessibilityNodeSummary,
+    AccessibilitySummary,
+} from "./inspect";
 
 /**
  * One Stagehand cloud browser. Call `goto`, `act`, `observe`, `extract`, and `end`
@@ -332,6 +359,77 @@ export class StagehandSession {
     }
 
     /**
+     * Inspect one DOM element by its CDP `backendNodeId` (for example from `ObservedAction.backendNodeId`
+     * or `inspectAccessibility`) and return scrubbed HTML/ARIA attributes plus ranked portable locators.
+     * Read-only. Strictly strips `<input>` / `<textarea>` `.value` fields and sensitive attributes so
+     * typed credentials and PII are never returned.
+     * @param backendNodeId Positive integer CDP backend node id.
+     * @param options Optional target `frameId` and RPC timeout (1–60000 ms, default 15000).
+     * @returns Scrubbed element metadata and ranked `PortableLocator[]`.
+     * @capability browserbase.com/stagehand {}
+     */
+    inspectNode(backendNodeId: number, options: InspectNodeOptions = {}): InspectedNode {
+        const nodeId = checkedBackendNodeId(backendNodeId);
+        const { frameId, timeoutMs } = options;
+        const explicitFrame = frameId === undefined ? undefined : frameIdValue(frameId);
+        const rpcTimeout = checkedWsTimeout(timeoutMs ?? 15000);
+        check("browserbase.com/stagehand", {});
+        const sessionId = resourceId(this.sessionId, "sessionId");
+        const regionName = requireStagehandRegion(this.region);
+        const key = apiKey();
+        const targetId = resolveTargetId(regionName, key, sessionId, explicitFrame, rpcTimeout);
+        const attachPayload = buildAttachToTargetRequest(targetId);
+        const followUps: ExchangeStep[] = [
+            {
+                message: buildDescribeNodeRequest(nodeId),
+                matchJson: { id: 2 },
+                injectJson: { sessionId: "result.sessionId" },
+            },
+            {
+                message: buildGetPartialAXTreeRequest(nodeId),
+                matchJson: { id: 3 },
+                injectJson: { sessionId: "result.sessionId" },
+                fromStep: 0,
+            },
+        ];
+        const reply = stagehandCdpMultiExchange(regionName, key, sessionId, attachPayload, followUps, rpcTimeout);
+        assertNoCredentialEchoInExchange(reply, key);
+        return normalizeInspectNodeReplies(reply, nodeId, targetId);
+    }
+
+    /**
+     * Read a bounded, value-scrubbed accessibility summary of interactive controls, headings,
+     * landmarks, alerts, and dialogs in the current tab. Read-only. Strictly strips every
+     * `.value` / `valuetext` field and excludes descendants of editable inputs so typed
+     * passwords or financial digits are never returned.
+     * @param options Optional target `frameId`, RPC timeout (1–60000 ms, default 15000), and `maxNodes` (1–500, default 200).
+     * @returns Bounded accessibility summary with `backendNodeId` handles for `inspectNode`.
+     * @capability browserbase.com/stagehand {}
+     */
+    inspectAccessibility(options: InspectAccessibilityOptions = {}): AccessibilitySummary {
+        const { frameId, timeoutMs, maxNodes } = options;
+        const explicitFrame = frameId === undefined ? undefined : frameIdValue(frameId);
+        const rpcTimeout = checkedWsTimeout(timeoutMs ?? 15000);
+        const nodeLimit = checkedMaxAxNodes(maxNodes ?? 200);
+        check("browserbase.com/stagehand", {});
+        const sessionId = resourceId(this.sessionId, "sessionId");
+        const regionName = requireStagehandRegion(this.region);
+        const key = apiKey();
+        const targetId = resolveTargetId(regionName, key, sessionId, explicitFrame, rpcTimeout);
+        const attachPayload = buildAttachToTargetRequest(targetId);
+        const followUps: ExchangeStep[] = [
+            {
+                message: buildGetFullAXTreeRequest(),
+                matchJson: { id: 2 },
+                injectJson: { sessionId: "result.sessionId" },
+            },
+        ];
+        const reply = stagehandCdpMultiExchange(regionName, key, sessionId, attachPayload, followUps, rpcTimeout);
+        assertNoCredentialEchoInExchange(reply, key);
+        return normalizeAccessibilityTreeReply(reply, targetId, nodeLimit);
+    }
+
+    /**
      * Use the model to perform one browser action described in natural language,
      * such as "click the Sign in button". The instruction is not code or a CSS selector.
      * A false `success` flag is returned, not thrown. Use `replay` for an observed selector.
@@ -524,6 +622,41 @@ function stagehandCdpExchange(region: string, key: string, sessionId: string, pa
     if (region === "eu-central-1") return exchange(CDP_EU_CENTRAL + query, payload, options);
     if (region === "ap-southeast-1") return exchange(CDP_AP_SOUTHEAST + query, payload, options);
     throw new BrowserbaseError("invalid_argument", "region must be us-west-2, us-east-1, eu-central-1, or ap-southeast-1");
+}
+
+function stagehandCdpMultiExchange(
+    region: string,
+    key: string,
+    sessionId: string,
+    payload: string,
+    followUps: ExchangeStep[],
+    timeoutMs: number,
+): ExchangeResult {
+    const query = "?apiKey=" + encodeComponent(key) + "&sessionId=" + encodeComponent(sessionId);
+    const options = { matchJson: { id: 1 }, followUps: followUps, timeoutMs: timeoutMs };
+    if (region === "us-west-2") return exchange(CDP_US_WEST + query, payload, options);
+    if (region === "us-east-1") return exchange(CDP_US_EAST + query, payload, options);
+    if (region === "eu-central-1") return exchange(CDP_EU_CENTRAL + query, payload, options);
+    if (region === "ap-southeast-1") return exchange(CDP_AP_SOUTHEAST + query, payload, options);
+    throw new BrowserbaseError("invalid_argument", "region must be us-west-2, us-east-1, eu-central-1, or ap-southeast-1");
+}
+
+function resolveTargetId(region: string, key: string, sessionId: string, frameId: string | undefined, timeoutMs: number): string {
+    if (frameId !== undefined) return frameId;
+    const reply = stagehandCdpExchange(region, key, sessionId, buildGetTargetsRequest(), timeoutMs);
+    assertNoCredentialEchoInExchange(reply, key);
+    const targetId = normalizeGetTargetsJson(reply);
+    assertNoCredentialEcho(targetId, key);
+    return targetId;
+}
+
+function assertNoCredentialEchoInExchange(reply: ExchangeResult, key: string): void {
+    if (reply.text !== undefined) assertNoCredentialEcho(reply.text, key);
+    if (reply.replies !== undefined) {
+        for (const stepReply of reply.replies) {
+            if (stepReply.text !== undefined) assertNoCredentialEcho(stepReply.text, key);
+        }
+    }
 }
 
 function endStagehandRemote(sessionId: string, region: string): void {

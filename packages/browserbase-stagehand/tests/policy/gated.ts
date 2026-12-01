@@ -35,9 +35,15 @@ function main(): string {
     reachesCredentialBoundary(() => { new StagehandSession("sess_1").goto("https://example.com./"); });
     reachesCredentialBoundary(() => { new StagehandSession("sess_1").openTab("https://example.com./"); });
     reachesCredentialBoundary(() => { new StagehandSession("sess_1").closeTab("TARGET_1"); });
+    reachesCredentialBoundary(() => { new StagehandSession("sess_1").inspectNode(42, { frameId: "TARGET_1" }); });
+    reachesCredentialBoundary(() => { new StagehandSession("sess_1").inspectAccessibility({ frameId: "TARGET_1" }); });
     invalidArgBeforeSecret(() => { new StagehandSession("../bad").openTab("https://example.com/"); });
     invalidArgBeforeSecret(() => { new StagehandSession("sess_1", "bad-region").openTab("https://example.com/"); });
     invalidArgBeforeSecret(() => { new StagehandSession("../bad").closeTab("TARGET_1"); });
     invalidArgBeforeSecret(() => { new StagehandSession("sess_1", "bad-region").closeTab("TARGET_1"); });
+    invalidArgBeforeSecret(() => { new StagehandSession("sess_1").inspectNode(0); });
+    invalidArgBeforeSecret(() => { new StagehandSession("sess_1", "bad-region").inspectNode(42); });
+    invalidArgBeforeSecret(() => { new StagehandSession("sess_1").inspectAccessibility({ maxNodes: 501 }); });
+    invalidArgBeforeSecret(() => { new StagehandSession("sess_1", "bad-region").inspectAccessibility(); });
     return "gated capability checks passed";
 }

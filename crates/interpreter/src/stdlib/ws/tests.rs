@@ -16,9 +16,9 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message};
 use url::Url;
 
 use super::transport::{
-    MatchScalar, TungsteniteWsClient, WsClient, WsError, WsFrame, WsFrameKind, WsOutcome,
-    WsProgress, WsRequest, matches_json_object, validate_headers, validate_subprotocols,
-    validate_ws_url,
+    MatchScalar, TungsteniteWsClient, WsClient, WsError, WsFollowUp, WsFrame, WsFrameKind,
+    WsOutcome, WsProgress, WsReply, WsRequest, matches_json_object, validate_follow_ups,
+    validate_headers, validate_subprotocols, validate_ws_url,
 };
 use crate::runtime::call_log::{BodyCopy, mask_url};
 use crate::runtime::decision::{
@@ -441,6 +441,7 @@ async fn guest_abi_supports_single_message_array_and_optional_fields() {
                 payload: vec![1, 2, 3],
                 subprotocol: Some("cdp".into()),
                 skipped_frames: 2,
+                replies: Vec::new(),
             })
         } else {
             Ok(WsOutcome {
@@ -448,6 +449,7 @@ async fn guest_abi_supports_single_message_array_and_optional_fields() {
                 payload: br#"{"id":1,"ok":true}"#.to_vec(),
                 subprotocol: None,
                 skipped_frames: 0,
+                replies: Vec::new(),
             })
         }
     });
@@ -459,6 +461,7 @@ async fn guest_abi_supports_single_message_array_and_optional_fields() {
             if (r1.text === undefined) throw new Error("missing text");
             if ("bytes" in r1) throw new Error("bytes should be omitted");
             if ("subprotocol" in r1) throw new Error("subprotocol should be omitted");
+            if ("replies" in r1) throw new Error("replies should be omitted on single-shot");
 
             const msgs: Message[] = ["hello", new Uint8Array([9, 8])];
             const r2 = exchange("wss://connect.example.com/bin", msgs, { subprotocols: ["cdp"] });
@@ -496,6 +499,7 @@ async fn match_json_handles_grown_objects_and_rejects_invalid_shapes() {
             payload: serde_json::to_vec(&keys).unwrap(),
             subprotocol: None,
             skipped_frames: 0,
+            replies: Vec::new(),
         })
     });
     // Dynamically grow an object past initial inline capacity so spare slots exist;
@@ -605,6 +609,7 @@ async fn durable_replay_returns_recorded_outcome_and_error_without_calling_trans
                 payload: br#"{"targetId":"T1"}"#.to_vec(),
                 subprotocol: None,
                 skipped_frames: 1,
+                replies: Vec::new(),
             })
         }
     });
@@ -808,6 +813,7 @@ async fn localhost_ws_enforces_limits_redirects_timeout_and_rfc6455_headers() {
         subprotocols: vec![],
         messages: vec![WsFrame::Text("hi".into())],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 1024,
         max_frames: 16,
@@ -908,6 +914,7 @@ async fn ssrf_deny_private_blocks_loopback_and_emits_egress_guard_audit() {
             subprotocols: vec![],
             messages: vec![],
             match_json: None,
+            follow_ups: vec![],
             timeout_ms: 1_000,
             max_bytes: 1024,
             max_frames: 4,
@@ -931,6 +938,7 @@ fn call_log_record_body_copy_uses_text_for_utf8() {
         payload: b"ok".to_vec(),
         subprotocol: None,
         skipped_frames: 0,
+        replies: Vec::new(),
     };
     let outcome_res = Ok(outcome);
     let payload = super::response_payload(&outcome_res);
@@ -1018,6 +1026,7 @@ async fn localhost_ws_subprotocol_negotiation_max_frames_and_single_frame_too_la
         subprotocols: vec![],
         messages: vec![WsFrame::Text("hi".into())],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 1024,
         max_frames: 4,
@@ -1039,6 +1048,7 @@ async fn localhost_ws_subprotocol_negotiation_max_frames_and_single_frame_too_la
         subprotocols: vec!["cdp".into(), "v2".into()],
         messages: vec![WsFrame::Text(r#"{"id":1}"#.into())],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 1024,
         max_frames: 4,
@@ -1057,6 +1067,7 @@ async fn localhost_ws_subprotocol_negotiation_max_frames_and_single_frame_too_la
         subprotocols: vec!["cdp".into()],
         messages: vec![WsFrame::Text("hi".into())],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 1024,
         max_frames: 4,
@@ -1080,6 +1091,7 @@ async fn localhost_ws_subprotocol_negotiation_max_frames_and_single_frame_too_la
         subprotocols: vec![],
         messages: vec![WsFrame::Text(r#"{"id":1}"#.into())],
         match_json: Some(match_json),
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 4096,
         max_frames: 2,
@@ -1101,6 +1113,7 @@ async fn localhost_ws_subprotocol_negotiation_max_frames_and_single_frame_too_la
         subprotocols: vec![],
         messages: vec![WsFrame::Text("hi".into())],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 64,
         max_frames: 4,
@@ -1127,6 +1140,7 @@ async fn zero_ceilings_fail_fatally_and_transport_rejects_zero_bounds() {
         subprotocols: vec![],
         messages: vec![],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 0,
         max_bytes: 1024,
         max_frames: 4,
@@ -1194,6 +1208,7 @@ async fn guest_validation_checks_options_bounds_and_match_json_rejections() {
             payload: b"ok".to_vec(),
             subprotocol: None,
             skipped_frames: 0,
+            replies: Vec::new(),
         })
     });
     let src = r#"
@@ -1453,6 +1468,7 @@ async fn guest_too_large_maps_to_range_error_and_replays_binary_and_range_error(
                 payload: vec![10, 20, 30],
                 subprotocol: Some("proto-bin".into()),
                 skipped_frames: 1,
+                replies: Vec::new(),
             })
         } else {
             Err(WsError::TooLarge { limit: 64 })
@@ -1572,6 +1588,7 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
         subprotocols: vec![],
         messages: vec![WsFrame::Text(r#"{"id":1}"#.into())],
         match_json: Some(matcher),
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 4096,
         max_frames: 8,
@@ -1592,6 +1609,7 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
         subprotocols: vec![],
         messages: vec![],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 4096,
         max_frames: 4,
@@ -1614,6 +1632,7 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
         subprotocols: vec!["cdp".into(), "v2".into()],
         messages: vec![],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 4096,
         max_frames: 4,
@@ -1645,6 +1664,7 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
         subprotocols: vec![],
         messages: vec![WsFrame::Text("go".into())],
         match_json: None,
+        follow_ups: vec![],
         timeout_ms: 2_000,
         max_bytes: 4096,
         max_frames: 4,
@@ -1660,4 +1680,342 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
     );
 
     server.await.unwrap();
+}
+
+#[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+#[tokio::test]
+async fn localhost_ws_multi_step_cdp_attach_describe_and_ax_with_durable_replay() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_hits = Arc::new(Mutex::new(0usize));
+    let server_hits_clone = Arc::clone(&server_hits);
+
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        *server_hits_clone.lock().unwrap() += 1;
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+
+        // Step 0: Target.attachToTarget
+        let msg0 = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let req0: serde_json::Value = serde_json::from_str(msg0.as_str()).unwrap();
+        assert_eq!(req0["method"], "Target.attachToTarget");
+        assert_eq!(req0["params"]["targetId"], "TARGET_7");
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"method":"Target.attachedToTarget","params":{"sessionId":"CDP_SESS_99"}}"#,
+        )))
+        .await
+        .unwrap();
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"id":1,"result":{"sessionId":"CDP_SESS_99"}}"#,
+        )))
+        .await
+        .unwrap();
+
+        // Step 1: DOM.describeNode with injected sessionId
+        let msg1 = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let req1: serde_json::Value = serde_json::from_str(msg1.as_str()).unwrap();
+        assert_eq!(req1["method"], "DOM.describeNode");
+        assert_eq!(req1["sessionId"], "CDP_SESS_99");
+        assert_eq!(req1["params"]["backendNodeId"], 42);
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"method":"DOM.documentUpdated"}"#,
+        )))
+        .await
+        .unwrap();
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"id":2,"sessionId":"CDP_SESS_99","result":{"node":{"localName":"input","backendNodeId":42}}}"#,
+        )))
+        .await
+        .unwrap();
+
+        // Step 2: Accessibility.getPartialAXTree reading sessionId fromStep: 0
+        let msg2 = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let req2: serde_json::Value = serde_json::from_str(msg2.as_str()).unwrap();
+        assert_eq!(req2["method"], "Accessibility.getPartialAXTree");
+        assert_eq!(req2["sessionId"], "CDP_SESS_99");
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"id":3,"sessionId":"CDP_SESS_99","result":{"nodes":[{"role":{"value":"textbox"}}]}}"#,
+        )))
+        .await
+        .unwrap();
+
+        // Consume graceful close
+        let _ = ws.next().await;
+    });
+
+    let ws_client = Arc::new(
+        TungsteniteWsClient::new(Arc::new(NetworkPolicy::allow_all())).allow_insecure_ws(),
+    );
+    let history = InMemoryHistory::new();
+    let url = format!("ws://127.0.0.1:{}/cdp", addr.port());
+    let source = format!(
+        r#"
+        import {{ exchange }} from "submilli:ws";
+        function main(): string {{
+            const res = exchange(
+                "{url}",
+                '{{"id":1,"method":"Target.attachToTarget","params":{{"targetId":"TARGET_7","flatten":true}}}}',
+                {{
+                    matchJson: {{ id: 1 }},
+                    followUps: [
+                        {{
+                            message: '{{"id":2,"method":"DOM.describeNode","params":{{"backendNodeId":42,"depth":1,"pierce":true}}}}',
+                            matchJson: {{ id: 2 }},
+                            injectJson: {{ sessionId: "result.sessionId" }},
+                        }},
+                        {{
+                            message: '{{"id":3,"method":"Accessibility.getPartialAXTree","params":{{"backendNodeId":42,"fetchRelatives":true}}}}',
+                            matchJson: {{ id: 3 }},
+                            injectJson: {{ sessionId: "result.sessionId" }},
+                            fromStep: 0,
+                        }},
+                    ],
+                    timeoutMs: 2000,
+                }},
+            );
+            if (res.kind !== "text" || res.text === undefined) throw new Error("missing final text");
+            if (res.skippedFrames !== 2) throw new Error("expected 2 total skipped frames");
+            if (res.replies === undefined || res.replies.length !== 3) throw new Error("expected 3 replies");
+            if (res.replies[0].skippedFrames !== 1 || res.replies[1].skippedFrames !== 1 || res.replies[2].skippedFrames !== 0) {{
+                throw new Error("unexpected per-step skippedFrames");
+            }}
+            const dom = JSON.parse(res.replies[1].text ?? "{{}}") as {{ result: {{ node: {{ localName: string }} }} }};
+            const ax = JSON.parse(res.text) as {{ result: {{ nodes: Array<{{ role: {{ value: string }} }}> }} }};
+            return dom.result.node.localName + ":" + ax.result.nodes[0].role.value;
+        }}
+        "#
+    );
+
+    // Live run hits the localhost server once.
+    let live_out = run_script(&source, |data| {
+        data.ws_client = Some(Arc::clone(&ws_client) as Arc<dyn WsClient>);
+        data.effects = Some(history.clone());
+    })
+    .await
+    .unwrap();
+    assert_eq!(live_out, "input:textbox");
+    assert_eq!(*server_hits.lock().unwrap(), 1);
+    server.await.unwrap();
+
+    // Replay run must return identical result from EffectHistory without touching transport.
+    history.reset_for_replay();
+    let failing_client = MockWsClient::new(|_, _| panic!("replay must not invoke WsClient"));
+    let replay_out = run_script(&source, |data| {
+        data.ws_client = Some(failing_client);
+        data.effects = Some(history.clone());
+    })
+    .await
+    .unwrap();
+    assert_eq!(replay_out, "input:textbox");
+}
+
+#[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+#[tokio::test]
+async fn localhost_ws_multi_step_errors_nested_inject_and_shared_bounds() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        // Case 1: missing source path in prior reply -> scrubbed Protocol error
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _ = ws.next().await;
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"id":1,"error":{"code":-32000,"message":"secret_cdp_detail"}}"#,
+        )))
+        .await
+        .unwrap();
+
+        // Case 2: non-scalar source path (object) -> Protocol error
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _ = ws.next().await;
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"id":1,"result":{"nested":{"a":1}}}"#,
+        )))
+        .await
+        .unwrap();
+
+        // Case 3: nested target path ("params.sessionId") + shared maxFrames exhaustion
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _ = ws.next().await;
+        ws.send(Message::Text(Utf8Bytes::from(r#"{"event":"e0"}"#)))
+            .await
+            .unwrap();
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"id":1,"result":{"sessionId":"S_NESTED"}}"#,
+        )))
+        .await
+        .unwrap();
+        let step1 = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(step1.as_str()).unwrap();
+        assert_eq!(parsed["params"]["sessionId"], "S_NESTED");
+        // Send 2 unmatched events -> total skipped becomes 3 (== max_frames 3)
+        ws.send(Message::Text(Utf8Bytes::from(r#"{"event":"e1"}"#)))
+            .await
+            .unwrap();
+        ws.send(Message::Text(Utf8Bytes::from(r#"{"event":"e2"}"#)))
+            .await
+            .unwrap();
+
+        // Case 4: shared maxBytes exhaustion across step 0 + step 1
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _ = ws.next().await;
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"id":1,"result":{"s":"ok"}}"#,
+        )))
+        .await
+        .unwrap();
+        let _ = ws.next().await;
+        ws.send(Message::Text(Utf8Bytes::from(
+            r#"{"id":2,"result":{"big":"012345678901234567890123456789"}}"#,
+        )))
+        .await
+        .unwrap();
+    });
+
+    let client = TungsteniteWsClient::new(Arc::new(NetworkPolicy::allow_all())).allow_insecure_ws();
+    let url = format!("ws://127.0.0.1:{}/", addr.port());
+    let match1 = BTreeMap::from([("id".into(), MatchScalar::Number(1.0))]);
+    let match2 = BTreeMap::from([("id".into(), MatchScalar::Number(2.0))]);
+
+    // Case 1: missing source path -> Protocol error without echoing reply details
+    let req1 = WsRequest {
+        url: url.clone(),
+        headers: vec![],
+        subprotocols: vec![],
+        messages: vec![WsFrame::Text(r#"{"id":1}"#.into())],
+        match_json: Some(match1.clone()),
+        follow_ups: vec![WsFollowUp {
+            message: WsFrame::Text(r#"{"id":2}"#.into()),
+            match_json: Some(match2.clone()),
+            inject_json: BTreeMap::from([("sessionId".into(), "result.sessionId".into())]),
+            from_step: None,
+        }],
+        timeout_ms: 2_000,
+        max_bytes: 4096,
+        max_frames: 8,
+        transport_policy: None,
+    };
+    let err1 = client
+        .exchange(&req1, &WsProgress::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err1, WsError::Protocol(_)), "{err1:?}");
+    assert!(!err1.to_string().contains("secret_cdp_detail"), "{err1}");
+
+    // Case 2: non-scalar source path -> Protocol error
+    let req2 = WsRequest {
+        follow_ups: vec![WsFollowUp {
+            message: WsFrame::Text(r#"{"id":2}"#.into()),
+            match_json: Some(match2.clone()),
+            inject_json: BTreeMap::from([("sessionId".into(), "result.nested".into())]),
+            from_step: None,
+        }],
+        ..req1.clone()
+    };
+    let err2 = client
+        .exchange(&req2, &WsProgress::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err2, WsError::Protocol(_)), "{err2:?}");
+
+    // Case 3: nested target path + shared maxFrames exhaustion across steps
+    let req3 = WsRequest {
+        max_frames: 3,
+        follow_ups: vec![WsFollowUp {
+            message: WsFrame::Text(r#"{"id":2,"params":{}}"#.into()),
+            match_json: Some(match2.clone()),
+            inject_json: BTreeMap::from([("params.sessionId".into(), "result.sessionId".into())]),
+            from_step: None,
+        }],
+        ..req1.clone()
+    };
+    let err3 = client
+        .exchange(&req3, &WsProgress::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err3, WsError::NoMatchingFrame { skipped: 3 }),
+        "{err3:?}"
+    );
+
+    // Case 4: shared maxBytes across steps
+    let req4 = WsRequest {
+        max_bytes: 60,
+        follow_ups: vec![WsFollowUp {
+            message: WsFrame::Text(r#"{"id":2}"#.into()),
+            match_json: Some(match2),
+            inject_json: BTreeMap::from([("s".into(), "result.s".into())]),
+            from_step: None,
+        }],
+        ..req1
+    };
+    let err4 = client
+        .exchange(&req4, &WsProgress::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err4, WsError::TooLarge { limit: 60 }), "{err4:?}");
+
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn guest_follow_ups_validation_rejects_bad_bounds_and_paths() {
+    let mock = MockWsClient::new(|_, _| {
+        Ok(WsOutcome {
+            kind: WsFrameKind::Text,
+            payload: b"{}".to_vec(),
+            subprotocol: None,
+            skipped_frames: 0,
+            replies: vec![WsReply {
+                kind: WsFrameKind::Text,
+                payload: b"{}".to_vec(),
+                skipped_frames: 0,
+            }],
+        })
+    });
+    let src = r#"
+        import { exchange, type ExchangeStep } from "submilli:ws";
+        function catchName(fn: () => void): string {
+            try { fn(); return "ok"; } catch (e) { return e.name; }
+        }
+        function main(): string {
+            const tooMany: ExchangeStep[] = [];
+            for (let i = 0; i < 8; i++) tooMany.push({ message: "{}" });
+            const r1 = catchName(() => { exchange("wss://connect.example.com/", "{}", { followUps: tooMany }); });
+            const r2 = catchName(() => { exchange("wss://connect.example.com/", "{}", { followUps: [{ message: "{}", fromStep: 1 }] }); });
+            const r3 = catchName(() => { exchange("wss://connect.example.com/", "{}", { followUps: [{ message: "{}", injectJson: {} }] }); });
+            const r4 = catchName(() => { exchange("wss://connect.example.com/", "{}", { followUps: [{ message: "not-json", injectJson: { a: "b" } }] }); });
+            const r5 = catchName(() => { exchange("wss://connect.example.com/", "{}", { followUps: [{ message: "{}", injectJson: { "a..b": "c" } }] }); });
+            const r6 = catchName(() => { exchange("wss://connect.example.com/", "{}", { followUps: [{ message: new Uint8Array([1]), injectJson: { a: "b" } }] }); });
+            return [r1, r2, r3, r4, r5, r6].join(",");
+        }
+    "#;
+    let out = run_script(src, |data| {
+        data.ws_client = Some(mock);
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        out,
+        "RangeError,RangeError,RangeError,TypeError,TypeError,TypeError"
+    );
+
+    // Direct transport validation check for total message cap (> 16 across initial + followUps).
+    let initial: Vec<WsFrame> = (0..12).map(|_| WsFrame::Text("{}".into())).collect();
+    let follow_ups: Vec<WsFollowUp> = (0..5)
+        .map(|_| WsFollowUp {
+            message: WsFrame::Text("{}".into()),
+            match_json: None,
+            inject_json: BTreeMap::new(),
+            from_step: None,
+        })
+        .collect();
+    assert!(matches!(
+        validate_follow_ups(&initial, &follow_ups),
+        Err(WsError::RangeError(_))
+    ));
 }
