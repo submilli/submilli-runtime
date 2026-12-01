@@ -8,7 +8,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "c0cb4b851d38032c4b8e74d576991da5fb70f1bd64b2f84f271075fc426b563d"
+  contentHash: "b6ea199a117aeaaeef1de5706868fb3677219b8196aef4215e0cbf9edeb7e621"
   confirmedAt: "2026-10-20T09:28:54Z"
 ---
 
@@ -45,8 +45,9 @@ export SUBMILLI_BLUEPRINT='your-registered-blueprint'
 export OPENAI_API_KEY='your-openai-api-key'
 ```
 
-Connect a Mastra agent to Submilli, run a small arithmetic program, and close
-the server session when the memory thread ends. You need Node.js 22 or later,
+Connect a Mastra agent to Submilli and check the connection with a small
+arithmetic program. The application closes the server session when the memory
+thread ends. You need Node.js 22 or later,
 `@mastra/core` 1.79 or later, `submilli-server` 0.4.1 or later, a
 model-provider key, and a Blueprint already registered on your server. For
 this example, use a Blueprint with no required variables. The calculation
@@ -57,10 +58,11 @@ grants](/docs/blueprints/start-a-blueprint#start-from-nothing-allowed), and
 [register it](/docs/server/register-a-blueprint#register-it) before running this
 example. Keep `SUBMILLI_SERVER_TOKEN` exported in the shell where you run this
 example.
-If your Blueprint requires variables or harness secrets, pass them as
-`createSubmilliTools`' `variables` and `secrets` options: fixed values, or
-functions of each agent run's resource, thread, and request context. The values
-are bound when the session opens; the model cannot set them. The
+If your Blueprint requires variables or harness secrets, pass them in
+`createSubmilliTools`' `variables` and `secrets` options. Each option takes
+fixed values or a function of the agent run's resource, thread, and request
+context. The values are bound when the session opens, and the model cannot set
+them. The
 [`@submilli/mastra` reference](https://github.com/submilli/submilli-typescript/tree/main/packages/mastra#reference)
 describes the binding options.
 
@@ -133,14 +135,13 @@ descriptions for the Blueprint from the server.
 
 Each memory thread has one server session, kept in the thread's metadata, so
 later agent runs on the thread reuse it. `close` ends the thread's session in
-the `finally` block; in an application, call it when the thread is deleted or
-archived, not after every run. This example keeps memory in `InMemoryStore`;
-with persistent storage, such as `LibSQLStore`, threads keep their sessions
-across restarts.
+the `finally` block. In an application, call it only when the thread is deleted
+or archived. This example keeps memory in `InMemoryStore`. With persistent
+storage, such as `LibSQLStore`, threads keep their sessions across restarts.
 
 `tools: () => submilli.tools()` gives the model only Submilli's tools. Keep
 application tools out of the agent's `tools` if their calls must pass through
-Blueprint permissions: tools added there are called directly by the agent and
+Blueprint permissions. The agent calls tools there directly, and those calls
 bypass Submilli.
 
 ## Try it out
@@ -161,11 +162,11 @@ its tool result on standard error. The final answer should contain:
 ```
 
 The model passed the supplied program to Submilli, which compiled and ran it in the
-registered Blueprint's session. Check the printed execute-tool result as well
-as the final answer to confirm that the connection completed.
+registered Blueprint's session. Check the printed execute-tool result and the
+final answer to confirm that the connection completed.
 
-You now have a Mastra agent whose program execution is governed by an already
-registered Blueprint and whose memory thread closes its server session. For the
+You now have a Mastra agent that runs programs under an already registered
+Blueprint and closes the server session of its memory thread. For the
 same connection through another harness, see the [Vercel AI
 SDK](/docs/tutorials/connect-vercel-ai-sdk) tutorial.
 
@@ -174,15 +175,15 @@ SDK](/docs/tutorials/connect-vercel-ai-sdk) tutorial.
 <a id="your-tools-in-programs"></a>
 
 To reuse application tools under Blueprint permissions, pass your Mastra tools
-to `createSubmilliTools`' `ptc` option. They become callable from Submilli
-programs; the integration does not expose them directly to the model. Keep them
-out of the agent's `tools`: adding the same tools there creates a direct path
-that bypasses Submilli.
+to `createSubmilliTools`' `ptc` option. Submilli programs can
+call them, and the integration does not expose them directly to the model. Keep
+them out of the agent's `tools`. Adding the same tools there creates a direct
+path that bypasses Submilli.
 
 Mark calls that need a person's approval the way Mastra does, with
 `requireApproval` on the tool or with the `requireToolApproval` option. The
-agent run suspends while the program waits, and `resumeGenerate` carries it on
-with the person's decision. The
+agent run suspends while the program waits, and `resumeGenerate` resumes it with
+the person's decision. The
 [harness tools overview](/docs/tutorials/connect-a-harness#call-harness-tools-from-programs)
-describes the shared lifecycle; the [`@submilli/mastra` reference](https://github.com/submilli/submilli-typescript/tree/main/packages/mastra#your-tools-in-programs)
+describes the shared lifecycle. The [`@submilli/mastra` reference](https://github.com/submilli/submilli-typescript/tree/main/packages/mastra#your-tools-in-programs)
 covers the integration contract.

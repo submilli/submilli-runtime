@@ -8,7 +8,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "e49cf307cd47f983bfada65368ac325806648a67243ac09dea51aaf8bf631147"
+  contentHash: "3ef0b4d0da5e743b373f09e98fbad23496a9c8801dd2e9fe4088e3bd7658e39f"
   confirmedAt: "2026-10-20T09:28:54Z"
 ---
 
@@ -45,8 +45,9 @@ export SUBMILLI_BLUEPRINT='your-registered-blueprint'
 export OPENAI_API_KEY='your-openai-api-key'
 ```
 
-Connect a Vercel AI SDK application to Submilli, run a small arithmetic
-program, and close the server session when the conversation ends. You need
+Connect a Vercel AI SDK application to Submilli and check the connection with
+a small arithmetic program. The application closes the server session when the
+conversation ends. You need
 Node.js 22 or later, AI SDK 7, `submilli-server` 0.4.1 or later, a
 model-provider key, and a Blueprint already registered on your server. For
 this example, use a Blueprint with no required variables. The calculation
@@ -59,7 +60,7 @@ example. Keep `SUBMILLI_SERVER_TOKEN` exported in the shell where you run this
 example.
 If your Blueprint requires variables or harness secrets, pass them as
 `submilliTools`' `variables` and `secrets` options from your application's
-state. The values are bound when the session opens; the model cannot set them.
+state. The values are bound when the session opens, and the model cannot set them.
 The [`@submilli/ai-sdk` reference](https://github.com/submilli/submilli-typescript/tree/main/packages/ai-sdk#reference)
 describes the binding options.
 
@@ -118,18 +119,18 @@ Before the first model call, it fetches the tool descriptions for the
 Blueprint from the server.
 
 Requests with the same `conversationId` share one server session. In an
-application, call `submilliTools` once per request with the chat's id, and call
-`close` when the conversation ends, not after every request. `close` here, in
-the `finally` block, ends this run's session. To keep sessions across restarts
+application, call `submilliTools` once per request with the chat's id. Call
+`close` only when the conversation ends. In this example, `close` in the
+`finally` block ends the run's session. To keep sessions across restarts
 or between processes, give `submilliTools` a `store`, as the
 [sessions reference](https://github.com/submilli/submilli-typescript/tree/main/packages/ai-sdk#sessions-retries-and-results)
 describes.
 
 `tools: submilli.tools` gives the model only Submilli's tools. Keep application
 tools out of `generateText`'s `tools` if their calls must pass through
-Blueprint permissions: tools added there are called directly by the model and
-bypass Submilli. `stopWhen` lets the SDK continue after a tool result; the
-default stops after one step, before the model can use that result.
+Blueprint permissions. The model calls tools there directly, and those calls
+bypass Submilli. `stopWhen` lets the SDK continue after a tool result. By
+default, the SDK stops after one step, before the model can use that result.
 
 ## Try it out
 
@@ -149,12 +150,12 @@ its tool result on standard error. The final answer should contain:
 ```
 
 The model passed the supplied program to Submilli, which compiled and ran it in the
-registered Blueprint's session. Check the printed execute-tool result as well
-as the final answer to confirm that the connection completed.
+registered Blueprint's session. Check the printed execute-tool result and the
+final answer to confirm that the connection completed.
 
-You now have a Vercel AI SDK application whose program execution is governed
-by an already registered Blueprint and whose conversation closes its server
-session. For the same connection through another harness, see the
+You now have a Vercel AI SDK application that runs programs under an already
+registered Blueprint and closes the server session when the conversation ends.
+For the same connection through another harness, see the
 [Mastra](/docs/tutorials/connect-mastra) tutorial.
 
 ## Use application tools
@@ -162,9 +163,9 @@ session. For the same connection through another harness, see the
 <a id="your-tools-in-programs"></a>
 
 To reuse application tools under Blueprint permissions, pass your AI SDK tools
-to `submilliTools`' `ptc` option. They become callable from Submilli programs;
-the integration does not expose them directly to the model. Keep them out of
-`generateText`'s `tools`: adding the same tools there creates a direct path
+to `submilliTools`' `ptc` option. Submilli programs can call them,
+and the integration does not expose them directly to the model. Keep them out
+of `generateText`'s `tools`. Adding the same tools there creates a direct path
 that bypasses Submilli.
 
 Mark calls that need a person's approval the way the AI SDK does, with
@@ -172,7 +173,7 @@ Mark calls that need a person's approval the way the AI SDK does, with
 program waits on the server while the AI SDK's approval flow asks for the
 decision, or while your `onApprovalRequired` callback decides it. The
 [harness tools overview](/docs/tutorials/connect-a-harness#call-harness-tools-from-programs)
-describes the shared lifecycle; the [`@submilli/ai-sdk` reference](https://github.com/submilli/submilli-typescript/tree/main/packages/ai-sdk#your-tools-in-programs)
+describes the shared lifecycle. The [`@submilli/ai-sdk` reference](https://github.com/submilli/submilli-typescript/tree/main/packages/ai-sdk#your-tools-in-programs)
 covers the integration contract.
 
 To build tools on the server's endpoints yourself, without the integration,

@@ -7,14 +7,14 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "e0313c6ca7a5ffa3fe92a3f798e6f1460fcd36be3d549b7a026e31adc5c9db31"
+  contentHash: "f6ee5bceafe6e4d434b545ff951fbeeff9c9b2c81ef48184c27952735bd7707c"
   confirmedAt: "2026-10-15T18:31:05.000Z"
 ---
 
 This page describes the endpoints of `submilli-server` a harness calls to run
 an agent's programs over HTTP: sessions, the execute result, the
 descriptions a harness builds its tools from, and one-off runs.
-The dedicated harness packages are built on them; a harness that speaks MCP
+The dedicated harness packages are built on them. A harness that speaks MCP
 connects to `/mcp/<blueprint>` instead.
 [Connect a harness](/docs/tutorials/connect-a-harness) covers both. The server's
 other endpoints serve the `submilli server` commands. For the settings named

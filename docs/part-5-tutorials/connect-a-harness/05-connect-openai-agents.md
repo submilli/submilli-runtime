@@ -8,7 +8,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "f6b33f11ec2f73ad356740bfa379794bd5de62a7312555f9eea36dc438ed517c"
+  contentHash: "7ea48cba1c458f4bccb06727694a89793976f9ab26962cb94c2f1fd7330353d6"
   confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
@@ -45,9 +45,9 @@ export SUBMILLI_BLUEPRINT='your-registered-blueprint'
 export OPENAI_API_KEY='your-openai-api-key'
 ```
 
-Connect an OpenAI Agents SDK application to Submilli, ask it to run a small
-arithmetic program, and close the server session when the conversation
-ends. You need Python 3.11 or later, `submilli-server` 0.4.1 or later, an
+Connect an OpenAI Agents SDK application to Submilli and check the connection
+with a small arithmetic program. The application closes the server session
+when the conversation ends. You need Python 3.11 or later, `submilli-server` 0.4.1 or later, an
 OpenAI API key, and a Blueprint already registered on your server. For this
 example, use a Blueprint with no required variables. The calculation does not
 need Package or tool permissions.
@@ -60,8 +60,8 @@ example.
 
 If your Blueprint requires variables or harness secrets, pass them with the
 toolkit's `variables=` and `secrets=` callables, which read the `context` you
-pass to `Runner.run`. The values are bound when the session opens; the model
-cannot set them. The [`openai-agents-submilli` toolkit reference](https://github.com/submilli/submilli-python/tree/main/packages/openai-agents-submilli#toolkit-reference)
+pass to `Runner.run`. The values are bound when the session opens, and the
+model cannot set them. The [`openai-agents-submilli` toolkit reference](https://github.com/submilli/submilli-python/tree/main/packages/openai-agents-submilli#toolkit-reference)
 describes the binding options.
 
 ### Install the integration
@@ -129,18 +129,18 @@ if __name__ == "__main__":
 Before the first model call, `SubmilliTools` fetches the tool descriptions for
 the Blueprint from the server.
 
-The `context` you pass to `Runner.run` is for your code, not for the model.
-The toolkit reads `conversation_id` from it: programs in one conversation
-share a server session, and later turns that pass the same id reuse it.
-`aclose_conversation` closes that session in the `finally` block. The async
-context closes the HTTP client. To keep sessions across restarts of your
-application, give the toolkit a `store`, as the
+The toolkit reads `conversation_id` from the `context` you pass to
+`Runner.run`. The model does not see this context. Programs in one
+conversation share a server session, and later turns that pass the same id
+reuse it. `aclose_conversation` closes that session in the `finally` block.
+The `async with` block closes the HTTP client. To keep sessions across restarts
+of your application, give the toolkit a `store`, as the
 [sessions reference](https://github.com/submilli/submilli-python/tree/main/packages/openai-agents-submilli#sessions-retries-and-results)
 describes.
 
 `tools=submilli.tools` gives the model only Submilli's tools. Keep application
 tools out of `Agent.tools` if their calls must pass through Blueprint
-permissions: tools added there are called directly by the agent and bypass
+permissions. The agent calls tools there directly, and those calls bypass
 Submilli. `max_turns` bounds the model's agent loop.
 
 ## Try it out
@@ -161,12 +161,12 @@ its result on standard error. The final answer should contain:
 ```
 
 The model passed the supplied program to Submilli, which compiled and ran it in the
-registered Blueprint's session. Check the printed tool result as well
-as the final answer to confirm that the connection completed.
+registered Blueprint's session. Check the printed tool result and
+the final answer to confirm that the connection completed.
 
-You now have an OpenAI Agents SDK application whose program execution is
-governed by an already registered Blueprint and whose conversation closes its
-server session. For the same connection through another harness, see the
+You now have an OpenAI Agents SDK application that runs programs under an
+already registered Blueprint and closes the server session when the
+conversation ends. For the same connection through another harness, see the
 [Deep Agents](/docs/tutorials/connect-deepagents) tutorial.
 
 ## Use application tools
@@ -174,15 +174,15 @@ server session. For the same connection through another harness, see the
 <a id="your-tools-in-programs"></a>
 
 To reuse application tools under Blueprint permissions, pass your function
-tools to `SubmilliTools`'s `ptc` parameter. They become callable from
-Submilli programs; the toolkit does not expose them directly to the model.
-Keep them out of `Agent.tools`: adding the same tools there creates a direct
+tools to `SubmilliTools`'s `ptc` parameter. Submilli programs can
+call them, and the toolkit does not expose them directly to the model.
+Keep them out of `Agent.tools`. Adding the same tools there creates a direct
 path that bypasses Submilli.
 
 Each call from a program runs as an ordinary tool call of the SDK, with your
 run's context. A tool created with `needs_approval` pauses the run at each call
-a program makes to it: the run result's `interruptions` holds the call, and you
+a program makes to it. The run result's `interruptions` holds the call. You
 approve or reject it on the run state and run again, as for a direct tool
 call. The [harness tools overview](/docs/tutorials/connect-a-harness#call-harness-tools-from-programs)
-describes the shared lifecycle; the [`openai-agents-submilli` reference](https://github.com/submilli/submilli-python/tree/main/packages/openai-agents-submilli#application-tools)
+describes the shared lifecycle. The [`openai-agents-submilli` reference](https://github.com/submilli/submilli-python/tree/main/packages/openai-agents-submilli#application-tools)
 covers the integration contract.
