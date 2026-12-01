@@ -44,3 +44,42 @@ test('an incomplete attendee list cannot authorize notifications', () => {
     assert.throws(() => calendar.updateEvent('event', { attendees: [], sendUpdates: 'all' }), (e) => e.code === 'incomplete_attendees');
     assert.equal(host.requests.length, 1); assert.equal(host.checks.length, 0);
 });
+
+test('listEvents orderBy startTime defaults singleEvents=true and rejects singleEvents=false', () => {
+    host.reset(); host.response(() => ({ data: { items: [] } }));
+    calendar.listEvents({ orderBy: 'startTime' });
+    assert.equal(host.requests.length, 1);
+    const startParams = new URL(host.requests[0].url).searchParams;
+    assert.equal(startParams.get('orderBy'), 'startTime');
+    assert.equal(startParams.get('singleEvents'), 'true');
+
+    host.reset(); host.response(() => ({ data: { items: [] } }));
+    calendar.listEvents({ orderBy: 'updated' });
+    assert.equal(host.requests.length, 1);
+    const updatedParams = new URL(host.requests[0].url).searchParams;
+    assert.equal(updatedParams.get('orderBy'), 'updated');
+    assert.equal(updatedParams.get('singleEvents'), null);
+
+    host.reset();
+    assert.throws(
+        () => calendar.listEvents({ orderBy: 'startTime', singleEvents: false }),
+        (e) => e instanceof calendar.CalendarError && e.code === 'invalid_order_by',
+    );
+    assert.equal(host.requests.length, 0); assert.equal(host.checks.length, 0);
+
+    host.reset(); host.response(() => ({ data: { items: [] } }));
+    calendar.listEvents({ orderBy: 'updated', singleEvents: false });
+    assert.equal(host.requests.length, 1);
+    const updatedFalseParams = new URL(host.requests[0].url).searchParams;
+    assert.equal(updatedFalseParams.get('orderBy'), 'updated');
+    assert.equal(updatedFalseParams.get('singleEvents'), 'false');
+
+    for (const badOrder of ['bogus', '', ' startTime ', 'STARTTIME']) {
+        host.reset();
+        assert.throws(
+            () => calendar.listEvents({ orderBy: badOrder }),
+            (e) => e instanceof calendar.CalendarError && e.code === 'invalid_order_by',
+        );
+        assert.equal(host.requests.length, 0); assert.equal(host.checks.length, 0);
+    }
+});

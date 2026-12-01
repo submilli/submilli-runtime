@@ -1,9 +1,11 @@
 # @submilli/google-docs
 
 Synchronous, strongly-typed Google Docs API v1 client: full discriminated-union
-types for every document component, typed `DocUpdate` mutations with automatic
-Google field masks, zero-index-math `DocBlock` writers, and pure reading/search
-helpers (`toMarkdown`, `toPlainText`, `extractTables`, `findText`).
+types for every document component, typed `DocUpdate` mutations (including native
+anchored comments and suggested edits) with automatic Google field masks,
+zero-index-math `DocBlock` writers, comment helpers (`addComment`,
+`replyToComment`), and pure reading/search helpers (`toMarkdown`, `toPlainText`,
+`extractTables`, `findText`, `getCommentRanges`).
 
 ## Google and blueprint setup
 

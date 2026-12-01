@@ -1,5 +1,10 @@
 namespace: submilli
 provides:
+- name: submilli/google-docs.addComment
+  description: Attach a native anchored comment directly to a UTF-16 range in a Google Doc (highlighted inline in Docs). Pass a `TextMatch` returned by `findText(doc, ...)` directly as `range`.
+  fields:
+    documentId:
+      type: string
 - name: submilli/google-docs.appendBlocks
   description: Append typed `DocBlock` content (headings, styled paragraphs, lists, tables, images, breaks) to the end of a document tab with zero manual UTF-16 index math.
   fields:
@@ -14,7 +19,7 @@ provides:
   description: Create a new Google Doc, optionally populating it immediately with typed `DocBlock` content.
   fields: {}
 - name: submilli/google-docs.getDocument
-  description: Fetch a Google Doc with all tabs populated (`includeTabsContent=true`), returning `null` when absent. Accepts either a raw document ID (same as Drive `file.id`) or a `docs.google.com/document/d/<id>/...` URL.
+  description: 'Fetch a Google Doc with all tabs populated (`includeTabsContent=true`), returning `null` when absent. Accepts either a raw document ID (same as Drive `file.id`) or a `docs.google.com/document/d/<id>/...` URL. Pass `{ includeComments: true }` to populate `doc.comments`, `doc.suggestions`, and per-tab `commentAnchors`.'
   fields:
     documentId:
       type: string
@@ -25,6 +30,11 @@ provides:
       type: string
 - name: submilli/google-docs.replaceAllText
   description: Replace one or more text patterns across a document (or selected tabs) in a single atomic batch. Ideal for filling template placeholders such as `{{customer}}` and `{{date}}`.
+  fields:
+    documentId:
+      type: string
+- name: submilli/google-docs.replyToComment
+  description: Reply to, resolve, reopen, or reassign a native Google Docs comment thread.
   fields:
     documentId:
       type: string

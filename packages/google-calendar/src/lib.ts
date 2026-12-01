@@ -206,9 +206,9 @@ export interface EventListOptions {
     timeMax?: string;
     /** Free-text search over event fields. */
     query?: string;
-    /** Expand recurring events into individual instances. */
+    /** Expand recurring events into individual instances (defaults to `true` when `orderBy` is `"startTime"`). */
     singleEvents?: boolean;
-    /** Sort order: "startTime" (requires `singleEvents`) or "updated". */
+    /** Sort order: `"startTime"` (auto-enables `singleEvents: true` unless explicitly `false`) or `"updated"`. */
     orderBy?: string;
     /** Include cancelled events. */
     showDeleted?: boolean;
@@ -480,6 +480,18 @@ export function listEvents(options: EventListOptions = {}): Page<Event> {
         showDeleted,
         timeZone,
     } = options;
+    let effectiveSingleEvents = singleEvents;
+    if (orderBy !== undefined) {
+        if (orderBy !== "startTime" && orderBy !== "updated") {
+            throw new CalendarError("invalid_order_by", 'orderBy must be "startTime" or "updated"', 0);
+        }
+        if (orderBy === "startTime") {
+            if (singleEvents === false) {
+                throw new CalendarError("invalid_order_by", 'orderBy: "startTime" requires singleEvents: true', 0);
+            }
+            effectiveSingleEvents = true;
+        }
+    }
     check("submilli/google-calendar.listEvents", { calendarId: calendarId });
     const query = new Map<string, string>();
     query.set("maxResults", bounded(limit, 20, 1, 2500).toString());
@@ -487,7 +499,7 @@ export function listEvents(options: EventListOptions = {}): Page<Event> {
     putTimeQuery(query, "timeMin", timeMin);
     putTimeQuery(query, "timeMax", timeMax);
     putQuery(query, "q", search);
-    putBool(query, "singleEvents", singleEvents);
+    putBool(query, "singleEvents", effectiveSingleEvents);
     putQuery(query, "orderBy", orderBy);
     putBool(query, "showDeleted", showDeleted);
     putQuery(query, "timeZone", timeZone);

@@ -4,11 +4,13 @@
 //   footers, footnotes, lists, named styles, named ranges, inline and
 //   positioned objects, and styles)
 // - Full discriminated-union `DocUpdate` surface for `batchUpdate` with
-//   automatic Google field-mask derivation and `null` to clear properties
+//   automatic Google field-mask derivation, `null` to clear properties,
+//   native anchored comments, and suggested edits (`writeMode: "SUGGEST"`)
 // - High-level typed `DocBlock` writers (`createDocument`, `appendBlocks`,
-//   `insertBlocks`) and `replaceAllText` with zero UTF-16 index math
+//   `insertBlocks`), `replaceAllText`, and comment helpers (`addComment`,
+//   `replyToComment`) with zero UTF-16 index math
 // - Pure in-memory reading and range-finding helpers (`toPlainText`,
-//   `toMarkdown`, `extractTables`, `findText`, `getTab`, `flattenTabs`)
+//   `toMarkdown`, `extractTables`, `findText`, `getCommentRanges`, `getTab`, `flattenTabs`)
 
 import { get, post, Response } from "submilli:http";
 import { encodeComponent, encodeQuery } from "submilli:url";
@@ -16,27 +18,37 @@ import secrets from "submilli:secrets";
 import { check } from "submilli:security";
 import { decodeGoogleError, DocsError, validationError } from "./errors";
 import { parseBatchUpdateResult, parseDocument } from "./parse";
-import { encodeUpdate, normalizeDocumentId, validateSuggestionsViewMode } from "./request";
+import { encodeUpdate, normalizeDocumentId, resolveDocumentViewModes, validateWriteMode } from "./request";
 import { BlockRunner, executeWriteBlocks, validateBlocks } from "./blocks";
 import {
+    AddCommentOptions,
     BatchUpdateOptions,
     BatchUpdateResult,
+    CommentMutationOptions,
+    CommentPost,
+    CommentThread,
     CreateDocumentOptions,
     DocBlock,
     DocLocation,
+    DocRange,
     DocUpdate,
     Document,
     GetDocumentOptions,
     ReplaceAllTextOptions,
     ReplaceTextResult,
+    ReplyToCommentInput,
     TextReplacement,
+    UpdateReply,
     WriteBlocksOptions,
     WriteBlocksResult,
 } from "./types";
 
 export { DocsError } from "./errors";
-export { extractTables, findText, flattenTabs, getTab, toMarkdown, toPlainText } from "./helpers";
+export { extractTables, findText, flattenTabs, getCommentRanges, getTab, toMarkdown, toPlainText } from "./helpers";
 export type {
+    AcceptSuggestionUpdate,
+    AddCommentOptions,
+    AddCommentReplyUpdate,
     AddDocumentTabUpdate,
     Alignment,
     BaselineOffset,
@@ -50,6 +62,14 @@ export type {
     ColorHex,
     ColumnSeparatorStyle,
     ColumnWidthType,
+    CommentAction,
+    CommentAnchor,
+    CommentMutationOptions,
+    CommentPost,
+    CommentsViewMode,
+    CommentThread,
+    CommentThreadStatus,
+    CommentUpdateState,
     ContentAlignment,
     ContentDirection,
     CreateDocumentOptions,
@@ -60,12 +80,15 @@ export type {
     CreateParagraphBulletsUpdate,
     DashStyle,
     DateFormat,
+    DeleteCommentReplyUpdate,
+    DeleteCommentUpdate,
     DeleteContentRangeUpdate,
     DeleteFooterUpdate,
     DeleteHeaderUpdate,
     DeleteNamedRangeUpdate,
     DeleteParagraphBulletsUpdate,
     DeletePositionedObjectUpdate,
+    DeleteSuggestionUpdate,
     DeleteTabUpdate,
     DeleteTableColumnUpdate,
     DeleteTableRowUpdate,
@@ -90,6 +113,7 @@ export type {
     IndexLocation,
     InlineContent,
     InlineObject,
+    InsertCommentUpdate,
     InsertDateUpdate,
     InsertInlineImageUpdate,
     InsertPageBreakUpdate,
@@ -121,12 +145,15 @@ export type {
     ParagraphStylePatch,
     PinTableHeaderRowsUpdate,
     PlainTextOptions,
+    PostAuthor,
     PositionedObject,
+    RejectSuggestionUpdate,
     ReplaceAllTextOptions,
     ReplaceAllTextUpdate,
     ReplaceImageUpdate,
     ReplaceNamedRangeContentUpdate,
     ReplaceTextResult,
+    ReplyToCommentInput,
     SectionBreak,
     SectionBreakBlock,
     SectionBreakElement,
@@ -138,7 +165,11 @@ export type {
     SpacingMode,
     StructuralElement,
     SubtitleBlock,
+    SuggestionAction,
+    SuggestionResponse,
     SuggestionsViewMode,
+    SuggestionThread,
+    SuggestionThreadStatus,
     Tab,
     TabFilterOptions,
     TabProperties,
@@ -171,6 +202,7 @@ export type {
     TimeFormat,
     TitleBlock,
     UnmergeTableCellsUpdate,
+    UpdateCommentPostUpdate,
     UpdateDocumentStyleUpdate,
     UpdateDocumentTabPropertiesUpdate,
     UpdateParagraphStyleUpdate,
@@ -183,6 +215,7 @@ export type {
     WeightedFontFamily,
     WriteBlocksOptions,
     WriteBlocksResult,
+    WriteMode,
 } from "./types";
 
 const API = "https://docs.googleapis.com/v1/";
@@ -190,18 +223,17 @@ const API = "https://docs.googleapis.com/v1/";
 /**
  * Fetch a Google Doc with all tabs populated (`includeTabsContent=true`), returning `null` when absent.
  * Accepts either a raw document ID (same as Drive `file.id`) or a `docs.google.com/document/d/<id>/...` URL.
+ * Pass `{ includeComments: true }` to populate `doc.comments`, `doc.suggestions`, and per-tab `commentAnchors`.
  * @param docRef Document ID or Google Docs URL.
- * @param options Optional `suggestionsViewMode`.
+ * @param options Optional `suggestionsViewMode`, `commentsViewMode`, or `includeComments`.
  * @returns The parsed `Document`, or `null` when the document does not exist (HTTP 404).
  * @capability submilli/google-docs.getDocument { documentId: string }
  */
 export function getDocument(docRef: string, options: GetDocumentOptions = {}): Document | null {
     const documentId = normalizeDocumentId(docRef);
-    const mode = options.suggestionsViewMode !== undefined
-        ? validateSuggestionsViewMode(options.suggestionsViewMode)
-        : undefined;
+    const modes = resolveDocumentViewModes(options);
     check("submilli/google-docs.getDocument", { documentId: documentId });
-    return fetchDocument(documentId, mode);
+    return fetchDocument(documentId, modes.suggestionsViewMode, modes.commentsViewMode);
 }
 
 /**
@@ -236,8 +268,8 @@ export function createDocument(title: string, options: CreateDocumentOptions = {
  * from highest `startIndex` to lowest so earlier edits do not shift later indices.
  * @param docRef Document ID or Google Docs URL.
  * @param updates Non-empty array of typed `DocUpdate` mutations.
- * @param options Optional default `tabId`, `requiredRevisionId`, or `targetRevisionId`.
- * @returns The updated `revisionId` and one typed `UpdateReply` per update sent.
+ * @param options Optional default `tabId`, `requiredRevisionId`, `targetRevisionId`, or `writeMode` (`"EDIT"` or `"SUGGEST"`).
+ * @returns The updated `revisionId`, one typed `UpdateReply` per update sent, plus `commentUpdateState` and `suggestionResponses`.
  * @capability submilli/google-docs.batchUpdate { documentId: string }
  */
 export function batchUpdate(
@@ -247,12 +279,70 @@ export function batchUpdate(
 ): BatchUpdateResult {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.batchUpdate", { documentId: documentId });
-    const requiredRevisionId = options.requiredRevisionId;
-    const targetRevisionId = options.targetRevisionId;
-    if (requiredRevisionId !== undefined && targetRevisionId !== undefined) {
-        throw validationError("invalid_input", "Specify at most one of requiredRevisionId or targetRevisionId");
+    return sendBatchUpdate(documentId, updates, options);
+}
+
+/**
+ * Attach a native anchored comment directly to a UTF-16 range in a Google Doc (highlighted inline in Docs).
+ * Pass a `TextMatch` returned by `findText(doc, ...)` directly as `range`.
+ * @param docRef Document ID or Google Docs URL.
+ * @param range Target UTF-16 range (`{ startIndex, endIndex, tabId?, segmentId? }`).
+ * @param content Plain-text comment body (non-empty, at most 2048 UTF-8 bytes).
+ * @param options Optional `assigneeEmailAddress` and revision control.
+ * @returns The newly created `CommentThread` with its `commentId`, `anchorId`, and `plainTextQuote`.
+ * @capability submilli/google-docs.addComment { documentId: string }
+ */
+export function addComment(
+    docRef: string,
+    range: DocRange,
+    content: string,
+    options: AddCommentOptions = {},
+): CommentThread {
+    const documentId = normalizeDocumentId(docRef);
+    check("submilli/google-docs.addComment", { documentId: documentId });
+    const first = sendCommentUpdate(
+        documentId,
+        { kind: "insertComment", range: range, content: content, assigneeEmailAddress: options.assigneeEmailAddress },
+        options,
+    );
+    if (first === undefined || first.kind !== "insertComment") {
+        throw new DocsError("invalid_response", "Google Docs did not return the created comment thread", 0);
     }
-    return sendBatchUpdate(documentId, updates, options.tabId, requiredRevisionId, targetRevisionId);
+    return first.commentThread;
+}
+
+/**
+ * Reply to, resolve, reopen, or reassign a native Google Docs comment thread.
+ * @param docRef Document ID or Google Docs URL.
+ * @param commentId Target comment thread ID (`CommentThread.commentId`).
+ * @param input Reply `content`, optional `commentAction` (`"RESOLVE"` or `"REOPEN"`), and/or `assigneeEmail`.
+ * @param options Optional revision control (`requiredRevisionId` or `targetRevisionId`).
+ * @returns The newly created reply `CommentPost`.
+ * @capability submilli/google-docs.replyToComment { documentId: string }
+ */
+export function replyToComment(
+    docRef: string,
+    commentId: string,
+    input: ReplyToCommentInput,
+    options: CommentMutationOptions = {},
+): CommentPost {
+    const documentId = normalizeDocumentId(docRef);
+    check("submilli/google-docs.replyToComment", { documentId: documentId });
+    const first = sendCommentUpdate(
+        documentId,
+        {
+            kind: "addCommentReply",
+            commentId: commentId,
+            content: input.content,
+            commentAction: input.commentAction,
+            assigneeEmail: input.assigneeEmail,
+        },
+        options,
+    );
+    if (first === undefined || first.kind !== "addCommentReply") {
+        throw new DocsError("invalid_response", "Google Docs did not return the created comment reply", 0);
+    }
+    return first.post;
 }
 
 /**
@@ -338,7 +428,7 @@ export function replaceAllText(
     if (updates.length === 0) {
         throw validationError("empty_updates", "replacements cannot be empty");
     }
-    const res = sendBatchUpdate(documentId, updates, undefined, options.requiredRevisionId, undefined);
+    const res = sendBatchUpdate(documentId, updates, { requiredRevisionId: options.requiredRevisionId });
     const occurrencesByRule: number[] = [];
     let total = 0;
     for (const reply of res.replies) {
@@ -361,46 +451,81 @@ export function replaceAllText(
 function blockRunner(documentId: string): BlockRunner {
     return {
         readDoc: () => requireDocument(documentId),
-        sendBatch: (updates, tabId, reqRev) => sendBatchUpdate(documentId, updates, tabId, reqRev, undefined),
+        sendBatch: (updates, tabId, reqRev) => sendBatchUpdate(documentId, updates, { tabId: tabId, requiredRevisionId: reqRev }),
     };
+}
+
+function sendCommentUpdate(
+    documentId: string,
+    update: DocUpdate,
+    options: CommentMutationOptions,
+): UpdateReply | undefined {
+    const res = sendBatchUpdate(documentId, [update], {
+        requiredRevisionId: options.requiredRevisionId,
+        targetRevisionId: options.targetRevisionId,
+    });
+    if (res.commentUpdateState === "ALL_FAILED_UNKNOWN_REASON") {
+        throw new DocsError("comment_failed", "Google Docs reported that comment updates failed", 0);
+    }
+    return res.replies.length > 0 ? res.replies[0] : undefined;
 }
 
 function sendBatchUpdate(
     documentId: string,
     updates: DocUpdate[],
-    defaultTabId: string | undefined,
-    requiredRevisionId: string | undefined,
-    targetRevisionId: string | undefined,
+    options: BatchUpdateOptions,
 ): BatchUpdateResult {
+    const requiredRevisionId = options.requiredRevisionId;
+    const targetRevisionId = options.targetRevisionId;
+    if (requiredRevisionId !== undefined && targetRevisionId !== undefined) {
+        throw validationError("invalid_input", "Specify at most one of requiredRevisionId or targetRevisionId");
+    }
+    const writeMode = options.writeMode !== undefined ? validateWriteMode(options.writeMode) : undefined;
     if (updates.length === 0) {
         throw validationError("empty_updates", "updates cannot be empty");
     }
     const requests: Record<string, unknown>[] = [];
     for (const update of updates) {
-        requests.push(encodeUpdate(update, defaultTabId));
+        requests.push(encodeUpdate(update, options.tabId));
     }
     const payload: Record<string, unknown> = { requests: requests };
+    const writeControl: Record<string, unknown> = {};
+    let hasWriteControl = false;
     if (requiredRevisionId !== undefined && requiredRevisionId.length > 0) {
-        payload["writeControl"] = { requiredRevisionId: requiredRevisionId };
+        writeControl["requiredRevisionId"] = requiredRevisionId;
+        hasWriteControl = true;
     } else if (targetRevisionId !== undefined && targetRevisionId.length > 0) {
-        payload["writeControl"] = { targetRevisionId: targetRevisionId };
+        writeControl["targetRevisionId"] = targetRevisionId;
+        hasWriteControl = true;
+    }
+    if (writeMode !== undefined) {
+        writeControl["writeMode"] = writeMode;
+        hasWriteControl = true;
+    }
+    if (hasWriteControl) {
+        payload["writeControl"] = writeControl;
     }
     const response = docsPost("documents/" + encodeComponent(documentId) + ":batchUpdate", payload);
     return parseBatchUpdateResult(parseJson(response));
 }
 
 function requireDocument(documentId: string): Document {
-    const doc = fetchDocument(documentId, undefined);
+    const doc = fetchDocument(documentId, undefined, undefined);
     if (doc === null) {
         throw new DocsError("not_found", "Google Doc not found: " + documentId, 404);
     }
     return doc;
 }
 
-function fetchDocument(documentId: string, mode: string | undefined): Document | null {
+function fetchDocument(
+    documentId: string,
+    suggestionsMode: string | undefined,
+    commentsMode: string | undefined,
+): Document | null {
     const query = new Map<string, string>();
     query.set("includeTabsContent", "true");
-    if (mode !== undefined) query.set("suggestionsViewMode", mode);
+    if (suggestionsMode !== undefined) query.set("suggestionsViewMode", suggestionsMode);
+    if (commentsMode !== undefined) query.set("commentsViewMode", commentsMode);
     const response = docsRawGet("documents/" + encodeComponent(documentId), query);
     if (response.status === 404) return null;
     return parseDocument(parseJson(requireOk(response)));

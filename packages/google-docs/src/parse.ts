@@ -3,6 +3,13 @@ import {
     Body,
     Bullet,
     ColorHex,
+    CommentAction,
+    CommentAnchor,
+    CommentPost,
+    CommentsViewMode,
+    CommentThread,
+    CommentThreadStatus,
+    CommentUpdateState,
     DocRange,
     Document,
     DocumentSegment,
@@ -21,13 +28,18 @@ import {
     ParagraphElement,
     ParagraphElementContent,
     ParagraphStyle,
+    PostAuthor,
     PositionedObject,
     SectionBreak,
     SectionColumnProperties,
     SectionStyle,
     SizePt,
     StructuralElement,
+    SuggestionAction,
+    SuggestionResponse,
     SuggestionsViewMode,
+    SuggestionThread,
+    SuggestionThreadStatus,
     Tab,
     TabProperties,
     TabStop,
@@ -73,12 +85,31 @@ export function parseDocument(raw: unknown): Document {
             || mode === "PREVIEW_WITHOUT_SUGGESTIONS"
             ? mode
             : "DEFAULT_FOR_CURRENT_ACCESS";
+    const cMode = strAt(rec, "commentsViewMode");
+    const commentsViewMode: CommentsViewMode =
+        cMode === "COMMENTS_VIEW_MODE_INCLUDED"
+            || cMode === "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS"
+            ? cMode
+            : "COMMENTS_VIEW_MODE_OMITTED";
+    const comments: CommentThread[] = [];
+    for (const rawComment of arrayAt(rec, "comments")) {
+        const parsed = parseCommentThread(rawComment);
+        if (parsed !== null) comments.push(parsed);
+    }
+    const suggestions: SuggestionThread[] = [];
+    for (const rawSuggestion of arrayAt(rec, "suggestions")) {
+        const parsed = parseSuggestionThread(rawSuggestion);
+        if (parsed !== null) suggestions.push(parsed);
+    }
     return {
         documentId: strOr(rec, "documentId", ""),
         title: strOr(rec, "title", ""),
         revisionId: strOr(rec, "revisionId", ""),
         suggestionsViewMode: suggestionsViewMode,
+        commentsViewMode: commentsViewMode,
         tabs: tabs,
+        comments: comments,
+        suggestions: suggestions,
     };
 }
 
@@ -90,10 +121,17 @@ export function parseBatchUpdateResult(raw: unknown): BatchUpdateResult {
     for (const item of arrayAt(rec, "replies")) {
         replies.push(parseReply(item));
     }
+    const commentUpdateState = parseCommentUpdateState(strAt(rec, "commentUpdateState"));
+    const suggestionResponses: SuggestionResponse[] = [];
+    for (const item of arrayAt(rec, "suggestionResponses")) {
+        suggestionResponses.push(parseSuggestionResponse(item));
+    }
     return {
         documentId: strOr(rec, "documentId", ""),
         revisionId: writeControl !== null ? strOr(writeControl, "requiredRevisionId", "") : "",
         replies: replies,
+        commentUpdateState: commentUpdateState,
+        suggestionResponses: suggestionResponses,
     };
 }
 
@@ -910,6 +948,7 @@ function parseDocumentTab(rec: Record<string, unknown>): DocumentTab {
         namedRanges: parseNamedRanges(rec["namedRanges"]),
         inlineObjects: parseInlineObjects(rec["inlineObjects"]),
         positionedObjects: parsePositionedObjects(rec["positionedObjects"]),
+        commentAnchors: parseCommentAnchors(rec["commentAnchors"]),
     };
 }
 
@@ -984,5 +1023,140 @@ function parseReply(raw: unknown): UpdateReply {
             : (tabRec !== null ? tabRec["tabProperties"] : null);
         return { kind: "addDocumentTab", tabProperties: parseTabProperties(props) };
     }
+    const insertComment = recordAt(rec, "insertComment");
+    if (insertComment !== null) {
+        const thread = parseCommentThread(insertComment["commentThread"]);
+        if (thread !== null) return { kind: "insertComment", commentThread: thread };
+    }
+    const addReply = recordAt(rec, "addCommentReply");
+    if (addReply !== null) {
+        const post = recordAt(addReply, "post");
+        if (post !== null) return { kind: "addCommentReply", post: parseCommentPost(post) };
+    }
     return { kind: "empty" };
+}
+
+// ---------------------------------------------------------------------------
+// Native comments & suggestions parsing
+// ---------------------------------------------------------------------------
+
+function parseCommentAnchors(raw: unknown): Map<string, CommentAnchor> {
+    const out = new Map<string, CommentAnchor>();
+    const rec = asRecord(raw);
+    if (rec === null) return out;
+    for (const key of Object.keys(rec)) {
+        const entry = asRecord(rec[key]);
+        if (entry === null) continue;
+        const ranges: DocRange[] = [];
+        for (const r of arrayAt(entry, "ranges")) {
+            const parsed = parseDocRange(r);
+            if (parsed !== null) ranges.push(parsed);
+        }
+        const rawAnchorId = strAt(entry, "anchorId");
+        const anchorId = rawAnchorId !== undefined && rawAnchorId.length > 0 ? rawAnchorId : key;
+        out.set(key, { anchorId: anchorId, ranges: ranges });
+    }
+    return out;
+}
+
+function parsePostAuthor(raw: unknown): PostAuthor {
+    const rec = asRecord(raw);
+    if (rec === null) {
+        return { displayName: "", anonymous: false, me: false };
+    }
+    return {
+        displayName: strOr(rec, "displayName", ""),
+        user: strAt(rec, "user"),
+        anonymous: boolAt(rec, "anonymous") === true,
+        me: boolAt(rec, "me") === true,
+    };
+}
+
+function parseCommentPost(raw: unknown): CommentPost {
+    const rec: Record<string, unknown> = asRecord(raw) ?? {};
+    const rawCommentAction = strAt(rec, "commentAction");
+    const commentAction: CommentAction | undefined =
+        rawCommentAction === "RESOLVE" || rawCommentAction === "REOPEN" ? rawCommentAction : undefined;
+    const rawSuggestionAction = strAt(rec, "suggestionAction");
+    const suggestionAction: SuggestionAction | undefined =
+        rawSuggestionAction === "ACCEPT" || rawSuggestionAction === "REJECT" ? rawSuggestionAction : undefined;
+    return {
+        postId: strOr(rec, "postId", ""),
+        content: strOr(rec, "content", ""),
+        contentHtml: strOr(rec, "contentHtml", ""),
+        author: parsePostAuthor(rec["author"]),
+        createTime: strOr(rec, "createTime", ""),
+        updateTime: strOr(rec, "updateTime", ""),
+        deleted: boolAt(rec, "deleted") === true,
+        commentAction: commentAction,
+        suggestionAction: suggestionAction,
+        assigneeEmail: strAt(rec, "assigneeEmail"),
+        fromImportedDocument: boolAt(rec, "fromImportedDocument") === true,
+        fromCopiedDocument: boolAt(rec, "fromCopiedDocument") === true,
+        fromDocumentComparison: boolAt(rec, "fromDocumentComparison") === true,
+    };
+}
+
+function parseCommentThread(raw: unknown): CommentThread | null {
+    const rec = asRecord(raw);
+    if (rec === null) return null;
+    const rawStatus = strAt(rec, "status");
+    const status: CommentThreadStatus = rawStatus === "RESOLVED" ? "RESOLVED" : "OPEN";
+    const replies: CommentPost[] = [];
+    for (const item of arrayAt(rec, "replies")) {
+        const replyRec = asRecord(item);
+        if (replyRec !== null) replies.push(parseCommentPost(replyRec));
+    }
+    return {
+        commentId: strOr(rec, "commentId", ""),
+        anchorId: strOr(rec, "anchorId", ""),
+        plainTextQuote: strOr(rec, "plainTextQuote", ""),
+        status: status,
+        headPost: parseCommentPost(rec["headPost"]),
+        replies: replies,
+    };
+}
+
+function parseSuggestionThread(raw: unknown): SuggestionThread | null {
+    const rec = asRecord(raw);
+    if (rec === null) return null;
+    const rawStatus = strAt(rec, "status");
+    const status: SuggestionThreadStatus =
+        rawStatus === "ACCEPTED" || rawStatus === "REJECTED" ? rawStatus : "OPEN";
+    const replies: CommentPost[] = [];
+    for (const item of arrayAt(rec, "replies")) {
+        const replyRec = asRecord(item);
+        if (replyRec !== null) replies.push(parseCommentPost(replyRec));
+    }
+    return {
+        suggestionId: strOr(rec, "suggestionId", ""),
+        status: status,
+        summaryText: strOr(rec, "summaryText", ""),
+        summaryHtml: strOr(rec, "summaryHtml", ""),
+        headPost: parseCommentPost(rec["headPost"]),
+        replies: replies,
+    };
+}
+
+function parseCommentUpdateState(raw: string | undefined): CommentUpdateState | undefined {
+    if (
+        raw === "COMMENT_UPDATE_STATE_UNSPECIFIED"
+        || raw === "NO_UPDATES_REQUESTED"
+        || raw === "ALL_SAVED"
+        || raw === "ALL_FAILED_UNKNOWN_REASON"
+    ) {
+        return raw;
+    }
+    return undefined;
+}
+
+function parseSuggestionResponse(raw: unknown): SuggestionResponse {
+    const rec: Record<string, unknown> = asRecord(raw) ?? {};
+    return {
+        createdSuggestionIds: stringsAt(rec, "createdSuggestionIds"),
+        deletedSuggestionIds: stringsAt(rec, "deletedSuggestionIds"),
+        acceptedSuggestionIds: stringsAt(rec, "acceptedSuggestionIds"),
+        rejectedSuggestionIds: stringsAt(rec, "rejectedSuggestionIds"),
+        updatedSummarySuggestionIds: stringsAt(rec, "updatedSummarySuggestionIds"),
+    };
 }
