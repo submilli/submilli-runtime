@@ -5,7 +5,7 @@ const INTEGRATIONS = new Map([
 	['tutorials/connect-mastra', { id: 'mastra', name: 'Mastra' }],
 	['tutorials/connect-openai-agents', { id: 'openai_agents', name: 'OpenAI Agents' }],
 	['tutorials/connect-claude-agent-sdk', { id: 'claude_agent_sdk', name: 'the Claude Agent SDK' }],
-	['tutorials/use-the-http-api', { id: 'vercel_ai_sdk', name: 'the Vercel AI SDK' }],
+	['tutorials/connect-vercel-ai-sdk', { id: 'vercel_ai_sdk', name: 'the Vercel AI SDK' }],
 ]);
 
 export function invitationFor(slug: string) {

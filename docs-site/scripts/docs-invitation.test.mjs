@@ -368,7 +368,7 @@ test('integration tutorials name their integration; other pages keep the generic
     ['tutorials/connect-mastra', 'mastra', 'Building with Mastra?'],
     ['tutorials/connect-deepagents', 'deep_agents', 'Building with Deep Agents?'],
     ['tutorials/connect-claude-agent-sdk', 'claude_agent_sdk', 'Building with the Claude Agent SDK?'],
-    ['tutorials/use-the-http-api', 'vercel_ai_sdk', 'Building with the Vercel AI SDK?'],
+    ['tutorials/connect-vercel-ai-sdk', 'vercel_ai_sdk', 'Building with the Vercel AI SDK?'],
   ]) assert.deepEqual(invitationFor(slug), { integration, headline });
   for (const slug of ['index', 'quickstart', 'tutorials/connect-a-harness', 'tutorials/connect-openai-agents/', 'constructor', '__proto__'])
     assert.deepEqual(invitationFor(slug), { integration: 'none', headline: 'Building with Submilli?' });
