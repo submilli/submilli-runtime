@@ -2,7 +2,10 @@ import { validationError } from "./errors";
 import {
     CellMatch,
     CellValue,
+    CommentLocation,
+    CommentThread,
     FindCellsOptions,
+    GridRange,
     ParsedA1Range,
     Sheet,
     Spreadsheet,
@@ -33,6 +36,36 @@ export function getSheet(spreadsheet: Spreadsheet, titleOrId: string | number): 
             if (sheet.properties.sheetId === titleOrId) return sheet;
         } else if (sheet.properties.title === titleOrId) {
             return sheet;
+        }
+    }
+    return null;
+}
+
+/**
+ * Resolve the anchored sheet, `GridRange`, and formatted A1 address for a
+ * spreadsheet comment thread (or raw `anchorId`) fetched with `includeComments: true`.
+ * @param spreadsheet Spreadsheet returned by `getSpreadsheet(..., { includeComments: true })`.
+ * @param anchorIdOrComment Either a `CommentThread` or its `anchorId` string.
+ * @returns The resolved `CommentLocation`, or `null` when unanchored or not found.
+ */
+export function getCommentLocation(
+    spreadsheet: Spreadsheet,
+    anchorIdOrComment: string | CommentThread,
+): CommentLocation | null {
+    const anchorId = typeof anchorIdOrComment === "string" ? anchorIdOrComment : anchorIdOrComment.anchorId;
+    if (anchorId.length === 0) return null;
+    for (const sheet of spreadsheet.sheets) {
+        for (const anchor of sheet.commentAnchors) {
+            if (anchor.anchorId !== anchorId) continue;
+            const range = anchor.range;
+            const sheetTitle = sheet.properties.title;
+            return {
+                anchorId: anchor.anchorId,
+                sheetId: sheet.properties.sheetId,
+                sheetTitle: sheetTitle,
+                range: range,
+                a1: formatAnchorA1(sheetTitle, range),
+            };
         }
     }
     return null;
@@ -418,6 +451,20 @@ export function findCells(values: CellValue[][], query: string, options: FindCel
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+function formatAnchorA1(sheetTitle: string, range: GridRange): string {
+    try {
+        return formatA1({
+            sheetName: sheetTitle.length > 0 ? sheetTitle : undefined,
+            startRowIndex: range.startRowIndex,
+            endRowIndex: range.endRowIndex,
+            startColumnIndex: range.startColumnIndex,
+            endColumnIndex: range.endColumnIndex,
+        });
+    } catch (_err) {
+        return "";
+    }
+}
 
 function splitSheetPrefix(
     trimmed: string,

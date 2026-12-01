@@ -13,6 +13,12 @@ import {
     CellValue,
     ClearValuesResult,
     ColorHex,
+    CommentAnchor,
+    CommentPost,
+    CommentsViewMode,
+    CommentThread,
+    CommentThreadStatus,
+    CommentUpdateState,
     ConditionalFormatRule,
     ConditionType,
     ConditionValue,
@@ -29,6 +35,7 @@ import {
     NamedRange,
     NumberFormat,
     Padding,
+    PostAuthor,
     ProtectedRange,
     RowData,
     Sheet,
@@ -109,12 +116,25 @@ export function parseSpreadsheet(raw: unknown): Spreadsheet {
     for (const nr of asArray(rec["namedRanges"])) {
         namedRanges.push(parseNamedRange(nr));
     }
+    const rawCommentsMode = asString(rec["commentsViewMode"]);
+    const commentsViewMode: CommentsViewMode =
+        rawCommentsMode === "COMMENTS_VIEW_MODE_INCLUDED"
+            || rawCommentsMode === "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS"
+            ? rawCommentsMode
+            : "COMMENTS_VIEW_MODE_OMITTED";
+    const comments: CommentThread[] = [];
+    for (const rawComment of asArray(rec["comments"])) {
+        const parsed = parseCommentThread(rawComment);
+        if (parsed !== null) comments.push(parsed);
+    }
     return {
         spreadsheetId: asString(rec["spreadsheetId"]),
         spreadsheetUrl: asString(rec["spreadsheetUrl"]),
         properties: spreadsheetProps,
         sheets: sheets,
         namedRanges: namedRanges,
+        commentsViewMode: commentsViewMode,
+        comments: comments,
     };
 }
 
@@ -219,6 +239,10 @@ export function parseBatchUpdateResult(raw: unknown): BatchUpdateResult {
     if (asRecord(rec["updatedSpreadsheet"]) !== null) {
         out.updatedSpreadsheet = parseSpreadsheet(rec["updatedSpreadsheet"]);
     }
+    const commentUpdateState = parseCommentUpdateState(typeof rec["commentUpdateState"] === "string" ? rec["commentUpdateState"] : undefined);
+    if (commentUpdateState !== undefined) {
+        out.commentUpdateState = commentUpdateState;
+    }
     return out;
 }
 
@@ -252,14 +276,16 @@ function parseSheet(raw: unknown): Sheet {
     for (const ch of asArray(rec["charts"])) {
         charts.push(parseEmbeddedChart(ch));
     }
+    const properties = parseSheetProperties(rec["properties"]);
     const sheet: Sheet = {
-        properties: parseSheetProperties(rec["properties"]),
+        properties: properties,
         data: data,
         merges: merges,
         conditionalFormats: conditionalFormats,
         filterViews: filterViews,
         protectedRanges: protectedRanges,
         charts: charts,
+        commentAnchors: parseCommentAnchors(rec["commentAnchors"], properties.sheetId),
     };
     if (asRecord(rec["basicFilter"]) !== null) {
         sheet.basicFilter = parseBasicFilter(rec["basicFilter"]);
@@ -488,8 +514,122 @@ function parseReply(raw: unknown): UpdateReply {
     if (trimWs !== null) {
         return { kind: "trimWhitespace", cellsChangedCount: asNum(trimWs["cellsChangedCount"], 0) };
     }
+    const insertComment = asRecord(rec["insertComment"]);
+    if (insertComment !== null) {
+        const thread = parseCommentThread(insertComment["commentThread"]);
+        if (thread !== null && thread.commentId.length > 0) {
+            return { kind: "insertComment", commentThread: thread };
+        }
+        return { kind: "empty" };
+    }
+    const addReply = asRecord(rec["addCommentReply"]);
+    if (addReply !== null) {
+        const postRec = asRecord(addReply["post"]);
+        if (postRec !== null) {
+            const post = parseCommentPost(postRec);
+            if (post.postId.length > 0) return { kind: "addCommentReply", post: post };
+        }
+        return { kind: "empty" };
+    }
     return { kind: "empty" };
 }
+
+// ---------------------------------------------------------------------------
+// Native comment parsing (helpers follow below their callers)
+// ---------------------------------------------------------------------------
+
+function parseCommentAnchors(raw: unknown, defaultSheetId: number): CommentAnchor[] {
+    const out: CommentAnchor[] = [];
+    for (const item of asArray(raw)) {
+        const entry = asRecord(item);
+        if (entry === null) continue;
+        const anchorId = asString(entry["anchorId"]);
+        if (anchorId.length === 0) continue;
+        const rangeRec = asRecord(entry["range"]);
+        if (rangeRec === null) continue;
+        const range = parseGridRange(rangeRec);
+        if (typeof rangeRec["sheetId"] !== "number" || !Number.isFinite(rangeRec["sheetId"])) {
+            range.sheetId = defaultSheetId;
+        }
+        out.push({
+            anchorId: anchorId,
+            range: range,
+        });
+    }
+    return out;
+}
+
+function parseCommentThread(raw: unknown): CommentThread | null {
+    const rec = asRecord(raw);
+    if (rec === null) return null;
+    const status: CommentThreadStatus = asString(rec["status"]) === "RESOLVED" ? "RESOLVED" : "OPEN";
+    const replies: CommentPost[] = [];
+    for (const item of asArray(rec["replies"])) {
+        const replyRec = asRecord(item);
+        if (replyRec !== null) replies.push(parseCommentPost(replyRec));
+    }
+    return {
+        commentId: asString(rec["commentId"]),
+        anchorId: asString(rec["anchorId"]),
+        plainTextQuote: asString(rec["plainTextQuote"]),
+        status: status,
+        headPost: parseCommentPost(rec["headPost"]),
+        replies: replies,
+    };
+}
+
+function parseCommentPost(raw: unknown): CommentPost {
+    const rec: Record<string, unknown> = asRecord(raw) ?? {};
+    const post: CommentPost = {
+        postId: asString(rec["postId"]),
+        content: asString(rec["content"]),
+        contentHtml: asString(rec["contentHtml"]),
+        author: parsePostAuthor(rec["author"]),
+        createTime: asString(rec["createTime"]),
+        updateTime: asString(rec["updateTime"]),
+        deleted: rec["deleted"] === true,
+        fromImportedSpreadsheet: rec["fromImportedSpreadsheet"] === true,
+        fromCopiedSpreadsheet: rec["fromCopiedSpreadsheet"] === true,
+    };
+    const rawAction = asString(rec["commentAction"]);
+    if (rawAction === "RESOLVE" || rawAction === "REOPEN") {
+        post.commentAction = rawAction;
+    }
+    if (typeof rec["assigneeEmail"] === "string") {
+        post.assigneeEmail = rec["assigneeEmail"];
+    }
+    return post;
+}
+
+function parsePostAuthor(raw: unknown): PostAuthor {
+    const rec = asRecord(raw);
+    if (rec === null) {
+        return { displayName: "", anonymous: false, me: false };
+    }
+    const author: PostAuthor = {
+        displayName: asString(rec["displayName"]),
+        anonymous: rec["anonymous"] === true,
+        me: rec["me"] === true,
+    };
+    if (typeof rec["user"] === "string") author.user = rec["user"];
+    return author;
+}
+
+function parseCommentUpdateState(raw: string | undefined): CommentUpdateState | undefined {
+    if (
+        raw === "COMMENT_UPDATE_STATE_UNSPECIFIED"
+        || raw === "NO_UPDATES_REQUESTED"
+        || raw === "ALL_SAVED"
+        || raw === "ALL_FAILED_UNKNOWN_REASON"
+    ) {
+        return raw;
+    }
+    return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Ranges, filters, rules, and charts
+// ---------------------------------------------------------------------------
 
 function parseNamedRange(raw: unknown): NamedRange {
     const rec: Record<string, unknown> = asRecord(raw) ?? {};

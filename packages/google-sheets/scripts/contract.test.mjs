@@ -529,3 +529,280 @@ test('error decoding (Google, OAuth, malformed) and denied capability checks sen
     assert.throws(() => sheets.batchUpdate('ss1', [{ kind: 'addSheet', title: 'X' }]), /Capability denied/);
     assert.equal(host.requests.length, 0);
 });
+
+test('getSpreadsheet includeComments parses comments, cell anchors, and resolves A1 via getCommentLocation', () => {
+    reset();
+    on('GET', 'spreadsheets/ss1?commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED', {
+        status: 200,
+        data: {
+            spreadsheetId: 'ss1',
+            spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/ss1/edit',
+            properties: { title: 'Forecast', locale: 'en_US', autoRecalc: 'ON_CHANGE', timeZone: 'UTC' },
+            commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED',
+            sheets: [
+                {
+                    properties: { sheetId: 42, title: "Q4's Plan", index: 0, sheetType: 'GRID' },
+                    commentAnchors: [
+                        null,
+                        { anchorId: '', range: { startRowIndex: 0, endRowIndex: 1 } },
+                        { anchorId: 'anc-no-range' },
+                        { anchorId: 'anc-bad-range', range: 'A1' },
+                        {
+                            anchorId: 'anc-cell',
+                            range: { startRowIndex: 1, endRowIndex: 2, startColumnIndex: 2, endColumnIndex: 3 },
+                        },
+                        {
+                            anchorId: 'anc-empty',
+                            range: {},
+                        },
+                    ],
+                },
+            ],
+            comments: [
+                {
+                    commentId: 'c-1',
+                    anchorId: 'anc-cell',
+                    plainTextQuote: '42000',
+                    status: 'OPEN',
+                    headPost: {
+                        postId: 'p-1',
+                        content: 'Double-check formula',
+                        contentHtml: 'Double-check formula',
+                        author: { displayName: 'Dana', user: 'users/42', anonymous: false, me: true },
+                        createTime: '2026-12-01T00:00:00Z',
+                        updateTime: '2026-12-01T00:00:00Z',
+                    },
+                    replies: [
+                        null,
+                        'malformed',
+                        {
+                            postId: 'p-2',
+                            content: 'Verified',
+                            contentHtml: 'Verified',
+                            commentAction: 'RESOLVE',
+                            author: { displayName: 'Eli', anonymous: false, me: false },
+                            createTime: '2026-12-01T01:00:00Z',
+                            updateTime: '2026-12-01T01:00:00Z',
+                        },
+                    ],
+                },
+            ],
+        },
+    });
+    const doc = sheets.getSpreadsheet('ss1', { includeComments: true });
+    assert.equal(host.requests.length, 1);
+    const params = new URL(host.requests[0].url).searchParams;
+    assert.equal(params.get('commentsViewMode'), 'COMMENTS_VIEW_MODE_INCLUDED');
+    assert.equal(doc.commentsViewMode, 'COMMENTS_VIEW_MODE_INCLUDED');
+    assert.equal(doc.comments.length, 1);
+    assert.equal(doc.comments[0].plainTextQuote, '42000');
+    assert.equal(doc.comments[0].replies.length, 1);
+    assert.equal(doc.comments[0].replies[0].commentAction, 'RESOLVE');
+    assert.equal(doc.sheets[0].commentAnchors.length, 2, 'skips empty anchorId and missing/non-object range entries');
+    assert.equal(doc.sheets[0].commentAnchors[0].range.sheetId, 42, 'falls back to parent sheetId when omitted');
+    const nanAnchorDoc = sheets.parseSpreadsheet({
+        sheets: [{ properties: { sheetId: 42 }, commentAnchors: [{ anchorId: 'a', range: { sheetId: Number.NaN } }] }],
+    });
+    assert.equal(nanAnchorDoc.sheets[0].commentAnchors[0].range.sheetId, 42, 'falls back to parent sheetId when non-finite');
+
+    const loc = sheets.getCommentLocation(doc, doc.comments[0]);
+    assert.deepEqual(loc, {
+        anchorId: 'anc-cell',
+        sheetId: 42,
+        sheetTitle: "Q4's Plan",
+        range: { sheetId: 42, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 2, endColumnIndex: 3 },
+        a1: "'Q4''s Plan'!C2",
+    });
+    const wholeSheetLoc = sheets.getCommentLocation(doc, 'anc-empty');
+    assert.equal(wholeSheetLoc.a1, "'Q4''s Plan'");
+});
+
+test('addComment, replyToComment, and batchUpdate comment mutations encode and parse accurately', () => {
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: {
+            spreadsheetId: 'ss1',
+            commentUpdateState: 'ALL_SAVED',
+            replies: [
+                {
+                    insertComment: {
+                        commentThread: {
+                            commentId: 'c-new',
+                            anchorId: 'anc-new',
+                            plainTextQuote: '18500',
+                            status: 'OPEN',
+                            headPost: {
+                                postId: 'p-new',
+                                content: 'Confirm deal close',
+                                contentHtml: 'Confirm deal close',
+                                author: { displayName: 'Ada', me: true },
+                                createTime: '2026-12-01T02:00:00Z',
+                                updateTime: '2026-12-01T02:00:00Z',
+                            },
+                            replies: [],
+                        },
+                    },
+                },
+            ],
+        },
+    });
+    const thread = sheets.addComment(
+        'https://docs.google.com/spreadsheets/d/ss1/edit#gid=0',
+        { sheetId: 0, rowIndex: 2, columnIndex: 2 },
+        'Confirm deal close',
+        { assigneeEmailAddress: 'owner@example.com' },
+    );
+    assert.equal(thread.commentId, 'c-new');
+    assert.equal(thread.anchorId, 'anc-new');
+    assert.equal(thread.plainTextQuote, '18500');
+    assert.deepEqual(host.checks[0], { capability: 'submilli/google-sheets.addComment', context: { spreadsheetId: 'ss1' } });
+    assert.deepEqual(host.requests[0].body, {
+        requests: [
+            {
+                insertComment: {
+                    coordinate: { sheetId: 0, rowIndex: 2, columnIndex: 2 },
+                    content: 'Confirm deal close',
+                    assigneeEmailAddress: 'owner@example.com',
+                },
+            },
+        ],
+    });
+
+    // Exact 2048-byte UTF-8 comment payloads (4-byte emoji and 3-byte lone surrogate) are accepted
+    assert.equal(sheets.addComment('ss1', { sheetId: 0, rowIndex: 0, columnIndex: 0 }, '🚀'.repeat(512)).commentId, 'c-new');
+    assert.equal(sheets.addComment('ss1', { sheetId: 0, rowIndex: 0, columnIndex: 0 }, 'a'.repeat(2045) + '\ud800').commentId, 'c-new');
+
+    // replyToComment
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: {
+            spreadsheetId: 'ss1',
+            commentUpdateState: 'ALL_SAVED',
+            replies: [
+                {
+                    addCommentReply: {
+                        post: {
+                            postId: 'p-rep',
+                            content: 'Done',
+                            contentHtml: 'Done',
+                            commentAction: 'RESOLVE',
+                            author: { displayName: 'Ada', me: true },
+                            createTime: '2026-12-01T02:05:00Z',
+                            updateTime: '2026-12-01T02:05:00Z',
+                        },
+                    },
+                },
+            ],
+        },
+    });
+    const post = sheets.replyToComment('ss1', 'c-new', { content: 'Done', commentAction: 'RESOLVE' });
+    assert.equal(post.postId, 'p-rep');
+    assert.equal(post.commentAction, 'RESOLVE');
+    assert.deepEqual(host.checks[0], { capability: 'submilli/google-sheets.replyToComment', context: { spreadsheetId: 'ss1' } });
+    assert.deepEqual(host.requests[0].body, {
+        requests: [
+            {
+                addCommentReply: {
+                    commentId: 'c-new',
+                    post: { content: 'Done', commentAction: 'RESOLVE' },
+                },
+            },
+        ],
+    });
+
+    // ALL_FAILED_UNKNOWN_REASON surfaces SheetsError('comment_failed')
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: { spreadsheetId: 'ss1', commentUpdateState: 'ALL_FAILED_UNKNOWN_REASON', replies: [{}] },
+    });
+    assert.throws(
+        () => sheets.addComment('ss1', { sheetId: 0, rowIndex: 0, columnIndex: 0 }, 'Fail me'),
+        (e) => e instanceof sheets.SheetsError && e.code === 'comment_failed',
+    );
+
+    // Missing/malformed or ID-less insertComment/addCommentReply replies throw invalid_response
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: { spreadsheetId: 'ss1', commentUpdateState: 'ALL_SAVED', replies: [{ insertComment: { commentThread: {} } }] },
+    });
+    assert.throws(
+        () => sheets.addComment('ss1', { sheetId: 0, rowIndex: 0, columnIndex: 0 }, 'Check'),
+        (e) => e instanceof sheets.SheetsError && e.code === 'invalid_response',
+    );
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: {
+            spreadsheetId: 'ss1',
+            commentUpdateState: 'ALL_SAVED',
+            replies: [{ insertComment: {}, addCommentReply: { post: { postId: 'p-leaked' } } }],
+        },
+    });
+    assert.equal(sheets.batchUpdate('ss1', [{ kind: 'deleteComment', commentId: 'c-1' }]).replies[0].kind, 'empty');
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: { spreadsheetId: 'ss1', commentUpdateState: 'ALL_SAVED', replies: [{ addCommentReply: {} }] },
+    });
+    assert.throws(
+        () => sheets.replyToComment('ss1', 'c-new', { content: 'Still here' }),
+        (e) => e instanceof sheets.SheetsError && e.code === 'invalid_response',
+    );
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: { spreadsheetId: 'ss1', commentUpdateState: 'ALL_SAVED', replies: [{ addCommentReply: { post: {} } }] },
+    });
+    assert.throws(
+        () => sheets.replyToComment('ss1', 'c-new', { content: 'Still here' }),
+        (e) => e instanceof sheets.SheetsError && e.code === 'invalid_response',
+    );
+
+    // Invalid commentsViewMode on batchUpdate is rejected even when includeSpreadsheetInResponse is omitted/false
+    reset();
+    assert.throws(
+        () => sheets.batchUpdate('ss1', [{ kind: 'deleteComment', commentId: 'c-new' }], { commentsViewMode: 'INVALID_MODE' }),
+        (e) => e instanceof sheets.SheetsError && e.code === 'invalid_input',
+    );
+    assert.equal(host.requests.length, 0);
+
+    // batchUpdate with updateCommentPost, deleteCommentReply, deleteComment, and commentsViewMode
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: {
+            spreadsheetId: 'ss1',
+            commentUpdateState: 'ALL_SAVED',
+            replies: [{}, {}, {}],
+            updatedSpreadsheet: {
+                spreadsheetId: 'ss1',
+                spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/ss1/edit',
+                properties: { title: 'Forecast' },
+                commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED',
+                sheets: [],
+                comments: [],
+            },
+        },
+    });
+    const res = sheets.batchUpdate(
+        'ss1',
+        [
+            { kind: 'updateCommentPost', commentId: 'c-new', postId: 'p-new', content: 'Edited' },
+            { kind: 'deleteCommentReply', commentId: 'c-new', postId: 'p-rep' },
+            { kind: 'deleteComment', commentId: 'c-new' },
+        ],
+        { includeSpreadsheetInResponse: true, commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED' },
+    );
+    assert.equal(res.commentUpdateState, 'ALL_SAVED');
+    assert.equal(res.updatedSpreadsheet.commentsViewMode, 'COMMENTS_VIEW_MODE_INCLUDED');
+    assert.equal(host.requests[0].body.commentsViewMode, 'COMMENTS_VIEW_MODE_INCLUDED');
+    assert.deepEqual(host.requests[0].body.requests, [
+        { updateCommentPost: { commentId: 'c-new', postId: 'p-new', content: 'Edited' } },
+        { deleteCommentReply: { commentId: 'c-new', postId: 'p-rep' } },
+        { deleteComment: { commentId: 'c-new' } },
+    ]);
+});

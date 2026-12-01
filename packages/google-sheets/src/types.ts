@@ -3,12 +3,14 @@
  *
  * Covers the Google Sheets REST API v4 (`https://sheets.googleapis.com/v4/`):
  * - Full typed `Spreadsheet`, `Sheet`, `GridData`, `CellData`, `CellFormat`, filters,
- *   named ranges, conditional format rules, protected ranges, and embedded charts
+ *   named ranges, conditional format rules, protected ranges, embedded charts, and
+ *   native cell-anchored comments
  * - Fast typed `ValueRange` reads/writes (`CellValue = string | number | boolean | null`)
  * - Strongly-typed `SheetUpdate` discriminated union for `batchUpdate` with automatic
- *   Google `fields` mask computation and `null` clearing on clearable fields
+ *   Google `fields` mask computation, `null` clearing on clearable fields, and native
+ *   comment thread mutations
  * - Pure in-memory helpers (`toRecords`, `fromRecords`, `toMarkdown`, `toCsv`, `findCells`,
- *   A1 notation <-> zero-based `GridRange` conversion)
+ *   `getCommentLocation`, A1 notation <-> zero-based `GridRange` conversion)
  */
 
 // ---------------------------------------------------------------------------
@@ -71,6 +73,25 @@ export type SortOrder = "ASCENDING" | "DESCENDING";
 
 /** Merge strategy for `mergeCells`. */
 export type MergeType = "MERGE_ALL" | "MERGE_COLUMNS" | "MERGE_ROWS";
+
+/** How Google Sheets returns comment threads in `getSpreadsheet` and `batchUpdate`. */
+export type CommentsViewMode =
+    | "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS"
+    | "COMMENTS_VIEW_MODE_OMITTED"
+    | "COMMENTS_VIEW_MODE_INCLUDED";
+
+/** Status of a Google Sheets comment thread. */
+export type CommentThreadStatus = "OPEN" | "RESOLVED";
+
+/** Action attached to a comment reply post. */
+export type CommentAction = "RESOLVE" | "REOPEN";
+
+/** Overall status of comment updates in a `batchUpdate` response. */
+export type CommentUpdateState =
+    | "COMMENT_UPDATE_STATE_UNSPECIFIED"
+    | "NO_UPDATES_REQUESTED"
+    | "ALL_SAVED"
+    | "ALL_FAILED_UNKNOWN_REASON";
 
 /** Paste behavior for `copyPaste`, `cutPaste`, and `pasteData`. */
 export type PasteType =
@@ -205,6 +226,10 @@ export interface Spreadsheet {
     sheets: Sheet[];
     /** Named ranges defined in the spreadsheet. */
     namedRanges: NamedRange[];
+    /** Comments view mode applied to this snapshot. */
+    commentsViewMode: CommentsViewMode;
+    /** Comment threads in this spreadsheet (populated when comments are included). */
+    comments: CommentThread[];
 }
 
 /** Spreadsheet-level metadata properties. */
@@ -237,6 +262,8 @@ export interface Sheet {
     basicFilter?: BasicFilter;
     /** Embedded charts anchored on this sheet. */
     charts: EmbeddedChart[];
+    /** Comment anchors on this sheet (populated when comments are included). */
+    commentAnchors: CommentAnchor[];
 }
 
 /** Worksheet tab properties. */
@@ -533,6 +560,68 @@ export interface EmbeddedChart {
     anchorColumnIndex?: number;
 }
 
+/** Author of a comment post. */
+export interface PostAuthor {
+    /** Display name of the author; empty when anonymous. */
+    displayName: string;
+    /** Optional People API user resource name (`users/{user}`). */
+    user?: string;
+    /** True when the author is anonymous. */
+    anonymous: boolean;
+    /** True when the authenticated user authored this post. */
+    me: boolean;
+}
+
+/** A single post (head post or reply) inside a spreadsheet comment thread. */
+export interface CommentPost {
+    /** Unique ID of this post. */
+    postId: string;
+    /** Plain-text body of the post. */
+    content: string;
+    /** HTML-rendered body of the post. */
+    contentHtml: string;
+    /** Author metadata. */
+    author: PostAuthor;
+    /** RFC 3339 creation timestamp. */
+    createTime: string;
+    /** RFC 3339 last update timestamp. */
+    updateTime: string;
+    /** True when the post has been deleted. */
+    deleted: boolean;
+    /** Thread state transition performed by this post, if any. */
+    commentAction?: CommentAction;
+    /** Email address newly assigned to the thread by this post, if any. */
+    assigneeEmail?: string;
+    /** True when the post came from an imported spreadsheet. */
+    fromImportedSpreadsheet: boolean;
+    /** True when the post came from a copied spreadsheet. */
+    fromCopiedSpreadsheet: boolean;
+}
+
+/** Cell coordinate range bound to a `CommentThread` via `anchorId`. */
+export interface CommentAnchor {
+    /** Anchor ID referenced by `CommentThread.anchorId`. */
+    anchorId: string;
+    /** Coordinate range inside the sheet where this comment is anchored. */
+    range: GridRange;
+}
+
+/** A native Google Sheets comment thread (anchored to a cell via `anchorId`). */
+export interface CommentThread {
+    /** Unique ID of this comment thread. */
+    commentId: string;
+    /** ID of the `CommentAnchor` on a sheet; empty if unanchored. */
+    anchorId: string;
+    /** Plain-text snippet quoted from the cell when the comment was created. */
+    plainTextQuote: string;
+    /** Whether the thread is `"OPEN"` or `"RESOLVED"`. */
+    status: CommentThreadStatus;
+    /** First post in the thread. */
+    headPost: CommentPost;
+    /** Replies to `headPost`, in chronological order. */
+    replies: CommentPost[];
+}
+
 // ---------------------------------------------------------------------------
 // Values API types (`spreadsheets.values.*`)
 // ---------------------------------------------------------------------------
@@ -677,6 +766,26 @@ export interface GetSpreadsheetOptions {
     includeGridData?: boolean;
     /** Restrict returned grid data to these A1 ranges (implies scoped data when `includeGridData: true`). */
     ranges?: string[];
+    /** How comment threads and cell anchors are returned (default `COMMENTS_VIEW_MODE_OMITTED`). */
+    commentsViewMode?: CommentsViewMode;
+    /** Shorthand for `commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED"`. */
+    includeComments?: boolean;
+}
+
+/** Options for `addComment`. */
+export interface AddCommentOptions {
+    /** Optional email address to assign this comment thread to (at most 2048 UTF-8 bytes). */
+    assigneeEmailAddress?: string;
+}
+
+/** Input for `replyToComment`. */
+export interface ReplyToCommentInput {
+    /** Reply plain-text body (required unless `commentAction` is `"RESOLVE"` or `"REOPEN"`; at most 2048 UTF-8 bytes). */
+    content?: string;
+    /** Optional thread state transition (`"RESOLVE"` or `"REOPEN"`). */
+    commentAction?: CommentAction;
+    /** Optional email address to reassign the comment thread to (only for assigned threads; cannot be combined with `commentAction`). */
+    assigneeEmail?: string;
 }
 
 /** Specification for one worksheet tab created by `createSpreadsheet`. */
@@ -1389,7 +1498,63 @@ export interface DeleteEmbeddedObjectUpdate {
     objectId: number;
 }
 
-/** Discriminated union of all strongly-typed structural and formatting mutations for `batchUpdate`. */
+/** Insert a native cell-anchored comment thread on a worksheet cell. */
+export interface InsertCommentUpdate {
+    /** Discriminator. */
+    kind: "insertComment";
+    /** Cell coordinate (`{ sheetId, rowIndex, columnIndex }`) to anchor this comment to. */
+    coordinate: GridCoordinate;
+    /** Plain-text comment body (non-empty, at most 2048 UTF-8 bytes). */
+    content: string;
+    /** Optional email address to assign this comment thread to (at most 2048 UTF-8 bytes). */
+    assigneeEmailAddress?: string;
+}
+
+/** Add a reply post to an existing comment thread (optionally resolving, reopening, or reassigning). */
+export interface AddCommentReplyUpdate {
+    /** Discriminator. */
+    kind: "addCommentReply";
+    /** Target comment thread ID (`CommentThread.commentId`). */
+    commentId: string;
+    /** Reply plain-text body (required unless `commentAction` is `"RESOLVE"` or `"REOPEN"`; at most 2048 UTF-8 bytes). */
+    content?: string;
+    /** Optional thread state transition (`"RESOLVE"` or `"REOPEN"`). */
+    commentAction?: CommentAction;
+    /** Optional email address to reassign the comment thread to (only for assigned threads; cannot be combined with `commentAction`). */
+    assigneeEmail?: string;
+}
+
+/** Update the text content of an existing comment post authored by the caller. */
+export interface UpdateCommentPostUpdate {
+    /** Discriminator. */
+    kind: "updateCommentPost";
+    /** Target comment thread ID (`CommentThread.commentId`). */
+    commentId: string;
+    /** ID of the post to update (`CommentPost.postId`). */
+    postId: string;
+    /** Replacement plain-text content (non-empty, at most 2048 UTF-8 bytes). */
+    content: string;
+}
+
+/** Delete an entire comment thread authored by the caller. */
+export interface DeleteCommentUpdate {
+    /** Discriminator. */
+    kind: "deleteComment";
+    /** ID of the comment thread to delete. */
+    commentId: string;
+}
+
+/** Delete a reply post authored by the caller from a comment thread. */
+export interface DeleteCommentReplyUpdate {
+    /** Discriminator. */
+    kind: "deleteCommentReply";
+    /** Target comment thread ID (`CommentThread.commentId`). */
+    commentId: string;
+    /** ID of the reply post to delete. */
+    postId: string;
+}
+
+/** Discriminated union of all strongly-typed structural, formatting, and comment mutations for `batchUpdate`. */
 export type SheetUpdate =
     | UpdateSpreadsheetPropertiesUpdate
     | AddSheetUpdate
@@ -1435,7 +1600,12 @@ export type SheetUpdate =
     | DeleteProtectedRangeUpdate
     | AddChartUpdate
     | UpdateChartSpecUpdate
-    | DeleteEmbeddedObjectUpdate;
+    | DeleteEmbeddedObjectUpdate
+    | InsertCommentUpdate
+    | AddCommentReplyUpdate
+    | UpdateCommentPostUpdate
+    | DeleteCommentUpdate
+    | DeleteCommentReplyUpdate;
 
 /** Options for `batchUpdate`. */
 export interface BatchUpdateOptions {
@@ -1445,6 +1615,8 @@ export interface BatchUpdateOptions {
     responseRanges?: string[];
     /** Include grid cell data when `includeSpreadsheetInResponse: true` (default `false`). */
     responseIncludeGridData?: boolean;
+    /** Comments view mode applied to `updatedSpreadsheet` when `includeSpreadsheetInResponse: true`. */
+    commentsViewMode?: CommentsViewMode;
 }
 
 /** Typed per-update reply returned by `batchUpdate`. */
@@ -1471,6 +1643,8 @@ export type UpdateReply =
     }
     | { /** Reply kind. */ kind: "deleteDuplicates"; /** Number of duplicate rows removed. */ duplicatesRemovedCount: number }
     | { /** Reply kind. */ kind: "trimWhitespace"; /** Number of cells modified. */ cellsChangedCount: number }
+    | { /** Reply kind. */ kind: "insertComment"; /** Newly created comment thread. */ commentThread: CommentThread }
+    | { /** Reply kind. */ kind: "addCommentReply"; /** Newly created reply post. */ post: CommentPost }
     | { /** Reply kind. */ kind: "empty" };
 
 /** Result returned by `batchUpdate`. */
@@ -1481,6 +1655,8 @@ export interface BatchUpdateResult {
     replies: UpdateReply[];
     /** Updated `Spreadsheet` snapshot (present when `includeSpreadsheetInResponse: true`). */
     updatedSpreadsheet?: Spreadsheet;
+    /** Status of comment updates applied in the batch, if reported by the API. */
+    commentUpdateState?: CommentUpdateState;
 }
 
 // ---------------------------------------------------------------------------
@@ -1527,4 +1703,18 @@ export interface CellMatch {
     columnIndex: number;
     /** Exact cell value at this location. */
     value: CellValue;
+}
+
+/** Resolved sheet, coordinate range, and A1 location for a spreadsheet `CommentThread`. */
+export interface CommentLocation {
+    /** Anchor ID matching `CommentThread.anchorId`. */
+    anchorId: string;
+    /** Numeric sheet ID holding the anchored cell. */
+    sheetId: number;
+    /** Visible tab title of the sheet holding the anchored cell. */
+    sheetTitle: string;
+    /** Zero-based grid range anchored by this comment. */
+    range: GridRange;
+    /** Formatted A1 address (e.g. `"Deals!C2"` or `"'Q1 Sales'!B4"`), or `""` if the anchor range cannot be formatted (e.g. untitled whole-sheet or malformed bounds). */
+    a1: string;
 }

@@ -163,15 +163,17 @@ The default download limit is 50 MiB (`52428800` bytes; override with `FileDownl
 
 <!-- submilli:if capability="submilli/google-drive.listComments" -->
 
-## Reading comments on a Sheet, Slides deck, or Drive file
+## Reading comments on a Slides deck, PDF, or Drive file
 
-Comments on Google Sheets, Slides, and Drive files live in Google Drive's
-comments API (using the same `fileId` as a Sheets `spreadsheetId`). For Google
-Docs, prefer `@submilli/google-docs` (`getDocument(..., { includeComments: true })`,
-`addComment`, `replyToComment`) so new comments anchor inline to document text
-with plain-text quotes — Drive's `createComment` creates unanchored file-level
-comments on Workspace editors and Google normalizes `quotedFileContent.mimeType`
-to `text/html`.
+Comments on Google Slides, PDFs, images, and other Drive files live in Google
+Drive's comments API. For Google Docs and Google Sheets, prefer
+`@submilli/google-docs` (`getDocument(..., { includeComments: true })`,
+`addComment`, `replyToComment`) and `@submilli/google-sheets`
+(`getSpreadsheet(..., { includeComments: true })`, `addComment`,
+`replyToComment`) so new comments anchor inline to document text or spreadsheet
+cells with plain-text quotes — Drive's `createComment` creates unanchored
+file-level comments on Workspace editors and Google normalizes
+`quotedFileContent.mimeType` to `text/html`.
 
 ```ts
 import drive from "@submilli/google-drive";
