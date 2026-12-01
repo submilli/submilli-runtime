@@ -313,7 +313,8 @@ impl Visitor for BodyTypes<'_, '_> {
                 rule.check_held_type(target_ty, span);
             }
             TypedExprKind::GenericCall { type_args, .. }
-            | TypedExprKind::GenericMethodCall { type_args, .. } => {
+            | TypedExprKind::GenericMethodCall { type_args, .. }
+            | TypedExprKind::SuperMethodCall { type_args, .. } => {
                 let span = expr_span(ta, id)?;
                 for ty in type_args {
                     rule.check_held_type(ty, span);

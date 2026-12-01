@@ -799,10 +799,19 @@ pub enum Type {
     /// `extends`, and is a `Type::TypeVar` there and in `true_ty`. Like a
     /// mapped type's key, these names differ from every type parameter in
     /// scope.
+    ///
+    /// `infer_constraints` holds the constraint of each name in `infers`, by
+    /// position (`infer N extends C`): a candidate that isn't assignable to
+    /// it fails the match, and the conditional takes its false branch. It may
+    /// name the conditional's own `infer` names and the type parameters in
+    /// scope. It is empty when no name has a constraint, and otherwise as
+    /// long as `infers`.
     Conditional {
         check: Box<Type>,
         extends: Box<Type>,
         infers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        infer_constraints: Vec<Option<Type>>,
         true_ty: Box<Type>,
         false_ty: Box<Type>,
     },

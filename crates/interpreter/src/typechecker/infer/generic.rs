@@ -432,6 +432,11 @@ pub(super) fn erase_generic_params_in_expr(expr: &mut crate::TypedExpr) {
                 *t = erase_generic_params(t);
             }
         }
+        TypedExprKind::SuperMethodCall { type_args, .. } => {
+            for arg in type_args {
+                *arg = erase_generic_params(arg);
+            }
+        }
         TypedExprKind::InstanceOf { class, .. } => {
             *class = erase_generic_params(class);
         }
