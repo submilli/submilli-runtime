@@ -77,6 +77,7 @@ pub(super) fn binds_type_arguments(
             TypedExprKind::GenericMethodCall {
                 iface, type_args, ..
             } => !type_args.is_empty() && !crate::codegen::is_host_package(iface.as_str()),
+            TypedExprKind::SuperMethodCall { type_args, .. } => !type_args.is_empty(),
             TypedExprKind::OptionalChain { parts, .. } => parts.iter().any(|part| {
                 matches!(part, crate::TypedChainPart::MethodCall { iface, type_args, .. }
                     if !type_args.is_empty() && !crate::codegen::is_host_package(iface.as_str()))

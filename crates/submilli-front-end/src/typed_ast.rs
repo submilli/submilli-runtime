@@ -173,6 +173,11 @@ pub enum TypedExprKind {
         owner: MangledName,
         name: Ident,
         args: Vec<ExprId>,
+        /// The method's own type arguments at the call, by position, as
+        /// `GenericMethodCall.type_args`; empty for a method without type
+        /// parameters of its own. Codegen passes them as the body's `$types`
+        /// environment.
+        type_args: Vec<Type>,
     },
     /// `super.x`: a direct call of the base class's getter body (`owner`),
     /// skipping vtable dispatch so an override in the class itself or below is

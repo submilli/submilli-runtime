@@ -288,7 +288,12 @@ fn emit_expr_value(
             }
             emit_undefined(emitter, ctx)?;
         }
-        TypedExprKind::SuperMethodCall { owner, name, args } => {
+        TypedExprKind::SuperMethodCall {
+            owner,
+            name,
+            args,
+            type_args,
+        } => {
             // Direct call of the parent body that declares the method (skips
             // vtable dispatch, which would re-resolve to the override). The
             // owner's physical sig is the slot sig — same erasure handling as
@@ -308,10 +313,15 @@ fn emit_expr_value(
                     args,
                     abi.as_ref().map(|a| a.params.as_slice()),
                 )?;
-                // `super.m()` on a generic method is rejected, so a generic slot's
-                // parent body here is a plain override, which ignores `$types`.
+                // A generic slot takes the method's own type arguments after its
+                // parameters; a call without any (a parent body that is a plain
+                // override) passes null, which a generic body binds as poisoned.
                 if abi.as_ref().is_some_and(|abi| abi.types) {
-                    crate::codegen::generic_binding::emit_no_types(emitter, ctx)?;
+                    if type_args.is_empty() {
+                        crate::codegen::generic_binding::emit_no_types(emitter, ctx)?;
+                    } else {
+                        crate::codegen::runtime_descriptors::environment(emitter, ctx, type_args)?;
+                    }
                 }
                 emitter.instruction(Instruction::Call(func));
                 emit_slot_return_cast(emitter, ctx, &expr.ty, abi.as_ref())?;

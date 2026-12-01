@@ -161,6 +161,7 @@ pub fn allocate(
                 targets.extend(type_args.iter().cloned());
             }
             TypedExprKind::GenericMethodCall { type_args, .. }
+            | TypedExprKind::SuperMethodCall { type_args, .. }
             | TypedExprKind::CallClosure { type_args, .. }
             | TypedExprKind::InstantiateFunction { type_args, .. }
                 if !type_args.is_empty() =>

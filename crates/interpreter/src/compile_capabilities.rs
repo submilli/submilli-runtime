@@ -95,7 +95,9 @@ pub fn derive_package_requirements(
                 let args = args.iter().map(|arg| arg.expr).collect::<Vec<_>>();
                 derive(lookup.member(iface, member), &args)?;
             }
-            TypedExprKind::SuperMethodCall { owner, name, args } => {
+            TypedExprKind::SuperMethodCall {
+                owner, name, args, ..
+            } => {
                 derive(lookup.method(owner, &name.name), args)?;
             }
             TypedExprKind::OptionalChain { parts, .. } => {

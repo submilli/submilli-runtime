@@ -308,6 +308,7 @@ fn rewrite(ty: &Type) -> Type {
                 check: Box::new(rewrite(&args[0])),
                 extends: Box::new(Type::Array(Box::new(Type::TypeVar("E".into())))),
                 infers: vec!["E".into()],
+                infer_constraints: Vec::new(),
                 true_ty: Box::new(Type::TypeVar("E".into())),
                 false_ty: Box::new(Type::Boolean),
             }

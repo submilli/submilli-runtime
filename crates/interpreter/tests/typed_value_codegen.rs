@@ -1524,6 +1524,7 @@ fn super_method_call_reaches_global_prototype_to_string() {
                         span: expr.span,
                     },
                     args: vec![],
+                    type_args: vec![],
                 };
                 replaced += 1;
             }
@@ -1584,6 +1585,7 @@ fn super_method_call_reaches_global_prototype_to_string() {
                         span: expr.span,
                     },
                     args: args.clone(),
+                    type_args: vec![],
                 };
                 replaced += 1;
             }
@@ -1731,6 +1733,7 @@ fn super_accessor_and_prototype_invalid_targets_fail_cleanly() {
                             span: expr.span,
                         },
                         args: vec![],
+                        type_args: vec![],
                     };
                 }
             }
@@ -7127,4 +7130,66 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
         .value
         .expect("main returns string");
     assert_eq!(output, "103|2|2|203|203|7|1");
+}
+
+// `super.m(...)` of a method with type parameters of its own passes the call's
+// type arguments as the body's `$types` environment, so the body's run-time
+// check of `U` sees them. The engine front end rejects the call and a cast to
+// `U`, so the test supplies both nodes in place of markers.
+fn super_parse(type_arg: Type) -> String {
+    let source = r#"
+        function castMarker(value: unknown): unknown { return value; }
+        function superParseMarker(value: unknown): unknown { return value; }
+        class A {
+            parse<U>(value: unknown): unknown { return castMarker(value); }
+        }
+        class B extends A {
+            run(): unknown { return superParseMarker(5); }
+        }
+        function main(): string {
+            try {
+                return String(new B().run());
+            } catch (e: TypeError) {
+                return e.message.indexOf("expected U") >= 0 ? "mismatch" : e.message;
+            }
+        }
+    "#;
+    run(source, move |ast| {
+        let mut replaced = 0;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr(id).unwrap().clone();
+            let TypedExprKind::Call { mangled, args, .. } = &expr.kind else {
+                continue;
+            };
+            match mangled.as_str() {
+                "main#castMarker" => {
+                    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::Cast {
+                        value: args[0],
+                        target_ty: Type::TypeVar("U".into()),
+                        check: Some(Box::new(Type::TypeVar("U".into()))),
+                    };
+                }
+                "main#superParseMarker" => {
+                    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::SuperMethodCall {
+                        owner: submilli_engine::mangle::package_symbol("main", "A"),
+                        name: Ident {
+                            name: "parse".into(),
+                            span: expr.span,
+                        },
+                        args: args.clone(),
+                        type_args: vec![type_arg.clone()],
+                    };
+                }
+                _ => continue,
+            }
+            replaced += 1;
+        }
+        assert_eq!(replaced, 2);
+    })
+}
+
+#[test]
+fn super_method_call_passes_the_methods_type_arguments() {
+    assert_eq!(super_parse(Type::Number), "5");
+    assert_eq!(super_parse(Type::String), "mismatch");
 }

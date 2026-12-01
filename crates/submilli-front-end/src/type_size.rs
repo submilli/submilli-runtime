@@ -424,7 +424,9 @@ pub fn child_count(ty: &Type) -> usize {
         Type::Refined { .. } | Type::IndexedAccess { .. } => 2,
         Type::KeyOf(_) => 1,
         Type::Mapped { name, .. } => usize::from(name.is_some()).saturating_add(2),
-        Type::Conditional { .. } => 4,
+        Type::Conditional {
+            infer_constraints, ..
+        } => infer_constraints.iter().flatten().count().saturating_add(4),
         Type::Intersection(members) => members.len(),
         Type::InterfaceRef { args, .. }
         | Type::ClassRef { args, .. }
@@ -593,6 +595,7 @@ pub fn for_each_child<'t>(ty: &'t Type, mut visit: impl FnMut(&'t Type)) {
         Type::Conditional {
             check,
             extends,
+            infer_constraints,
             true_ty,
             false_ty,
             ..
@@ -601,6 +604,7 @@ pub fn for_each_child<'t>(ty: &'t Type, mut visit: impl FnMut(&'t Type)) {
             visit(extends);
             visit(true_ty);
             visit(false_ty);
+            infer_constraints.iter().flatten().for_each(&mut visit);
         }
         Type::Tuple(members) => {
             members.elements.iter().for_each(&mut visit);
@@ -759,12 +763,17 @@ pub fn map_children<E>(
             check,
             extends,
             infers,
+            infer_constraints,
             true_ty,
             false_ty,
         } => Type::Conditional {
             check: Box::new(map(check)?),
             extends: Box::new(map(extends)?),
             infers: infers.clone(),
+            infer_constraints: infer_constraints
+                .iter()
+                .map(|constraint| constraint.as_ref().map(&mut map).transpose())
+                .collect::<Result<_, _>>()?,
             true_ty: Box::new(map(true_ty)?),
             false_ty: Box::new(map(false_ty)?),
         },
@@ -1082,6 +1091,9 @@ struct TypeChildren<'a> {
     /// A generic function type's bounds, which come after its trailing
     /// children.
     bounds: Option<std::collections::btree_map::Values<'a, String, Type>>,
+    /// A conditional type's `infer` constraints, which come after its
+    /// trailing children.
+    constraints: std::iter::Flatten<std::slice::Iter<'a, Option<Type>>>,
     trailing: [Option<&'a Type>; 4],
     /// An object's signatures beyond the first, whose keys and values come
     /// before the trailing children (`index`'s), last first.
@@ -1096,6 +1108,7 @@ impl<'a> TypeChildren<'a> {
             members: [].iter(),
             fields: None,
             bounds: None,
+            constraints: [].iter().flatten(),
             trailing: [None; 4],
             more_indexes: [].iter(),
             index_value: None,
@@ -1141,10 +1154,12 @@ impl<'a> TypeChildren<'a> {
             Type::Conditional {
                 check,
                 extends,
+                infer_constraints,
                 true_ty,
                 false_ty,
                 ..
             } => {
+                children.constraints = infer_constraints.iter().flatten();
                 children.trailing = [Some(check), Some(extends), Some(true_ty), Some(false_ty)];
             }
             Type::Tuple(tuple) => {
@@ -1205,6 +1220,7 @@ impl<'a> Iterator for TypeChildren<'a> {
                 Some(&index.value)
             })
             .or_else(|| self.bounds.as_mut()?.next_back())
+            .or_else(|| self.constraints.next_back())
             .or_else(|| self.trailing.iter_mut().rev().find_map(Option::take))
             .or_else(|| self.fields.as_mut()?.next_back().map(|field| &field.ty))
             .or_else(|| self.members.next_back())
@@ -1478,6 +1494,7 @@ pub mod tests {
                     check: Box::new(Type::TypeVar("T".into())),
                     extends: Box::new(Type::Array(Box::new(Type::TypeVar("U".into())))),
                     infers: vec!["U".into()],
+                    infer_constraints: vec![Some(Type::String)],
                     true_ty: Box::new(Type::TypeVar("U".into())),
                     false_ty: Box::new(Type::Never),
                 },
@@ -1501,6 +1518,37 @@ pub mod tests {
             map_children(child, |grandchild| Ok::<_, ()>(grandchild.clone()))
         });
         assert_eq!(rebuilt, Ok(ty));
+    }
+
+    #[test]
+    fn conditional_infer_constraints_round_trip_and_substitute() {
+        let conditional = |infer_constraints: Vec<Option<Type>>| Type::Conditional {
+            check: Box::new(Type::TypeVar("T".into())),
+            extends: Box::new(Type::Array(Box::new(Type::TypeVar("U".into())))),
+            infers: vec!["U".into()],
+            infer_constraints,
+            true_ty: Box::new(Type::TypeVar("U".into())),
+            false_ty: Box::new(Type::Never),
+        };
+        let bare = serde_json::to_value(conditional(Vec::new())).unwrap();
+        assert!(!bare.to_string().contains("infer_constraints"));
+        let constrained = conditional(vec![Some(Type::TypeVar("T".into()))]);
+        let json = serde_json::to_string(&constrained).unwrap();
+        assert_eq!(serde_json::from_str::<Type>(&json).unwrap(), constrained);
+        // The constraint names a type parameter in scope, so substitution
+        // reaches it, while the conditional's own `infer` name stays bound.
+        let substituted =
+            substitute_type_vars(&constrained, &|name| (name == "T").then_some(Type::String));
+        let Type::Conditional {
+            check,
+            infer_constraints,
+            ..
+        } = substituted
+        else {
+            panic!("a conditional stays a conditional");
+        };
+        assert_eq!(*check, Type::String);
+        assert_eq!(infer_constraints, vec![Some(Type::String)]);
     }
 
     fn check_type_child_order(ty: &Type) {

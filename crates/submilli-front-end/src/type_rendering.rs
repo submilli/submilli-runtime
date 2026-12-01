@@ -55,8 +55,33 @@ enum Frame<'a> {
     },
     /// Starts a conditional type's `extends` clause, where its `infer`
     /// names are spelled `infer N`.
-    EnterInfers(&'a [String]),
+    EnterInfers(InferScope<'a>),
     LeaveInfers,
+    /// Writes the next type outside the `infer` names in scope, as a
+    /// constraint names its siblings plainly. [`Frame::ResumeInfers`] ends it.
+    SuspendInfers,
+    ResumeInfers,
+    /// A type inside `${}`, where a constrained `infer` needs no parentheses.
+    TemplateSubstitution(&'a Type, usize),
+}
+
+/// The `infer` names a conditional type's `extends` clause declares, with
+/// their constraints by position (empty when none has one).
+#[derive(Clone, Copy)]
+struct InferScope<'a> {
+    names: &'a [String],
+    constraints: &'a [Option<Type>],
+}
+
+impl<'a> InferScope<'a> {
+    /// The constraint of the innermost scope's declaration of `name`, when
+    /// a scope declares it: `Some(None)` for a bare `infer N`.
+    fn lookup(scopes: &[Self], name: &str) -> Option<Option<&'a Type>> {
+        scopes.iter().rev().find_map(|scope| {
+            let at = scope.names.iter().position(|declared| declared == name)?;
+            Some(scope.constraints.get(at).and_then(Option::as_ref))
+        })
+    }
 }
 
 pub fn render(ty: &Type, limits: RenderLimits) -> Result<RenderedText, RenderError> {
@@ -65,7 +90,9 @@ pub fn render(ty: &Type, limits: RenderLimits) -> Result<RenderedText, RenderErr
 
 pub fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError> {
     let mut frames = Vec::new();
-    let mut infers: Vec<&[String]> = Vec::new();
+    let mut infers: Vec<InferScope> = Vec::new();
+    // The scopes a constraint is written outside of, innermost last.
+    let mut suspended: Vec<Vec<InferScope>> = Vec::new();
     push(&mut frames, Frame::Type(ty, 1))?;
     while let Some(frame) = frames.pop() {
         out.step()?;
@@ -78,14 +105,27 @@ pub fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError> {
             )?,
             Frame::Type(ty, depth) => {
                 out.depth(depth)?;
-                write_node(out, &mut frames, ty, depth, &infers)?;
+                write_node(out, &mut frames, ty, depth, &infers, false)?;
             }
-            Frame::EnterInfers(names) => {
+            Frame::TemplateSubstitution(ty, depth) => {
+                out.depth(depth)?;
+                write_node(out, &mut frames, ty, depth, &infers, true)?;
+            }
+            Frame::EnterInfers(scope) => {
                 infers.try_reserve(1).map_err(|_| RenderError::Allocation)?;
-                infers.push(names);
+                infers.push(scope);
             }
             Frame::LeaveInfers => {
                 infers.pop();
+            }
+            Frame::SuspendInfers => {
+                suspended
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::Allocation)?;
+                suspended.push(std::mem::take(&mut infers));
+            }
+            Frame::ResumeInfers => {
+                infers = suspended.pop().unwrap_or_default();
             }
             Frame::List {
                 mut remaining,
@@ -172,7 +212,7 @@ pub fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError> {
                             _ => push(&mut frames, union_list(present, depth))?,
                         }
                     }
-                    _ => write_node(out, &mut frames, ty, depth, &infers)?,
+                    _ => write_node(out, &mut frames, ty, depth, &infers, false)?,
                 }
             }
             Frame::Fields {
@@ -232,7 +272,8 @@ fn write_node<'a>(
     frames: &mut Vec<Frame<'a>>,
     ty: &'a Type,
     depth: usize,
-    infers: &[&[String]],
+    infers: &[InferScope<'a>],
+    bare: bool,
 ) -> Result<(), RenderError> {
     let child = depth.checked_add(1).ok_or(RenderError::Truncated)?;
     match ty {
@@ -256,7 +297,7 @@ fn write_node<'a>(
                 push(frames, Frame::TemplateText(part))?;
                 if let Some(inner) = position.checked_sub(1).and_then(|i| substitutions.get(i)) {
                     push(frames, Frame::Text("}"))?;
-                    push(frames, Frame::Type(inner, child))?;
+                    push(frames, Frame::TemplateSubstitution(inner, child))?;
                     push(frames, Frame::Text("${"))?;
                 }
             }
@@ -274,10 +315,36 @@ fn write_node<'a>(
         Type::Error => out.push("<error>"),
         Type::Never => out.push("never"),
         Type::TypeVar(name) => {
-            if is_infer(ty, infers) {
-                out.push("infer ")?;
+            match InferScope::lookup(infers, name) {
+                None => out.push(display_type_name(name)),
+                Some(None) => {
+                    out.push("infer ")?;
+                    out.push(display_type_name(name))
+                }
+                // `infer N extends C` takes the rest of a union, an array
+                // element and so on as its constraint, so it is
+                // parenthesized wherever it isn't delimited already.
+                Some(Some(constraint)) => {
+                    if !bare {
+                        out.push("(")?;
+                        push(frames, Frame::Text(")"))?;
+                    }
+                    // A conditional can't be a constraint's own type.
+                    let parens = matches!(constraint, Type::Conditional { .. });
+                    if parens {
+                        push(frames, Frame::Text(")"))?;
+                    }
+                    push(frames, Frame::ResumeInfers)?;
+                    push(frames, Frame::Type(constraint, child))?;
+                    push(frames, Frame::SuspendInfers)?;
+                    if parens {
+                        push(frames, Frame::Text("("))?;
+                    }
+                    out.push("infer ")?;
+                    out.push(display_type_name(name))?;
+                    out.push(" extends ")
+                }
             }
-            out.push(display_type_name(name))
         }
         Type::GenericParam { name, .. } => out.push(display_type_name(name)),
         Type::KeyOf(inner) => {
@@ -288,7 +355,7 @@ fn write_node<'a>(
                     | Type::Refined { .. }
                     | Type::Conditional { .. }
                     | Type::Intersection(_)
-            ) || is_infer(inner, infers);
+            ) || is_bare_infer(inner, infers);
             out.push(if parens { "keyof (" } else { "keyof " })?;
             if parens {
                 push(frames, Frame::Text(")"))?;
@@ -304,7 +371,7 @@ fn write_node<'a>(
                     | Type::KeyOf(_)
                     | Type::Conditional { .. }
                     | Type::Intersection(_)
-            ) || is_infer(object, infers);
+            ) || is_bare_infer(object, infers);
             if parens {
                 out.push("(")?;
             }
@@ -351,6 +418,7 @@ fn write_node<'a>(
             check,
             extends,
             infers: names,
+            infer_constraints,
             true_ty,
             false_ty,
         } => {
@@ -366,7 +434,13 @@ fn write_node<'a>(
             }
             push(frames, Frame::LeaveInfers)?;
             push(frames, Frame::Type(extends, child))?;
-            push(frames, Frame::EnterInfers(names))?;
+            push(
+                frames,
+                Frame::EnterInfers(InferScope {
+                    names,
+                    constraints: infer_constraints,
+                }),
+            )?;
             if extends_parens {
                 push(frames, Frame::Text("("))?;
             }
@@ -481,7 +555,7 @@ fn write_node<'a>(
                 | Type::KeyOf(_)
                 | Type::Conditional { .. }
                 | Type::Intersection(_) => true,
-                inner => is_infer(inner, infers),
+                inner => is_bare_infer(inner, infers),
             };
             if parens {
                 out.push("(")?;
@@ -570,9 +644,9 @@ fn write_node<'a>(
 }
 
 /// Whether `ty` is a name an enclosing conditional's `extends` clause
-/// declares with `infer`.
-fn is_infer(ty: &Type, infers: &[&[String]]) -> bool {
-    matches!(ty, Type::TypeVar(name) if infers.iter().any(|names| names.contains(name)))
+/// declares with a plain `infer N`. A constrained one parenthesizes itself.
+fn is_bare_infer(ty: &Type, infers: &[InferScope]) -> bool {
+    matches!(ty, Type::TypeVar(name) if matches!(InferScope::lookup(infers, name), Some(None)))
 }
 
 fn union_list(members: Vec<&Type>, depth: usize) -> Frame<'_> {
@@ -972,6 +1046,16 @@ mod tests {
                 check: Box::new(check),
                 extends: Box::new(extends),
                 infers: infers.iter().map(ToString::to_string).collect(),
+                infer_constraints: Vec::new(),
+                true_ty: Box::new(true_ty),
+                false_ty: Box::new(Type::Boolean),
+            };
+        let constrained =
+            |check: Type, extends: Type, constraint: Type, true_ty: Type| Type::Conditional {
+                check: Box::new(check),
+                extends: Box::new(extends),
+                infers: vec!["U".to_string()],
+                infer_constraints: vec![Some(constraint)],
                 true_ty: Box::new(true_ty),
                 false_ty: Box::new(Type::Boolean),
             };
@@ -1001,6 +1085,45 @@ mod tests {
             (
                 conditional(var("T"), Type::Array(Box::new(var("U"))), &["U"], var("U")),
                 "T extends (infer U)[] ? U : boolean",
+            ),
+            (
+                constrained(
+                    var("T"),
+                    Type::Array(Box::new(var("U"))),
+                    Type::String,
+                    var("U"),
+                ),
+                "T extends (infer U extends string)[] ? U : boolean",
+            ),
+            (
+                constrained(
+                    var("S"),
+                    Type::TemplateLiteral {
+                        parts: vec![String::new(), String::new()],
+                        substitutions: vec![var("U")],
+                    },
+                    Type::Number,
+                    var("U"),
+                ),
+                "S extends `${infer U extends number}` ? U : boolean",
+            ),
+            (
+                constrained(
+                    var("T"),
+                    Type::Union(vec![var("U"), Type::Null]),
+                    Type::Array(Box::new(var("U"))),
+                    var("U"),
+                ),
+                "T extends (infer U extends U[]) | null ? U : boolean",
+            ),
+            (
+                constrained(
+                    var("T"),
+                    Type::Array(Box::new(var("U"))),
+                    string_test.clone(),
+                    var("U"),
+                ),
+                "T extends (infer U extends (T extends string ? number : boolean))[] ? U : boolean",
             ),
             (
                 conditional(function.clone(), function, &[], Type::Number),

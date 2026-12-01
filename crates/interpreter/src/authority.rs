@@ -1785,7 +1785,9 @@ impl Visitor for CallVisitor<'_, '_> {
                 args,
                 ..
             } => self.member_call(*receiver, iface, member, args, span)?,
-            TypedExprKind::SuperMethodCall { owner, name, args } => {
+            TypedExprKind::SuperMethodCall {
+                owner, name, args, ..
+            } => {
                 self.super_method_call(owner, &name.name, args, span)?;
             }
             TypedExprKind::SuperGet { owner, name } => {
