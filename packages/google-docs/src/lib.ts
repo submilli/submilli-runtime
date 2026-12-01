@@ -8,7 +8,8 @@
 //   native anchored comments, and suggested edits (`writeMode: "SUGGEST"`)
 // - High-level typed `DocBlock` writers (`createDocument`, `appendBlocks`,
 //   `insertBlocks`), `replaceAllText`, and comment helpers (`addComment`,
-//   `replyToComment`) with zero UTF-16 index math
+//   `replyToComment`, `updateCommentPost`, `deleteComment`, `deleteCommentReply`)
+//   with zero UTF-16 index math
 // - Pure in-memory reading and range-finding helpers (`toPlainText`,
 //   `toMarkdown`, `extractTables`, `findText`, `getCommentRanges`, `getTab`, `flattenTabs`)
 
@@ -18,7 +19,17 @@ import secrets from "submilli:secrets";
 import { check } from "submilli:security";
 import { decodeGoogleError, DocsError, validationError } from "./errors";
 import { parseBatchUpdateResult, parseDocument } from "./parse";
-import { encodeUpdate, normalizeDocumentId, resolveDocumentViewModes, validateWriteMode } from "./request";
+import {
+    encodeAddCommentReply,
+    encodeDeleteComment,
+    encodeDeleteCommentReply,
+    encodeInsertComment,
+    encodeUpdate,
+    encodeUpdateCommentPost,
+    normalizeDocumentId,
+    resolveDocumentViewModes,
+    validateWriteMode,
+} from "./request";
 import { BlockRunner, executeWriteBlocks, validateBlocks } from "./blocks";
 import {
     AddCommentOptions,
@@ -223,7 +234,7 @@ const API = "https://docs.googleapis.com/v1/";
 /**
  * Fetch a Google Doc with all tabs populated (`includeTabsContent=true`), returning `null` when absent.
  * Accepts either a raw document ID (same as Drive `file.id`) or a `docs.google.com/document/d/<id>/...` URL.
- * Pass `{ includeComments: true }` to populate `doc.comments`, `doc.suggestions`, and per-tab `commentAnchors`.
+ * Pass `{ includeComments: true }` to populate `doc.comments` (with `comment.ranges` pre-resolved for anchored comments), `doc.suggestions`, and per-tab `commentAnchors`.
  * @param docRef Document ID or Google Docs URL.
  * @param options Optional `suggestionsViewMode`, `commentsViewMode`, or `includeComments`.
  * @returns The parsed `Document`, or `null` when the document does not exist (HTTP 404).
@@ -300,9 +311,12 @@ export function addComment(
 ): CommentThread {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.addComment", { documentId: documentId });
-    const first = sendCommentUpdate(
+    const first = sendCommentRequest(
         documentId,
-        { kind: "insertComment", range: range, content: content, assigneeEmailAddress: options.assigneeEmailAddress },
+        encodeInsertComment(
+            { kind: "insertComment", range: range, content: content, assigneeEmailAddress: options.assigneeEmailAddress },
+            undefined,
+        ),
         options,
     );
     if (first === undefined || first.kind !== "insertComment") {
@@ -328,21 +342,90 @@ export function replyToComment(
 ): CommentPost {
     const documentId = normalizeDocumentId(docRef);
     check("submilli/google-docs.replyToComment", { documentId: documentId });
-    const first = sendCommentUpdate(
+    const first = sendCommentRequest(
         documentId,
-        {
+        encodeAddCommentReply({
             kind: "addCommentReply",
             commentId: commentId,
             content: input.content,
             commentAction: input.commentAction,
             assigneeEmail: input.assigneeEmail,
-        },
+        }),
         options,
     );
     if (first === undefined || first.kind !== "addCommentReply") {
         throw new DocsError("invalid_response", "Google Docs did not return the created comment reply", 0);
     }
     return first.post;
+}
+
+/**
+ * Edit the plain-text content of an existing comment post (either the first post via `thread.headPost.postId` or a reply via `reply.postId`).
+ * @param docRef Document ID or Google Docs URL.
+ * @param commentId Target comment thread ID (`CommentThread.commentId`).
+ * @param postId Target post ID (`thread.headPost.postId` for the first post, or `reply.postId` for a reply).
+ * @param content Replacement plain-text body (non-empty, at most 2048 UTF-8 bytes).
+ * @param options Optional revision control (`requiredRevisionId` or `targetRevisionId`).
+ * @capability submilli/google-docs.updateCommentPost { documentId: string }
+ */
+export function updateCommentPost(
+    docRef: string,
+    commentId: string,
+    postId: string,
+    content: string,
+    options: CommentMutationOptions = {},
+): void {
+    const documentId = normalizeDocumentId(docRef);
+    check("submilli/google-docs.updateCommentPost", { documentId: documentId });
+    sendCommentRequest(
+        documentId,
+        encodeUpdateCommentPost({ kind: "updateCommentPost", commentId: commentId, postId: postId, content: content }),
+        options,
+    );
+}
+
+/**
+ * Delete a native Google Docs comment thread and all of its replies.
+ * @param docRef Document ID or Google Docs URL.
+ * @param commentId Target comment thread ID (`CommentThread.commentId`).
+ * @param options Optional revision control (`requiredRevisionId` or `targetRevisionId`).
+ * @capability submilli/google-docs.deleteComment { documentId: string }
+ */
+export function deleteComment(
+    docRef: string,
+    commentId: string,
+    options: CommentMutationOptions = {},
+): void {
+    const documentId = normalizeDocumentId(docRef);
+    check("submilli/google-docs.deleteComment", { documentId: documentId });
+    sendCommentRequest(
+        documentId,
+        encodeDeleteComment({ kind: "deleteComment", commentId: commentId }),
+        options,
+    );
+}
+
+/**
+ * Delete a single reply post from a native Google Docs comment thread.
+ * @param docRef Document ID or Google Docs URL.
+ * @param commentId Target comment thread ID (`CommentThread.commentId`).
+ * @param postId Target reply post ID (`reply.postId`).
+ * @param options Optional revision control (`requiredRevisionId` or `targetRevisionId`).
+ * @capability submilli/google-docs.deleteCommentReply { documentId: string }
+ */
+export function deleteCommentReply(
+    docRef: string,
+    commentId: string,
+    postId: string,
+    options: CommentMutationOptions = {},
+): void {
+    const documentId = normalizeDocumentId(docRef);
+    check("submilli/google-docs.deleteCommentReply", { documentId: documentId });
+    sendCommentRequest(
+        documentId,
+        encodeDeleteCommentReply({ kind: "deleteCommentReply", commentId: commentId, postId: postId }),
+        options,
+    );
 }
 
 /**
@@ -455,12 +538,14 @@ function blockRunner(documentId: string): BlockRunner {
     };
 }
 
-function sendCommentUpdate(
+// Top-level comment helpers encode directly and call `postBatchUpdate` rather than `sendBatchUpdate`
+// so each helper stays out of the full `encodeUpdate` call graph for compiler authority analysis.
+function sendCommentRequest(
     documentId: string,
-    update: DocUpdate,
+    request: Record<string, unknown>,
     options: CommentMutationOptions,
 ): UpdateReply | undefined {
-    const res = sendBatchUpdate(documentId, [update], {
+    const res = postBatchUpdate(documentId, [request], {
         requiredRevisionId: options.requiredRevisionId,
         targetRevisionId: options.targetRevisionId,
     });
@@ -475,12 +560,6 @@ function sendBatchUpdate(
     updates: DocUpdate[],
     options: BatchUpdateOptions,
 ): BatchUpdateResult {
-    const requiredRevisionId = options.requiredRevisionId;
-    const targetRevisionId = options.targetRevisionId;
-    if (requiredRevisionId !== undefined && targetRevisionId !== undefined) {
-        throw validationError("invalid_input", "Specify at most one of requiredRevisionId or targetRevisionId");
-    }
-    const writeMode = options.writeMode !== undefined ? validateWriteMode(options.writeMode) : undefined;
     if (updates.length === 0) {
         throw validationError("empty_updates", "updates cannot be empty");
     }
@@ -488,6 +567,20 @@ function sendBatchUpdate(
     for (const update of updates) {
         requests.push(encodeUpdate(update, options.tabId));
     }
+    return postBatchUpdate(documentId, requests, options);
+}
+
+function postBatchUpdate(
+    documentId: string,
+    requests: Record<string, unknown>[],
+    options: BatchUpdateOptions,
+): BatchUpdateResult {
+    const requiredRevisionId = options.requiredRevisionId;
+    const targetRevisionId = options.targetRevisionId;
+    if (requiredRevisionId !== undefined && targetRevisionId !== undefined) {
+        throw validationError("invalid_input", "Specify at most one of requiredRevisionId or targetRevisionId");
+    }
+    const writeMode = options.writeMode !== undefined ? validateWriteMode(options.writeMode) : undefined;
     const payload: Record<string, unknown> = { requests: requests };
     const writeControl: Record<string, unknown> = {};
     let hasWriteControl = false;

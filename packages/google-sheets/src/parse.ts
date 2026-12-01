@@ -49,6 +49,7 @@ import {
     UpdateValuesResult,
     ValueRange,
 } from "./types";
+import { populateCommentLocations } from "./helpers";
 
 const VALID_BORDER_STYLES: BorderStyle[] = [
     "DOTTED",
@@ -127,6 +128,7 @@ export function parseSpreadsheet(raw: unknown): Spreadsheet {
         const parsed = parseCommentThread(rawComment);
         if (parsed !== null) comments.push(parsed);
     }
+    populateCommentLocations(sheets, comments);
     return {
         spreadsheetId: asString(rec["spreadsheetId"]),
         spreadsheetUrl: asString(rec["spreadsheetUrl"]),

@@ -10,9 +10,12 @@ import {
     batchUpdateValues,
     clearValues,
     createSpreadsheet,
+    deleteComment,
+    deleteCommentReply,
     getSpreadsheet,
     getValues,
     replyToComment,
+    updateCommentPost,
     updateValues,
 } from "@submilli/google-sheets";
 
@@ -57,6 +60,15 @@ function main(): void {
     deniedAt("secrets.get", "@submilli/google-sheets", () => {
         replyToComment("sheet-allowed", "comment-1", { content: "Verified", commentAction: "RESOLVE" });
     });
+    deniedAt("secrets.get", "@submilli/google-sheets", () => {
+        updateCommentPost("https://docs.google.com/spreadsheets/d/sheet-allowed/edit#gid=0", "comment-1", "post-1", "Edited");
+    });
+    deniedAt("secrets.get", "@submilli/google-sheets", () => {
+        deleteComment("sheet-allowed", "comment-1");
+    });
+    deniedAt("secrets.get", "@submilli/google-sheets", () => {
+        deleteCommentReply("sheet-allowed", "comment-1", "post-2");
+    });
 
     // Denied spreadsheet IDs must fail at main's capability check before reaching secrets.get.
     deniedAt("submilli/google-sheets.getSpreadsheet", "main", () => { getSpreadsheet("sheet-denied"); });
@@ -79,6 +91,15 @@ function main(): void {
     });
     deniedAt("submilli/google-sheets.replyToComment", "main", () => {
         replyToComment("sheet-denied", "comment-1", { content: "Nope" });
+    });
+    deniedAt("submilli/google-sheets.updateCommentPost", "main", () => {
+        updateCommentPost("sheet-denied", "comment-1", "post-1", "Nope");
+    });
+    deniedAt("submilli/google-sheets.deleteComment", "main", () => {
+        deleteComment("sheet-denied", "comment-1");
+    });
+    deniedAt("submilli/google-sheets.deleteCommentReply", "main", () => {
+        deleteCommentReply("sheet-denied", "comment-1", "post-2");
     });
 
     // createSpreadsheet is not granted in this blueprint (even with invalid args, check runs first).

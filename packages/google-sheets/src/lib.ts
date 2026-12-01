@@ -16,8 +16,13 @@ import {
     parseValueRange,
 } from "./parse";
 import {
+    encodeAddCommentReply,
     encodeColorStyle,
+    encodeDeleteComment,
+    encodeDeleteCommentReply,
+    encodeInsertComment,
     encodeUpdate,
+    encodeUpdateCommentPost,
     encodeValueRangeInput,
     encodeValuesGrid,
     normalizeSpreadsheetId,
@@ -236,7 +241,7 @@ interface ResponseRenderOptions {
 /**
  * Fetch a Google Spreadsheet's metadata (and optionally cell grid data and comments), returning `null` when absent.
  * Accepts either a raw spreadsheet ID (same as Drive `file.id`) or a `docs.google.com/spreadsheets/d/<id>/...` URL.
- * Pass `{ includeComments: true }` to populate `spreadsheet.comments` and per-sheet `commentAnchors`.
+ * Pass `{ includeComments: true }` to populate `spreadsheet.comments` (with `comment.location` including A1 address pre-resolved for anchored comments) and per-sheet `commentAnchors`.
  * @param spreadsheetRef Spreadsheet ID or Google Sheets URL.
  * @param options Optional `includeGridData`, A1 `ranges` filter, `commentsViewMode`, or `includeComments`.
  * @returns The parsed `Spreadsheet`, or `null` when the spreadsheet does not exist (HTTP 404).
@@ -530,12 +535,12 @@ export function addComment(
 ): CommentThread {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.addComment", { spreadsheetId: spreadsheetId });
-    const first = sendCommentUpdate(spreadsheetId, {
+    const first = sendCommentRequest(spreadsheetId, encodeInsertComment({
         kind: "insertComment",
         coordinate: coordinate,
         content: content,
         assigneeEmailAddress: options.assigneeEmailAddress,
-    });
+    }));
     if (first === undefined || first.kind !== "insertComment") {
         throw new SheetsError("invalid_response", "Google Sheets did not return the created comment thread", 0);
     }
@@ -557,17 +562,77 @@ export function replyToComment(
 ): CommentPost {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.replyToComment", { spreadsheetId: spreadsheetId });
-    const first = sendCommentUpdate(spreadsheetId, {
+    const first = sendCommentRequest(spreadsheetId, encodeAddCommentReply({
         kind: "addCommentReply",
         commentId: commentId,
         content: input.content,
         commentAction: input.commentAction,
         assigneeEmail: input.assigneeEmail,
-    });
+    }));
     if (first === undefined || first.kind !== "addCommentReply") {
         throw new SheetsError("invalid_response", "Google Sheets did not return the created comment reply", 0);
     }
     return first.post;
+}
+
+/**
+ * Edit the plain-text content of an existing comment post (either the first post via `thread.headPost.postId` or a reply via `reply.postId`).
+ * @param spreadsheetRef Spreadsheet ID or Google Sheets URL.
+ * @param commentId Target comment thread ID (`CommentThread.commentId`).
+ * @param postId Target post ID (`thread.headPost.postId` for the first post, or `reply.postId` for a reply).
+ * @param content Replacement plain-text body (non-empty, at most 2048 UTF-8 bytes).
+ * @capability submilli/google-sheets.updateCommentPost { spreadsheetId: string }
+ */
+export function updateCommentPost(
+    spreadsheetRef: string,
+    commentId: string,
+    postId: string,
+    content: string,
+): void {
+    const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
+    check("submilli/google-sheets.updateCommentPost", { spreadsheetId: spreadsheetId });
+    sendCommentRequest(spreadsheetId, encodeUpdateCommentPost({
+        kind: "updateCommentPost",
+        commentId: commentId,
+        postId: postId,
+        content: content,
+    }));
+}
+
+/**
+ * Delete a native Google Sheets comment thread and all of its replies.
+ * @param spreadsheetRef Spreadsheet ID or Google Sheets URL.
+ * @param commentId Target comment thread ID (`CommentThread.commentId`).
+ * @capability submilli/google-sheets.deleteComment { spreadsheetId: string }
+ */
+export function deleteComment(spreadsheetRef: string, commentId: string): void {
+    const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
+    check("submilli/google-sheets.deleteComment", { spreadsheetId: spreadsheetId });
+    sendCommentRequest(spreadsheetId, encodeDeleteComment({
+        kind: "deleteComment",
+        commentId: commentId,
+    }));
+}
+
+/**
+ * Delete a single reply post from a native Google Sheets comment thread.
+ * @param spreadsheetRef Spreadsheet ID or Google Sheets URL.
+ * @param commentId Target comment thread ID (`CommentThread.commentId`).
+ * @param postId Target reply post ID (`reply.postId`).
+ * @capability submilli/google-sheets.deleteCommentReply { spreadsheetId: string }
+ */
+export function deleteCommentReply(
+    spreadsheetRef: string,
+    commentId: string,
+    postId: string,
+): void {
+    const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
+    check("submilli/google-sheets.deleteCommentReply", { spreadsheetId: spreadsheetId });
+    sendCommentRequest(spreadsheetId, encodeDeleteCommentReply({
+        kind: "deleteCommentReply",
+        commentId: commentId,
+        postId: postId,
+    }));
 }
 
 // ---------------------------------------------------------------------------
@@ -735,8 +800,10 @@ function sendBatchUpdateValues(
     return parseBatchUpdateValuesResult(parseJson(sheetsPost(path, payload)));
 }
 
-function sendCommentUpdate(spreadsheetId: string, update: SheetUpdate): UpdateReply | undefined {
-    const res = sendBatchUpdate(spreadsheetId, [update], {});
+// Top-level comment helpers encode directly and call `postBatchUpdate` rather than `sendBatchUpdate`
+// so each helper stays out of the full `encodeUpdate` call graph for compiler authority analysis.
+function sendCommentRequest(spreadsheetId: string, request: Record<string, unknown>): UpdateReply | undefined {
+    const res = postBatchUpdate(spreadsheetId, [request], {});
     if (res.commentUpdateState === "ALL_FAILED_UNKNOWN_REASON") {
         throw new SheetsError("comment_failed", "Google Sheets reported that comment updates failed", 0);
     }
@@ -748,9 +815,6 @@ function sendBatchUpdate(
     updates: SheetUpdate[],
     options: BatchUpdateOptions,
 ): BatchUpdateResult {
-    const commentsViewMode = options.commentsViewMode !== undefined
-        ? validateCommentsViewMode(options.commentsViewMode)
-        : undefined;
     if (updates.length === 0) {
         throw validationError("empty_updates", "updates cannot be empty");
     }
@@ -758,6 +822,17 @@ function sendBatchUpdate(
     for (const update of updates) {
         requests.push(encodeUpdate(update));
     }
+    return postBatchUpdate(spreadsheetId, requests, options);
+}
+
+function postBatchUpdate(
+    spreadsheetId: string,
+    requests: Record<string, unknown>[],
+    options: BatchUpdateOptions,
+): BatchUpdateResult {
+    const commentsViewMode = options.commentsViewMode !== undefined
+        ? validateCommentsViewMode(options.commentsViewMode)
+        : undefined;
     const payload: Record<string, unknown> = { requests: requests };
     if (options.includeSpreadsheetInResponse === true) {
         payload["includeSpreadsheetInResponse"] = true;

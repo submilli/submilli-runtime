@@ -10,6 +10,8 @@ import {
     batchUpdateValues,
     clearValues,
     createSpreadsheet,
+    deleteComment,
+    deleteCommentReply,
     findCells,
     getCommentLocation,
     getSheet,
@@ -19,6 +21,7 @@ import {
     SheetUpdate,
     toMarkdown,
     toRecords,
+    updateCommentPost,
     updateValues,
 } from "@submilli/google-sheets";
 
@@ -146,14 +149,36 @@ function main(): void {
             const matched = withComments.comments.find((c) => c.commentId === createdComment.commentId);
             assert(matched !== undefined, "created comment appears in spreadsheet.comments");
             if (matched !== undefined) {
+                assert(
+                    matched.location !== undefined
+                        && matched.location.sheetId === dealsSheetId
+                        && matched.location.a1 === "Deals!C2",
+                    "comment.location pre-populated on live anchor",
+                );
                 const loc = getCommentLocation(withComments, matched);
                 assert(loc !== null && loc.sheetId === dealsSheetId && loc.a1 === "Deals!C2", "getCommentLocation resolves live anchor");
             }
         }
+        updateCommentPost(spreadsheetId, createdComment.commentId, createdComment.headPost.postId, "Edited live cell comment check");
+        const tempReply = replyToComment(spreadsheetId, createdComment.commentId, { content: "Temporary reply" });
+        assert(tempReply.postId.length > 0, "temporary comment reply created");
+        deleteCommentReply(spreadsheetId, createdComment.commentId, tempReply.postId);
+        const afterEdit = getSpreadsheet(spreadsheetId, { includeComments: true });
+        assert(afterEdit !== null, "re-read spreadsheet after comment post update");
+        if (afterEdit !== null) {
+            const editedThread = afterEdit.comments.find((c) => c.commentId === createdComment.commentId);
+            assert(editedThread !== undefined && editedThread.headPost.content === "Edited live cell comment check", "edited head post persisted");
+            if (editedThread !== undefined) {
+                const deletedTempReply = editedThread.replies.find((r) => r.postId === tempReply.postId);
+                assert(
+                    deletedTempReply === undefined || deletedTempReply.deleted === true,
+                    "deleted reply removed or marked deleted",
+                );
+            }
+        }
         const reply = replyToComment(spreadsheetId, createdComment.commentId, { content: "Verified", commentAction: "RESOLVE" });
         assert(reply.postId.length > 0, "comment reply created");
-        const deleteRes = batchUpdate(spreadsheetId, [{ kind: "deleteComment", commentId: createdComment.commentId }]);
-        assert(deleteRes.commentUpdateState === "ALL_SAVED", "deleteComment reported ALL_SAVED");
+        deleteComment(spreadsheetId, createdComment.commentId);
 
         // 5. Clear values + delete temp tab + readback with grid data.
         const cleared = clearValues(spreadsheetId, "Deals!B4");

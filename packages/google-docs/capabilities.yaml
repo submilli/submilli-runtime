@@ -18,8 +18,18 @@ provides:
 - name: submilli/google-docs.createDocument
   description: Create a new Google Doc, optionally populating it immediately with typed `DocBlock` content.
   fields: {}
+- name: submilli/google-docs.deleteComment
+  description: Delete a native Google Docs comment thread and all of its replies.
+  fields:
+    documentId:
+      type: string
+- name: submilli/google-docs.deleteCommentReply
+  description: Delete a single reply post from a native Google Docs comment thread.
+  fields:
+    documentId:
+      type: string
 - name: submilli/google-docs.getDocument
-  description: 'Fetch a Google Doc with all tabs populated (`includeTabsContent=true`), returning `null` when absent. Accepts either a raw document ID (same as Drive `file.id`) or a `docs.google.com/document/d/<id>/...` URL. Pass `{ includeComments: true }` to populate `doc.comments`, `doc.suggestions`, and per-tab `commentAnchors`.'
+  description: 'Fetch a Google Doc with all tabs populated (`includeTabsContent=true`), returning `null` when absent. Accepts either a raw document ID (same as Drive `file.id`) or a `docs.google.com/document/d/<id>/...` URL. Pass `{ includeComments: true }` to populate `doc.comments` (with `comment.ranges` pre-resolved for anchored comments), `doc.suggestions`, and per-tab `commentAnchors`.'
   fields:
     documentId:
       type: string
@@ -35,6 +45,11 @@ provides:
       type: string
 - name: submilli/google-docs.replyToComment
   description: Reply to, resolve, reopen, or reassign a native Google Docs comment thread.
+  fields:
+    documentId:
+      type: string
+- name: submilli/google-docs.updateCommentPost
+  description: Edit the plain-text content of an existing comment post (either the first post via `thread.headPost.postId` or a reply via `reply.postId`).
   fields:
     documentId:
       type: string

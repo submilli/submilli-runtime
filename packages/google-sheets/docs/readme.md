@@ -26,16 +26,25 @@ Use `@submilli/google-sheets` to work with Google Spreadsheets through the Sheet
 <!-- submilli:if capability="submilli/google-sheets.replyToComment" -->
 - reply to, resolve, reopen, or reassign comments with `replyToComment`
 <!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-sheets.updateCommentPost" -->
+- edit a comment's first post (`thread.headPost.postId`) or a reply (`reply.postId`) with `updateCommentPost`
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-sheets.deleteComment" -->
+- delete a comment thread with `deleteComment`
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-sheets.deleteCommentReply" -->
+- delete a single comment reply with `deleteCommentReply`
+<!-- submilli:endif -->
 
 Credentials are supplied internally by the package; never pass tokens to any function. Every spreadsheet-scoped function accepts either a raw `spreadsheetId` (same as `@submilli/google-drive` `file.id`) or a `https://docs.google.com/spreadsheets/d/<id>/...` URL. Failures throw `SheetsError` with `code` and `status`.
 
 <!-- submilli:if capability="submilli/google-sheets.getSpreadsheet" -->
 
-Pass `{ includeComments: true }` to `getSpreadsheet` to populate `spreadsheet.comments` and per-sheet `commentAnchors`, then use `getCommentLocation(spreadsheet, comment)` to resolve each comment's sheet, `GridRange`, and A1 cell address.
+Pass `{ includeComments: true }` to `getSpreadsheet` to populate `spreadsheet.comments` and per-sheet `commentAnchors`. Each anchored comment already includes `comment.location` (`{ anchorId, sheetId, sheetTitle, range, a1 }`), so you can read `comment.location.a1` directly without a second lookup; `getCommentLocation(spreadsheet, anchorIdOrComment)` is also available for raw `anchorId` lookups.
 
 <!-- submilli:endif -->
 
-<!-- submilli:if any="submilli/google-sheets.createSpreadsheet submilli/google-sheets.updateValues submilli/google-sheets.batchUpdateValues submilli/google-sheets.appendValues submilli/google-sheets.clearValues submilli/google-sheets.batchClearValues submilli/google-sheets.batchUpdate submilli/google-sheets.addComment submilli/google-sheets.replyToComment" -->
+<!-- submilli:if any="submilli/google-sheets.createSpreadsheet submilli/google-sheets.updateValues submilli/google-sheets.batchUpdateValues submilli/google-sheets.appendValues submilli/google-sheets.clearValues submilli/google-sheets.batchClearValues submilli/google-sheets.batchUpdate submilli/google-sheets.addComment submilli/google-sheets.replyToComment submilli/google-sheets.updateCommentPost submilli/google-sheets.deleteComment submilli/google-sheets.deleteCommentReply" -->
 
 Do not blindly retry mutations when the outcome is uncertain.
 
@@ -166,7 +175,7 @@ function main(): void {
 
 <!-- submilli:if all="submilli/google-sheets.getSpreadsheet submilli/google-sheets.addComment" -->
 
-## Anchoring a comment to a specific cell
+## Anchoring and inspecting cell comments
 
 ```ts
 import sheets from "@submilli/google-sheets";
@@ -178,12 +187,18 @@ function main(): string {
     if (doc === null) return "Spreadsheet not found";
     const deals = sheets.getSheet(doc, "Deals");
     if (deals === null) return "Deals tab not found";
+    const anchored: string[] = [];
+    for (const comment of doc.comments) {
+        if (comment.location !== undefined) {
+            anchored.push(comment.location.a1 + ": " + comment.headPost.content);
+        }
+    }
     const thread = sheets.addComment(
         doc.spreadsheetId,
         { sheetId: deals.properties.sheetId, rowIndex: 1, columnIndex: 2 },
         "Please verify Q4 forecast amount.",
     );
-    return thread.commentId + ": " + thread.plainTextQuote;
+    return anchored.length.toString() + " anchored; added " + thread.commentId + ": " + thread.plainTextQuote;
 }
 ```
 
