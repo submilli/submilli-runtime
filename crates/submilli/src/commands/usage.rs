@@ -83,6 +83,11 @@ fn status(state_dir: &Path) -> String {
         (None, false) => "none",
     };
     lines.push(format!("install id: {install_id}"));
+    if let Some(day) = status.day_ahead {
+        lines.push(format!(
+            "latest day counted: {day} (UTC), more than a day ahead of this clock, so the next count replaces it"
+        ));
+    }
     lines.push(format!("state file: {}", status.state_file.display()));
     lines.push(format!("details: {}", usage::DOCS_URL));
     lines.join("\n")
@@ -109,20 +114,19 @@ fn turn_on(state_dir: &Path) -> Result<String> {
 }
 
 /// The event on standard output, so it can be piped, and what it means on
-/// standard error.
+/// standard error. Writes nothing.
 fn show(state_dir: &Path) -> Result<String> {
-    let event = usage::show(state_dir, SHOWN_COMMAND).context("cannot build the usage event")?;
-    let status = usage::cli_status(state_dir);
+    let shown = usage::show(state_dir, SHOWN_COMMAND).context("cannot build the usage event")?;
     eprintln!(
         "The event `submilli {SHOWN_COMMAND}` sends when the day's count is due. Other commands send their own name as `command`. Nothing was sent."
     );
-    if status.install_id.is_none() {
+    if shown.new_install {
         eprintln!("This install has no id yet, so `distinct_id` is a new one that is not kept.");
     }
-    if !status.off.is_empty() {
+    if !shown.off.is_empty() {
         eprintln!("The count is off, so nothing is sent. See `submilli usage status`.");
     }
-    Ok(event)
+    Ok(shown.event)
 }
 
 /// Each reason the count is off, as a person reads it. The advice to replace a

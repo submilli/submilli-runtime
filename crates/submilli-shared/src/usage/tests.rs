@@ -48,7 +48,7 @@ fn server_claim(dir: &Path, clients: &[&'static str], time: SystemTime) -> Optio
 
 fn saved_state(dir: &Path) -> State {
     match Saved::read(&dir.join(STATE_FILE)) {
-        Ok(Some(Saved::On(state))) => state,
+        Ok(Some(Saved::On(state))) => *state,
         other => panic!("expected a counting install, found {other:?}"),
     }
 }
@@ -386,7 +386,7 @@ fn a_command_that_exits_before_its_send_ends_leaves_the_event_to_a_resend() {
 
     let (finish, finished) = mpsc::channel::<bool>();
     let started = Instant::now();
-    let sending = start_send(dir.path().to_path_buf(), claimed, move |_| {
+    let sending = start_send(dir.path().to_path_buf(), claimed.event, move |_| {
         finished.recv().unwrap_or(false)
     });
     sending.unwrap().wait();
@@ -402,10 +402,58 @@ fn a_command_that_exits_before_its_send_ends_leaves_the_event_to_a_resend() {
     assert_eq!(resent.attempt, Attempt::Resend);
     assert_eq!(json(&resent.event), sent_first);
     assert_eq!(resent.event.timestamp, "2024-10-04T00:01:40.000Z");
-    // A resend gives the command nothing to wait for.
-    assert!(start_send(dir.path().to_path_buf(), resent, |_| false).is_none());
     // The abandoned send fails, and confirms nothing.
     drop(finish);
+}
+
+/// A command waits at exit for the send it started, a resend as much as a new
+/// day's first send, and only until the send ends.
+#[test]
+fn a_command_waits_for_its_send_only_until_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    claim(dir.path(), at(DAY, 0)).unwrap();
+    let resent = claim(dir.path(), at(DAY, 3)).unwrap();
+    assert_eq!(resent.attempt, Attempt::Resend);
+    let started = Instant::now();
+    let sending = start_send(dir.path().to_path_buf(), resent.event, |_| false);
+    sending.unwrap().wait();
+    let elapsed = started.elapsed();
+    assert!(elapsed < EXIT_WAIT, "{elapsed:?}");
+}
+
+/// The docs promise that a command waits at most 300 ms at exit.
+#[test]
+fn the_exit_wait_is_300_ms_as_documented() {
+    assert_eq!(EXIT_WAIT, Duration::from_millis(300));
+}
+
+/// A resend sends the event as the claim saved it, whichever binary sends it:
+/// after an upgrade, its properties are still those of the binary that
+/// claimed the day. Only the key is the sender's.
+#[test]
+fn a_resend_sends_the_event_as_the_claim_saved_it() {
+    let dir = tempfile::tempdir().unwrap();
+    claim(dir.path(), at(DAY, 0)).unwrap();
+    // The day as an older binary on another system claimed it.
+    let mut state = saved_state(dir.path());
+    let last = state.last_event.as_mut().unwrap();
+    last.properties.version = "0.5.0".to_owned();
+    last.properties.os = "windows".to_owned();
+    last.properties.arch = "aarch64".to_owned();
+    state.save(&dir.path().join(STATE_FILE)).unwrap();
+    let first = Event::new(
+        "phc_old",
+        &state.install_id,
+        state.last_event.as_ref().unwrap(),
+    );
+
+    let resent = claim_cli_count(dir.path(), "check", || at(DAY, 3), KEY, env(&[])).unwrap();
+    assert_eq!(resent.attempt, Attempt::Resend);
+    let mut expected = json(&first);
+    expected["api_key"] = "phc_test".into();
+    assert_eq!(json(&resent.event), expected);
+    assert_eq!(expected["properties"]["version"], "0.5.0");
+    assert_eq!(expected["properties"]["command"], "run");
 }
 
 /// A 2xx answer confirms the day's event: nothing is sent again that day.
@@ -447,6 +495,94 @@ fn an_earlier_days_event_is_never_sent_again() {
     assert!(!last_event(dir.path()).confirmed);
     let resent = claim(dir.path(), at(DAY + 1, 100)).unwrap();
     assert_eq!(resent.event.uuid, next.event.uuid);
+}
+
+/// A clock that went back sends nothing again: neither a time before the
+/// day's claim nor one before its last resend has waited.
+#[test]
+fn a_clock_that_went_back_resends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    claim(dir.path(), at(DAY, 100)).unwrap();
+    assert!(claim(dir.path(), at(DAY, 50)).is_none());
+
+    let mut state = saved_state(dir.path());
+    if let Some(last) = state.last_event.as_mut() {
+        last.resent_at = Some(timestamp(at(DAY, 500)));
+    }
+    state.save(&dir.path().join(STATE_FILE)).unwrap();
+    assert!(claim(dir.path(), at(DAY, 400)).is_none());
+    assert_eq!(
+        claim(dir.path(), at(DAY, 560)).unwrap().attempt,
+        Attempt::Resend
+    );
+}
+
+/// A confirm waits for the state lock, so it never overwrites what another
+/// process saves meanwhile, such as `usage off`. Once the lock is free, it
+/// confirms an event that is still the day's.
+#[test]
+fn a_confirm_waits_for_the_lock_and_never_overwrites_usage_off() {
+    for turned_off in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE);
+        let claimed = claim(dir.path(), at(DAY, 0)).unwrap();
+        let held = lock_state(dir.path()).unwrap();
+        let confirming = {
+            let state_dir = dir.path().to_path_buf();
+            let uuid = claimed.event.uuid.clone();
+            std::thread::spawn(move || confirm(&state_dir, &uuid))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!confirming.is_finished(), "a confirm gave up on the lock");
+        assert!(!last_event(dir.path()).confirmed);
+        if turned_off {
+            // What `usage off` saves while it holds the lock.
+            Saved::Off.save(&path).unwrap();
+        }
+        drop(held);
+        confirming.join().unwrap();
+        if turned_off {
+            assert_eq!(Saved::read(&path).unwrap(), Some(Saved::Off));
+        } else {
+            assert!(last_event(dir.path()).confirmed);
+        }
+    }
+}
+
+/// A day saved more than a day ahead, by a clock that was set far ahead and
+/// has since been set right, is replaced by today's, so the count goes on. A
+/// day one ahead is kept, and so is today's once claimed.
+#[test]
+fn a_day_far_ahead_is_replaced_by_today() {
+    let dir = tempfile::tempdir().unwrap();
+    let ahead = claim(dir.path(), at(DAY + 30, 0)).unwrap();
+    assert!(claim(dir.path(), at(DAY + 29, 0)).is_none());
+
+    let today = claim(dir.path(), at(DAY, 100)).unwrap();
+    assert_eq!(today.attempt, Attempt::Day);
+    assert_ne!(today.event.uuid, ahead.event.uuid);
+    assert!(!today.event.properties.first_run);
+    assert_eq!(last_event(dir.path()).claimed_at, timestamp(at(DAY, 100)));
+    assert!(claim(dir.path(), at(DAY - 1, 0)).is_none());
+    assert!(server_claim(dir.path(), &[], at(DAY - 1, 0)).is_none());
+    assert_eq!(last_event(dir.path()).claimed_at, timestamp(at(DAY, 100)));
+}
+
+/// `usage status` names a saved day more than a day after today's.
+#[test]
+fn status_names_a_day_far_ahead() {
+    let dir = tempfile::tempdir().unwrap();
+    claim(dir.path(), at(DAY, 0)).unwrap();
+    assert_eq!(cli_status(dir.path()).day_ahead, None);
+    // Tomorrow, as a clock a little ahead claims just past midnight.
+    claim(dir.path(), SystemTime::now() + Duration::from_secs(86_400)).unwrap();
+    assert_eq!(cli_status(dir.path()).day_ahead, None);
+    // 2099-01-01, ahead of the clock these tests run under.
+    claim(dir.path(), UNIX_EPOCH + Duration::from_secs(4_070_908_800)).unwrap();
+    assert_eq!(
+        cli_status(dir.path()).day_ahead,
+        Some(jiff::civil::date(2099, 1, 1))
+    );
 }
 
 /// Resends come at most once a minute, however many commands run.
@@ -500,8 +636,13 @@ fn an_unreadable_state_file_sends_and_writes_nothing() {
             "{status:?}"
         );
         assert_eq!(status.install_id, None);
-        // `show` still prints an event, and writes nothing either.
-        show(dir.path(), "run").unwrap();
+        // `show` still prints an event, says it is off, and writes nothing.
+        let shown = show(dir.path(), "run").unwrap();
+        assert!(shown.new_install);
+        assert!(
+            matches!(shown.off.last(), Some(OffReason::UnreadableState(_))),
+            "{shown:?}"
+        );
         assert_eq!(fs::read(&path).unwrap(), contents);
 
         // `usage on` replaces it: the next command starts a new install.
@@ -637,7 +778,7 @@ fn show_prints_the_event_the_cli_sends_and_sends_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(STATE_FILE);
     let shown = || -> serde_json::Value {
-        serde_json::from_str(&show(dir.path(), "run").unwrap()).unwrap()
+        serde_json::from_str(&show(dir.path(), "run").unwrap().event).unwrap()
     };
     // The fields made for each new event.
     let without_event_id = |mut event: serde_json::Value| {
@@ -651,6 +792,7 @@ fn show_prints_the_event_the_cli_sends_and_sends_nothing() {
     let fresh = shown();
     assert_eq!(fresh["properties"]["first_run"], true);
     assert_eq!(fresh["properties"]["command"], "run");
+    assert!(show(dir.path(), "run").unwrap().new_install);
     assert!(!path.exists());
 
     // Once it has started: the event a new day sends, field for field, with
@@ -668,12 +810,19 @@ fn show_prints_the_event_the_cli_sends_and_sends_nothing() {
     let due = Event::new("", &state.install_id, state.last_event.as_ref().unwrap());
     let before = fs::read(&path).unwrap();
     assert_eq!(without_event_id(shown()), without_event_id(json(&due)));
+    assert!(!show(dir.path(), "run").unwrap().new_install);
     assert_eq!(fs::read(&path).unwrap(), before);
 
     // Turned off: shown all the same, and the file stays off.
     turn_off(dir.path()).unwrap();
     let before = fs::read(&path).unwrap();
     assert_eq!(shown()["event"], "runtime_active");
+    assert!(
+        show(dir.path(), "run")
+            .unwrap()
+            .off
+            .contains(&OffReason::Setting)
+    );
     assert_eq!(fs::read(&path).unwrap(), before);
 }
 
@@ -838,7 +987,10 @@ fn state_survives_a_round_trip_and_only_a_missing_file_is_none() {
         last.resent_at = Some(timestamp(at(DAY, 70)));
     }
     state.save(&path).unwrap();
-    assert_eq!(Saved::read(&path).unwrap(), Some(Saved::On(state)));
+    assert_eq!(
+        Saved::read(&path).unwrap(),
+        Some(Saved::On(Box::new(state)))
+    );
 
     fs::write(&path, b"{not json").unwrap();
     assert!(Saved::read(&path).is_err());
@@ -860,14 +1012,13 @@ fn install_ids_and_event_ids_are_random_v4_uuids() {
 fn the_cli_event_carries_only_the_listed_properties() {
     let state = State::new().unwrap();
     let claimed_at = Timestamp::new(1_764_621_784, 5_000_000).unwrap();
-    let day = DayEvent::new(
-        claimed_at,
+    let properties = Properties::new(
         true,
         Invocation::Cli {
             command: "run".to_owned(),
         },
-    )
-    .unwrap();
+    );
+    let day = DayEvent::new(claimed_at, properties).unwrap();
     let event = Event::new("phc_test", &state.install_id, &day);
     assert_eq!(
         json(&event),
@@ -895,14 +1046,13 @@ fn the_cli_event_carries_only_the_listed_properties() {
 #[test]
 fn the_server_event_carries_only_the_listed_properties() {
     let state = State::new().unwrap();
-    let day = DayEvent::new(
-        Timestamp::from_second(1_764_621_784).unwrap(),
+    let properties = Properties::new(
         false,
         Invocation::Server {
             clients: vec!["@submilli/sdk".to_owned(), "submilli".to_owned()],
         },
-    )
-    .unwrap();
+    );
+    let day = DayEvent::new(Timestamp::from_second(1_764_621_784).unwrap(), properties).unwrap();
     let event = Event::new("phc_test", &state.install_id, &day);
     assert_eq!(
         json(&event),

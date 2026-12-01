@@ -77,25 +77,27 @@ fn main() -> anyhow::Result<ExitCode> {
     }
     record_invocation(&cli.cmd);
     let usage_send = command_name(&cli.cmd).and_then(submilli_shared::usage::report_cli);
-    // Compilation recurses with program nesting and needs the interpreter's
-    // documented stack; the main thread's size is platform-dependent.
-    let outcome = std::thread::Builder::new()
-        .name("submilli-command".into())
-        .stack_size(interpreter::compiler_limits::COMPILER_STACK_BYTES)
-        .spawn(move || execute(cli.cmd))
-        .map_err(|error| anyhow::anyhow!("cannot start the command thread: {error}"))
-        .and_then(|command| {
-            command
-                .join()
-                .map_err(|_| anyhow::anyhow!("the command thread panicked"))
-        })
-        .and_then(|result| result);
-    // The command that claimed the day's usage count gives its event up to
-    // 300 ms more to arrive. Every other command exits at once.
+    let outcome = run_command(cli.cmd);
+    // A command that sent the day's usage event, first or again, gives the
+    // send up to 300 ms more to end. Every other command exits at once.
     if let Some(sending) = usage_send {
         sending.wait();
     }
     outcome
+}
+
+/// Runs the command on a thread of its own. Compilation recurses with program
+/// nesting and needs the interpreter's documented stack; the main thread's
+/// size is platform-dependent.
+fn run_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
+    let command = std::thread::Builder::new()
+        .name("submilli-command".into())
+        .stack_size(interpreter::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || execute(cmd))
+        .map_err(|error| anyhow::anyhow!("cannot start the command thread: {error}"))?;
+    command
+        .join()
+        .map_err(|_| anyhow::anyhow!("the command thread panicked"))?
 }
 
 fn execute(cmd: Cmd) -> anyhow::Result<ExitCode> {

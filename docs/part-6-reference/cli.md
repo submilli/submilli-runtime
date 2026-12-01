@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "0ebb044135d8fb4d728257eb4bfd5b58ec560e0fa0929d8e04828fe5d8b43dff"
+  contentHash: "4882248a27757e2807b283440fd4b1f453781fb036fd143667cdbf85569d0d4d"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -147,21 +147,16 @@ The secret store is not encrypted. A separate `secrets/` and `server/`
 keep the CLI's plaintext store and a local server's encrypted store
 apart.
 
-Without `SUBMILLI_HOME`, `~` is `$HOME`. When `HOME` is unset too, the CLI
-keeps its state in `submilli` in the system's temporary directory, such as
-`%TEMP%\submilli` on Windows. The usage files never move there. On Windows they use
-`%USERPROFILE%\.submilli`, and without a home directory nothing is
-counted. [Usage data](/docs/reference/usage-data#state-files) lists them
-for each system.
-
 ## Usage data
 
 Release builds of `submilli` send an anonymous usage count, which PostHog
 stores as at most one event per installation and UTC day. The event names
 the top-level command, such as `run`, and never its arguments, flags, or
-paths. The first count prints one line about it to standard error, and the
-first command of each day can take up to 300 ms longer while it sends the
-event. [`submilli usage`](#submilli-usage) shows whether the count is on,
+paths. The first count prints one line about it to standard error. The
+first command of each day saves the event, sends it, and waits up to 300 ms
+at exit for the send, so it can take about 300 ms longer. Until PostHog
+confirms the event, at most one command a minute sends it again and waits
+as long. [`submilli usage`](#submilli-usage) shows whether the count is on,
 turns it off or on, and prints the event.
 [Usage data](/docs/reference/usage-data) lists each field of the event,
 when it is sent, and each way to turn it off.

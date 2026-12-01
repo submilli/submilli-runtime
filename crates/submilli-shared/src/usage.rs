@@ -14,12 +14,13 @@
 //! from `SUBMILLI_TELEMETRY`, the opt-in crash and metrics reporting.
 //!
 //! A day is claimed in the state file, under a lock only one process holds,
-//! before its event is first sent. The claim saves the event with a random
-//! `uuid` and the claim's time as its `timestamp`, and a 2xx answer marks it
-//! confirmed. Until then, a later check the same day sends the same event
-//! again, at most once a minute. PostHog stores one event for a `uuid`, event
-//! name, `distinct_id` and UTC date, so a day keeps one event however often it
-//! is sent. An earlier day's event is never sent again.
+//! before its event is first sent. The claim saves the event: a random `uuid`,
+//! the claim's time as its `timestamp`, and its properties. A 2xx answer marks
+//! it confirmed. Until then, a later check the same day, by a binary of any
+//! version, sends the saved event again, at most once a minute. PostHog stores
+//! one event for a `uuid`, event name, `distinct_id` and UTC date, so a day
+//! keeps one event however often it is sent. An earlier day's event is never
+//! sent again.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -30,6 +31,8 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 /// The reference page on what the count sends and every way to turn it off.
@@ -37,11 +40,16 @@ pub const DOCS_URL: &str = "https://submilli.ai/docs/reference/usage-data";
 
 const ENDPOINT: &str = "https://us.i.posthog.com/i/v0/e/";
 const COMPILED_KEY: Option<&str> = option_env!("SUBMILLI_USAGE_KEY");
+const EVENT_NAME: &str = "runtime_active";
+const SCHEMA_VERSION: u32 = 1;
 /// The longest one send may take.
 const TIMEOUT: Duration = Duration::from_secs(2);
-/// The longest the command that claimed the day waits at exit for its event.
-/// A short command would otherwise end before a send of 100 to 400 ms is
-/// over. What the wait doesn't cover, a later resend does.
+/// The longest a command waits at exit for the send it started, of a new
+/// day's event or of an unconfirmed one again. A short command would otherwise
+/// end before a send of 100 to 400 ms is over. An unconfirmed event is sent
+/// again at most once a minute, so the wait delays the first command of a day
+/// and, until the event is confirmed, at most one command a minute after it.
+/// What the wait doesn't cover, a later resend does.
 const EXIT_WAIT: Duration = Duration::from_millis(300);
 /// The least time between two resends of an unconfirmed event.
 const RESEND_INTERVAL: Duration = Duration::from_secs(60);
@@ -129,11 +137,29 @@ pub struct CliStatus {
     pub install_id: Option<String>,
     /// The file that keeps the install id, or the off setting.
     pub state_file: PathBuf,
+    /// The latest day counted (UTC), when it is more than a day after today:
+    /// a clock that was set far ahead claimed it, and has since been set
+    /// right. The next count replaces it with today.
+    pub day_ahead: Option<Date>,
 }
 
-/// The send of a new day's event, which the command that claimed the day
-/// waits for at exit with [`Sending::wait`].
-#[must_use = "the command that claimed the day waits for its event at exit"]
+/// What `submilli usage show` prints: the event, and what to know about it.
+#[derive(Debug)]
+pub struct Shown {
+    /// The event, as pretty-printed JSON.
+    pub event: String,
+    /// The install has no id yet, so the event's `distinct_id` is made for it
+    /// and not kept.
+    pub new_install: bool,
+    /// Why the count is off, as far as reading tells: the opt-outs, and a
+    /// state file that can't be read. Whether a day can be saved takes a
+    /// write to find out, which [`cli_status`] makes and [`show`] doesn't.
+    pub off: Vec<OffReason>,
+}
+
+/// A send under way, which the command that started it waits for at exit
+/// with [`Sending::wait`].
+#[must_use = "a command waits for its send at exit"]
 pub struct Sending(mpsc::Receiver<()>);
 
 impl Sending {
@@ -166,28 +192,27 @@ pub fn cli_state_dir() -> io::Result<PathBuf> {
         })
 }
 
-/// Whether the CLI install in `state_dir` counts, and why not.
+/// Whether the CLI install in `state_dir` counts, and why not. Tries what a
+/// save needs with [`check_writable`], which leaves nothing behind.
 pub fn cli_status(state_dir: &Path) -> CliStatus {
     let state_file = state_dir.join(STATE_FILE);
     let saved = Saved::read(&state_file);
-    let setting = setting_of(saved.as_ref().ok().and_then(Option::as_ref));
-    let mut off = opt_outs(build_key(), setting, process_env);
-    // A state directory that is not a directory is reported once, as a
-    // state that cannot be saved.
-    if let Err(error) = &saved
-        && error.kind() != io::ErrorKind::NotADirectory
-    {
-        off.push(OffReason::UnreadableState(error.to_string()));
-    }
+    let mut off = readable_off_reasons(&saved);
     if let Err(error) = check_writable(state_dir) {
         off.push(OffReason::UnwritableState(error.to_string()));
     }
+    let state = match saved {
+        Ok(Some(Saved::On(state))) => Some(*state),
+        Ok(Some(Saved::Off) | None) | Err(_) => None,
+    };
+    let now = read_clock(&SystemTime::now);
     CliStatus {
         off,
-        install_id: match saved {
-            Ok(Some(Saved::On(state))) => Some(state.install_id),
-            Ok(Some(Saved::Off) | None) | Err(_) => None,
-        },
+        day_ahead: state
+            .as_ref()
+            .zip(now)
+            .and_then(|(state, now)| state.day_ahead(now)),
+        install_id: state.map(|state| state.install_id),
         state_file,
     }
 }
@@ -218,26 +243,32 @@ pub fn turn_on(state_dir: &Path) -> io::Result<()> {
 }
 
 /// The event the CLI sends for `command` when a new day's count is due, from
-/// the install's state, as pretty-printed JSON. Writes and sends nothing,
-/// whether the count is on or off: its `uuid` and `timestamp` are made now and
-/// not kept, and so is the install id before the install has one. A build
-/// without a key shows an empty `api_key`.
-pub fn show(state_dir: &Path, command: &'static str) -> io::Result<String> {
-    let state = match Saved::read(&state_dir.join(STATE_FILE)) {
-        Ok(Some(Saved::On(state))) => state,
-        Ok(Some(Saved::Off) | None) | Err(_) => State::new()?,
+/// the install's state. Writes and sends nothing, whether the count is on or
+/// off: its `uuid` and `timestamp` are made now and not kept, and so is the
+/// install id before the install has one. A build without a key shows an
+/// empty `api_key`.
+pub fn show(state_dir: &Path, command: &'static str) -> io::Result<Shown> {
+    let saved = Saved::read(&state_dir.join(STATE_FILE));
+    let off = readable_off_reasons(&saved);
+    let (state, new_install) = match saved {
+        Ok(Some(Saved::On(state))) => (*state, false),
+        Ok(Some(Saved::Off) | None) | Err(_) => (State::new()?, true),
     };
     let now = Timestamp::try_from(SystemTime::now()).map_err(io::Error::other)?;
-    let day = DayEvent::new(
-        now,
+    let properties = Properties::new(
         state.last_event.is_none(),
         Invocation::Cli {
             command: command.to_owned(),
         },
-    )?;
+    );
+    let day = DayEvent::new(now, properties)?;
     let key = build_key().map(str::trim).unwrap_or_default();
     let event = Event::new(key, &state.install_id, &day);
-    Ok(serde_json::to_string_pretty(&event)?)
+    Ok(Shown {
+        event: serde_json::to_string_pretty(&event)?,
+        new_install,
+        off,
+    })
 }
 
 /// Counts this `submilli` command, by its top-level subcommand name, when the
@@ -245,8 +276,7 @@ pub fn show(state_dir: &Path, command: &'static str) -> io::Result<String> {
 /// event again while PostHog hasn't confirmed it. Prints a one-line notice
 /// when the install starts. Never fails: the claim is saved first, then the
 /// event is sent from a detached thread with a short timeout. Returns the
-/// send of a new day's event, which the command waits for at exit, up to
-/// [`EXIT_WAIT`]. A resend returns nothing to wait for.
+/// send, which the command waits for at exit, up to [`EXIT_WAIT`].
 pub fn report_cli(command: &'static str) -> Option<Sending> {
     let state_dir = cli_state_dir().ok()?;
     let claim = claim_cli_count(
@@ -259,24 +289,31 @@ pub fn report_cli(command: &'static str) -> Option<Sending> {
     if claim.attempt == Attempt::Install {
         notify(CLI_NOTICE);
     }
-    start_send(state_dir, claim, send)
+    start_send(state_dir, claim.event, send)
 }
 
 /// Counts this server: a check now and every 5 minutes counts each UTC day,
 /// with the clients it served (see [`record_client`]) since its previous
 /// event, and sends an unconfirmed event again. Call it once the server is
 /// serving, and only when its `usage` setting is on. Returns at once: the
-/// checks run on a detached thread.
+/// checks run on a detached thread. When the count is on but the server's
+/// state can't be read or saved, logs one warning at its first check, since
+/// nothing is sent until that is fixed.
 pub fn report_server() {
-    let Ok(state_dir) = cli_state_dir().map(|dir| dir.join("server")) else {
-        return;
-    };
     let Some(key) = permitted_key(build_key(), Setting::On, process_env) else {
         return;
+    };
+    let state_dir = match cli_state_dir() {
+        Ok(dir) => dir.join("server"),
+        Err(error) => {
+            tracing::warn!(%error, "usage count sends nothing: it has no state directory");
+            return;
+        }
     };
     let _ = std::thread::Builder::new()
         .name("submilli-usage".into())
         .spawn(move || {
+            warn_if_unusable(&state_dir);
             loop {
                 let claim = claim_server_count(&state_dir, take_clients(), SystemTime::now, key);
                 if let Some(claim) = claim {
@@ -317,7 +354,7 @@ enum Setting {
     Off,
 }
 
-/// Which send of a day's event a claim is.
+/// What a check finds due, and so which send of a day's event a claim is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attempt {
     /// The first event of a new install, which prints the notice.
@@ -332,15 +369,6 @@ enum Attempt {
 struct Claim {
     event: Event,
     attempt: Attempt,
-}
-
-/// What a check finds due.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Due {
-    /// A new day, with a new event.
-    Day,
-    /// The day's event again.
-    Resend,
 }
 
 /// The key this build carries. `None` in this crate's unit tests, so none of
@@ -362,6 +390,29 @@ fn setting_of(saved: Option<&Saved>) -> Setting {
         Some(Saved::Off) => Setting::Off,
         Some(Saved::On(_)) | None => Setting::On,
     }
+}
+
+/// Why the count is off, from the environment and the state file as `saved`
+/// read: every reason but a state directory where no day can be saved, which
+/// takes a write to find out. A state directory that is not a directory is
+/// left to that check, so it is reported once.
+fn readable_off_reasons(saved: &io::Result<Option<Saved>>) -> Vec<OffReason> {
+    let setting = setting_of(saved.as_ref().ok().and_then(Option::as_ref));
+    let mut off = opt_outs(build_key(), setting, process_env);
+    if let Some(error) = unreadable(saved) {
+        off.push(OffReason::UnreadableState(error.to_string()));
+    }
+    off
+}
+
+/// The error of a state file that exists but cannot be read or parsed. `None`
+/// for a state directory that is not a directory, which [`check_writable`]
+/// reports.
+fn unreadable(saved: &io::Result<Option<Saved>>) -> Option<&io::Error> {
+    saved
+        .as_ref()
+        .err()
+        .filter(|error| error.kind() != io::ErrorKind::NotADirectory)
 }
 
 /// Why the count is off, given the build's key, the install's own setting and
@@ -443,6 +494,22 @@ fn notify(notice: &str) {
     let _ = writeln!(io::stderr().lock(), "{notice}");
 }
 
+/// Logs why a server's count can't use its state in `state_dir`, if it can't.
+/// Each check then claims nothing, and says nothing.
+fn warn_if_unusable(state_dir: &Path) {
+    let path = state_dir.join(STATE_FILE);
+    let saved = Saved::read(&path);
+    if let Some(error) = unreadable(&saved) {
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "usage count sends nothing: its state file can't be read; removing it starts a new install"
+        );
+    } else if let Err(error) = check_writable(state_dir) {
+        tracing::warn!(%error, "usage count sends nothing: it can't save its state");
+    }
+}
+
 /// Claims what the CLI install in `state_dir` sends for `command`: a new
 /// day's event, or the day's unconfirmed event again. Saves the claim and
 /// returns the event to send. `None` when the count is off, nothing is due,
@@ -463,14 +530,15 @@ fn claim_cli_count(
         return None;
     }
     let _lock = try_lock_state(state_dir)?;
-    let install = Install::read(&path)?;
+    let state = read_counting(&path)?;
     // Read again under the lock: a time read before it can be a day another
     // process has since claimed past, and must not move the saved day back.
     let now = read_clock(&clock)?;
-    let due = install.state.due(now)?;
-    install.claim(&path, now, due, key, |_| Invocation::Cli {
+    let attempt = state.due(now)?;
+    let invocation = Invocation::Cli {
         command: command.to_owned(),
-    })
+    };
+    state.claim(&path, now, attempt, key, invocation)
 }
 
 /// One check of a running server: keeps the clients it served in its state
@@ -489,22 +557,31 @@ fn claim_server_count(
         return None;
     }
     let _lock = try_lock_state(state_dir)?;
-    let mut install = Install::read(&path)?;
-    let kept = install.state.clients.len();
-    install
-        .state
-        .clients
-        .extend(clients.into_iter().map(str::to_owned));
+    let mut state = read_counting(&path)?;
+    let kept = state.clients.len();
+    state.clients.extend(clients.into_iter().map(str::to_owned));
     let now = read_clock(&clock)?;
-    let Some(due) = install.state.due(now) else {
-        if install.state.clients.len() > kept {
-            let _ = install.state.save(&path);
+    let Some(attempt) = state.due(now) else {
+        if state.clients.len() > kept {
+            let _ = state.save(&path);
         }
         return None;
     };
-    install.claim(&path, now, due, key, |state| Invocation::Server {
+    let invocation = Invocation::Server {
         clients: state.clients.iter().cloned().collect(),
-    })
+    };
+    state.claim(&path, now, attempt, key, invocation)
+}
+
+/// The counting install in `path`, read under the state lock, or a new one
+/// when there is no state file. `None` for an install turned off, a state file
+/// that cannot be read, and a new install without a random id.
+fn read_counting(path: &Path) -> Option<State> {
+    match Saved::read(path).ok()? {
+        Some(Saved::On(state)) => Some(*state),
+        Some(Saved::Off) => None,
+        None => State::new().ok(),
+    }
 }
 
 /// Whether a count may be due for what the state file held, read without the
@@ -518,14 +595,13 @@ fn may_be_due(saved: Option<&Saved>, now: Timestamp) -> bool {
     }
 }
 
-/// Starts the claimed send on a detached thread. Returns what the command
-/// waits for at exit when the claim is a new day's first send.
+/// Starts sending a claimed event on a detached thread. Returns the send,
+/// which the command waits for at exit.
 fn start_send(
     state_dir: PathBuf,
-    claim: Claim,
+    event: Event,
     send: impl FnOnce(&Event) -> bool + Send + 'static,
 ) -> Option<Sending> {
-    let Claim { event, attempt } = claim;
     let (done, finished) = mpsc::channel();
     std::thread::Builder::new()
         .name("submilli-usage".into())
@@ -534,7 +610,7 @@ fn start_send(
             let _ = done.send(());
         })
         .ok()?;
-    (attempt != Attempt::Resend).then_some(Sending(finished))
+    Some(Sending(finished))
 }
 
 /// Sends the event, and once PostHog accepts it, marks it confirmed so it is
@@ -557,13 +633,14 @@ fn send(event: &Event) -> bool {
         .is_ok_and(|response| response.status().is_success())
 }
 
-/// Marks the day's event with `uuid` confirmed, under the state lock. Changes
-/// nothing when the lock is busy, or the install has since claimed another
-/// day or turned off. An event left unconfirmed is sent again with the same
-/// `uuid`, and PostHog stores it once.
+/// Marks the day's event with `uuid` confirmed. Waits for the state lock, so
+/// it never overwrites what another process saved meanwhile: it changes
+/// nothing when the install has since claimed another day or turned off. An
+/// event left unconfirmed, such as by a command that exits first, is sent
+/// again with the same `uuid`, and PostHog stores it once.
 fn confirm(state_dir: &Path, uuid: &str) {
     let path = state_dir.join(STATE_FILE);
-    let Some(_lock) = try_lock_state(state_dir) else {
+    let Ok(_lock) = lock_state(state_dir) else {
         return;
     };
     let Ok(Some(Saved::On(mut state))) = Saved::read(&path) else {
@@ -580,8 +657,9 @@ fn confirm(state_dir: &Path, uuid: &str) {
     let _ = state.save(&path);
 }
 
-/// Waits for the state lock, for the `usage` commands a person runs. Held
-/// until the returned file is dropped.
+/// Waits for the state lock, for the `usage` commands a person runs and for a
+/// confirm, which runs off the command's path. The wait is short: nothing
+/// holds the lock across a send. Held until the returned file is dropped.
 fn lock_state(state_dir: &Path) -> io::Result<File> {
     let file = open_lock(state_dir)?;
     file.lock()?;
@@ -589,7 +667,8 @@ fn lock_state(state_dir: &Path) -> io::Result<File> {
 }
 
 /// The state lock, held until the returned file is dropped. `None` when
-/// another process holds it or it cannot be taken: a count never waits.
+/// another process holds it or it cannot be taken: a claim, which runs before
+/// the command, never waits.
 fn try_lock_state(state_dir: &Path) -> Option<File> {
     let file = open_lock(state_dir).ok()?;
     file.try_lock().ok()?;
@@ -606,10 +685,11 @@ fn open_lock(state_dir: &Path) -> io::Result<File> {
         .open(state_dir.join(LOCK_FILE))
 }
 
-/// Why a count could not save a day in `state_dir`, for `usage status`, which
-/// would otherwise say on for an install that never counts. A count needs no
-/// check of its own: it saves before it sends, and a failed save sends
-/// nothing. This one tries what a save needs and leaves nothing behind: the
+/// Why a count could not save a day in `state_dir`, for `usage status` and a
+/// server's first check, which would otherwise say nothing of an install that
+/// never counts. A claim needs no check of its own: it saves before it sends,
+/// and a failed save sends nothing. This one tries what a save needs and
+/// leaves nothing behind, so `usage show`, which writes nothing, skips it: the
 /// lock, opened as a count opens it, and a temporary file, made and removed
 /// where the state file goes (or in the nearest directory that exists, where
 /// a count would create the rest). A save then renames its temporary file
@@ -650,7 +730,7 @@ fn check_writable(state_dir: &Path) -> io::Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "usage", rename_all = "lowercase")]
 enum Saved {
-    On(State),
+    On(Box<State>),
     /// Turned off with `submilli usage off`. Keeps no install id.
     Off,
 }
@@ -682,58 +762,6 @@ impl Saved {
     }
 }
 
-/// A counting install, read under the state lock.
-struct Install {
-    state: State,
-    /// Whether there was no state file, so this install starts now.
-    new: bool,
-}
-
-impl Install {
-    /// The install in `path`, or a new one when there is no state file.
-    /// `None` for an install turned off, a state file that cannot be read,
-    /// and a new install without a random id.
-    fn read(path: &Path) -> Option<Self> {
-        match Saved::read(path).ok()? {
-            Some(Saved::On(state)) => Some(Self { state, new: false }),
-            Some(Saved::Off) => None,
-            None => State::new().ok().map(|state| Self { state, new: true }),
-        }
-    }
-
-    /// Claims what is `due` at `now` and saves it: a new day, whose event
-    /// `invocation` describes from the state, or the day's event again.
-    /// Returns the event to send. `None` when the claim cannot be saved, or a
-    /// new event gets no random id.
-    fn claim(
-        mut self,
-        path: &Path,
-        now: Timestamp,
-        due: Due,
-        key: &'static str,
-        invocation: impl FnOnce(&State) -> Invocation,
-    ) -> Option<Claim> {
-        let attempt = match due {
-            Due::Day => {
-                let invocation = invocation(&self.state);
-                self.state.claim_day(now, invocation).ok()?;
-                if self.new {
-                    Attempt::Install
-                } else {
-                    Attempt::Day
-                }
-            }
-            Due::Resend => {
-                self.state.last_event.as_mut()?.resent_at = Some(now);
-                Attempt::Resend
-            }
-        };
-        self.state.save(path).ok()?;
-        let event = Event::new(key, &self.state.install_id, self.state.last_event.as_ref()?);
-        Some(Claim { event, attempt })
-    }
-}
-
 /// What a counting install keeps between runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct State {
@@ -759,46 +787,80 @@ impl State {
         })
     }
 
-    /// What is due at `now`: a new day once the last event's day is over,
-    /// or the last event again while [`DayEvent::resend_due`]. Nothing for a
-    /// time before the last event's day, from a clock that went back.
-    fn due(&self, now: Timestamp) -> Option<Due> {
+    /// What is due at `now`: the first event of a new install, a new day's
+    /// once the last event's day is over, or the last event again while
+    /// [`DayEvent::resend_due`]. Nothing for a time before the last event's
+    /// day, from a clock that went back, unless [`DayEvent::far_ahead_of`]
+    /// `now`. A day one ahead is another process's claim just past midnight,
+    /// whose clock ran a little ahead of this one, and keeps its claim.
+    fn due(&self, now: Timestamp) -> Option<Attempt> {
         let Some(last) = &self.last_event else {
-            return Some(Due::Day);
+            return Some(Attempt::Install);
         };
-        match utc_day(last.claimed_at).cmp(&utc_day(now)) {
-            Ordering::Less => Some(Due::Day),
-            Ordering::Equal => last.resend_due(now).then_some(Due::Resend),
+        match last.day().cmp(&utc_day(now)) {
+            Ordering::Less => Some(Attempt::Day),
+            Ordering::Equal => last.resend_due(now).then_some(Attempt::Resend),
+            Ordering::Greater if last.far_ahead_of(now) => Some(Attempt::Day),
             Ordering::Greater => None,
         }
+    }
+
+    /// The latest day counted, when it is [`DayEvent::far_ahead_of`] `now`.
+    fn day_ahead(&self, now: Timestamp) -> Option<Date> {
+        self.last_event
+            .as_ref()
+            .filter(|last| last.far_ahead_of(now))
+            .map(|last| last.claimed_at.to_zoned(TimeZone::UTC).date())
+    }
+
+    /// Claims what is due at `now`, `attempt`, and saves it: a new day, whose
+    /// event `invocation` describes, or the day's event again, as it was
+    /// saved. Returns the event to send. `None` when the claim cannot be
+    /// saved, or a new event gets no random id.
+    fn claim(
+        mut self,
+        path: &Path,
+        now: Timestamp,
+        attempt: Attempt,
+        key: &'static str,
+        invocation: Invocation,
+    ) -> Option<Claim> {
+        match attempt {
+            Attempt::Install | Attempt::Day => self.claim_day(now, invocation).ok()?,
+            Attempt::Resend => self.last_event.as_mut()?.resent_at = Some(now),
+        }
+        self.save(path).ok()?;
+        let event = Event::new(key, &self.install_id, self.last_event.as_ref()?);
+        Some(Claim { event, attempt })
     }
 
     /// Claims a new day at `now`. The clients kept so far go with its event,
     /// which `invocation` says. Replaces the previous day's event, which is
     /// never sent again.
     fn claim_day(&mut self, now: Timestamp, invocation: Invocation) -> io::Result<()> {
-        let first_run = self.last_event.is_none();
-        self.last_event = Some(DayEvent::new(now, first_run, invocation)?);
+        let properties = Properties::new(self.last_event.is_none(), invocation);
+        self.last_event = Some(DayEvent::new(now, properties)?);
         self.clients.clear();
         Ok(())
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
-        Saved::On(self.clone()).save(path)
+        Saved::On(Box::new(self.clone())).save(path)
     }
 }
 
 /// The event that counts one day, saved when the day is claimed and before it
-/// is sent. A resend sends it again unchanged: PostHog stores one event for a
-/// `uuid`, event name, `distinct_id` and UTC date.
+/// is first sent. Each send carries it as it was saved, whichever binary
+/// sends it: PostHog stores one event for a `uuid`, event name, `distinct_id`
+/// and UTC date.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct DayEvent {
     /// A random version 4 UUID, the event's `uuid`.
     uuid: String,
     /// When the day was claimed: the event's `timestamp`, and its UTC day.
     claimed_at: Timestamp,
-    first_run: bool,
-    invocation: Invocation,
+    /// The event's properties, as the binary that claimed the day made them.
+    properties: Properties,
     /// When it was last sent again. `None` before its first resend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resent_at: Option<Timestamp>,
@@ -810,15 +872,26 @@ struct DayEvent {
 impl DayEvent {
     /// A new day's event, claimed at `now`. Fails when the system has no
     /// randomness for its id.
-    fn new(now: Timestamp, first_run: bool, invocation: Invocation) -> io::Result<Self> {
+    fn new(now: Timestamp, properties: Properties) -> io::Result<Self> {
         Ok(Self {
             uuid: random_uuid()?,
             claimed_at: now,
-            first_run,
-            invocation,
+            properties,
             resent_at: None,
             confirmed: false,
         })
+    }
+
+    /// The UTC day it counts.
+    fn day(&self) -> i64 {
+        utc_day(self.claimed_at)
+    }
+
+    /// Whether its day is more than a day after `now`'s: a clock that was set
+    /// far ahead claimed it, and has since been set right. Its event is
+    /// replaced, or the count would stop until that day.
+    fn far_ahead_of(&self, now: Timestamp) -> bool {
+        self.day() > utc_day(now).saturating_add(1)
     }
 
     /// Whether to send it again at `now`, its day: PostHog hasn't confirmed
@@ -833,9 +906,8 @@ impl DayEvent {
     }
 }
 
-/// What a day's event counts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// What a new day's event counts.
+#[derive(Debug)]
 enum Invocation {
     /// A CLI command, by its top-level name.
     Cli { command: String },
@@ -854,8 +926,11 @@ fn random_uuid() -> io::Result<String> {
 }
 
 /// A PostHog capture request. These fields are everything the count sends.
+/// All but the key come from the state file: the install id, and the day's
+/// event as it was saved.
 #[derive(Debug, Serialize)]
 struct Event {
+    /// The key of the binary that sends it.
     api_key: &'static str,
     event: &'static str,
     distinct_id: String,
@@ -867,16 +942,32 @@ struct Event {
     properties: Properties,
 }
 
-#[derive(Debug, Serialize)]
+impl Event {
+    fn new(api_key: &'static str, install_id: &str, day: &DayEvent) -> Self {
+        Self {
+            api_key,
+            event: EVENT_NAME,
+            distinct_id: install_id.to_owned(),
+            uuid: day.uuid.clone(),
+            timestamp: format!("{:.3}", day.claimed_at),
+            properties: day.properties.clone(),
+        }
+    }
+}
+
+/// An event's properties, made by the binary that claims its day and kept in
+/// the state file with it, so every send carries the same ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Properties {
-    version: &'static str,
-    os: &'static str,
-    arch: &'static str,
-    binary: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    version: String,
+    os: String,
+    arch: String,
+    /// `cli` or `server`.
+    binary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     command: Option<String>,
     /// The server's clients since its previous event, sorted short names.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     clients: Option<Vec<String>>,
     first_run: bool,
     schema_version: u32,
@@ -888,30 +979,24 @@ struct Properties {
     geoip_disable: bool,
 }
 
-impl Event {
-    fn new(api_key: &'static str, install_id: &str, day: &DayEvent) -> Self {
-        let (binary, command, clients) = match &day.invocation {
-            Invocation::Cli { command } => ("cli", Some(command.clone()), None),
-            Invocation::Server { clients } => ("server", None, Some(clients.clone())),
+impl Properties {
+    /// A new day's properties, from this binary.
+    fn new(first_run: bool, invocation: Invocation) -> Self {
+        let (binary, command, clients) = match invocation {
+            Invocation::Cli { command } => ("cli", Some(command), None),
+            Invocation::Server { clients } => ("server", None, Some(clients)),
         };
         Self {
-            api_key,
-            event: "runtime_active",
-            distinct_id: install_id.to_owned(),
-            uuid: day.uuid.clone(),
-            timestamp: format!("{:.3}", day.claimed_at),
-            properties: Properties {
-                version: env!("CARGO_PKG_VERSION"),
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-                binary,
-                command,
-                clients,
-                first_run: day.first_run,
-                schema_version: 1,
-                process_person_profile: false,
-                geoip_disable: true,
-            },
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            binary: binary.to_owned(),
+            command,
+            clients,
+            first_run,
+            schema_version: SCHEMA_VERSION,
+            process_person_profile: false,
+            geoip_disable: true,
         }
     }
 }

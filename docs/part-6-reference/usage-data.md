@@ -12,7 +12,7 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "88ba99a42f852943b8a60890a2f8af66d68499f16326ff5e4208950cfb2ba554"
+  contentHash: "c078eb8dff7b358fe02629ff3b268181256662eba0dc7c1215af3552fb7f847d"
   confirmedAt: "2026-12-01T19:27:21.398Z"
 ---
 
@@ -27,10 +27,7 @@ send crash reports and per-command counters and are off by default.
 ## The event
 
 PostHog stores at most one `runtime_active` event per installation and UTC
-day. An installation can send the day's event more than once, as
-[When it is sent](#when-it-is-sent) describes, and each send carries the
-same `uuid` and `timestamp`, so PostHog keeps one event for them. The CLI's
-event names the command that counted the day:
+day. The CLI's event names the command that counted the day:
 
 ```json
 {
@@ -81,8 +78,8 @@ A server's event lists its clients in place of a command:
 | `api_key` | The public key of the PostHog project the count goes to, compiled into release builds. Empty in a build without one, which sends nothing |
 | `event` | `runtime_active` |
 | `distinct_id` | The install id, a random version 4 UUID generated once and kept in the [state file](#state-files). It is derived from nothing on the machine, the user, a path, or the network |
-| `uuid` | The event's id, a random version 4 UUID made when the day is counted. Each send of the day's event carries the same one. PostHog keeps one event for a `uuid`, `event`, `distinct_id`, and UTC date |
-| `timestamp` | When the day was counted, in UTC to the millisecond. Each send of the day's event carries the same one. The binaries send no `sent_at`, so PostHog stores this time as it is |
+| `uuid` | The event's id, a random version 4 UUID made when the day is counted |
+| `timestamp` | When the day was counted, in UTC to the millisecond. The binaries send no `sent_at`, so PostHog stores this time as it is |
 | `properties.version` | The Submilli version, such as `0.6.4` |
 | `properties.os` | The operating system, such as `linux`, `macos`, or `windows` |
 | `properties.arch` | The CPU architecture, such as `x86_64` or `aarch64` |
@@ -122,22 +119,37 @@ The CLI checks when a command starts. When this installation hasn't
 counted today (UTC), it saves the day's event in its
 [state file](#state-files), then sends it from a background thread with a
 2-second timeout. When several commands start at once, a lock file lets one
-of them count the day. The command that counted the day waits for the send
-when it exits, for up to 300 ms. The wait ends when the send does, so a
-command that ran longer than the send doesn't wait, and the first command
-of a day takes at most 300 ms longer. A failure prints nothing.
+of them count the day. A failure prints nothing.
 
-When PostHog answers a send with a 2xx status, the state file records the
-event as delivered, and nothing more is sent that day. Until then, a later
-command the same day sends the same event again, with its `uuid`,
-`timestamp`, and `command`. It sends it at least 2 seconds after the day
-was counted, and at most once a minute, and doesn't wait for it at exit. An
-event that isn't delivered within its UTC day is never sent again.
+When PostHog answers a send with a 2xx status, the binary records the event
+as confirmed in the state file and sends nothing more that day. Until then,
+a later command the same day sends the event again, at least 2 seconds
+after the day was counted and at most once a minute. Each send of the
+day's event is the one the state file saved when the day was counted, with
+the same `uuid`, `timestamp`, and properties, even from a binary of another
+version. Only `api_key` comes from the binary that sends it. PostHog keeps
+one event for a `uuid`, `event`, `distinct_id`, and UTC date, so it stores
+the first send that reaches it and drops the others. A command can exit
+after PostHog accepted its send and before it records the event as
+confirmed. A later command then sends the event again, and PostHog drops
+that send. An event that isn't confirmed within its UTC day is never sent
+again.
+
+A command that sends the event, the first time or again, waits for the send
+when it exits, for up to 300 ms. The wait ends when the send does, so a
+command that ran longer than the send doesn't wait. Before such a command
+runs, the CLI saves the state file and syncs it to disk. The first command
+of a day, and until PostHog confirms the event at most one command a
+minute, takes up to 300 ms longer, plus the time that save takes.
 `submilli usage` and its subcommands never send, and neither does the
 process `submilli playground` starts to serve the playground.
 
+A state file can hold a day more than a day ahead of the clock, saved while
+the clock was set ahead. The next command, or a server's next check, counts
+today in its place. Until then, `submilli usage status` names that day.
+
 A server checks once it is listening, and then every 5 minutes. It counts
-a day and sends an undelivered event again the way the CLI does. At each
+a day and sends an unconfirmed event again the way the CLI does. At each
 check it saves the names of new clients to its state file, so a restart
 loses at most the last 5 minutes of them. A server that fails to start
 sends nothing.
@@ -180,7 +192,10 @@ before events are stored.
 day, and writes and sends nothing, whether the count is on or off. Its
 `uuid` and `timestamp` are made for the output and not kept. The event goes
 to standard output and the notes to standard error, so the output can be
-piped to a JSON tool.
+piped to a JSON tool. The note that the count is off covers what `show` can
+read: the variables, the setting, and a state file it can't read. Whether
+the binary can save in its state directory takes a write to find out, so
+only `submilli usage status` checks it.
 
 ```text
 $ submilli usage show
@@ -248,10 +263,12 @@ parsed, and while the binary can't save the day in its state directory.
 It can't save there when the directory's path is a file, when the directory
 or its `usage.lock` can't be written (after `sudo` created them, or on a
 read-only file system), or on Windows when `usage.json` is read-only. The
-binary sends nothing and leaves the files as they are, and
-`submilli usage status` names the problem. `submilli usage off` or
-`submilli usage on` replaces a state file the CLI can't read, when it can
-save in the directory.
+binary sends nothing and leaves the files as they are.
+`submilli usage status` names the problem, and a server logs one warning
+about it when it starts. `submilli usage off` or `submilli usage on`
+replaces a state file the CLI can't read, when it can save in the
+directory. A server starts over once its unreadable `usage.json` is
+removed.
 
 ## Builds from source
 
@@ -287,8 +304,8 @@ set and to `%TEMP%\submilli` otherwise.
 
 | File | Holds |
 | --- | --- |
-| `usage.json` | The install id and the latest day's event: its `uuid`, `timestamp`, `first_run`, and command or client names, when it was last sent again, and whether PostHog confirmed it. `{"usage":"off"}` after `submilli usage off` |
-| `server/usage.json` | The same for a server, and the client names it hasn't sent yet |
+| `usage.json` | `install_id`, and the latest day's event in `last_event`: its `uuid`, `claimed_at` (when the day was counted, sent as `timestamp`), the `properties` each send carries, `resent_at` (when it was last sent again), and `confirmed` (whether PostHog confirmed it). `{"usage":"off"}` after `submilli usage off` |
+| `server/usage.json` | The same for a server, and in `clients` the client names it hasn't sent yet |
 | `usage.lock` | Beside each `usage.json`, so one process at a time changes it |
 
 Only a missing `usage.json` starts a new installation, which gets a new

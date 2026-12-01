@@ -160,6 +160,18 @@ fn a_state_file_that_cannot_be_read_is_reported_and_kept_until_replaced() {
     );
 }
 
+/// The state directory's last change, set back first so that any later write
+/// in it, even a file made and removed, shows.
+#[cfg(unix)]
+fn directory_changed_at(dir: &Path) -> std::time::SystemTime {
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::open(dir)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    std::fs::metadata(dir).unwrap().modified().unwrap()
+}
+
 #[test]
 fn show_prints_the_event_and_writes_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -168,6 +180,8 @@ fn show_prints_the_event_and_writes_nothing() {
             assert!(usage(home.path(), &[setting], &[]).status.success());
         }
         let before = std::fs::read(home.path().join("usage.json")).ok();
+        #[cfg(unix)]
+        let changed_at = directory_changed_at(home.path());
         let output = usage(home.path(), &["show"], &[]);
         assert!(output.status.success(), "{output:?}");
         let event: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -179,5 +193,32 @@ fn show_prints_the_event_and_writes_nothing() {
         let notes = String::from_utf8_lossy(&output.stderr);
         assert!(notes.contains("Nothing was sent."), "{notes}");
         assert_eq!(std::fs::read(home.path().join("usage.json")).ok(), before);
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::metadata(home.path()).unwrap().modified().unwrap(),
+            changed_at,
+            "`show` wrote in the state directory"
+        );
     }
+}
+
+/// A day saved by a clock that was far ahead is named, since the next count
+/// replaces it.
+#[test]
+fn status_names_a_day_far_ahead_of_the_clock() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("usage.json"),
+        r#"{"usage":"on","install_id":"cf8d054f-609f-48f6-956e-c620a5546cfb","last_event":{"uuid":"5b0e2f8c-91d4-4c3a-a6e7-2f4d8b1c9e30","claimed_at":"2099-01-01T08:14:52.117Z","properties":{"version":"0.6.4","os":"linux","arch":"x86_64","binary":"cli","command":"run","first_run":true,"schema_version":1,"$process_person_profile":false,"$geoip_disable":true},"confirmed":false}}"#,
+    )
+    .unwrap();
+    let status = stdout(&usage(home.path(), &["status"], &[]));
+    assert!(
+        status.contains("install id: cf8d054f-609f-48f6-956e-c620a5546cfb\n"),
+        "{status}"
+    );
+    assert!(
+        status.contains("latest day counted: 2099-01-01 (UTC), more than a day ahead"),
+        "{status}"
+    );
 }

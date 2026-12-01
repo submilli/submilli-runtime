@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "5d6bdcf92e11008bcdd2928540fefdea414fb4c92691b62aaf9fe6b1b16b94a6"
+  contentHash: "1d7f93471a841f82e39fdff2d2681f5e8aa95d3d6e997e58c6545607b6f5ae2f"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -344,9 +344,11 @@ an anonymous usage count, which PostHog stores as at most one event per
 UTC day it runs. The count names the clients whose requests it accepted, by
 short name, such as `submilli` for the Python SDK. The server keeps a
 random install id, its latest day's event, and the client names it hasn't
-sent yet, in `server/usage.json` in its
-[state directory](/docs/reference/usage-data#state-files). The first time,
-it prints one line about the count to standard error.
+sent yet, in `$SUBMILLI_HOME/server/usage.json`
+([State files](/docs/reference/usage-data#state-files) lists it for each
+system). The first time, it prints one line about the count to standard
+error. When the count is on but the server can't read that file or save it,
+the server logs one warning when it starts and sends nothing.
 
 `usage: false` turns the count off:
 
