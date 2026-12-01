@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createDocsInvitationController } from '../src/lib/docs-invitation-client.ts';
+import { invitationFor } from '../src/lib/docs-invitation.ts';
 
-function fixture({ storage = new Map(), session = new Map(), response = { ok: true, json: async () => ({ ok: true }) }, fetchImpl, invitation = true, overlay = false, mutationObserver, arrivedViaDocsLink = true, baseURI = 'https://docs.example.test/docs/quickstart/', initialNow = 0 } = {}) {
+function fixture({ storage = new Map(), session = new Map(), response = { ok: true, json: async () => ({ ok: true }) }, fetchImpl, invitation = true, overlay = false, mutationObserver, arrivedViaDocsLink = true, baseURI = 'https://docs.example.test/docs/quickstart/', initialNow = 0, integration } = {}) {
   if (arrivedViaDocsLink) session.set('submilli.docs-invitation.navigation.v1', JSON.stringify({ path: new URL(baseURI).pathname.replace(/\/$/, ''), createdAt: initialNow, elapsed: 0 }));
   let now = initialNow;
   let timeout;
   const requests = [];
+  const events = [];
   const listeners = {};
   const fields = {
     form: { addEventListener(name, fn) { this[name] = fn; } },
@@ -17,7 +19,7 @@ function fixture({ storage = new Map(), session = new Map(), response = { ok: tr
   };
   const root = {
     hidden: true,
-    dataset: { endpoint: 'https://forms.example.test/contact' },
+    dataset: { endpoint: 'https://forms.example.test/contact', ...(integration && { integration }) },
     remove() { this.removed = true; },
     querySelector(selector) {
       return selector === 'form' ? fields.form : selector.includes('email') ? fields.input : selector.includes('submit') ? fields.submit : selector.includes('message') ? fields.message : fields.dismiss;
@@ -50,8 +52,9 @@ function fixture({ storage = new Map(), session = new Map(), response = { ok: tr
     clearTimeout() { timeout = undefined; },
     now: () => now,
     mutationObserver,
+    track: (event, properties) => events.push({ event, properties }),
   });
-  return { controller, root, fields, listeners, storage, session, document, requests, get timeout() { return timeout; }, advance(ms) { now += ms; } };
+  return { controller, root, fields, listeners, storage, session, document, requests, events, get timeout() { return timeout; }, advance(ms) { now += ms; } };
 }
 
 function docsLink(href, attributes = {}) {
@@ -330,6 +333,7 @@ test('clears corrected invalid input and recovers from a timed out request witho
   assert.match(f.fields.message.textContent, /couldn’t save/);
   assert.equal(f.fields.submit.hidden, false);
   assert.equal(f.storage.get('submilli.docs-invitation.dismissed.v1'), undefined);
+  assert.deepEqual(f.events, []);
 });
 
 test('navigation aborts the old request without cancelling a later request', async () => {
@@ -351,7 +355,74 @@ test('navigation aborts the old request without cancelling a later request', asy
   await Promise.resolve();
   assert.equal(f.fields.form.hidden, undefined);
   assert.equal(f.fields.submit.disabled, true);
+  assert.deepEqual(f.events, []);
   pending[1].resolve({ ok: true, json: async () => ({ ok: true }) });
   await newSubmission;
+  assert.match(f.fields.message.textContent, /Thanks/);
+  assert.deepEqual(f.events.map(({ event }) => event), ['docs_invitation_submitted']);
+});
+
+test('integration tutorials name their integration; other pages keep the generic invitation', () => {
+  for (const [slug, integration, headline] of [
+    ['tutorials/connect-openai-agents', 'openai_agents', 'Building with OpenAI Agents?'],
+    ['tutorials/connect-mastra', 'mastra', 'Building with Mastra?'],
+    ['tutorials/connect-deepagents', 'deep_agents', 'Building with Deep Agents?'],
+    ['tutorials/connect-claude-agent-sdk', 'claude_agent_sdk', 'Building with the Claude Agent SDK?'],
+    ['tutorials/use-the-http-api', 'vercel_ai_sdk', 'Building with the Vercel AI SDK?'],
+  ]) assert.deepEqual(invitationFor(slug), { integration, headline });
+  for (const slug of ['index', 'quickstart', 'tutorials/connect-a-harness', 'tutorials/connect-openai-agents/', 'constructor', '__proto__'])
+    assert.deepEqual(invitationFor(slug), { integration: 'none', headline: 'Building with Submilli?' });
+});
+
+test('reports the invitation once per page view when it becomes visible', () => {
+  const f = fixture({ integration: 'openai_agents', baseURI: 'https://docs.example.test/docs/tutorials/connect-openai-agents/' });
+  f.controller.bind(); f.advance(9_999); f.timeout.fn();
+  assert.deepEqual(f.events, []);
+  f.advance(1); f.timeout.fn();
+  assert.deepEqual(f.events, [{ event: 'docs_invitation_shown', properties: { page_path: '/docs/tutorials/connect-openai-agents/', integration: 'openai_agents' } }]);
+  f.root.hidden = true; f.controller.bind();
+  assert.equal(f.root.hidden, false);
+  assert.equal(f.events.length, 1);
+  f.controller.pauseForNavigation(); f.controller.bind();
+  f.listeners.input({ isTrusted: true, target: { matches: () => true, value: 'blueprints' } });
+  f.advance(10_000); f.timeout.fn();
+  assert.deepEqual(f.events.map(({ event }) => event), ['docs_invitation_shown', 'docs_invitation_shown']);
+});
+
+test('reports dismissal, with no integration outside the integration tutorials', () => {
+  const f = fixture();
+  f.controller.bind(); f.advance(10_000); f.timeout.fn();
+  f.fields.dismiss.click();
+  assert.deepEqual(f.events.at(-1), { event: 'docs_invitation_dismissed', properties: { page_path: '/docs/quickstart/', integration: 'none' } });
+  const unengaged = fixture({ arrivedViaDocsLink: false });
+  unengaged.controller.bind(); unengaged.advance(10_000); unengaged.timeout.fn();
+  assert.deepEqual(unengaged.events, []);
+});
+
+test('reports a submission only after {ok:true}, never with the email', async () => {
+  for (const response of [{ ok: true, json: async () => ({ ok: false }) }, { ok: false, json: async () => ({ ok: true }) }]) {
+    const failed = fixture({ response, integration: 'mastra' });
+    failed.controller.bind(); failed.fields.input.value = 'reader@example.com';
+    await failed.fields.form.submit({ preventDefault() {} });
+    assert.deepEqual(failed.events, []);
+  }
+  const f = fixture({ integration: 'mastra', baseURI: 'https://docs.example.test/docs/tutorials/connect-mastra/' });
+  f.controller.bind(); f.advance(10_000); f.timeout.fn();
+  f.fields.input.value = 'reader@example.com';
+  await f.fields.form.submit({ preventDefault() {} });
+  assert.deepEqual(f.events.at(-1), { event: 'docs_invitation_submitted', properties: { page_path: '/docs/tutorials/connect-mastra/', integration: 'mastra' } });
+  f.fields.dismiss.click();
+  assert.deepEqual(f.events.map(({ event }) => event), ['docs_invitation_shown', 'docs_invitation_submitted']);
+  assert.doesNotMatch(JSON.stringify(f.events), /reader|example\.com|@/);
+});
+
+test('an analytics failure never interrupts the invitation', async () => {
+  const f = fixture();
+  const controller = createDocsInvitationController({
+    document: f.document, fetch: async () => ({ ok: true, json: async () => ({ ok: true }) }), setTimeout() { return undefined; },
+    track() { throw new Error('analytics unavailable'); },
+  });
+  controller.bind(); f.fields.input.value = 'reader@example.com';
+  await f.fields.form.submit({ preventDefault() {} });
   assert.match(f.fields.message.textContent, /Thanks/);
 });
