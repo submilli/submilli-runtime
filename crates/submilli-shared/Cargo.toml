@@ -54,3 +54,4 @@ rcgen.workspace = true
 httpmock = { workspace = true }
 insta = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros", "rt", "rt-multi-thread"] }
+tracing-subscriber = { workspace = true }

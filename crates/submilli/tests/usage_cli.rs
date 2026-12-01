@@ -201,24 +201,3 @@ fn show_prints_the_event_and_writes_nothing() {
         );
     }
 }
-
-/// A day saved by a clock that was far ahead is named, since the next count
-/// replaces it.
-#[test]
-fn status_names_a_day_far_ahead_of_the_clock() {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::write(
-        home.path().join("usage.json"),
-        r#"{"usage":"on","install_id":"cf8d054f-609f-48f6-956e-c620a5546cfb","last_event":{"uuid":"5b0e2f8c-91d4-4c3a-a6e7-2f4d8b1c9e30","claimed_at":"2099-01-01T08:14:52.117Z","properties":{"version":"0.6.4","os":"linux","arch":"x86_64","binary":"cli","command":"run","first_run":true,"schema_version":1,"$process_person_profile":false,"$geoip_disable":true},"confirmed":false}}"#,
-    )
-    .unwrap();
-    let status = stdout(&usage(home.path(), &["status"], &[]));
-    assert!(
-        status.contains("install id: cf8d054f-609f-48f6-956e-c620a5546cfb\n"),
-        "{status}"
-    );
-    assert!(
-        status.contains("latest day counted: 2099-01-01 (UTC), more than a day ahead"),
-        "{status}"
-    );
-}

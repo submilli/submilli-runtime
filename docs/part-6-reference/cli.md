@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "4882248a27757e2807b283440fd4b1f453781fb036fd143667cdbf85569d0d4d"
+  contentHash: "b4cd2210fdf81b96e78c7b5ef5a353ee8034270d0f0cd44104e1558312728802"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -140,7 +140,7 @@ empty, otherwise under `~/.submilli`.
 | `github_token` | The stored GitHub token. Owner-only (`0600`) | `github authenticate`, and removed by `github deauthenticate` |
 | `skill-release.json` | The cached result of the daily skill-release check | `skill sync` |
 | `cli-release.json` | The cached result of the daily CLI-release check | `skill sync` |
-| `usage.json`, `usage.lock` | The [usage count](#usage-data)'s random install id and its latest day's event, or `{"usage":"off"}` after `usage off`, and the lock that guards them. Without `SUBMILLI_HOME`, they are in `$HOME/.submilli` on Linux and macOS and in `%USERPROFILE%\.submilli` on Windows | Every command except `usage`, unless the count is off. `usage off` writes the off setting and `usage on` removes it |
+| `usage.json`, `usage.lock` | The [usage count](#usage-data)'s random install id and its latest day's event, or `{"usage":"off"}` after `usage off`, and the lock that guards them. A save cut off at exit can leave `usage.json.tmp`, which the next save replaces. Without `SUBMILLI_HOME`, they are in `$HOME/.submilli` on Linux and macOS and in `%USERPROFILE%\.submilli` on Windows | Every command except `usage`, unless the count is off. `usage off` writes the off setting and `usage on` removes it |
 | `server/` | A local `submilli-server`'s own state. The CLI never reads or writes it | `submilli-server` |
 
 The secret store is not encrypted. A separate `secrets/` and `server/`
@@ -154,7 +154,7 @@ stores as at most one event per installation and UTC day. The event names
 the top-level command, such as `run`, and never its arguments, flags, or
 paths. The first count prints one line about it to standard error. The
 first command of each day saves the event, sends it, and waits up to 300 ms
-at exit for the send, so it can take about 300 ms longer. Until PostHog
+at exit for the send, so it can take up to 300 ms longer. Until PostHog
 confirms the event, at most one command a minute sends it again and waits
 as long. [`submilli usage`](#submilli-usage) shows whether the count is on,
 turns it off or on, and prints the event.

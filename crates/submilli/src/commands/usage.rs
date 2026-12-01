@@ -83,11 +83,6 @@ fn status(state_dir: &Path) -> String {
         (None, false) => "none",
     };
     lines.push(format!("install id: {install_id}"));
-    if let Some(day) = status.day_ahead {
-        lines.push(format!(
-            "latest day counted: {day} (UTC), more than a day ahead of this clock, so the next count replaces it"
-        ));
-    }
     lines.push(format!("state file: {}", status.state_file.display()));
     lines.push(format!("details: {}", usage::DOCS_URL));
     lines.join("\n")

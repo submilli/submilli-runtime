@@ -12,7 +12,7 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "c078eb8dff7b358fe02629ff3b268181256662eba0dc7c1215af3552fb7f847d"
+  contentHash: "978beda1fab9233d4630ecc62a4d4254a0fcf144e68525d4dfb0337f0c134e0f"
   confirmedAt: "2026-12-01T19:27:21.398Z"
 ---
 
@@ -127,7 +127,8 @@ a later command the same day sends the event again, at least 2 seconds
 after the day was counted and at most once a minute. Each send of the
 day's event is the one the state file saved when the day was counted, with
 the same `uuid`, `timestamp`, and properties, even from a binary of another
-version. Only `api_key` comes from the binary that sends it. PostHog keeps
+version. Only `api_key`, `$process_person_profile`, and `$geoip_disable`
+come from the binary that sends it, never from the state file. PostHog keeps
 one event for a `uuid`, `event`, `distinct_id`, and UTC date, so it stores
 the first send that reaches it and drops the others. A command can exit
 after PostHog accepted its send and before it records the event as
@@ -139,14 +140,17 @@ A command that sends the event, the first time or again, waits for the send
 when it exits, for up to 300 ms. The wait ends when the send does, so a
 command that ran longer than the send doesn't wait. Before such a command
 runs, the CLI saves the state file and syncs it to disk. The first command
-of a day, and until PostHog confirms the event at most one command a
+of a day, and, until PostHog confirms the event, at most one command a
 minute, takes up to 300 ms longer, plus the time that save takes.
 `submilli usage` and its subcommands never send, and neither does the
 process `submilli playground` starts to serve the playground.
 
-A state file can hold a day more than a day ahead of the clock, saved while
+A binary counts nothing while its clock reads a day before the day the
+binary was built, as at boot after the clock lost its time. A count then
+would claim a past day, and the real day again once the clock is right. A
+state file can hold a day more than a day ahead of the clock, saved while
 the clock was set ahead. The next command, or a server's next check, counts
-today in its place. Until then, `submilli usage status` names that day.
+today in its place.
 
 A server checks once it is listening, and then every 5 minutes. It counts
 a day and sends an unconfirmed event again the way the CLI does. At each
@@ -304,9 +308,18 @@ set and to `%TEMP%\submilli` otherwise.
 
 | File | Holds |
 | --- | --- |
-| `usage.json` | `install_id`, and the latest day's event in `last_event`: its `uuid`, `claimed_at` (when the day was counted, sent as `timestamp`), the `properties` each send carries, `resent_at` (when it was last sent again), and `confirmed` (whether PostHog confirmed it). `{"usage":"off"}` after `submilli usage off` |
+| `usage.json` | `install_id`, and the latest day's event in `last_event`: its `uuid`, `claimed_at` (when the day was counted, sent as `timestamp`), the `properties` each send carries other than the two that start with `$`, `resent_at` (when it was last sent again), and `confirmed` (whether PostHog confirmed it). `{"usage":"off"}` after `submilli usage off` |
 | `server/usage.json` | The same for a server, and in `clients` the client names it hasn't sent yet |
 | `usage.lock` | Beside each `usage.json`, so one process at a time changes it |
+| `usage.json.tmp` | Beside each `usage.json` while a save writes it, before the save renames it over `usage.json`. A save cut off when its process exits can leave it, and the next save replaces it |
 
 Only a missing `usage.json` starts a new installation, which gets a new
 install id and prints the notice again.
+
+Binaries of other versions read the same `usage.json`. A binary sends a
+saved event with any properties a later version added, and reads a missing
+property as empty, `false`, or `0`. It drops a saved property whose name
+starts with `$`, which PostHog would read as a setting. When it can't read
+the saved event, such as one with a property of another type, it keeps the
+event as it is and never sends it. It counts the next day as usual, or at
+once when even the event's `claimed_at` can't be read.
