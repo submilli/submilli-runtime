@@ -5,10 +5,13 @@ import {
     appendBlocks,
     batchUpdate,
     createDocument,
+    deleteComment,
+    deleteCommentReply,
     getDocument,
     insertBlocks,
     replaceAllText,
     replyToComment,
+    updateCommentPost,
 } from "@submilli/google-docs";
 
 function deniedAt(capability: string, caller: string, action: () => void): void {
@@ -95,6 +98,27 @@ function main(): string {
     });
     deniedAt("submilli/google-docs.replyToComment", "main", () => {
         replyToComment("otherDoc999", "comment-1", { content: "Done" });
+    });
+
+    reachesCredentialBoundary(() => {
+        updateCommentPost("https://docs.google.com/document/d/allowedDoc123/edit", "comment-1", "post-1", "Edited");
+    });
+    deniedAt("submilli/google-docs.updateCommentPost", "main", () => {
+        updateCommentPost("otherDoc999", "comment-1", "post-1", "Edited");
+    });
+
+    reachesCredentialBoundary(() => {
+        deleteComment("allowedDoc123", "comment-1");
+    });
+    deniedAt("submilli/google-docs.deleteComment", "main", () => {
+        deleteComment("otherDoc999", "comment-1");
+    });
+
+    reachesCredentialBoundary(() => {
+        deleteCommentReply("allowedDoc123", "comment-1", "post-2");
+    });
+    deniedAt("submilli/google-docs.deleteCommentReply", "main", () => {
+        deleteCommentReply("otherDoc999", "comment-1", "post-2");
     });
 
     reachesCredentialBoundary(() => { createDocument("My Doc"); });

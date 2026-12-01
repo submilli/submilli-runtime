@@ -28,11 +28,7 @@ import {
  * @returns Flat array of every tab in the document.
  */
 export function flattenTabs(doc: Document): Tab[] {
-    const out: Tab[] = [];
-    for (const tab of doc.tabs) {
-        collectTabs(tab, out);
-    }
-    return out;
+    return flattenTabList(doc.tabs);
 }
 
 /**
@@ -151,6 +147,8 @@ export function findText(doc: Document, query: string, options: FindTextOptions 
 /**
  * Resolve the anchored UTF-16 ranges for a comment thread (or raw `anchorId`)
  * across all tabs of a document fetched with `includeComments: true`.
+ * Anchored threads returned by `getDocument(..., { includeComments: true })`
+ * also carry these ranges directly on `comment.ranges`.
  * @param doc Document returned by `getDocument(..., { includeComments: true })`.
  * @param anchorIdOrComment Either a `CommentThread` or its `anchorId` string.
  * @returns Anchored `DocRange` entries with `tabId` populated, or `[]` when unanchored/not found.
@@ -159,27 +157,75 @@ export function getCommentRanges(doc: Document, anchorIdOrComment: string | Comm
     const anchorId = typeof anchorIdOrComment === "string" ? anchorIdOrComment : anchorIdOrComment.anchorId;
     if (anchorId.length === 0) return [];
     const out: DocRange[] = [];
-    for (const tab of flattenTabs(doc)) {
-        const anchor = tab.documentTab.commentAnchors.get(anchorId);
-        if (anchor === undefined) continue;
-        const tabId = tab.tabProperties.tabId;
-        for (const range of anchor.ranges) {
-            out.push({
-                startIndex: range.startIndex,
-                endIndex: range.endIndex,
-                segmentId: range.segmentId,
-                tabId: range.tabId !== undefined && range.tabId.length > 0
-                    ? range.tabId
-                    : (tabId.length > 0 ? tabId : undefined),
-            });
-        }
+    for (const tab of flattenTabList(doc.tabs)) {
+        appendTabAnchorRanges(tab, anchorId, out);
     }
     return out;
+}
+
+// Package-internal helper shared with `parseDocument` (not re-exported from `lib.ts`).
+// Flattens tabs and indexes comment anchors once per document parse (`O(tabs + anchors + comments)`).
+export function populateCommentRanges(tabs: Tab[], comments: CommentThread[]): void {
+    if (comments.length === 0) return;
+    const byAnchorId = new Map<string, DocRange[]>();
+    for (const tab of flattenTabList(tabs)) {
+        const tabId = tab.tabProperties.tabId;
+        for (const [anchorId, anchor] of tab.documentTab.commentAnchors.entries()) {
+            let bucket = byAnchorId.get(anchorId);
+            for (const range of anchor.ranges) {
+                if (bucket === undefined) {
+                    bucket = [];
+                    byAnchorId.set(anchorId, bucket);
+                }
+                bucket.push(cloneDocRangeWithTab(range, tabId));
+            }
+        }
+    }
+    for (const comment of comments) {
+        if (comment.anchorId.length === 0) continue;
+        const resolved = byAnchorId.get(comment.anchorId);
+        if (resolved !== undefined && resolved.length > 0) {
+            comment.ranges = resolved.map((r) => ({
+                startIndex: r.startIndex,
+                endIndex: r.endIndex,
+                segmentId: r.segmentId,
+                tabId: r.tabId,
+            }));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Tab helpers
 // ---------------------------------------------------------------------------
+
+function flattenTabList(tabs: Tab[]): Tab[] {
+    const out: Tab[] = [];
+    for (const tab of tabs) {
+        collectTabs(tab, out);
+    }
+    return out;
+}
+
+function appendTabAnchorRanges(tab: Tab, anchorId: string, out: DocRange[]): void {
+    const anchor = tab.documentTab.commentAnchors.get(anchorId);
+    if (anchor === undefined) return;
+    const tabId = tab.tabProperties.tabId;
+    for (const range of anchor.ranges) {
+        out.push(cloneDocRangeWithTab(range, tabId));
+    }
+}
+
+function cloneDocRangeWithTab(range: DocRange, fallbackTabId: string): DocRange {
+    return {
+        startIndex: range.startIndex,
+        endIndex: range.endIndex,
+        segmentId: range.segmentId,
+        tabId: range.tabId !== undefined && range.tabId.length > 0
+            ? range.tabId
+            : (fallbackTabId.length > 0 ? fallbackTabId : undefined),
+    };
+}
 
 function collectTabs(tab: Tab, out: Tab[]): void {
     out.push(tab);

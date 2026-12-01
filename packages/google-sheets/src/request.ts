@@ -16,6 +16,8 @@ import {
     CommentsViewMode,
     DataValidationRule,
     DateTimeRenderOption,
+    DeleteCommentReplyUpdate,
+    DeleteCommentUpdate,
     Dimension,
     DimensionPropertiesPatch,
     DimensionRange,
@@ -24,6 +26,7 @@ import {
     GridCoordinate,
     GridRange,
     InitialSheetSpec,
+    InsertCommentUpdate,
     InsertDataOption,
     Padding,
     SheetPropertiesPatch,
@@ -31,6 +34,7 @@ import {
     SortSpec,
     SpreadsheetPropertiesPatch,
     TextFormatPatch,
+    UpdateCommentPostUpdate,
     ValueInputOption,
     ValueRangeInput,
     ValueRenderOption,
@@ -762,49 +766,67 @@ function encodeRuleAndChartUpdate(update: SheetUpdate): Record<string, unknown> 
 
 function encodeCommentUpdate(update: SheetUpdate): Record<string, unknown> | null {
     if (update.kind === "insertComment") {
-        const payload: Record<string, unknown> = {
-            coordinate: gridCoordinateApi(update.coordinate, "insertComment.coordinate"),
-            content: requireBoundedText(update.content, "insertComment.content"),
-        };
-        if (update.assigneeEmailAddress !== undefined) {
-            payload["assigneeEmailAddress"] = requireBoundedText(
-                update.assigneeEmailAddress,
-                "insertComment.assigneeEmailAddress",
-            );
-        }
-        return { insertComment: payload };
+        return encodeInsertComment(update);
     }
     if (update.kind === "addCommentReply") {
         return encodeAddCommentReply(update);
     }
     if (update.kind === "updateCommentPost") {
-        return {
-            updateCommentPost: {
-                commentId: requireNonEmpty(update.commentId, "updateCommentPost.commentId"),
-                postId: requireNonEmpty(update.postId, "updateCommentPost.postId"),
-                content: requireBoundedText(update.content, "updateCommentPost.content"),
-            },
-        };
+        return encodeUpdateCommentPost(update);
     }
     if (update.kind === "deleteComment") {
-        return {
-            deleteComment: {
-                commentId: requireNonEmpty(update.commentId, "deleteComment.commentId"),
-            },
-        };
+        return encodeDeleteComment(update);
     }
     if (update.kind === "deleteCommentReply") {
-        return {
-            deleteCommentReply: {
-                commentId: requireNonEmpty(update.commentId, "deleteCommentReply.commentId"),
-                postId: requireNonEmpty(update.postId, "deleteCommentReply.postId"),
-            },
-        };
+        return encodeDeleteCommentReply(update);
     }
     return null;
 }
 
-function encodeAddCommentReply(update: AddCommentReplyUpdate): Record<string, unknown> {
+// Individual comment encoders are exported for top-level comment helpers in `lib.ts` so they
+// bypass the full `encodeUpdate` dispatcher and stay within the compiler's authority-analysis limit.
+export function encodeInsertComment(update: InsertCommentUpdate): Record<string, unknown> {
+    const payload: Record<string, unknown> = {
+        coordinate: gridCoordinateApi(update.coordinate, "insertComment.coordinate"),
+        content: requireBoundedText(update.content, "insertComment.content"),
+    };
+    if (update.assigneeEmailAddress !== undefined) {
+        payload["assigneeEmailAddress"] = requireBoundedText(
+            update.assigneeEmailAddress,
+            "insertComment.assigneeEmailAddress",
+        );
+    }
+    return { insertComment: payload };
+}
+
+export function encodeUpdateCommentPost(update: UpdateCommentPostUpdate): Record<string, unknown> {
+    return {
+        updateCommentPost: {
+            commentId: requireNonEmpty(update.commentId, "updateCommentPost.commentId"),
+            postId: requireNonEmpty(update.postId, "updateCommentPost.postId"),
+            content: requireBoundedText(update.content, "updateCommentPost.content"),
+        },
+    };
+}
+
+export function encodeDeleteComment(update: DeleteCommentUpdate): Record<string, unknown> {
+    return {
+        deleteComment: {
+            commentId: requireNonEmpty(update.commentId, "deleteComment.commentId"),
+        },
+    };
+}
+
+export function encodeDeleteCommentReply(update: DeleteCommentReplyUpdate): Record<string, unknown> {
+    return {
+        deleteCommentReply: {
+            commentId: requireNonEmpty(update.commentId, "deleteCommentReply.commentId"),
+            postId: requireNonEmpty(update.postId, "deleteCommentReply.postId"),
+        },
+    };
+}
+
+export function encodeAddCommentReply(update: AddCommentReplyUpdate): Record<string, unknown> {
     const commentId = requireNonEmpty(update.commentId, "addCommentReply.commentId");
     const post: Record<string, unknown> = {};
     let action: CommentAction | undefined;

@@ -6,6 +6,8 @@ import {
     appendBlocks,
     batchUpdate,
     createDocument,
+    deleteComment,
+    deleteCommentReply,
     extractTables,
     findText,
     getCommentRanges,
@@ -15,6 +17,7 @@ import {
     replyToComment,
     toMarkdown,
     toPlainText,
+    updateCommentPost,
 } from "@submilli/google-docs";
 
 function bestEffortTrashViaDrive(documentId: string, token: string): void {
@@ -199,13 +202,31 @@ function main(): void {
             const matchedThread = docWithComments.comments.find((c) => c.commentId === createdComment.commentId);
             assert(matchedThread !== undefined, "created comment appears in doc.comments");
             if (matchedThread !== undefined) {
+                assert(matchedThread.ranges !== undefined && matchedThread.ranges.length >= 1, "comment.ranges pre-populated on live anchor");
                 const anchorRanges = getCommentRanges(docWithComments, matchedThread);
                 assert(anchorRanges.length >= 1, "getCommentRanges resolves live anchor");
             }
         }
+        updateCommentPost(docId, createdComment.commentId, createdComment.headPost.postId, "Edited live anchored comment check");
+        const tempReply = replyToComment(docId, createdComment.commentId, { content: "Temporary reply" });
+        assert(tempReply.postId.length > 0, "temporary comment reply created");
+        deleteCommentReply(docId, createdComment.commentId, tempReply.postId);
+        const afterEdit = getDocument(docId, { includeComments: true });
+        assert(afterEdit !== null, "re-read doc after comment post update");
+        if (afterEdit !== null) {
+            const editedThread = afterEdit.comments.find((c) => c.commentId === createdComment.commentId);
+            assert(editedThread !== undefined && editedThread.headPost.content === "Edited live anchored comment check", "edited head post persisted");
+            if (editedThread !== undefined) {
+                const deletedTempReply = editedThread.replies.find((r) => r.postId === tempReply.postId);
+                assert(
+                    deletedTempReply === undefined || deletedTempReply.deleted === true,
+                    "deleted reply removed or marked deleted",
+                );
+            }
+        }
         const reply = replyToComment(docId, createdComment.commentId, { content: "Looks good", commentAction: "RESOLVE" });
         assert(reply.postId.length > 0, "comment reply created");
-        batchUpdate(docId, [{ kind: "deleteComment", commentId: createdComment.commentId }]);
+        deleteComment(docId, createdComment.commentId);
 
         // Delete named range, header, and second tab
         batchUpdate(docId, [

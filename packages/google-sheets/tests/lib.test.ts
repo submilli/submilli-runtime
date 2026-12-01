@@ -11,6 +11,8 @@ import {
     clearValues,
     columnToLetter,
     createSpreadsheet,
+    deleteComment,
+    deleteCommentReply,
     findCells,
     formatA1,
     fromRecords,
@@ -27,6 +29,7 @@ import {
     toCsv,
     toMarkdown,
     toRecords,
+    updateCommentPost,
     updateValues,
 } from "@submilli/google-sheets";
 
@@ -499,11 +502,32 @@ function main(): void {
         batchUpdate("ss1", [{ kind: "updateCommentPost", commentId: "c-1", postId: "   ", content: "updated" }]);
     }) === "invalid_input", "updateCommentPost rejects blank postId");
     assert(failure(() => {
+        updateCommentPost("ss1", "", "p-1", "updated");
+    }) === "invalid_input", "updateCommentPost helper rejects empty commentId");
+    assert(failure(() => {
+        updateCommentPost("ss1", "c-1", "", "updated");
+    }) === "invalid_input", "updateCommentPost helper rejects empty postId");
+    assert(failure(() => {
+        updateCommentPost("ss1", "c-1", "p-1", "   ");
+    }) === "invalid_input", "updateCommentPost helper rejects blank content");
+    assert(failure(() => {
+        updateCommentPost("ss1", "c-1", "p-1", "a".repeat(2045) + "🚀");
+    }) === "invalid_input", "updateCommentPost helper rejects content over 2048 UTF-8 bytes");
+    assert(failure(() => {
         batchUpdate("ss1", [{ kind: "deleteComment", commentId: "" }]);
     }) === "invalid_input", "deleteComment rejects empty commentId");
     assert(failure(() => {
+        deleteComment("ss1", "   ");
+    }) === "invalid_input", "deleteComment helper rejects blank commentId");
+    assert(failure(() => {
         batchUpdate("ss1", [{ kind: "deleteCommentReply", commentId: "c-1", postId: "" }]);
     }) === "invalid_input", "deleteCommentReply rejects empty postId");
+    assert(failure(() => {
+        deleteCommentReply("ss1", "   ", "p-1");
+    }) === "invalid_input", "deleteCommentReply helper rejects blank commentId");
+    assert(failure(() => {
+        deleteCommentReply("ss1", "c-1", "   ");
+    }) === "invalid_input", "deleteCommentReply helper rejects blank postId");
 
     label("unbound access token is reported before any HTTP request");
     if (secrets.get("GOOGLE_ACCESS_TOKEN") === undefined) {

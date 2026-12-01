@@ -605,16 +605,95 @@ test('getSpreadsheet includeComments parses comments, cell anchors, and resolves
     });
     assert.equal(nanAnchorDoc.sheets[0].commentAnchors[0].range.sheetId, 42, 'falls back to parent sheetId when non-finite');
 
-    const loc = sheets.getCommentLocation(doc, doc.comments[0]);
-    assert.deepEqual(loc, {
+    const expectedLoc = {
         anchorId: 'anc-cell',
         sheetId: 42,
         sheetTitle: "Q4's Plan",
         range: { sheetId: 42, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 2, endColumnIndex: 3 },
         a1: "'Q4''s Plan'!C2",
-    });
+    };
+    assert.deepEqual(doc.comments[0].location, expectedLoc, 'comment.location is pre-populated on getSpreadsheet');
+    const loc = sheets.getCommentLocation(doc, doc.comments[0]);
+    assert.deepEqual(loc, expectedLoc);
     const wholeSheetLoc = sheets.getCommentLocation(doc, 'anc-empty');
     assert.equal(wholeSheetLoc.a1, "'Q4''s Plan'");
+
+    // Mutating comment.location.range must not alias sheet.commentAnchors[0].range
+    doc.comments[0].location.range.endRowIndex = 99;
+    assert.equal(doc.sheets[0].commentAnchors[0].range.endRowIndex, 2);
+
+    // Unanchored, dangling anchorId, and malformed-bounds anchor edge cases
+    const edgeDoc = sheets.parseSpreadsheet({
+        sheets: [
+            {
+                properties: { sheetId: 42, title: 'Deals' },
+                commentAnchors: [
+                    { anchorId: 'anc-bad-bounds', range: { startRowIndex: 5, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 1 } },
+                ],
+            },
+        ],
+        comments: [
+            {
+                commentId: 'c-unanchored',
+                anchorId: '',
+                plainTextQuote: '',
+                status: 'OPEN',
+                headPost: { postId: 'p-u', content: 'Drive comment', contentHtml: 'Drive comment', author: { displayName: 'A' } },
+                replies: [],
+            },
+            {
+                commentId: 'c-dangling',
+                anchorId: 'anc-missing',
+                plainTextQuote: '',
+                status: 'OPEN',
+                headPost: { postId: 'p-d', content: 'Dangling', contentHtml: 'Dangling', author: { displayName: 'A' } },
+                replies: [],
+            },
+            {
+                commentId: 'c-bad-bounds',
+                anchorId: 'anc-bad-bounds',
+                plainTextQuote: '',
+                status: 'OPEN',
+                headPost: { postId: 'p-b', content: 'Bad bounds', contentHtml: 'Bad bounds', author: { displayName: 'A' } },
+                replies: [],
+            },
+        ],
+    });
+    assert.equal(edgeDoc.comments[0].location, undefined);
+    assert.equal(edgeDoc.comments[1].location, undefined);
+    assert.equal(edgeDoc.comments[2].location.a1, '');
+    assert.equal(edgeDoc.comments[2].location.sheetId, 42);
+
+    // Duplicate anchorId across sheets keeps first-match precedence (matching getCommentLocation)
+    const dupDoc = sheets.parseSpreadsheet({
+        sheets: [
+            {
+                properties: { sheetId: 1, title: 'First' },
+                commentAnchors: [
+                    { anchorId: 'anc-dup', range: { startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 1 } },
+                ],
+            },
+            {
+                properties: { sheetId: 2, title: 'Second' },
+                commentAnchors: [
+                    { anchorId: 'anc-dup', range: { startRowIndex: 4, endRowIndex: 5, startColumnIndex: 3, endColumnIndex: 4 } },
+                ],
+            },
+        ],
+        comments: [
+            {
+                commentId: 'c-dup',
+                anchorId: 'anc-dup',
+                plainTextQuote: 'x',
+                status: 'OPEN',
+                headPost: { postId: 'p-dup', content: 'Dup', contentHtml: 'Dup', author: { displayName: 'A' } },
+                replies: [],
+            },
+        ],
+    });
+    assert.equal(dupDoc.comments[0].location.sheetId, 1);
+    assert.equal(dupDoc.comments[0].location.a1, 'First!A1');
+    assert.deepEqual(dupDoc.comments[0].location, sheets.getCommentLocation(dupDoc, 'anc-dup'));
 });
 
 test('addComment, replyToComment, and batchUpdate comment mutations encode and parse accurately', () => {
@@ -783,8 +862,24 @@ test('addComment, replyToComment, and batchUpdate comment mutations encode and p
                 spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/ss1/edit',
                 properties: { title: 'Forecast' },
                 commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED',
-                sheets: [],
-                comments: [],
+                sheets: [
+                    {
+                        properties: { sheetId: 7, title: 'Deals' },
+                        commentAnchors: [
+                            { anchorId: 'anc-7', range: { startRowIndex: 0, endRowIndex: 1, startColumnIndex: 1, endColumnIndex: 2 } },
+                        ],
+                    },
+                ],
+                comments: [
+                    {
+                        commentId: 'c-keep',
+                        anchorId: 'anc-7',
+                        plainTextQuote: 'Stage',
+                        status: 'OPEN',
+                        headPost: { postId: 'p-keep', content: 'Review header', contentHtml: 'Review header', author: { displayName: 'Ada' } },
+                        replies: [],
+                    },
+                ],
             },
         },
     });
@@ -799,10 +894,65 @@ test('addComment, replyToComment, and batchUpdate comment mutations encode and p
     );
     assert.equal(res.commentUpdateState, 'ALL_SAVED');
     assert.equal(res.updatedSpreadsheet.commentsViewMode, 'COMMENTS_VIEW_MODE_INCLUDED');
+    assert.deepEqual(res.updatedSpreadsheet.comments[0].location, {
+        anchorId: 'anc-7',
+        sheetId: 7,
+        sheetTitle: 'Deals',
+        range: { sheetId: 7, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 1, endColumnIndex: 2 },
+        a1: 'Deals!B1',
+    });
     assert.equal(host.requests[0].body.commentsViewMode, 'COMMENTS_VIEW_MODE_INCLUDED');
     assert.deepEqual(host.requests[0].body.requests, [
         { updateCommentPost: { commentId: 'c-new', postId: 'p-new', content: 'Edited' } },
         { deleteCommentReply: { commentId: 'c-new', postId: 'p-rep' } },
         { deleteComment: { commentId: 'c-new' } },
     ]);
+
+    // Top-level updateCommentPost, deleteCommentReply, deleteComment helpers
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: { spreadsheetId: 'ss1', commentUpdateState: 'ALL_SAVED', replies: [{}] },
+    });
+    sheets.updateCommentPost('https://docs.google.com/spreadsheets/d/ss1/edit#gid=0', 'c-new', 'p-new', 'Edited head post');
+    assert.deepEqual(host.checks[0], { capability: 'submilli/google-sheets.updateCommentPost', context: { spreadsheetId: 'ss1' } });
+    assert.deepEqual(host.requests[0].body, {
+        requests: [{ updateCommentPost: { commentId: 'c-new', postId: 'p-new', content: 'Edited head post' } }],
+    });
+
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: { spreadsheetId: 'ss1', commentUpdateState: 'ALL_SAVED', replies: [{}] },
+    });
+    sheets.deleteCommentReply('ss1', 'c-new', 'p-rep');
+    assert.deepEqual(host.checks[0], { capability: 'submilli/google-sheets.deleteCommentReply', context: { spreadsheetId: 'ss1' } });
+    assert.deepEqual(host.requests[0].body, {
+        requests: [{ deleteCommentReply: { commentId: 'c-new', postId: 'p-rep' } }],
+    });
+
+    reset();
+    on('POST', 'spreadsheets/ss1:batchUpdate', {
+        status: 200,
+        data: { spreadsheetId: 'ss1', commentUpdateState: 'ALL_SAVED', replies: [{}] },
+    });
+    sheets.deleteComment('ss1', 'c-new');
+    assert.deepEqual(host.checks[0], { capability: 'submilli/google-sheets.deleteComment', context: { spreadsheetId: 'ss1' } });
+    assert.deepEqual(host.requests[0].body, {
+        requests: [{ deleteComment: { commentId: 'c-new' } }],
+    });
+
+    // ALL_FAILED_UNKNOWN_REASON surfaces SheetsError('comment_failed') across all three helpers
+    for (const invoke of [
+        () => sheets.updateCommentPost('ss1', 'c-new', 'p-new', 'Edited'),
+        () => sheets.deleteCommentReply('ss1', 'c-new', 'p-rep'),
+        () => sheets.deleteComment('ss1', 'c-new'),
+    ]) {
+        reset();
+        on('POST', 'spreadsheets/ss1:batchUpdate', {
+            status: 200,
+            data: { spreadsheetId: 'ss1', commentUpdateState: 'ALL_FAILED_UNKNOWN_REASON', replies: [{}] },
+        });
+        assert.throws(invoke, (e) => e instanceof sheets.SheetsError && e.code === 'comment_failed');
+    }
 });

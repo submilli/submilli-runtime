@@ -6,7 +6,7 @@ Typed Google Sheets REST API v4 client for Submilli scripts and agents.
 
 - **Full typed spreadsheet model:** `getSpreadsheet` and `createSpreadsheet` return strongly-typed `Spreadsheet`, `Sheet`, `GridData`, `CellData`, `CellFormat`, `NamedRange`, `BasicFilter`, `FilterView`, `ConditionalFormatRule`, `ProtectedRange`, `EmbeddedChart`, and native cell-anchored `CommentThread` / `CommentAnchor` structures using plain CSS hex colors (`#RRGGBB`).
 - **Fast typed Values API:** `getValues`, `batchGetValues`, `updateValues`, `batchUpdateValues`, `appendValues`, `clearValues`, and `batchClearValues` read and write `CellValue[][]` (`string | number | boolean | null`) using A1 notation, defaulting writes to `USER_ENTERED` so numbers, dates, booleans, and `=FORMULAS` work naturally.
-- **Typed `batchUpdate` mutations & native comments:** Pass a discriminated union `SheetUpdate[]` covering tabs, cell values/formatting, borders, merges, copy/cut/paste, auto-fill, find/replace, rows/columns, sorting, filters, data validation, named ranges, conditional formatting, protection, charts, and native cell-anchored comments (`insertComment`, `addCommentReply`, `updateCommentPost`, `deleteComment`, `deleteCommentReply`), or use the ergonomic `addComment` and `replyToComment` helpers. Every style/property patch automatically computes Google's `fields` mask; pass `null` on clearable fields to reset them.
+- **Typed `batchUpdate` mutations & native comments:** Pass a discriminated union `SheetUpdate[]` covering tabs, cell values/formatting, borders, merges, copy/cut/paste, auto-fill, find/replace, rows/columns, sorting, filters, data validation, named ranges, conditional formatting, protection, charts, and native cell-anchored comments (`insertComment`, `addCommentReply`, `updateCommentPost`, `deleteComment`, `deleteCommentReply`), or use the ergonomic `addComment`, `replyToComment`, `updateCommentPost`, `deleteComment`, and `deleteCommentReply` helpers. Every style/property patch automatically computes Google's `fields` mask; pass `null` on clearable fields to reset them.
 - **One-call workbook creation:** `createSpreadsheet(title, { sheets })` creates multi-tab spreadsheets with initial headers, data rows, frozen/shaded header rows, and optional column auto-resizing.
 - **Pure in-memory helpers:** `getSheet`, `getCommentLocation`, `toRecords`, `fromRecords`, `toMarkdown`, `toCsv`, `findCells`, `columnToLetter`, `letterToColumn`, `parseA1`, and `formatA1`.
 - **Unified spreadsheet references:** Every spreadsheet-scoped function accepts either a raw `spreadsheetId` (same as `@submilli/google-drive` `file.id`) or a `https://docs.google.com/spreadsheets/d/<id>/...` URL.
@@ -44,6 +44,9 @@ submilli run script.ts --env-var GOOGLE_ACCESS_TOKEN
 | `submilli/google-sheets.batchUpdate` | `spreadsheetId` | Apply typed `SheetUpdate[]` structural, formatting, and comment mutations. |
 | `submilli/google-sheets.addComment` | `spreadsheetId` | Attach a native cell-anchored comment to a worksheet cell. |
 | `submilli/google-sheets.replyToComment` | `spreadsheetId` | Reply to, resolve, reopen, or reassign a comment thread. |
+| `submilli/google-sheets.updateCommentPost` | `spreadsheetId` | Edit a comment's first post (`thread.headPost.postId`) or a reply (`reply.postId`). |
+| `submilli/google-sheets.deleteComment` | `spreadsheetId` | Delete a comment thread and all of its replies. |
+| `submilli/google-sheets.deleteCommentReply` | `spreadsheetId` | Delete a single reply post from a comment thread. |
 
 ## Network & Secrets
 

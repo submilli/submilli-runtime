@@ -27,6 +27,15 @@ types for every document component and every update.
 <!-- submilli:if capability="submilli/google-docs.replyToComment" -->
 - reply to, resolve, reopen, or reassign comments with `replyToComment`
 <!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-docs.updateCommentPost" -->
+- edit a comment's first post (`thread.headPost.postId`) or a reply (`reply.postId`) with `updateCommentPost`
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-docs.deleteComment" -->
+- delete a comment thread with `deleteComment`
+<!-- submilli:endif -->
+<!-- submilli:if capability="submilli/google-docs.deleteCommentReply" -->
+- delete a single comment reply with `deleteCommentReply`
+<!-- submilli:endif -->
 
 Every operation accepts either a raw `documentId` (same as Google Drive
 `file.id` from `@submilli/google-drive`) or a `docs.google.com/document/d/<id>/...`
@@ -36,7 +45,8 @@ strings such as `"#1a73e8"` (or `null` in style patches to clear).
 <!-- submilli:if capability="submilli/google-docs.getDocument" -->
 
 `getDocument` always fetches all tabs (`includeTabsContent=true`) and returns
-`null` on 404. Pass `{ includeComments: true }` to also populate `doc.comments`,
+`null` on 404. Pass `{ includeComments: true }` to also populate `doc.comments`
+(with anchored UTF-16 `comment.ranges` pre-resolved on each anchored thread),
 `doc.suggestions`, and per-tab `commentAnchors` (automatically enabling
 `suggestionsViewMode: "SUGGESTIONS_INLINE"` as required by Google Docs).
 
@@ -46,7 +56,7 @@ strings such as `"#1a73e8"` (or `null` in style patches to clear).
 Use the pure in-memory helpers on any `Document`:
 - `toMarkdown(doc)` and `toPlainText(doc)` for readable content
 - `findText(doc, query)` to get exact UTF-16 `{ startIndex, endIndex, tabId, segmentId }` ranges for surgical `batchUpdate` edits or `addComment`
-- `getCommentRanges(doc, comment)` to resolve a comment thread's anchored UTF-16 ranges across tabs
+- `getCommentRanges(doc, anchorIdOrComment)` to look up anchored UTF-16 ranges by raw `anchorId` or thread (also pre-populated on `comment.ranges`)
 - `extractTables(doc)` to inspect tables with each cell's text and UTF-16 indices
 - `getTab(doc, tabIdOrTitle)` and `flattenTabs(doc)` for multi-tab navigation
 
@@ -66,7 +76,7 @@ suggested edits.
 Credentials are supplied internally; never request, accept, or pass an access
 token in package calls. Failures throw `DocsError`.
 
-<!-- submilli:if any="submilli/google-docs.createDocument submilli/google-docs.appendBlocks submilli/google-docs.insertBlocks submilli/google-docs.replaceAllText submilli/google-docs.batchUpdate submilli/google-docs.addComment submilli/google-docs.replyToComment" -->
+<!-- submilli:if any="submilli/google-docs.createDocument submilli/google-docs.appendBlocks submilli/google-docs.insertBlocks submilli/google-docs.replaceAllText submilli/google-docs.batchUpdate submilli/google-docs.addComment submilli/google-docs.replyToComment submilli/google-docs.updateCommentPost submilli/google-docs.deleteComment submilli/google-docs.deleteCommentReply" -->
 
 Do not blindly retry mutations when the outcome is uncertain.
 

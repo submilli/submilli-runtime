@@ -612,6 +612,13 @@ export interface CommentThread {
     commentId: string;
     /** ID of the `CommentAnchor` on a sheet; empty if unanchored. */
     anchorId: string;
+    /**
+     * Resolved sheet, `GridRange`, and formatted A1 address (e.g. `"Deals!C2"`) for this comment's
+     * anchor, populated automatically by `getSpreadsheet(..., { includeComments: true })` and
+     * `batchUpdate(..., { includeSpreadsheetInResponse: true, commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED" })`
+     * when anchored.
+     */
+    location?: CommentLocation;
     /** Plain-text snippet quoted from the cell when the comment was created. */
     plainTextQuote: string;
     /** Whether the thread is `"OPEN"` or `"RESOLVED"`. */

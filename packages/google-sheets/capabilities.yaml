@@ -38,8 +38,18 @@ provides:
 - name: submilli/google-sheets.createSpreadsheet
   description: Create a new Google Spreadsheet, optionally defining initial tabs with headers, data rows, frozen/styled header rows, and auto-resized columns.
   fields: {}
+- name: submilli/google-sheets.deleteComment
+  description: Delete a native Google Sheets comment thread and all of its replies.
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.deleteCommentReply
+  description: Delete a single reply post from a native Google Sheets comment thread.
+  fields:
+    spreadsheetId:
+      type: string
 - name: submilli/google-sheets.getSpreadsheet
-  description: 'Fetch a Google Spreadsheet''s metadata (and optionally cell grid data and comments), returning `null` when absent. Accepts either a raw spreadsheet ID (same as Drive `file.id`) or a `docs.google.com/spreadsheets/d/<id>/...` URL. Pass `{ includeComments: true }` to populate `spreadsheet.comments` and per-sheet `commentAnchors`.'
+  description: 'Fetch a Google Spreadsheet''s metadata (and optionally cell grid data and comments), returning `null` when absent. Accepts either a raw spreadsheet ID (same as Drive `file.id`) or a `docs.google.com/spreadsheets/d/<id>/...` URL. Pass `{ includeComments: true }` to populate `spreadsheet.comments` (with `comment.location` including A1 address pre-resolved for anchored comments) and per-sheet `commentAnchors`.'
   fields:
     spreadsheetId:
       type: string
@@ -50,6 +60,11 @@ provides:
       type: string
 - name: submilli/google-sheets.replyToComment
   description: Reply to, resolve, reopen, or reassign a native Google Sheets comment thread.
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.updateCommentPost
+  description: Edit the plain-text content of an existing comment post (either the first post via `thread.headPost.postId` or a reply via `reply.postId`).
   fields:
     spreadsheetId:
       type: string
