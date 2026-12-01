@@ -37,8 +37,8 @@ pub const MODULE_NAME: &str = "submilli:ws";
 
 pub use declaration::package_declaration;
 pub use transport::{
-    MatchScalar, TungsteniteWsClient, WsClient, WsError, WsFrame, WsFrameKind, WsOutcome,
-    WsProgress, WsRequest,
+    MatchScalar, TungsteniteWsClient, WsClient, WsError, WsFollowUp, WsFrame, WsFrameKind,
+    WsOutcome, WsProgress, WsReply, WsRequest,
 };
 
 const MAX_URL_BYTES: usize = 8 * 1024;
@@ -46,13 +46,16 @@ const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_MAX_BYTES: u64 = 1_048_576;
 const DEFAULT_MAX_FRAMES: u32 = 64;
 const MAX_FRAMES_CEILING: u32 = 1_024;
-const MAX_OUTBOUND_MESSAGES: usize = 16;
-const MAX_OUTBOUND_BYTES: usize = 1_048_576;
+const MAX_OUTBOUND_MESSAGES: usize = transport::MAX_OUTBOUND_MESSAGES;
+const MAX_OUTBOUND_BYTES: usize = transport::MAX_OUTBOUND_BYTES;
+const MAX_FOLLOW_UPS: usize = transport::MAX_FOLLOW_UPS;
 const MAX_HEADERS: usize = 64;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_SUBPROTOCOLS: usize = 16;
 const MAX_MATCH_JSON_ENTRIES: usize = 16;
 const MAX_MATCH_JSON_BYTES: usize = 4_096;
+const MAX_INJECT_JSON_ENTRIES: usize = 16;
+const MAX_INJECT_JSON_BYTES: usize = 4_096;
 
 pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     let engine = linker.engine().clone();
@@ -86,6 +89,7 @@ struct ExchangeOptions {
     headers: Vec<(String, String)>,
     subprotocols: Vec<String>,
     match_json: Option<BTreeMap<String, MatchScalar>>,
+    follow_ups: Vec<WsFollowUp>,
     timeout_ms: u64,
     max_bytes: u64,
     max_frames: u32,
@@ -119,9 +123,19 @@ async fn perform_exchange(
 
     transport::validate_headers(&options.headers).map_err(ws_error_to_wasmtime)?;
     transport::validate_subprotocols(&options.subprotocols).map_err(ws_error_to_wasmtime)?;
+    transport::validate_follow_ups(&messages, &options.follow_ups).map_err(ws_error_to_wasmtime)?;
 
-    let message_count = messages.len() as u64;
-    let payload_bytes: u64 = messages.iter().map(|m| m.byte_len() as u64).sum();
+    let message_count = (messages.len() + options.follow_ups.len()) as u64;
+    let payload_bytes: u64 = messages
+        .iter()
+        .map(|m| m.byte_len() as u64)
+        .chain(
+            options
+                .follow_ups
+                .iter()
+                .map(|s| s.message.byte_len() as u64),
+        )
+        .sum();
     let cap_context = serde_json::json!({
         "host": host_str,
         "path": path_str,
@@ -144,8 +158,13 @@ async fn perform_exchange(
     });
 
     // Deterministic pre-effect IO fuel across both live and replay runs.
-    let outbound_bytes =
-        outbound_io_bytes(&url, &options.headers, &options.subprotocols, &messages);
+    let outbound_bytes = outbound_io_bytes(
+        &url,
+        &options.headers,
+        &options.subprotocols,
+        &messages,
+        &options.follow_ups,
+    );
     fuel::charge(&mut *caller, fuel::IO, outbound_bytes)?;
 
     let request = WsRequest {
@@ -154,6 +173,7 @@ async fn perform_exchange(
         subprotocols: options.subprotocols,
         messages,
         match_json: options.match_json,
+        follow_ups: options.follow_ups,
         timeout_ms: options.timeout_ms,
         max_bytes: options.max_bytes,
         max_frames: options.max_frames,
@@ -287,6 +307,7 @@ fn read_options(
         headers: Vec::new(),
         subprotocols: Vec::new(),
         match_json: None,
+        follow_ups: Vec::new(),
         timeout_ms: DEFAULT_TIMEOUT_MS.min(max_timeout_ceiling),
         max_bytes: DEFAULT_MAX_BYTES.min(max_bytes_ceiling),
         max_frames: DEFAULT_MAX_FRAMES,
@@ -315,6 +336,9 @@ fn read_options(
     }
     if let Some(v) = present_field(caller, val, "matchJson")? {
         options.match_json = Some(read_match_json(caller, &v)?);
+    }
+    if let Some(v) = present_field(caller, val, "followUps")? {
+        options.follow_ups = read_follow_ups(caller, &v)?;
     }
     if let Some(v) = present_field(caller, val, "timeoutMs")? {
         let n = read_number_option(caller, &v, &intr.boxed_number, "timeoutMs")?;
@@ -430,6 +454,100 @@ fn read_match_json(
     Ok(map)
 }
 
+fn read_follow_ups(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+) -> wasmtime::Result<Vec<WsFollowUp>> {
+    let intr = intrinsic_types(&mut *caller)?;
+    if !is_a(caller, val, &intr.array)? {
+        return Err(type_error(
+            "ws.exchange: followUps must be an array of step objects",
+        ));
+    }
+    let storage = ArrayStorage::read(caller, val)?;
+    if storage.len as usize > MAX_FOLLOW_UPS {
+        return Err(range_error(format!(
+            "ws.exchange: at most {MAX_FOLLOW_UPS} follow-up steps allowed (got {})",
+            storage.len
+        )));
+    }
+    let elems = storage.snapshot(caller)?;
+    let mut out = Vec::with_capacity(elems.len());
+    let mut total_bytes: usize = 0;
+    for (idx, elem) in elems.iter().enumerate() {
+        if !is_a(caller, elem, &intr.object_shape)? {
+            return Err(type_error(format!(
+                "ws.exchange: followUps[{idx}] must be an object"
+            )));
+        }
+        let Some(msg_val) = present_field(caller, elem, "message")? else {
+            return Err(type_error(format!(
+                "ws.exchange: followUps[{idx}].message is required"
+            )));
+        };
+        let remaining = MAX_OUTBOUND_BYTES.saturating_sub(total_bytes);
+        let message = read_single_message(caller, &msg_val, remaining)?;
+        total_bytes = total_bytes.saturating_add(message.byte_len());
+
+        let match_json = if let Some(v) = present_field(caller, elem, "matchJson")? {
+            Some(read_match_json(caller, &v)?)
+        } else {
+            None
+        };
+        let inject_json = if let Some(v) = present_field(caller, elem, "injectJson")? {
+            read_inject_json(caller, &v)?
+        } else {
+            BTreeMap::new()
+        };
+        let from_step = if let Some(v) = present_field(caller, elem, "fromStep")? {
+            let n = read_number_option(
+                caller,
+                &v,
+                &intr.boxed_number,
+                &format!("followUps[{idx}].fromStep"),
+            )?;
+            Some(bounded_u64(n, 0, idx as u64, &format!("followUps[{idx}].fromStep"))? as u32)
+        } else {
+            None
+        };
+        out.push(WsFollowUp {
+            message,
+            match_json,
+            inject_json,
+            from_step,
+        });
+    }
+    Ok(out)
+}
+
+fn read_inject_json(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+) -> wasmtime::Result<BTreeMap<String, String>> {
+    let entries = object::bounded_plain_scalar_entries(
+        caller,
+        val,
+        MAX_INJECT_JSON_ENTRIES,
+        MAX_INJECT_JSON_BYTES,
+        "ws.exchange (injectJson)",
+    )?;
+    if entries.is_empty() {
+        return Err(range_error(
+            "ws.exchange: injectJson must contain at least 1 property",
+        ));
+    }
+    let mut map = BTreeMap::new();
+    for (target_path, scalar) in entries {
+        let PlainScalar::String(source_path) = scalar else {
+            return Err(type_error(
+                "ws.exchange (injectJson): every property value must be a JSON path string",
+            ));
+        };
+        map.insert(target_path, source_path);
+    }
+    Ok(map)
+}
+
 fn bounded_u64(value: f64, min: u64, max: u64, name: &str) -> wasmtime::Result<u64> {
     if !value.is_finite() || value.fract() != 0.0 || value < min as f64 || value > max as f64 {
         return Err(range_error(format!(
@@ -444,10 +562,15 @@ fn outbound_io_bytes(
     headers: &[(String, String)],
     subprotocols: &[String],
     messages: &[WsFrame],
+    follow_ups: &[WsFollowUp],
 ) -> u64 {
     let header_bytes: usize = headers.iter().map(|(k, v)| k.len() + v.len()).sum();
     let subprotocol_bytes: usize = subprotocols.iter().map(String::len).sum();
-    let msg_bytes: usize = messages.iter().map(WsFrame::byte_len).sum();
+    let msg_bytes: usize = messages
+        .iter()
+        .map(WsFrame::byte_len)
+        .chain(follow_ups.iter().map(|s| s.message.byte_len()))
+        .sum();
     (url.len() + header_bytes + subprotocol_bytes + msg_bytes) as u64
 }
 
@@ -506,6 +629,34 @@ fn ws_error_to_wasmtime(error: WsError) -> wasmtime::Error {
     }
 }
 
+fn write_reply_object(
+    caller: &mut Caller<'_, StoreData>,
+    reply: &WsReply,
+) -> wasmtime::Result<Val> {
+    let mut fields = BTreeMap::new();
+    let kind_str = write_submilli_string_struct(caller, reply.kind.as_str())?.to_anyref();
+    fields.insert("kind".to_string(), Val::AnyRef(Some(kind_str)));
+
+    match reply.kind {
+        WsFrameKind::Text => {
+            let text = std::str::from_utf8(&reply.payload).map_err(|_| {
+                fatal_host_error("ws.exchange: recorded text payload is not valid UTF-8")
+            })?;
+            let text_val = write_submilli_string_struct(caller, text)?.to_anyref();
+            fields.insert("text".to_string(), Val::AnyRef(Some(text_val)));
+        }
+        WsFrameKind::Binary => {
+            let bytes_val = write_submilli_uint8array_struct(caller, &reply.payload)?.to_anyref();
+            fields.insert("bytes".to_string(), Val::AnyRef(Some(bytes_val)));
+        }
+    }
+
+    let skipped = write_boxed_number_struct(caller, f64::from(reply.skipped_frames))?.to_anyref();
+    fields.insert("skippedFrames".to_string(), Val::AnyRef(Some(skipped)));
+
+    abi::new_object(caller, fields)
+}
+
 fn write_exchange_result(
     caller: &mut Caller<'_, StoreData>,
     outcome: WsOutcome,
@@ -535,6 +686,15 @@ fn write_exchange_result(
 
     let skipped = write_boxed_number_struct(caller, f64::from(outcome.skipped_frames))?.to_anyref();
     fields.insert("skippedFrames".to_string(), Val::AnyRef(Some(skipped)));
+
+    if !outcome.replies.is_empty() {
+        let mut built = Vec::with_capacity(outcome.replies.len());
+        for reply in &outcome.replies {
+            built.push(write_reply_object(caller, reply)?);
+        }
+        let replies_val = abi::new_array(caller, &built)?;
+        fields.insert("replies".to_string(), replies_val);
+    }
 
     abi::new_object(caller, fields)
 }

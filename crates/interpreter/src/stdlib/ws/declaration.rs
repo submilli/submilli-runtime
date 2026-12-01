@@ -60,6 +60,8 @@ pub fn package_declaration() -> PackageDeclaration {
         },
     );
 
+    insert_exchange_step_interface(&mut defs);
+    insert_exchange_reply_interface(&mut defs);
     insert_exchange_options_interface(&mut defs);
     insert_exchange_result_interface(&mut defs);
 
@@ -163,6 +165,37 @@ fn match_json_record_type() -> Type {
     }
 }
 
+fn inject_json_record_type() -> Type {
+    Type::Object {
+        fields: BTreeMap::new(),
+        index: Some(IndexSignature {
+            string_keyof_includes_number: false,
+            key: Box::new(Type::String),
+            value: Box::new(Type::String),
+            readonly: false,
+        }),
+        more_indexes: Vec::new(),
+    }
+}
+
+fn exchange_step_type() -> Type {
+    Type::InterfaceRef {
+        mangled: crate::mangle::package_symbol(MODULE_NAME, "ExchangeStep"),
+        package: crate::Package(MODULE_NAME.to_string()),
+        name: "ExchangeStep".to_string(),
+        args: Vec::new(),
+    }
+}
+
+fn exchange_reply_type() -> Type {
+    Type::InterfaceRef {
+        mangled: crate::mangle::package_symbol(MODULE_NAME, "ExchangeReply"),
+        package: crate::Package(MODULE_NAME.to_string()),
+        name: "ExchangeReply".to_string(),
+        args: Vec::new(),
+    }
+}
+
 fn exchange_options_type() -> Type {
     Type::InterfaceRef {
         mangled: crate::mangle::package_symbol(MODULE_NAME, "ExchangeOptions"),
@@ -179,6 +212,119 @@ fn exchange_result_type() -> Type {
         name: "ExchangeResult".to_string(),
         args: Vec::new(),
     }
+}
+
+fn insert_exchange_step_interface(defs: &mut PackageDeclaration) {
+    let mut properties = BTreeMap::new();
+    properties.insert(
+        "message".to_string(),
+        PropertySig {
+            ty: message_type(),
+            readonly: false,
+            intrinsic: false,
+            optional: false,
+            doc: ws_doc(
+                "/** Outbound WebSocket frame sent for this follow-up step. Must be a JSON object text frame when `injectJson` is set. */",
+            ),
+        },
+    );
+    insert_optional_property(
+        &mut properties,
+        "matchJson",
+        match_json_record_type(),
+        "/** Declarative matcher for skipping unsolicited frames while awaiting this step's reply. */",
+    );
+    insert_optional_property(
+        &mut properties,
+        "injectJson",
+        inject_json_record_type(),
+        "/** Copy scalar JSON values from a prior step's reply into this step's JSON object message before sending. Maps target dot-path (e.g. `\"sessionId\"`) to source dot-path (e.g. `\"result.sessionId\"`). */",
+    );
+    insert_optional_property(
+        &mut properties,
+        "fromStep",
+        Type::Number,
+        "/** Zero-based index of the prior reply that `injectJson` reads from (`0` = initial reply). Omit to read from the immediately preceding reply. */",
+    );
+
+    defs.types.insert(
+        "ExchangeStep".to_string(),
+        TypeSymbol {
+            name: "ExchangeStep".to_string(),
+            mangled_name: crate::mangle::package_symbol(MODULE_NAME, "ExchangeStep"),
+            declaration_span: Span::at(crate::FileId::WS),
+            kind: TypeKind::Interface {
+                extends: Vec::new(),
+                index: None,
+                more_indexes: Vec::new(),
+                generics: Default::default(),
+                methods: BTreeMap::new(),
+                properties,
+                call: None,
+                construct: None,
+                dispatch: Dispatch::VTable,
+                doc: ws_doc(
+                    "/** One bounded follow-up send/receive step executed on the same WebSocket connection. */",
+                ),
+            },
+        },
+    );
+}
+
+fn insert_exchange_reply_interface(defs: &mut PackageDeclaration) {
+    let mut properties = BTreeMap::new();
+    insert_readonly_property(
+        &mut properties,
+        "kind",
+        Type::union(vec![
+            Type::StringLiteral("text".to_string()),
+            Type::StringLiteral("binary".to_string()),
+        ]),
+        false,
+        "/** Matched reply frame kind for this step. */",
+    );
+    insert_readonly_property(
+        &mut properties,
+        "text",
+        Type::String,
+        true,
+        "/** UTF-8 text payload when `kind === \"text\"`. */",
+    );
+    insert_readonly_property(
+        &mut properties,
+        "bytes",
+        Type::Uint8Array,
+        true,
+        "/** Raw payload bytes when `kind === \"binary\"`. */",
+    );
+    insert_readonly_property(
+        &mut properties,
+        "skippedFrames",
+        Type::Number,
+        false,
+        "/** Count of unsolicited inbound data frames skipped while awaiting this step's reply. */",
+    );
+
+    defs.types.insert(
+        "ExchangeReply".to_string(),
+        TypeSymbol {
+            name: "ExchangeReply".to_string(),
+            mangled_name: crate::mangle::package_symbol(MODULE_NAME, "ExchangeReply"),
+            declaration_span: Span::at(crate::FileId::WS),
+            kind: TypeKind::Interface {
+                extends: Vec::new(),
+                index: None,
+                more_indexes: Vec::new(),
+                generics: Default::default(),
+                methods: BTreeMap::new(),
+                properties,
+                call: None,
+                construct: None,
+                dispatch: Dispatch::VTable,
+                doc: ws_doc("/** One matched reply captured during a multi-step exchange. */"),
+            },
+        },
+    );
 }
 
 fn insert_exchange_options_interface(defs: &mut PackageDeclaration) {
@@ -200,6 +346,12 @@ fn insert_exchange_options_interface(defs: &mut PackageDeclaration) {
         "matchJson",
         match_json_record_type(),
         "/** Declarative matcher for skipping unsolicited frames (such as CDP or JSON-RPC events). Plain object of 1–16 scalar entries (`string | number | boolean | null`). When omitted, the first inbound data frame completes the exchange. */",
+    );
+    insert_optional_property(
+        &mut properties,
+        "followUps",
+        Type::Array(Box::new(exchange_step_type())),
+        "/** Optional bounded follow-up steps (max 7) executed on the same connection after the initial reply. Each step may inject scalar JSON fields from an earlier step's reply into its outbound JSON object message. */",
     );
     insert_optional_property(
         &mut properties,
@@ -281,6 +433,13 @@ fn insert_exchange_result_interface(defs: &mut PackageDeclaration) {
         Type::Number,
         false,
         "/** Count of unsolicited inbound data frames skipped before the matched reply arrived. */",
+    );
+    insert_readonly_property(
+        &mut properties,
+        "replies",
+        Type::Array(Box::new(exchange_reply_type())),
+        true,
+        "/** Ordered replies for all steps (`[initial, ...followUps]`) when `options.followUps` was non-empty. Omitted on single-shot exchanges. */",
     );
 
     defs.types.insert(

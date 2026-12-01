@@ -1,4 +1,5 @@
 import { label } from "submilli:test";
+import { ExchangeReply } from "submilli:ws";
 import { BrowserbaseError } from "@submilli/browserbase-stagehand";
 import {
     browserbaseHttpError,
@@ -30,6 +31,22 @@ import {
     normalizeStartJson,
     stagehandStart,
 } from "../src/stagehand";
+import {
+    buildAttachToTargetRequest,
+    buildDescribeNodeRequest,
+    buildGetFullAXTreeRequest,
+    buildGetPartialAXTreeRequest,
+    buildGetTargetsRequest,
+    checkedBackendNodeId,
+    checkedMaxAxNodes,
+    isLikelyDynamicId,
+    normalizeAccessibilityTreeReply,
+    normalizeGetTargetsJson,
+    normalizeInspectNodeReplies,
+    parseAccessibilityTreeFrame,
+    parseInspectedNodeFrames,
+    parseScrubbedAttributes,
+} from "../src/inspect";
 
 function expectCode(code: string, action: () => void): void {
     let matched = false;
@@ -209,4 +226,261 @@ function main(): void {
     assert(normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"result":{}}', skippedFrames: 0 }) === true, "closeTarget empty object treated as true");
     expectCode("invalid_response", () => { normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"result":{"success":"yes"}}', skippedFrames: 0 }); });
     expectCode("cdp_error", () => { normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"error":{"code":-32000,"message":"No target"}}', skippedFrames: 0 }); });
+
+    label("CDP inspectNode and inspectAccessibility request builders and target resolution");
+    assert(checkedBackendNodeId(1) === 1 && checkedBackendNodeId(42) === 42, "valid backendNodeId");
+    expectCode("invalid_argument", () => { checkedBackendNodeId(0); });
+    expectCode("invalid_argument", () => { checkedBackendNodeId(-5); });
+    expectCode("invalid_argument", () => { checkedBackendNodeId(1.5); });
+    expectCode("invalid_argument", () => { checkedBackendNodeId(NaN); });
+    expectCode("invalid_argument", () => { checkedBackendNodeId(Infinity); });
+    assert(checkedMaxAxNodes(1) === 1 && checkedMaxAxNodes(200) === 200 && checkedMaxAxNodes(500) === 500, "valid maxNodes");
+    expectCode("invalid_argument", () => { checkedMaxAxNodes(0); });
+    expectCode("invalid_argument", () => { checkedMaxAxNodes(501); });
+    expectCode("invalid_argument", () => { checkedMaxAxNodes(2.5); });
+
+    assert(buildGetTargetsRequest() === '{"id":1,"method":"Target.getTargets","params":{}}', "getTargets payload");
+    assert(buildAttachToTargetRequest("TAB_7") === '{"id":1,"method":"Target.attachToTarget","params":{"targetId":"TAB_7","flatten":true}}', "attachToTarget payload");
+    assert(buildDescribeNodeRequest(42) === '{"id":2,"method":"DOM.describeNode","params":{"backendNodeId":42,"depth":1,"pierce":true}}', "describeNode payload");
+    assert(buildGetPartialAXTreeRequest(42) === '{"id":3,"method":"Accessibility.getPartialAXTree","params":{"backendNodeId":42,"fetchRelatives":true}}', "getPartialAXTree payload");
+    assert(buildGetFullAXTreeRequest() === '{"id":2,"method":"Accessibility.getFullAXTree","params":{}}', "getFullAXTree payload");
+
+    const resolvedTarget = normalizeGetTargetsJson({
+        kind: "text",
+        text: '{"id":1,"result":{"targetInfos":[{"targetId":"SW_1","type":"service_worker","url":"https://example.com/sw.js"},{"targetId":"BLANK_1","type":"page","url":"about:blank"},{"targetId":"PAGE_2","type":"page","url":"https://app.example.com/login"}]}}',
+        skippedFrames: 0,
+    });
+    assert(resolvedTarget === "PAGE_2", "prefers active non-blank page target");
+    const blankFallback = normalizeGetTargetsJson({
+        kind: "text",
+        text: '{"id":1,"result":{"targetInfos":[{"targetId":"BLANK_1","type":"page","url":"about:blank"}]}}',
+        skippedFrames: 0,
+    });
+    assert(blankFallback === "BLANK_1", "falls back to about:blank page when only blank page exists");
+    expectCode("not_found", () => {
+        normalizeGetTargetsJson({ kind: "text", text: '{"id":1,"result":{"targetInfos":[{"targetId":"SW_1","type":"service_worker"}]}}', skippedFrames: 0 });
+    });
+
+    label("DOM.describeNode strips input .value, sensitive attributes, editable text, and URL queries");
+    const domInputReply: ExchangeReply = {
+        kind: "text",
+        text: JSON.stringify({
+            id: 2,
+            result: {
+                node: {
+                    backendNodeId: 42,
+                    nodeType: 1,
+                    nodeName: "INPUT",
+                    localName: "input",
+                    attributes: [
+                        "type", "password",
+                        "name", "password",
+                        "id", "login-password",
+                        "autocomplete", "current-password",
+                        "data-testid", "pw-input",
+                        "value", "SuperSecretPassword123!",
+                        "defaultValue", "OldSecretPassword!",
+                        "aria-valuetext", "SuperSecretPassword123!",
+                        "data-csrf-token", "csrf_secret_999",
+                        "data-session-id", "sess_secret_888",
+                        "nonce", "nonce_777",
+                        "placeholder", "Enter your password",
+                        "required", "",
+                    ],
+                },
+            },
+        }),
+        skippedFrames: 0,
+    };
+    const axInputReply: ExchangeReply = {
+        kind: "text",
+        text: JSON.stringify({
+            id: 3,
+            result: {
+                nodes: [
+                    {
+                        nodeId: "ax1",
+                        backendDOMNodeId: 42,
+                        role: { type: "role", value: "textbox" },
+                        name: {
+                            type: "computedString",
+                            value: "Account Password",
+                            sources: [
+                                { type: "relatedElement", value: { type: "computedString", value: "Account Password" } },
+                            ],
+                        },
+                        value: { type: "string", value: "SuperSecretPassword123!" },
+                        properties: [
+                            { name: "required", value: { type: "boolean", value: true } },
+                            { name: "valuetext", value: { type: "string", value: "SuperSecretPassword123!" } },
+                        ],
+                    },
+                ],
+            },
+        }),
+        skippedFrames: 0,
+    };
+    const inspectedInput = normalizeInspectNodeReplies(
+        {
+            kind: "text",
+            text: axInputReply.text,
+            skippedFrames: 0,
+            replies: [
+                { kind: "text", text: '{"id":1,"result":{"sessionId":"S1"}}', skippedFrames: 0 },
+                domInputReply,
+                axInputReply,
+            ],
+        },
+        42,
+        "PAGE_2",
+    );
+    const inspectedJson = JSON.stringify(inspectedInput);
+    assert(!inspectedJson.includes("SuperSecretPassword123!"), "input value never leaks");
+    assert(!inspectedJson.includes("OldSecretPassword!"), "defaultValue never leaks");
+    assert(!inspectedJson.includes("csrf_secret_999"), "csrf token attribute dropped");
+    assert(!inspectedJson.includes("sess_secret_888"), "session attribute dropped");
+    assert(!inspectedJson.includes("nonce_777"), "nonce attribute dropped");
+    assert(inspectedInput.tag === "input" && inspectedInput.role === "textbox", "tag and role extracted");
+    assert(inspectedInput.accessibleName === "Account Password" && inspectedInput.label === "Account Password", "label and accessibleName extracted");
+    assert(inspectedInput.text === null && inspectedInput.states.required === true, "input text is null and required state preserved");
+    const attrNames = inspectedInput.attributes.map((a) => a.name);
+    assert(attrNames.includes("type") && attrNames.includes("name") && attrNames.includes("autocomplete") && attrNames.includes("data-testid"), "locator attrs kept");
+    assert(!attrNames.includes("value") && !attrNames.includes("defaultvalue") && !attrNames.includes("aria-valuetext"), "value attrs stripped");
+
+    label("ranked portable locator synthesis orders testid > name > autocomplete > stable id > role > label > css");
+    const kinds = inspectedInput.locators.map((l) => l.kind);
+    assert(
+        kinds.join(",") === "testid,name,autocomplete,id,role,label,css",
+        "expected exact locator ranking, got: " + kinds.join(","),
+    );
+    assert(inspectedInput.locators[0].selector === '[data-testid="pw-input"]' && inspectedInput.locators[0].rank === 1, "rank 1 testid");
+    assert(inspectedInput.locators[1].selector === 'input[name="password"]' && inspectedInput.locators[1].rank === 2, "rank 2 name");
+    assert(inspectedInput.locators[2].selector === 'input[autocomplete="current-password"]' && inspectedInput.locators[2].rank === 3, "rank 3 autocomplete");
+    assert(inspectedInput.locators[3].selector === "#login-password" && inspectedInput.locators[3].rank === 4, "rank 4 stable id");
+    assert(inspectedInput.locators[4].selector === 'role=textbox[name="Account Password"]' && inspectedInput.locators[4].rank === 5, "rank 5 role");
+    assert(inspectedInput.locators[5].selector === 'label="Account Password"' && inspectedInput.locators[5].rank === 6, "rank 6 label");
+    assert(inspectedInput.locators[6].rank === 7 && !inspectedInput.locators[6].selector.includes("value"), "rank 7 value-free css");
+
+    label("dynamic ids are demoted below role and label, and textarea/contenteditable text is redacted");
+    assert(isLikelyDynamicId(":r0:") && isLikelyDynamicId("mui-12345") && isLikelyDynamicId("550e8400-e29b-41d4-a716-446655440000"), "dynamic id detection");
+    assert(!isLikelyDynamicId("routing-number") && !isLikelyDynamicId("login_submit"), "stable id detection");
+
+    const textareaNode = parseInspectedNodeFrames(
+        {
+            kind: "text",
+            text: JSON.stringify({
+                id: 2,
+                result: {
+                    node: {
+                        backendNodeId: 55,
+                        localName: "textarea",
+                        attributes: ["id", ":r12:", "aria-label", "Bank routing notes", "autocomplete", "off"],
+                        children: [{ nodeType: 3, nodeValue: "021000021 private bank note" }],
+                    },
+                },
+            }),
+            skippedFrames: 0,
+        },
+        { kind: "text", text: '{"id":3,"error":{"code":-32000,"message":"AX unavailable"}}', skippedFrames: 0 },
+        55,
+        "PAGE_2",
+    );
+    assert(textareaNode.text === null && !JSON.stringify(textareaNode).includes("021000021"), "textarea child text redacted and AX error degrades gracefully");
+    const taKinds = textareaNode.locators.map((l) => l.kind);
+    assert(taKinds.indexOf("role") < taKinds.indexOf("id") && taKinds.indexOf("label") < taKinds.indexOf("id"), "dynamic id demoted below role and label");
+    assert(!taKinds.includes("autocomplete"), "autocomplete=off ignored");
+
+    const scrubbedUrlAttrs = parseScrubbedAttributes([
+        "href", "https://bank.example.com/reset?token=secret_tok#frag",
+        "action", "javascript:alert(1)",
+        "class", "css-1a2b3c hover:bg-blue-500 submit-btn",
+    ]);
+    assert(scrubbedUrlAttrs.length === 2, "javascript: action dropped");
+    assert(scrubbedUrlAttrs[0].name === "href" && scrubbedUrlAttrs[0].value === "https://bank.example.com/reset", "href query and fragment stripped");
+
+    label("shadow DOM hosts and clean button CSS fallback");
+    const shadowHostNode = parseInspectedNodeFrames(
+        {
+            kind: "text",
+            text: JSON.stringify({
+                id: 2,
+                result: {
+                    node: {
+                        backendNodeId: 77,
+                        localName: "my-bank-input",
+                        attributes: ["id", "routing-host", "class", "css-abcdef12 hover:ring-2 bank-field"],
+                        shadowRoots: [{ shadowRootType: "open", localName: "#document-fragment" }],
+                        children: [{ nodeType: 3, nodeValue: "Continue to transfer" }],
+                    },
+                },
+            }),
+            skippedFrames: 0,
+        },
+        undefined,
+        77,
+        "PAGE_2",
+    );
+    assert(shadowHostNode.shadowRootType === "open", "shadowRootType captured");
+    assert(shadowHostNode.shadowHosts.length === 1 && shadowHostNode.shadowHosts[0] === "my-bank-input#routing-host", "shadow host descriptor captured");
+    assert(shadowHostNode.text === "Continue to transfer", "non-editable text captured");
+    const cssLoc = shadowHostNode.locators.find((l) => l.kind === "css");
+    assert(cssLoc !== undefined && cssLoc.selector === "my-bank-input.bank-field", "noisy css classes skipped in fallback");
+
+    label("Accessibility.getFullAXTree strictly strips .value and editable StaticText descendants");
+    const fullAxReply: ExchangeReply = {
+        kind: "text",
+        text: JSON.stringify({
+            id: 2,
+            result: {
+                nodes: [
+                    { nodeId: "root", role: { value: "RootWebArea" }, name: { value: "Bank Login" }, childIds: ["h1", "input1", "btn1", "alert1", "ignored1"] },
+                    { nodeId: "h1", backendDOMNodeId: 10, role: { value: "heading" }, name: { value: "Add External Bank" }, properties: [{ name: "level", value: { value: 2 } }] },
+                    {
+                        nodeId: "input1",
+                        backendDOMNodeId: 42,
+                        role: { value: "textbox" },
+                        name: { value: "Routing Number" },
+                        description: { value: "9-digit ABA" },
+                        value: { value: "021000021" },
+                        properties: [
+                            { name: "editable", value: { value: "plaintext" } },
+                            { name: "required", value: { value: true } },
+                            { name: "valuetext", value: { value: "021000021" } },
+                        ],
+                        childIds: ["input1_gen"],
+                    },
+                    { nodeId: "input1_gen", role: { value: "generic" }, childIds: ["input1_text"] },
+                    { nodeId: "input1_text", role: { value: "StaticText" }, name: { value: "021000021" }, childIds: ["input1_inline"] },
+                    { nodeId: "input1_inline", role: { value: "InlineTextBox" }, name: { value: "021000021" } },
+                    { nodeId: "btn1", backendDOMNodeId: 43, role: { value: "button" }, name: { value: "Verify Account" }, properties: [{ name: "disabled", value: { value: false } }] },
+                    { nodeId: "alert1", backendDOMNodeId: 44, role: { value: "alert" }, name: { value: "Invalid routing number" } },
+                    { nodeId: "ignored1", ignored: true, backendDOMNodeId: 45, role: { value: "button" }, name: { value: "Hidden" } },
+                ],
+            },
+        }),
+        skippedFrames: 0,
+    };
+    const axSummary = normalizeAccessibilityTreeReply(
+        {
+            kind: "text",
+            text: fullAxReply.text,
+            skippedFrames: 0,
+            replies: [
+                { kind: "text", text: '{"id":1,"result":{"sessionId":"S1"}}', skippedFrames: 0 },
+                fullAxReply,
+            ],
+        },
+        "PAGE_2",
+        200,
+    );
+    const axSummaryJson = JSON.stringify(axSummary);
+    assert(!axSummaryJson.includes("021000021"), "typed textbox value and StaticText descendants never leak in AX summary");
+    assert(axSummary.totalNodes === 4 && !axSummary.truncated && axSummary.nodes.length === 4, "4 high-signal non-ignored nodes");
+    assert(axSummary.nodes[0].role === "heading" && axSummary.nodes[0].level === 2, "heading level preserved");
+    assert(axSummary.nodes[1].role === "textbox" && axSummary.nodes[1].name === "Routing Number" && axSummary.nodes[1].required === true && axSummary.nodes[1].backendNodeId === 42, "textbox label and metadata preserved");
+    assert(axSummary.nodes[2].role === "button" && axSummary.nodes[2].name === "Verify Account", "button preserved");
+    assert(axSummary.nodes[3].role === "alert" && axSummary.nodes[3].name === "Invalid routing number", "alert preserved");
+
+    const truncatedAx = parseAccessibilityTreeFrame(fullAxReply, "PAGE_2", 2);
+    assert(truncatedAx.totalNodes === 4 && truncatedAx.truncated === true && truncatedAx.nodes.length === 2, "maxNodes truncation works");
 }
