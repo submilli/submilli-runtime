@@ -4,7 +4,8 @@ const VISIBLE_DELAY_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const NAVIGATION_MAX_AGE_MS = 30_000;
 
-type InvitationTarget = HTMLElement & { dataset: DOMStringMap & { endpoint?: string; initialized?: string } };
+type InvitationTarget = HTMLElement & { dataset: DOMStringMap & { endpoint?: string; integration?: string; initialized?: string } };
+type Track = (event: string, properties: Record<string, unknown>) => void;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function docsPath(url: URL) { return url.pathname.replace(/\/$/, ''); }
@@ -36,12 +37,12 @@ function parseSuccess(response: Response) {
 export function createDocsInvitationController({
 	document, fetch, localStorage, sessionStorage, setTimeout, clearTimeout,
 	visible = () => document.visibilityState !== 'hidden', now = () => Date.now(),
-	abortController = globalThis.AbortController, mutationObserver = globalThis.MutationObserver,
+	abortController = globalThis.AbortController, mutationObserver = globalThis.MutationObserver, track = () => {},
 }: {
 	document: Document; fetch: typeof globalThis.fetch; localStorage?: Storage; sessionStorage?: Storage;
 	setTimeout?: typeof globalThis.setTimeout; clearTimeout?: typeof globalThis.clearTimeout;
 	visible?: () => boolean; now?: () => number; abortController?: typeof globalThis.AbortController;
-	mutationObserver?: typeof globalThis.MutationObserver;
+	mutationObserver?: typeof globalThis.MutationObserver; track?: Track;
 }) {
 	// Only a just-clicked docs link can carry engagement into a new document.
 	// Reloads and direct landings must earn it again; dismissal remains durable.
@@ -52,10 +53,17 @@ export function createDocsInvitationController({
 	let lastStartedAt: number | undefined;
 	let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
 	let dismissed = readStoredFlag(localStorage, DISMISSAL_KEY);
+	let shownThisView = false;
 	let current: InvitationTarget | undefined;
 	let overlayObserver: MutationObserver | undefined;
 	let activeRequest: { controller?: AbortController; timeout: ReturnType<typeof globalThis.setTimeout> | undefined } | undefined;
 
+	// Events carry no email or other reader input.
+	const report = (event: string, invitation: InvitationTarget) => {
+		try {
+			track(event, { page_path: new URL(document.baseURI).pathname, integration: invitation.dataset.integration || 'none' });
+		} catch { /* Analytics must never interrupt the invitation. */ }
+	};
 	const disconnectOverlayObserver = () => {
 		overlayObserver?.disconnect();
 		overlayObserver = undefined;
@@ -84,6 +92,7 @@ export function createDocsInvitationController({
 		if (!current || dismissed || !engaged || elapsed < VISIBLE_DELAY_MS || !visible() || overlaysVisible()) return;
 		current.hidden = false;
 		disconnectOverlayObserver();
+		if (!shownThisView) { shownThisView = true; report('docs_invitation_shown', current); }
 	};
 	const watchOverlays = () => {
 		if (overlayObserver || !mutationObserver || !document.body) return;
@@ -175,6 +184,8 @@ export function createDocsInvitationController({
 		const message = next.querySelector<HTMLElement>('[data-invitation-message]');
 		input?.addEventListener('input', () => input.setCustomValidity(''));
 		next.querySelector<HTMLButtonElement>('[data-invitation-dismiss]')?.addEventListener('click', () => {
+			// Closing the receipt after a saved email is not a dismissal.
+			if (!dismissed) report('docs_invitation_dismissed', next);
 			dismissed = true; stopTimer(); abortRequest(); storeFlag(localStorage, DISMISSAL_KEY); next.remove(); current = undefined;
 		});
 		form?.addEventListener('submit', async (event) => {
@@ -192,6 +203,7 @@ export function createDocsInvitationController({
 				if (!await parseSuccess(response)) throw new Error('submission failed');
 				if (dismissed || current !== next) return;
 				message.textContent = 'Thanks — we’ll be in touch.'; input.value = ''; form.hidden = true; storeFlag(localStorage, DISMISSAL_KEY); dismissed = true;
+				report('docs_invitation_submitted', next);
 			} catch {
 				if (dismissed || current !== next) return;
 				message.textContent = 'We couldn’t save that. Please try again.'; submit.disabled = false; submit.textContent = 'Let’s chat';
@@ -216,18 +228,18 @@ export function createDocsInvitationController({
 				&& now() - navigationIntent.createdAt <= NAVIGATION_MAX_AGE_MS)
 				storeNavigation(sessionStorage, navigationIntent.path, now());
 			navigationIntent = undefined;
-			elapsed = 0; engaged = false;
+			elapsed = 0; engaged = false; shownThisView = false;
 		},
 		onVisibilityChange() { if (visible()) { if (elapsed >= VISIBLE_DELAY_MS) revealOrWatch(); else schedule(); } else stopTimer(); },
 		get state() { return { elapsed, engaged, dismissed, visible: Boolean(current && !current.hidden) }; },
 	};
 }
 
-export function startDocsInvitation() {
+export function startDocsInvitation(track?: Track) {
 	if (typeof document === 'undefined') return;
 	let browserStorage: Storage | undefined; let sessionStorage: Storage | undefined;
 	try { browserStorage = localStorage; } catch {} try { sessionStorage = globalThis.sessionStorage; } catch {}
-	const controller = createDocsInvitationController({ document, fetch: globalThis.fetch.bind(globalThis), localStorage: browserStorage, sessionStorage });
+	const controller = createDocsInvitationController({ document, fetch: globalThis.fetch.bind(globalThis), localStorage: browserStorage, sessionStorage, track });
 	controller.bind();
 	document.addEventListener('visibilitychange', () => controller.onVisibilityChange());
 	window.addEventListener('pagehide', () => controller.pauseForNavigation());

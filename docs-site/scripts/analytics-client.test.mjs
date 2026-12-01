@@ -31,11 +31,12 @@ function browser({ consent, optedOut = false, search = '', session = new Map(), 
     set cookie(value) { cookieStore.value = value.split(';', 1)[0]; },
   };
   const source = readFileSync(new URL('../src/lib/analytics-client.ts', import.meta.url), 'utf8')
-    .replace(/^import .*;\n/gm, '').replaceAll('import.meta.env.PUBLIC_POSTHOG_KEY', "'test-key'").replaceAll('import.meta.env.PUBLIC_POSTHOG_HOST', "'https://test.invalid'");
+    .replace(/^import .*;\n/gm, '').replace(/^export /gm, '').replaceAll('import.meta.env.PUBLIC_POSTHOG_KEY', "'test-key'").replaceAll('import.meta.env.PUBLIC_POSTHOG_HOST', "'https://test.invalid'");
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const window = { addEventListener(name, fn) { listeners[name] = fn; } };
-  vm.runInNewContext(js, { posthog, attributionFor, mergeAttribution, safeUrl, location, document, window, localStorage: storageApi(storage), sessionStorage: storageApi(session), URL, URLSearchParams, Element });
-  return { events, buttons, listeners, location, options, storage, get stopped() { return stopped; }, get initCount() { return initCount; }, click(cta, analyticsLocation) { const target = new Element(); target.href = 'https://calendar.google.com/book?private=value'; target.dataset = { analyticsCta: cta, analyticsLocation }; listeners.click({ target }); } };
+  const context = { posthog, attributionFor, mergeAttribution, safeUrl, location, document, window, localStorage: storageApi(storage), sessionStorage: storageApi(session), URL, URLSearchParams, Element };
+  vm.runInNewContext(js, context);
+  return { events, buttons, listeners, location, options, storage, capture: context.capture, get stopped() { return stopped; }, get initCount() { return initCount; }, click(cta, analyticsLocation, analyticsIntegration) { const target = new Element(); target.href = 'https://calendar.google.com/book?private=value'; target.dataset = { analyticsCta: cta, analyticsLocation, analyticsIntegration }; listeners.click({ target }); } };
 }
 
 test('default tracking deduplicates route notification and emits next route', () => {
@@ -81,6 +82,27 @@ test('meeting click retains docs and canonical booking contracts', () => {
 test('invitation booking click is attributed to its actual location', () => {
   const b = browser(); b.click('meeting', 'docs-invitation');
   assert.equal(b.events.at(-1).properties.cta_location, 'docs-invitation');
+});
+
+test('invitation booking click carries its integration; other CTAs add none', () => {
+  const b = browser(); b.click('meeting', 'docs-invitation', 'openai_agents');
+  assert.deepEqual(b.events.slice(-2).map(event => [event.event, event.properties.integration]), [['docs_cta_clicked', 'openai_agents'], ['booking_cta_clicked', 'openai_agents']]);
+  b.click('meeting'); b.click('github');
+  assert.equal(b.events.slice(-5).some(event => 'integration' in event.properties), false);
+});
+
+test('invitation events use the shared capture contract and consent', () => {
+  const b = browser();
+  b.capture('docs_invitation_submitted', { page_path: '/docs/tutorials/connect-mastra/', integration: 'mastra' });
+  assert.deepEqual(JSON.parse(JSON.stringify(b.events.at(-1))), { event: 'docs_invitation_submitted', properties: { schema_version: 1, is_test: false, page_path: '/docs/tutorials/connect-mastra/', integration: 'mastra' } });
+  b.buttons.denied();
+  b.capture('docs_invitation_dismissed', { page_path: '/docs/', integration: 'none' });
+  assert.equal(b.events.at(-1).event, 'docs_invitation_submitted');
+  for (const options of [{ consent: 'denied' }, { optedOut: true }, { search: '?analytics_test=1' }, { hostname: 'preview.onrender.com' }]) {
+    const suppressed = browser(options);
+    suppressed.capture('docs_invitation_shown', { page_path: '/docs/', integration: 'none' });
+    assert.equal(suppressed.events.some(event => event.event === 'docs_invitation_shown'), false);
+  }
 });
 
 test('team opt-out link stops initialization even when storage is unavailable', () => {

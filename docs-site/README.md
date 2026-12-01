@@ -256,7 +256,11 @@ The event inventory is `$pageview` (`page_path`, `$current_url`),
 `booking_cta_clicked` contract (`cta_location: docs` or `docs-invitation`,
 `booking_provider: google_calendar`, `destination`, `external`) so website
 funnels can include docs traffic. CTA IDs cover `meeting`, `website`, `github`,
-`agent_setup`, `view_markdown`, and `agent_docs`.
+`agent_setup`, `view_markdown`, and `agent_docs`. The reader invitation adds
+`docs_invitation_shown`, `docs_invitation_submitted`, and
+`docs_invitation_dismissed` (`page_path`, `integration`), and its meeting link's
+`docs_cta_clicked` and `booking_cta_clicked` also carry `integration`; see
+"Reader invitation" below. Every event carries `schema_version: 1` and `is_test`.
 Synthetic verification can add `?analytics_test=1` (or a verification UTM). The
 marker is sticky for the browser tab session, but marked sessions are suppressed:
 the SDK does not initialize and no events are captured, including after navigating
@@ -285,6 +289,21 @@ an email form plus the same Google scheduler as the header. It takes no
 focus and does not block navigation. Set `PUBLIC_CONTACT_ENDPOINT` to a verified
 production contact-intake URL to enable it; without an endpoint it stays hidden.
 Excluded routes include 404, hidden sidebar pages and standalone video embeds.
+
+On the harness tutorials the headline names the integration, for example
+"Building with OpenAI Agents?". `src/lib/docs-invitation.ts` maps those page
+slugs to integration IDs (`deep_agents`, `mastra`, `openai_agents`,
+`claude_agent_sdk`, `vercel_ai_sdk`); every other page reads "Building with
+Submilli?" with the integration `none`.
+
+The invitation reports through the docs analytics client, so its consent,
+opt-out, preview and test-session rules apply. It emits `docs_invitation_shown`
+once per page view when it becomes visible, `docs_invitation_submitted` only
+after the endpoint confirms `{ "ok": true }`, and `docs_invitation_dismissed`
+when the reader closes it before saving an email. Each carries `page_path`,
+`integration`, and `schema_version: 1`. The meeting link's
+`data-analytics-integration` adds `integration` to its click events. The
+contact payload does not include the integration.
 
 The endpoint accepts JSON `{ "email": "reader@example.com", "form_id": "docs-invitation" }`
 and must return a 2xx `{ "ok": true }` only after durable contact storage.

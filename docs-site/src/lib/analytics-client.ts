@@ -78,7 +78,7 @@ function applyQueryOptOut() {
 	return false;
 }
 
-function capture(event: string, properties: Record<string, unknown> = {}) {
+export function capture(event: string, properties: Record<string, unknown> = {}) {
 	if (!active || posthog.has_opted_out_capturing()) return;
 	try {
 		posthog.capture(event, {
@@ -114,10 +114,12 @@ function instrumentClicks() {
 		capture('link_clicked', { destination, external: url.host !== location.host });
 		const cta = anchor.dataset.analyticsCta;
 		if (cta) {
+			const integration = anchor.dataset.analyticsIntegration;
 			capture('docs_cta_clicked', {
 				cta_id: cta,
 				destination,
 				external: url.host !== location.host,
+				...(integration ? { integration } : {}),
 			});
 			if (cta === 'meeting') {
 				capture('booking_cta_clicked', {
@@ -125,6 +127,7 @@ function instrumentClicks() {
 					booking_provider: 'google_calendar',
 					destination,
 					external: url.host !== location.host,
+					...(integration ? { integration } : {}),
 				});
 			}
 		}
