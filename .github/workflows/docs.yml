@@ -116,3 +116,32 @@ jobs:
           else
             notice "No Render preview deployment was found for this commit. If Pull Request Previews are not enabled on the submilli-docs service on Render, see docs-site/README.md, section 'Pull request previews', for the one-time setup. Until a preview exists, download the documentation-site artifact from this run."
           fi
+
+  web-vitals:
+    name: Web vitals
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: documentation-site
+          path: docs-site/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+      - name: Check page load (LCP, layout shift, blocking time, script weight)
+        uses: treosh/lighthouse-ci-action@v12
+        with:
+          configPath: docs-site/lighthouserc.json
+          uploadArtifacts: true
+          artifactName: web-vitals-reports
+      # Run both checks even when the first fails, so one run reports everything.
+      - name: Check click response (INP)
+        if: ${{ !cancelled() }}
+        run: |
+          npm --prefix docs-site ci
+          npm --prefix docs-site run check:interaction-latency

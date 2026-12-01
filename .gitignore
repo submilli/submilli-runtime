@@ -21,6 +21,8 @@ node_modules/
 # Static documentation site
 /docs-site/.astro/
 /docs-site/dist/
+# Local Lighthouse CI reports
+/.lighthouseci/
 
 # Claude Design handoff bundle, read locally and never published
 /docs-site/design-export/
