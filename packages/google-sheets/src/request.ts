@@ -1,6 +1,7 @@
 import { parse } from "submilli:url";
 import { validationError } from "./errors";
 import {
+    AddCommentReplyUpdate,
     BasicChartSpecInput,
     BasicFilter,
     BooleanCondition,
@@ -11,12 +12,15 @@ import {
     CellValue,
     ChartPositionInput,
     ColorHex,
+    CommentAction,
+    CommentsViewMode,
     DataValidationRule,
     DateTimeRenderOption,
     Dimension,
     DimensionPropertiesPatch,
     DimensionRange,
     FilterCriteria,
+    GetSpreadsheetOptions,
     GridCoordinate,
     GridRange,
     InitialSheetSpec,
@@ -36,12 +40,19 @@ const SPREADSHEET_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const DIGITS_PATTERN = /^\d+$/;
 const HEX_LONG = /^#[0-9a-fA-F]{6}$/;
 const HEX_SHORT = /^#[0-9a-fA-F]{3}$/;
+const MAX_COMMENT_UTF8_BYTES = 2048;
 
 const VALID_DIMENSIONS: Dimension[] = ["ROWS", "COLUMNS"];
 const VALID_VALUE_INPUT: ValueInputOption[] = ["RAW", "USER_ENTERED"];
 const VALID_VALUE_RENDER: ValueRenderOption[] = ["FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"];
 const VALID_DATE_RENDER: DateTimeRenderOption[] = ["SERIAL_NUMBER", "FORMATTED_STRING"];
 const VALID_INSERT_DATA: InsertDataOption[] = ["OVERWRITE", "INSERT_ROWS"];
+const VALID_COMMENTS_MODES: CommentsViewMode[] = [
+    "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS",
+    "COMMENTS_VIEW_MODE_OMITTED",
+    "COMMENTS_VIEW_MODE_INCLUDED",
+];
+const VALID_COMMENT_ACTIONS: CommentAction[] = ["RESOLVE", "REOPEN"];
 
 interface EncodedPatch {
     body: Record<string, unknown>;
@@ -101,6 +112,30 @@ export function validateValueInputOption(opt: ValueInputOption): ValueInputOptio
         throw validationError("invalid_input", "Unsupported valueInputOption: " + JSON.stringify(opt));
     }
     return opt;
+}
+
+export function validateCommentsViewMode(mode: CommentsViewMode): CommentsViewMode {
+    if (!VALID_COMMENTS_MODES.includes(mode)) {
+        throw validationError("invalid_input", "Unsupported commentsViewMode: " + JSON.stringify(mode));
+    }
+    return mode;
+}
+
+export function resolveCommentsViewMode(options: GetSpreadsheetOptions): CommentsViewMode | undefined {
+    let commentsViewMode = options.commentsViewMode !== undefined
+        ? validateCommentsViewMode(options.commentsViewMode)
+        : undefined;
+    if (options.includeComments === true) {
+        if (commentsViewMode !== undefined && commentsViewMode !== "COMMENTS_VIEW_MODE_INCLUDED") {
+            throw validationError("invalid_input", "includeComments: true conflicts with commentsViewMode: " + commentsViewMode);
+        }
+        commentsViewMode = "COMMENTS_VIEW_MODE_INCLUDED";
+    } else if (options.includeComments === false) {
+        if (commentsViewMode !== undefined && commentsViewMode !== "COMMENTS_VIEW_MODE_OMITTED") {
+            throw validationError("invalid_input", "includeComments: false conflicts with commentsViewMode: " + commentsViewMode);
+        }
+    }
+    return commentsViewMode;
 }
 
 export function validateValueRenderOption(opt: ValueRenderOption): ValueRenderOption {
@@ -192,6 +227,8 @@ export function encodeUpdate(update: SheetUpdate): Record<string, unknown> {
     if (f !== null) return f;
     const r = encodeRuleAndChartUpdate(update);
     if (r !== null) return r;
+    const cm = encodeCommentUpdate(update);
+    if (cm !== null) return cm;
     throw validationError("invalid_input", "Unsupported SheetUpdate kind");
 }
 
@@ -721,6 +758,125 @@ function encodeRuleAndChartUpdate(update: SheetUpdate): Record<string, unknown> 
         };
     }
     return null;
+}
+
+function encodeCommentUpdate(update: SheetUpdate): Record<string, unknown> | null {
+    if (update.kind === "insertComment") {
+        const payload: Record<string, unknown> = {
+            coordinate: gridCoordinateApi(update.coordinate, "insertComment.coordinate"),
+            content: requireBoundedText(update.content, "insertComment.content"),
+        };
+        if (update.assigneeEmailAddress !== undefined) {
+            payload["assigneeEmailAddress"] = requireBoundedText(
+                update.assigneeEmailAddress,
+                "insertComment.assigneeEmailAddress",
+            );
+        }
+        return { insertComment: payload };
+    }
+    if (update.kind === "addCommentReply") {
+        return encodeAddCommentReply(update);
+    }
+    if (update.kind === "updateCommentPost") {
+        return {
+            updateCommentPost: {
+                commentId: requireNonEmpty(update.commentId, "updateCommentPost.commentId"),
+                postId: requireNonEmpty(update.postId, "updateCommentPost.postId"),
+                content: requireBoundedText(update.content, "updateCommentPost.content"),
+            },
+        };
+    }
+    if (update.kind === "deleteComment") {
+        return {
+            deleteComment: {
+                commentId: requireNonEmpty(update.commentId, "deleteComment.commentId"),
+            },
+        };
+    }
+    if (update.kind === "deleteCommentReply") {
+        return {
+            deleteCommentReply: {
+                commentId: requireNonEmpty(update.commentId, "deleteCommentReply.commentId"),
+                postId: requireNonEmpty(update.postId, "deleteCommentReply.postId"),
+            },
+        };
+    }
+    return null;
+}
+
+function encodeAddCommentReply(update: AddCommentReplyUpdate): Record<string, unknown> {
+    const commentId = requireNonEmpty(update.commentId, "addCommentReply.commentId");
+    const post: Record<string, unknown> = {};
+    let action: CommentAction | undefined;
+    if (update.commentAction !== undefined) {
+        action = validateCommentAction(update.commentAction);
+        post["commentAction"] = action;
+    }
+    if (update.content !== undefined && update.content.trim().length > 0) {
+        post["content"] = requireBoundedUtf8(update.content, MAX_COMMENT_UTF8_BYTES, "addCommentReply.content");
+    } else if (action === undefined) {
+        throw validationError(
+            "invalid_input",
+            "addCommentReply requires non-empty content or commentAction (RESOLVE or REOPEN)",
+        );
+    }
+    if (update.assigneeEmail !== undefined) {
+        if (action !== undefined) {
+            throw validationError("invalid_input", "addCommentReply.assigneeEmail cannot be combined with commentAction");
+        }
+        post["assigneeEmail"] = requireBoundedText(update.assigneeEmail, "addCommentReply.assigneeEmail");
+    }
+    return {
+        addCommentReply: {
+            commentId: commentId,
+            post: post,
+        },
+    };
+}
+
+function validateCommentAction(action: CommentAction): CommentAction {
+    if (!VALID_COMMENT_ACTIONS.includes(action)) {
+        throw validationError("invalid_input", "Unsupported commentAction: " + JSON.stringify(action));
+    }
+    return action;
+}
+
+function requireBoundedText(value: string, label: string): string {
+    return requireBoundedUtf8(requireNonEmpty(value, label), MAX_COMMENT_UTF8_BYTES, label);
+}
+
+function requireBoundedUtf8(value: string, maxBytes: number, label: string): string {
+    const bytes = utf8ByteLength(value);
+    if (bytes > maxBytes) {
+        throw validationError(
+            "invalid_input",
+            label + " must not exceed " + maxBytes.toString() + " UTF-8 bytes (got " + bytes.toString() + ")",
+        );
+    }
+    return value;
+}
+
+function utf8ByteLength(value: string): number {
+    let bytes = 0;
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x7f) {
+            bytes += 1;
+        } else if (code <= 0x7ff) {
+            bytes += 2;
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+            const next = value.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                bytes += 4;
+                i += 1;
+            } else {
+                bytes += 3;
+            }
+        } else {
+            bytes += 3;
+        }
+    }
+    return bytes;
 }
 
 // ---------------------------------------------------------------------------

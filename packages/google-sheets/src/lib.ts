@@ -22,6 +22,8 @@ import {
     encodeValuesGrid,
     normalizeSpreadsheetId,
     requireRange,
+    resolveCommentsViewMode,
+    validateCommentsViewMode,
     validateDateTimeRenderOption,
     validateDimension,
     validateInitialSheets,
@@ -30,6 +32,7 @@ import {
     validateValueRenderOption,
 } from "./request";
 import {
+    AddCommentOptions,
     AppendValuesOptions,
     AppendValuesResult,
     BatchClearValuesResult,
@@ -39,13 +42,18 @@ import {
     BatchUpdateValuesResult,
     CellValue,
     ClearValuesResult,
+    CommentPost,
+    CommentThread,
     CreateSpreadsheetOptions,
     DateTimeRenderOption,
     GetSpreadsheetOptions,
     GetValuesOptions,
+    GridCoordinate,
     InitialSheetSpec,
+    ReplyToCommentInput,
     SheetUpdate,
     Spreadsheet,
+    UpdateReply,
     UpdateValuesOptions,
     UpdateValuesResult,
     ValueRange,
@@ -59,6 +67,7 @@ export {
     findCells,
     formatA1,
     fromRecords,
+    getCommentLocation,
     getSheet,
     letterToColumn,
     parseA1,
@@ -68,6 +77,8 @@ export {
 } from "./helpers";
 export type {
     AddChartUpdate,
+    AddCommentOptions,
+    AddCommentReplyUpdate,
     AddConditionalFormatRuleUpdate,
     AddFilterViewUpdate,
     AddNamedRangeUpdate,
@@ -103,6 +114,14 @@ export type {
     ClearBasicFilterUpdate,
     ClearValuesResult,
     ColorHex,
+    CommentAction,
+    CommentAnchor,
+    CommentLocation,
+    CommentPost,
+    CommentsViewMode,
+    CommentThread,
+    CommentThreadStatus,
+    CommentUpdateState,
     ConditionalFormatRule,
     ConditionType,
     ConditionValue,
@@ -111,6 +130,8 @@ export type {
     CutPasteUpdate,
     DataValidationRule,
     DateTimeRenderOption,
+    DeleteCommentReplyUpdate,
+    DeleteCommentUpdate,
     DeleteConditionalFormatRuleUpdate,
     DeleteDimensionUpdate,
     DeleteDuplicatesUpdate,
@@ -140,6 +161,7 @@ export type {
     GridRange,
     HorizontalAlign,
     InitialSheetSpec,
+    InsertCommentUpdate,
     InsertDataOption,
     InsertDimensionUpdate,
     InsertRangeUpdate,
@@ -154,9 +176,11 @@ export type {
     PasteDataUpdate,
     PasteOrientation,
     PasteType,
+    PostAuthor,
     ProtectedRange,
     RecalculationInterval,
     RepeatCellUpdate,
+    ReplyToCommentInput,
     RowData,
     SetBasicFilterUpdate,
     SetDataValidationUpdate,
@@ -180,6 +204,7 @@ export type {
     UpdateBordersUpdate,
     UpdateCellsUpdate,
     UpdateChartSpecUpdate,
+    UpdateCommentPostUpdate,
     UpdateConditionalFormatRuleUpdate,
     UpdateDimensionPropertiesUpdate,
     UpdateNamedRangeUpdate,
@@ -209,17 +234,18 @@ interface ResponseRenderOptions {
 }
 
 /**
- * Fetch a Google Spreadsheet's metadata (and optionally cell grid data), returning `null` when absent.
+ * Fetch a Google Spreadsheet's metadata (and optionally cell grid data and comments), returning `null` when absent.
  * Accepts either a raw spreadsheet ID (same as Drive `file.id`) or a `docs.google.com/spreadsheets/d/<id>/...` URL.
+ * Pass `{ includeComments: true }` to populate `spreadsheet.comments` and per-sheet `commentAnchors`.
  * @param spreadsheetRef Spreadsheet ID or Google Sheets URL.
- * @param options Optional `includeGridData` and A1 `ranges` filter.
+ * @param options Optional `includeGridData`, A1 `ranges` filter, `commentsViewMode`, or `includeComments`.
  * @returns The parsed `Spreadsheet`, or `null` when the spreadsheet does not exist (HTTP 404).
  * @capability submilli/google-sheets.getSpreadsheet { spreadsheetId: string }
  */
 export function getSpreadsheet(spreadsheetRef: string, options: GetSpreadsheetOptions = {}): Spreadsheet | null {
     const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
     check("submilli/google-sheets.getSpreadsheet", { spreadsheetId: spreadsheetId });
-    return fetchSpreadsheet(spreadsheetId, options.includeGridData === true, options.ranges);
+    return fetchSpreadsheet(spreadsheetId, options);
 }
 
 /**
@@ -469,12 +495,12 @@ export function batchClearValues(spreadsheetRef: string, ranges: string[]): Batc
 /**
  * Apply an atomic batch of strongly-typed `SheetUpdate` mutations (tabs, formatting, borders,
  * merges, dimensions, sorting, filters, validation, named ranges, conditional formatting,
- * protection, and charts). Every style and property patch computes Google's `fields` mask
- * automatically; pass `null` on clearable properties to reset them.
+ * protection, charts, and comments). Every style and property patch computes Google's `fields`
+ * mask automatically; pass `null` on clearable properties to reset them.
  * @param spreadsheetRef Spreadsheet ID or Google Sheets URL.
  * @param updates Non-empty array of typed `SheetUpdate` mutations.
- * @param options Optional response snapshot flags (`includeSpreadsheetInResponse`, `responseRanges`, `responseIncludeGridData`).
- * @returns Typed `UpdateReply[]` in request order and optional `updatedSpreadsheet`.
+ * @param options Optional response snapshot flags (`includeSpreadsheetInResponse`, `responseRanges`, `responseIncludeGridData`, `commentsViewMode`).
+ * @returns Typed `UpdateReply[]` in request order, optional `updatedSpreadsheet`, and optional `commentUpdateState`.
  * @capability submilli/google-sheets.batchUpdate { spreadsheetId: string }
  */
 export function batchUpdate(
@@ -487,17 +513,78 @@ export function batchUpdate(
     return sendBatchUpdate(spreadsheetId, updates, options);
 }
 
+/**
+ * Attach a native cell-anchored comment directly to a worksheet cell in Google Sheets.
+ * @param spreadsheetRef Spreadsheet ID or Google Sheets URL.
+ * @param coordinate Target cell coordinate (`{ sheetId, rowIndex, columnIndex }`).
+ * @param content Plain-text comment body (non-empty, at most 2048 UTF-8 bytes).
+ * @param options Optional `assigneeEmailAddress`.
+ * @returns The newly created `CommentThread` with its `commentId`, `anchorId`, and `plainTextQuote`.
+ * @capability submilli/google-sheets.addComment { spreadsheetId: string }
+ */
+export function addComment(
+    spreadsheetRef: string,
+    coordinate: GridCoordinate,
+    content: string,
+    options: AddCommentOptions = {},
+): CommentThread {
+    const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
+    check("submilli/google-sheets.addComment", { spreadsheetId: spreadsheetId });
+    const first = sendCommentUpdate(spreadsheetId, {
+        kind: "insertComment",
+        coordinate: coordinate,
+        content: content,
+        assigneeEmailAddress: options.assigneeEmailAddress,
+    });
+    if (first === undefined || first.kind !== "insertComment") {
+        throw new SheetsError("invalid_response", "Google Sheets did not return the created comment thread", 0);
+    }
+    return first.commentThread;
+}
+
+/**
+ * Reply to, resolve, reopen, or reassign a native Google Sheets comment thread.
+ * @param spreadsheetRef Spreadsheet ID or Google Sheets URL.
+ * @param commentId Target comment thread ID (`CommentThread.commentId`).
+ * @param input Reply `content`, optional `commentAction` (`"RESOLVE"` or `"REOPEN"`), and/or `assigneeEmail`.
+ * @returns The newly created reply `CommentPost`.
+ * @capability submilli/google-sheets.replyToComment { spreadsheetId: string }
+ */
+export function replyToComment(
+    spreadsheetRef: string,
+    commentId: string,
+    input: ReplyToCommentInput,
+): CommentPost {
+    const spreadsheetId = normalizeSpreadsheetId(spreadsheetRef);
+    check("submilli/google-sheets.replyToComment", { spreadsheetId: spreadsheetId });
+    const first = sendCommentUpdate(spreadsheetId, {
+        kind: "addCommentReply",
+        commentId: commentId,
+        content: input.content,
+        commentAction: input.commentAction,
+        assigneeEmail: input.assigneeEmail,
+    });
+    if (first === undefined || first.kind !== "addCommentReply") {
+        throw new SheetsError("invalid_response", "Google Sheets did not return the created comment reply", 0);
+    }
+    return first.post;
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers (ordered below their callers)
 // ---------------------------------------------------------------------------
 
 function fetchSpreadsheet(
     spreadsheetId: string,
-    includeGridData: boolean,
-    ranges: string[] | undefined,
+    options: GetSpreadsheetOptions,
 ): Spreadsheet | null {
     const parts: string[] = [];
-    if (includeGridData) parts.push("includeGridData=true");
+    if (options.includeGridData === true) parts.push("includeGridData=true");
+    const commentsMode = resolveCommentsViewMode(options);
+    if (commentsMode !== undefined) {
+        parts.push("commentsViewMode=" + encodeComponent(commentsMode));
+    }
+    const ranges = options.ranges;
     if (ranges !== undefined && ranges.length > 0) {
         for (const r of ranges) {
             parts.push("ranges=" + encodeComponent(requireRange(r, "ranges[]")));
@@ -648,11 +735,22 @@ function sendBatchUpdateValues(
     return parseBatchUpdateValuesResult(parseJson(sheetsPost(path, payload)));
 }
 
+function sendCommentUpdate(spreadsheetId: string, update: SheetUpdate): UpdateReply | undefined {
+    const res = sendBatchUpdate(spreadsheetId, [update], {});
+    if (res.commentUpdateState === "ALL_FAILED_UNKNOWN_REASON") {
+        throw new SheetsError("comment_failed", "Google Sheets reported that comment updates failed", 0);
+    }
+    return res.replies.length > 0 ? res.replies[0] : undefined;
+}
+
 function sendBatchUpdate(
     spreadsheetId: string,
     updates: SheetUpdate[],
     options: BatchUpdateOptions,
 ): BatchUpdateResult {
+    const commentsViewMode = options.commentsViewMode !== undefined
+        ? validateCommentsViewMode(options.commentsViewMode)
+        : undefined;
     if (updates.length === 0) {
         throw validationError("empty_updates", "updates cannot be empty");
     }
@@ -670,6 +768,9 @@ function sendBatchUpdate(
         }
         if (options.responseIncludeGridData === true) {
             payload["responseIncludeGridData"] = true;
+        }
+        if (commentsViewMode !== undefined) {
+            payload["commentsViewMode"] = commentsViewMode;
         }
     }
     const path = "spreadsheets/" + encodeComponent(spreadsheetId) + ":batchUpdate";

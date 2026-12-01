@@ -2,6 +2,7 @@
 // Each allowed call passes main's capability check and stops at `@submilli/google-sheets`
 // denied at `secrets.get`; each disallowed call stops at `main` denied at the package capability.
 import {
+    addComment,
     appendValues,
     batchClearValues,
     batchGetValues,
@@ -11,6 +12,7 @@ import {
     createSpreadsheet,
     getSpreadsheet,
     getValues,
+    replyToComment,
     updateValues,
 } from "@submilli/google-sheets";
 
@@ -45,6 +47,16 @@ function main(): void {
     deniedAt("secrets.get", "@submilli/google-sheets", () => {
         batchUpdate("sheet-allowed", [{ kind: "addSheet", title: "New" }]);
     });
+    deniedAt("secrets.get", "@submilli/google-sheets", () => {
+        addComment(
+            "https://docs.google.com/spreadsheets/d/sheet-allowed/edit#gid=0",
+            { sheetId: 0, rowIndex: 1, columnIndex: 2 },
+            "Check this value",
+        );
+    });
+    deniedAt("secrets.get", "@submilli/google-sheets", () => {
+        replyToComment("sheet-allowed", "comment-1", { content: "Verified", commentAction: "RESOLVE" });
+    });
 
     // Denied spreadsheet IDs must fail at main's capability check before reaching secrets.get.
     deniedAt("submilli/google-sheets.getSpreadsheet", "main", () => { getSpreadsheet("sheet-denied"); });
@@ -61,6 +73,12 @@ function main(): void {
     deniedAt("submilli/google-sheets.batchClearValues", "main", () => { batchClearValues("sheet-denied", ["A1"]); });
     deniedAt("submilli/google-sheets.batchUpdate", "main", () => {
         batchUpdate("sheet-denied", [{ kind: "addSheet", title: "New" }]);
+    });
+    deniedAt("submilli/google-sheets.addComment", "main", () => {
+        addComment("sheet-denied", { sheetId: 0, rowIndex: 0, columnIndex: 0 }, "Nope");
+    });
+    deniedAt("submilli/google-sheets.replyToComment", "main", () => {
+        replyToComment("sheet-denied", "comment-1", { content: "Nope" });
     });
 
     // createSpreadsheet is not granted in this blueprint (even with invalid args, check runs first).

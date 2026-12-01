@@ -32,6 +32,12 @@ permissions:
     - capability: submilli/google-sheets.batchUpdate
       filter: spreadsheetId == "sheet-allowed"
       action: allow
+    - capability: submilli/google-sheets.addComment
+      filter: spreadsheetId == "sheet-allowed"
+      action: allow
+    - capability: submilli/google-sheets.replyToComment
+      filter: spreadsheetId == "sheet-allowed"
+      action: allow
   # Deliberate sentinel: an allowed call must reach secrets.get, which is
   # denied here before a token can be read or a request can be sent.
   '@submilli/google-sheets': []

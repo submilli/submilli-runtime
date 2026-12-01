@@ -1,5 +1,10 @@
 namespace: submilli
 provides:
+- name: submilli/google-sheets.addComment
+  description: Attach a native cell-anchored comment directly to a worksheet cell in Google Sheets.
+  fields:
+    spreadsheetId:
+      type: string
 - name: submilli/google-sheets.appendValues
   description: 'Append rows to the end of a table detected at `range` (e.g. `"Sheet1!A:D"` or `"Sheet1"`). Defaults to `valueInputOption: "USER_ENTERED"` and `insertDataOption: "INSERT_ROWS"`.'
   fields:
@@ -16,7 +21,7 @@ provides:
     spreadsheetId:
       type: string
 - name: submilli/google-sheets.batchUpdate
-  description: Apply an atomic batch of strongly-typed `SheetUpdate` mutations (tabs, formatting, borders, merges, dimensions, sorting, filters, validation, named ranges, conditional formatting, protection, and charts). Every style and property patch computes Google's `fields` mask automatically; pass `null` on clearable properties to reset them.
+  description: Apply an atomic batch of strongly-typed `SheetUpdate` mutations (tabs, formatting, borders, merges, dimensions, sorting, filters, validation, named ranges, conditional formatting, protection, charts, and comments). Every style and property patch computes Google's `fields` mask automatically; pass `null` on clearable properties to reset them.
   fields:
     spreadsheetId:
       type: string
@@ -34,12 +39,17 @@ provides:
   description: Create a new Google Spreadsheet, optionally defining initial tabs with headers, data rows, frozen/styled header rows, and auto-resized columns.
   fields: {}
 - name: submilli/google-sheets.getSpreadsheet
-  description: Fetch a Google Spreadsheet's metadata (and optionally cell grid data), returning `null` when absent. Accepts either a raw spreadsheet ID (same as Drive `file.id`) or a `docs.google.com/spreadsheets/d/<id>/...` URL.
+  description: 'Fetch a Google Spreadsheet''s metadata (and optionally cell grid data and comments), returning `null` when absent. Accepts either a raw spreadsheet ID (same as Drive `file.id`) or a `docs.google.com/spreadsheets/d/<id>/...` URL. Pass `{ includeComments: true }` to populate `spreadsheet.comments` and per-sheet `commentAnchors`.'
   fields:
     spreadsheetId:
       type: string
 - name: submilli/google-sheets.getValues
   description: Read cell values from a single A1 range (e.g. `"Sheet1!A1:D20"` or `"Leads"`).
+  fields:
+    spreadsheetId:
+      type: string
+- name: submilli/google-sheets.replyToComment
+  description: Reply to, resolve, reopen, or reassign a native Google Sheets comment thread.
   fields:
     spreadsheetId:
       type: string

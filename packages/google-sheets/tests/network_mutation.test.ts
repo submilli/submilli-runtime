@@ -2,6 +2,7 @@ import { patch } from "submilli:http";
 import * as secrets from "submilli:secrets";
 import { label } from "submilli:test";
 import {
+    addComment,
     appendValues,
     batchClearValues,
     batchGetValues,
@@ -10,9 +11,11 @@ import {
     clearValues,
     createSpreadsheet,
     findCells,
+    getCommentLocation,
     getSheet,
     getSpreadsheet,
     getValues,
+    replyToComment,
     SheetUpdate,
     toMarkdown,
     toRecords,
@@ -128,7 +131,31 @@ function main(): void {
         const notesSheetId = batchRes.replies[2].kind === "addSheet" ? batchRes.replies[2].properties.sheetId : -1;
         assert(notesSheetId >= 0, "new tab sheetId");
 
-        // 4. Clear values + delete temp tab + readback with grid data.
+        // 4. Native cell-anchored comment: add, readback + anchor location, reply/resolve, delete.
+        const createdComment = addComment(
+            spreadsheetId,
+            { sheetId: dealsSheetId, rowIndex: 1, columnIndex: 2 },
+            "Live anchored comment check",
+        );
+        assert(createdComment.commentId.length > 0, "created comment has commentId");
+        assert(createdComment.anchorId.length > 0, "created comment has non-empty anchorId");
+
+        const withComments = getSpreadsheet(spreadsheetId, { includeComments: true });
+        assert(withComments !== null, "re-read spreadsheet with comments");
+        if (withComments !== null) {
+            const matched = withComments.comments.find((c) => c.commentId === createdComment.commentId);
+            assert(matched !== undefined, "created comment appears in spreadsheet.comments");
+            if (matched !== undefined) {
+                const loc = getCommentLocation(withComments, matched);
+                assert(loc !== null && loc.sheetId === dealsSheetId && loc.a1 === "Deals!C2", "getCommentLocation resolves live anchor");
+            }
+        }
+        const reply = replyToComment(spreadsheetId, createdComment.commentId, { content: "Verified", commentAction: "RESOLVE" });
+        assert(reply.postId.length > 0, "comment reply created");
+        const deleteRes = batchUpdate(spreadsheetId, [{ kind: "deleteComment", commentId: createdComment.commentId }]);
+        assert(deleteRes.commentUpdateState === "ALL_SAVED", "deleteComment reported ALL_SAVED");
+
+        // 5. Clear values + delete temp tab + readback with grid data.
         const cleared = clearValues(spreadsheetId, "Deals!B4");
         assert(cleared.clearedRange.length > 0, "clearValues succeeded");
         const batchCleared = batchClearValues(spreadsheetId, ["Deals!B4"]);
