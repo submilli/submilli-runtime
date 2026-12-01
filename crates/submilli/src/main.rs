@@ -76,8 +76,11 @@ fn main() -> anyhow::Result<ExitCode> {
         commands::skill::warn_if_outdated();
     }
     record_invocation(&cli.cmd);
-    if let Some(command) = command_name(&cli.cmd) {
-        submilli_shared::usage::report_cli(command, &submilli_build::default_data_root());
+    if let (Some(command), Some(state_dir)) = (
+        command_name(&cli.cmd),
+        submilli_shared::usage::cli_state_dir(),
+    ) {
+        submilli_shared::usage::report_cli(&state_dir, command);
     }
     // Compilation recurses with program nesting and needs the interpreter's
     // documented stack; the main thread's size is platform-dependent.
@@ -112,7 +115,8 @@ fn execute(cmd: Cmd) -> anyhow::Result<ExitCode> {
 }
 
 /// The top-level subcommand, the only part of a command the usage count sends.
-/// `None` for `usage`, which never sends the count it shows and changes.
+/// `None` for `usage`, which never sends the count it shows and changes, and
+/// for the playground's child, which the `start` that spawned it counted.
 fn command_name(cmd: &Cmd) -> Option<&'static str> {
     Some(match cmd {
         Cmd::Run(_) => "run",
@@ -130,6 +134,7 @@ fn command_name(cmd: &Cmd) -> Option<&'static str> {
         Cmd::Mcp(_) => "mcp",
         Cmd::Github(_) => "github",
         Cmd::Server(_) => "server",
+        Cmd::Playground(args) if args.is_child() => return None,
         Cmd::Playground(_) => "playground",
     })
 }
@@ -228,5 +233,43 @@ fn server_label(cmd: &commands::server::ServerCmd) -> &'static str {
         ServerCmd::Mcp(_) => "server.mcp",
         ServerCmd::Docs(_) => "server.docs",
         ServerCmd::Trust(_) => "server.trust",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command_name_of(args: &[&str]) -> Option<&'static str> {
+        let cli = Cli::try_parse_from(std::iter::once("submilli").chain(args.iter().copied()))
+            .expect("parse the command line");
+        command_name(&cli.cmd)
+    }
+
+    #[test]
+    fn the_usage_count_names_the_top_level_command_only() {
+        assert_eq!(command_name_of(&["check", "main.ts"]), Some("check"));
+        assert_eq!(
+            command_name_of(&["blueprint", "lint", "blueprint.yaml"]),
+            Some("blueprint")
+        );
+        assert_eq!(command_name_of(&["usage", "show"]), None);
+    }
+
+    /// `playground start` re-executes itself as `--child` to serve. Only the
+    /// start a person ran counts.
+    #[test]
+    fn only_the_playground_start_counts_never_its_child() {
+        assert_eq!(command_name_of(&["playground"]), Some("playground"));
+        assert_eq!(
+            command_name_of(&["playground", "start"]),
+            Some("playground")
+        );
+        assert_eq!(
+            command_name_of(&["playground", "start", "--foreground"]),
+            Some("playground")
+        );
+        assert_eq!(command_name_of(&["playground", "start", "--child"]), None);
+        assert_eq!(command_name_of(&["playground", "--child"]), None);
     }
 }

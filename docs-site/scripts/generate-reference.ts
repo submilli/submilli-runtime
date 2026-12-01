@@ -7,7 +7,8 @@
 //   SUBMILLI_SERVER_BIN=../target/release/submilli-server npm run reference
 //
 // Both default to the binaries on PATH. The commands run in an empty
-// SUBMILLI_HOME, so packages installed on this machine don't appear.
+// SUBMILLI_HOME, so packages installed on this machine don't appear, and
+// with the usage count off, so a release binary doesn't count each run.
 
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ const home = mkdtempSync(join(tmpdir(), 'submilli-reference-'));
 function run(binary: string, args: string[]): string {
 	return execFileSync(binary, args, {
 		cwd: home,
-		env: { ...process.env, SUBMILLI_HOME: join(home, 'home'), NO_COLOR: '1' },
+		env: { ...process.env, SUBMILLI_HOME: join(home, 'home'), SUBMILLI_USAGE: '0', NO_COLOR: '1' },
 		encoding: 'utf8',
 		stdio: ['ignore', 'pipe', 'pipe'],
 	}).trimEnd().split('\n').map((line) => line.trimEnd()).join('\n');

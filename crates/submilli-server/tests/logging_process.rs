@@ -23,6 +23,7 @@ fn command(home: &Path, port: u16) -> Command {
         .env_clear()
         .env("SUBMILLI_HOME", home)
         .env("SUBMILLI_TELEMETRY", "0")
+        .env("SUBMILLI_USAGE", "0")
         .args(["--allow-unauthenticated", "--bind", "127.0.0.1", "--port"])
         .arg(port.to_string());
     command

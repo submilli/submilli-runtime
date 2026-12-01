@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "24e0fd16af742d20a184edd9e49d75258da9e94b3d9da36f99521ee6c06adcd6"
+  contentHash: "981a98ea26c41e1f7faac187a8c6135a11ada46715eedcab9b6aaadffd93f9f3"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -125,8 +125,7 @@ An error that stopped the command before it could report one begins with
 | `SUBMILLI_SKILL_SOURCE` | `skill sync` | Repository URL skill releases are downloaded from. Must be `https`, or `http` on loopback |
 | `SUBMILLI_RELEASE_SOURCE` | `upgrade`, `skill sync` | Repository URL CLI releases are downloaded from. Must be `https`, or `http` on loopback. Default `https://github.com/submilli/submilli-runtime` |
 | `SUBMILLI_TELEMETRY` | Every command | `1`, `true`, `yes`, or `on` sends crash reports and per-command counters (command name and which flags were set, never their values). Off by default |
-| `SUBMILLI_USAGE` | Every command | `0`, `false`, `no`, or `off` turns off the [usage count](#usage-data) |
-| `DO_NOT_TRACK` | Every command | Any value other than `0`, `false`, `no`, or `off` turns off the [usage count](#usage-data) |
+| `SUBMILLI_USAGE`, `DO_NOT_TRACK` | Every command | Turn off the [usage count](#usage-data). [Usage data](/docs/reference/usage-data#turn-it-off) lists the values that do |
 
 ## State directory
 
@@ -141,7 +140,7 @@ empty, otherwise under `~/.submilli`.
 | `github_token` | The stored GitHub token. Owner-only (`0600`) | `github authenticate`, and removed by `github deauthenticate` |
 | `skill-release.json` | The cached result of the daily skill-release check | `skill sync` |
 | `cli-release.json` | The cached result of the daily CLI-release check | `skill sync` |
-| `usage.json` | The [usage count](#usage-data)'s random install id and the last day it was sent, or `{"usage":"off"}` after `usage off` | Every command except `usage`, unless the count is off. `usage off` writes the off setting and `usage on` removes it |
+| `usage.json`, `usage.lock` | The [usage count](#usage-data)'s random install id and the last day it counted, or `{"usage":"off"}` after `usage off`, and the lock that guards them | Every command except `usage`, unless the count is off. `usage off` writes the off setting and `usage on` removes it |
 | `server/` | A local `submilli-server`'s own state. The CLI never reads or writes it | `submilli-server` |
 
 The secret store is not encrypted. A separate `secrets/` and `server/`
@@ -150,25 +149,13 @@ apart.
 
 ## Usage data
 
-Release builds of `submilli` send an anonymous usage count, at most once a
-day (UTC) per installation: the version, the OS and CPU architecture, and
-the top-level command name, such as `run`, under a random install id kept
-in `usage.json`. The first count prints one line about it to standard
-error. The count never carries arguments, flags, paths, or code.
-
-| Command | Does |
-| --- | --- |
-| `submilli usage`, `submilli usage status` | Shows whether the count is on, each reason it is off, the install id, and the state file |
-| `submilli usage off` | Turns the count off for this installation and forgets its install id |
-| `submilli usage on` | Removes the setting `usage off` saved |
-| `submilli usage show` | Prints the event the CLI sends, without sending it |
-
-`SUBMILLI_USAGE=0`, `DO_NOT_TRACK=1`, and CI turn the count off too, and a
-build from source sends nothing. `SUBMILLI_TELEMETRY` controls crash
-reports and per-command counters, which are separate from this count and
-off by default. [Usage data](/docs/reference/usage-data) lists each field
-of the event, when it is sent, what it never carries, where it goes, and
-each way to turn it off.
+Release builds of `submilli` send an anonymous usage count at most once a
+day (UTC) per installation, naming the top-level command, such as `run`,
+and never its arguments, flags, or paths. The first count prints one line
+about it to standard error. [`submilli usage`](#submilli-usage) shows
+whether the count is on, turns it off or on, and prints the event.
+[Usage data](/docs/reference/usage-data) lists each field of the event,
+when it is sent, and each way to turn it off.
 
 ## Package projects (`submilli build`)
 

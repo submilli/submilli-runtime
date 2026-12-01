@@ -660,6 +660,16 @@ impl Args {
         start.child || start.foreground
     }
 
+    /// Whether this is the detached child a `start` re-executes to serve the
+    /// playground, rather than a command a person ran.
+    pub fn is_child(&self) -> bool {
+        match &self.cmd {
+            None => self.start.child,
+            Some(PlaygroundCmd::Start(start)) => start.child,
+            Some(_) => false,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match &self.cmd {
             None | Some(PlaygroundCmd::Start(_)) => "playground.start",

@@ -1,19 +1,25 @@
 //! The anonymous daily usage count: at most one `runtime_active` event per
 //! install and UTC day, so the maintainers can tell whether Submilli runs
-//! outside the team. The event carries the version, OS, architecture, binary,
-//! CLI subcommand name or the server's clients by short name, and a random
-//! install id, nothing else.
+//! outside the team. [`Event`] holds every field it sends: the version, OS,
+//! architecture and binary, the CLI's top-level command or the server's
+//! clients by short name, whether it is the install's first event, the schema
+//! version, a random install id, and two flags that keep PostHog from making a
+//! person profile or a location out of it.
 //!
 //! Events go to Submilli's dedicated "Runtime usage" PostHog project, whose
 //! settings discard client IP addresses. Nothing is sent unless the build
 //! carries that project's key (`SUBMILLI_USAGE_KEY` at compile time), and
-//! nothing in CI, under `cargo test`, or after an opt-out: `submilli usage
-//! off`, a server's `usage: false`, `SUBMILLI_USAGE=0`, or `DO_NOT_TRACK=1`.
-//! This is separate from `SUBMILLI_TELEMETRY`, the opt-in crash and metrics
-//! reporting.
+//! nothing in CI or after an opt-out: `submilli usage off`, a server's
+//! `usage: false`, `SUBMILLI_USAGE=0`, or `DO_NOT_TRACK=1`. This is separate
+//! from `SUBMILLI_TELEMETRY`, the opt-in crash and metrics reporting.
+//!
+//! A day is claimed in the state file, under a lock only one process holds,
+//! before its event is sent. A day is therefore sent at most once, and an
+//! event that is lost is not sent again.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -27,18 +33,21 @@ const ENDPOINT: &str = "https://us.i.posthog.com/i/v0/e/";
 const COMPILED_KEY: Option<&str> = option_env!("SUBMILLI_USAGE_KEY");
 const TIMEOUT: Duration = Duration::from_secs(2);
 const STATE_FILE: &str = "usage.json";
+/// Beside the state file, which each save replaces and so cannot hold a lock.
+const LOCK_FILE: &str = "usage.lock";
 const SECONDS_PER_DAY: u64 = 86_400;
 /// How often a running server saves the clients it has seen and checks
 /// whether a new day is due. Bounds the clients a stopped server loses.
 const SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
-/// Printed once, when an install starts. Each names exactly what its binary
-/// sends and how to turn it off there.
+/// Printed once, when an install starts. Each sums up what its binary sends,
+/// names how to turn it off there, and links the page that lists every field.
 const CLI_NOTICE: &str = "Submilli sends an anonymous daily usage count (version, OS, CPU architecture, command name). Turn it off with `submilli usage off`, SUBMILLI_USAGE=0 or DO_NOT_TRACK=1. Details: https://submilli.ai/docs/reference/usage-data";
 const SERVER_NOTICE: &str = "Submilli sends an anonymous daily usage count (version, OS, CPU architecture, client names). Turn it off with `usage: false` in the server config, SUBMILLI_USAGE=0 or DO_NOT_TRACK=1. Details: https://submilli.ai/docs/reference/usage-data";
 
-/// Variables whose presence alone marks a CI run. `CI` itself is read
-/// separately, since some setups set it to `false` outside CI.
-const CI_VARIABLES: [&str; 11] = [
+/// Variables that mark a CI run, like `DO_NOT_TRACK` marks an opt-out: when
+/// set to anything but an empty value or one of [`FALSE_VALUES`].
+const CI_VARIABLES: [&str; 12] = [
+    "CI",
     "GITHUB_ACTIONS",
     "GITLAB_CI",
     "BUILDKITE",
@@ -51,6 +60,10 @@ const CI_VARIABLES: [&str; 11] = [
     "CODEBUILD_BUILD_ID",
     "DRONE",
 ];
+/// The values, in any case and with surrounding spaces ignored, that turn the
+/// count off through `SUBMILLI_USAGE`, and leave `DO_NOT_TRACK` and the CI
+/// variables unset.
+const FALSE_VALUES: [&str; 4] = ["0", "false", "no", "off"];
 
 /// The server's known clients: the product a `User-Agent` names
 /// (`<product>/<version>`), and the short name the count sends for it. The
@@ -70,8 +83,8 @@ const OTHER_CLIENT: &str = "other";
 /// Short names of the clients the server has served since its last check.
 static UNSAVED_CLIENTS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 
-/// An install's own choice, apart from the environment: `submilli usage on`
-/// or `off` for the CLI, the `usage` setting for a server.
+/// The CLI install's own choice, apart from the environment: `submilli usage
+/// on` or `off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
     On,
@@ -79,39 +92,72 @@ pub enum Setting {
 }
 
 /// A reason the count is off. Several can hold at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptOut {
-    /// The install's own [`Setting`] is off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OffReason {
+    /// Turned off with `submilli usage off`.
     Setting,
     /// `SUBMILLI_USAGE` is `0`, `false`, `no`, or `off`.
     SubmilliUsage,
-    /// `DO_NOT_TRACK` is set to anything other than `0`, `false`, `no`, or
-    /// `off`.
+    /// `DO_NOT_TRACK` is set to anything but an empty value, `0`, `false`,
+    /// `no`, or `off`.
     DoNotTrack,
     /// A CI run, marked by the variable named.
     Ci(&'static str),
     /// The build carries no usage key, as in a build from source.
     NoKey,
+    /// The state file exists but cannot be read or parsed, with the error.
+    /// It is left as it is until `submilli usage off` or `on` replaces it.
+    UnreadableState(String),
+    /// The state file cannot be written, with the error, so no day can be
+    /// claimed.
+    UnwritableState(String),
 }
 
 /// The CLI install's count, as `submilli usage status` reports it.
 #[derive(Debug)]
 pub struct CliStatus {
     /// Why the count is off. Empty when it is on.
-    pub off: Vec<OptOut>,
-    /// The random id the count is sent under. `None` before the first count
-    /// and after `submilli usage off`.
+    pub off: Vec<OffReason>,
+    /// The random id the count is sent under. `None` before the first count,
+    /// after `submilli usage off`, and when the state file cannot be read.
     pub install_id: Option<String>,
     /// The file that keeps the install id, or the off setting.
     pub state_file: PathBuf,
 }
 
+/// The directory that keeps the CLI's usage state: `$SUBMILLI_HOME`, or
+/// `.submilli` in the user's home directory. `None` without either: unlike
+/// other data, the state never falls back to a temporary directory, whose
+/// cleanup would forget `submilli usage off`.
+pub fn cli_state_dir() -> Option<PathBuf> {
+    std::env::var_os("SUBMILLI_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| submilli_build::user_home().map(|home| home.join(".submilli")))
+}
+
+/// The directory that keeps a server's usage state: `server` in
+/// [`cli_state_dir`].
+pub fn server_state_dir() -> Option<PathBuf> {
+    cli_state_dir().map(|dir| dir.join("server"))
+}
+
 /// Whether the CLI install in `state_dir` counts, and why not.
 pub fn cli_status(state_dir: &Path) -> CliStatus {
     let state_file = state_dir.join(STATE_FILE);
-    let saved = Saved::read(&state_file);
+    let (saved, unusable) = match Saved::read(&state_file) {
+        Ok(saved) => (
+            saved,
+            check_writable(&state_file)
+                .err()
+                .map(|error| OffReason::UnwritableState(error.to_string())),
+        ),
+        Err(error) => (None, Some(OffReason::UnreadableState(error.to_string()))),
+    };
+    let mut off = opt_outs(build_key(), setting_of(saved.as_ref()), process_env);
+    off.extend(unusable);
     CliStatus {
-        off: opt_outs(build_key(), setting_of(saved.as_ref()), process_env),
+        off,
         install_id: match saved {
             Some(Saved::On(state)) => Some(state.install_id),
             Some(Saved::Off) | None => None,
@@ -122,76 +168,75 @@ pub fn cli_status(state_dir: &Path) -> CliStatus {
 
 /// Saves the CLI install's own setting and returns the file that keeps it.
 /// Off replaces the install's state, forgetting its id, so turning the count
-/// on again starts a new install. On removes a saved off and leaves a
-/// counting install as it is.
-pub fn set_cli_setting(state_dir: &Path, setting: Setting) -> std::io::Result<PathBuf> {
+/// on again starts a new install. On removes a saved off, or a state file that
+/// cannot be read, and leaves a counting install as it is.
+pub fn set_cli_setting(state_dir: &Path, setting: Setting) -> io::Result<PathBuf> {
     let path = state_dir.join(STATE_FILE);
+    if setting == Setting::On && matches!(Saved::read(&path), Ok(None | Some(Saved::On(_)))) {
+        return Ok(path);
+    }
+    let _lock = lock_state(state_dir)?;
     match setting {
         Setting::Off => Saved::Off.save(&path)?,
-        Setting::On => {
-            if Saved::read(&path) == Some(Saved::Off) {
-                fs::remove_file(&path)?;
-            }
-        }
+        Setting::On => match Saved::read(&path) {
+            Ok(None | Some(Saved::On(_))) => {}
+            Ok(Some(Saved::Off)) | Err(_) => fs::remove_file(&path)?,
+        },
     }
     Ok(path)
 }
 
-/// The event the CLI sends for `command` when the day's count is due, as
-/// pretty-printed JSON, built from the install's state by the code that builds
-/// the event it sends. Writes and sends nothing, whether the count is on or
-/// off. Before the install has an id, the event carries a new one that is not
-/// kept. A build without a key shows an empty `api_key`.
-pub fn cli_event_json(state_dir: &Path, command: &'static str) -> serde_json::Result<String> {
-    preview(
-        build_key(),
-        Saved::read(&state_dir.join(STATE_FILE)),
-        Invocation::Cli { command },
-    )
+/// The event the CLI sends for `command` when the day's count is due, from the
+/// install's state, as pretty-printed JSON. Writes and sends nothing, whether
+/// the count is on or off. Before the install has an id, the event carries a
+/// new one that is not kept. A build without a key shows an empty `api_key`.
+pub fn show(state_dir: &Path, command: &'static str) -> io::Result<String> {
+    let state = match Saved::read(&state_dir.join(STATE_FILE)) {
+        Ok(Some(Saved::On(state))) => state,
+        Ok(Some(Saved::Off) | None) | Err(_) => State::new()?,
+    };
+    let key = build_key().map(str::trim).unwrap_or_default();
+    let event = Event::new(key, &state, Invocation::Cli { command });
+    Ok(serde_json::to_string_pretty(&event)?)
 }
 
 /// Count this `submilli` command, by its top-level subcommand name, unless the
 /// install in `state_dir` was already counted today (UTC). Prints a one-line
-/// notice the first time. Never blocks, never fails, and prints nothing else:
-/// the request runs on a detached thread with a short timeout, and a command
-/// that exits first simply loses it.
-pub fn report_cli(command: &'static str, state_dir: &Path) {
+/// notice when the install starts. Never blocks on the network and never
+/// fails: the day is claimed in the state file first, then the event is sent
+/// from a detached thread with a short timeout, so a command that exits first
+/// loses that day's event.
+pub fn report_cli(state_dir: &Path, command: &'static str) {
     let Some(today) = utc_day(SystemTime::now()) else {
         return;
     };
-    let path = state_dir.join(STATE_FILE);
-    let Some(due) = cli_check(build_key(), process_env, &path, today, command) else {
+    let Some(claim) = claim_cli_count(state_dir, command, today, build_key(), process_env) else {
         return;
     };
-    if due.started {
-        eprintln!("{CLI_NOTICE}");
+    if claim.started {
+        notify(CLI_NOTICE);
     }
     let _ = std::thread::Builder::new()
         .name("submilli-usage".into())
-        .spawn(move || {
-            // Recorded only once the event was accepted, so a run that exits
-            // before the request finishes leaves the day for a later run.
-            if send(&due.event) {
-                record_counted(due.state, today, &path);
-            }
-        });
+        .spawn(move || send(&claim.event));
 }
 
-/// Count this server now and on each later UTC day it runs, for the install in
-/// `state_dir`, with the clients it served (see [`record_client`]) since the
-/// last count. With `setting` off it does nothing at all. Returns at once: the
+/// Count this server, the install in `state_dir`: a check now and every 5
+/// minutes counts each UTC day once, with the clients it served (see
+/// [`record_client`]) since the last count. Call it once the server is
+/// serving, and only when its `usage` setting is on. Returns at once: the
 /// checks run on a detached thread.
-pub fn report_server(state_dir: &Path, setting: Setting) {
-    let Some(key) = permitted_key(build_key(), setting, process_env) else {
+pub fn report_server(state_dir: &Path) {
+    let Some(key) = permitted_key(build_key(), Setting::On, process_env) else {
         return;
     };
-    let path = state_dir.join(STATE_FILE);
+    let state_dir = state_dir.to_path_buf();
     let _ = std::thread::Builder::new()
         .name("submilli-usage".into())
         .spawn(move || {
             loop {
                 if let Some(today) = utc_day(SystemTime::now()) {
-                    check_server(key, &path, today, take_unsaved_clients(), send);
+                    count_server(&state_dir, take_clients(), today, key, send);
                 }
                 std::thread::sleep(SERVER_CHECK_INTERVAL);
             }
@@ -208,6 +253,15 @@ pub fn record_client(user_agent: Option<&str>) {
     }
 }
 
+/// The short names [`record_client`] noted since they were last taken. A
+/// server's check takes them to keep in its state file.
+pub fn take_clients() -> BTreeSet<&'static str> {
+    UNSAVED_CLIENTS
+        .lock()
+        .map(|mut clients| std::mem::take(&mut *clients))
+        .unwrap_or_default()
+}
+
 /// What is being counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Invocation {
@@ -215,13 +269,18 @@ enum Invocation {
     Server,
 }
 
-/// The key this build carries. None under `cargo test`, so no unit test sends.
+/// The key this build carries. `None` in this crate's unit tests, so none of
+/// them can send. The binaries integration tests run carry a key only when
+/// their build was given one: the tests that clear the environment then set
+/// `SUBMILLI_USAGE=0`, and the others inherit CI's variables.
 fn build_key() -> Option<&'static str> {
     if cfg!(test) { None } else { COMPILED_KEY }
 }
 
+/// A variable's value. One that is not UTF-8 is read lossily, so it still
+/// counts as set.
 fn process_env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
 }
 
 fn setting_of(saved: Option<&Saved>) -> Setting {
@@ -237,31 +296,25 @@ fn opt_outs(
     compiled: Option<&str>,
     setting: Setting,
     env: impl Fn(&str) -> Option<String>,
-) -> Vec<OptOut> {
-    let value = |name: &str| {
-        env(name)
-            .map(|value| value.trim().to_ascii_lowercase())
-            .filter(|value| !value.is_empty())
-    };
-    let is_false = |value: &str| matches!(value, "0" | "false" | "no" | "off");
-    let ci = if value("CI").is_some_and(|value| !is_false(&value)) {
-        Some("CI")
-    } else {
-        CI_VARIABLES.into_iter().find(|name| value(name).is_some())
-    };
+) -> Vec<OffReason> {
+    let value = |name: &str| env(name).map(|value| value.trim().to_ascii_lowercase());
+    let is_false = |value: &str| FALSE_VALUES.contains(&value);
+    let is_set =
+        |name: &str| value(name).is_some_and(|value| !value.is_empty() && !is_false(&value));
     [
-        (setting == Setting::Off).then_some(OptOut::Setting),
+        (setting == Setting::Off).then_some(OffReason::Setting),
         value("SUBMILLI_USAGE")
             .is_some_and(|value| is_false(&value))
-            .then_some(OptOut::SubmilliUsage),
-        value("DO_NOT_TRACK")
-            .is_some_and(|value| !is_false(&value))
-            .then_some(OptOut::DoNotTrack),
-        ci.map(OptOut::Ci),
+            .then_some(OffReason::SubmilliUsage),
+        is_set("DO_NOT_TRACK").then_some(OffReason::DoNotTrack),
+        CI_VARIABLES
+            .into_iter()
+            .find(|name| is_set(name))
+            .map(OffReason::Ci),
         compiled
             .map(str::trim)
             .is_none_or(str::is_empty)
-            .then_some(OptOut::NoKey),
+            .then_some(OffReason::NoKey),
     ]
     .into_iter()
     .flatten()
@@ -301,132 +354,153 @@ fn client_name(user_agent: &str) -> &'static str {
         .map_or(OTHER_CLIENT, |(_, name)| *name)
 }
 
-fn take_unsaved_clients() -> BTreeSet<&'static str> {
-    UNSAVED_CLIENTS
-        .lock()
-        .map(|mut clients| std::mem::take(&mut *clients))
-        .unwrap_or_default()
+/// Prints a notice on standard error. A failed write costs only the notice.
+fn notify(notice: &str) {
+    let _ = writeln!(io::stderr().lock(), "{notice}");
 }
 
-/// One check of a CLI command. The install's own setting is read before
-/// anything is written, printed, or sent, so an install turned off does none
-/// of these.
-fn cli_check(
-    compiled: Option<&'static str>,
-    env: impl Fn(&str) -> Option<String>,
-    path: &Path,
-    today: u64,
-    command: &'static str,
-) -> Option<Due> {
-    let saved = Saved::read(path);
-    let key = permitted_key(compiled, setting_of(saved.as_ref()), env)?;
-    due_event(
-        key,
-        path,
-        saved,
-        today,
-        Invocation::Cli { command },
-        BTreeSet::new(),
-    )
-}
-
-/// One check of a running server: save the clients it served, and send the
-/// day's event once a new day is due.
-fn check_server(
-    key: &'static str,
-    path: &Path,
-    today: u64,
-    clients: BTreeSet<&'static str>,
-    send: impl FnOnce(&Event) -> bool,
-) {
-    let saved = Saved::read(path);
-    let Some(due) = due_event(key, path, saved, today, Invocation::Server, clients) else {
-        return;
-    };
-    if due.started {
-        eprintln!("{SERVER_NOTICE}");
-    }
-    if send(&due.event) {
-        record_counted(due.state, today, path);
-    }
-}
-
-/// Saves the day of an accepted event, unless the install was turned off
-/// while the event was on its way: the off setting stays as it was saved.
-fn record_counted(state: State, today: u64, path: &Path) {
-    if Saved::read(path) != Some(Saved::Off) {
-        let _ = state.counted_on(today).save(path);
-    }
-}
-
-/// An event a check found due.
-struct Due {
-    /// The install's state, to save as counted once the event is accepted.
-    state: State,
+/// The event a CLI command claimed.
+struct Claim {
     event: Event,
-    /// Whether this check started the install, so its notice is printed.
+    /// Whether the claim started the install, so its notice is printed.
     started: bool,
 }
 
-/// Saves `clients` into the install's state, starting the install when there
-/// is none, and returns the event when today has not been counted yet. `None`
-/// for an install turned off, which is left as it is, and when the state
-/// cannot be saved: an install id that is not kept would count every run as a
-/// new install.
-fn due_event(
-    key: &'static str,
-    path: &Path,
-    saved: Option<Saved>,
+/// Claims today's count for `command` in the CLI install in `state_dir`:
+/// saves the day as counted and returns the event to send. `None` when the
+/// count is off, today is already claimed, another process holds the state
+/// lock, or the day cannot be saved. The install's own setting is read before
+/// anything is written, so an install turned off writes nothing.
+fn claim_cli_count(
+    state_dir: &Path,
+    command: &'static str,
     today: u64,
-    invocation: Invocation,
-    clients: BTreeSet<&'static str>,
-) -> Option<Due> {
-    let (mut state, started) = match saved {
-        Some(Saved::Off) => return None,
-        Some(Saved::On(state)) => (state, false),
-        None => (State::new(), true),
-    };
-    let known = state.clients.len();
-    state.clients.extend(clients.into_iter().map(str::to_owned));
-    if started || state.clients.len() > known {
-        state.save(path).ok()?;
-    }
-    if !state.due(today) {
+    compiled: Option<&'static str>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<Claim> {
+    let path = state_dir.join(STATE_FILE);
+    let saved = Saved::read(&path).ok()?;
+    let key = permitted_key(compiled, setting_of(saved.as_ref()), env)?;
+    if !due(saved.as_ref(), today) {
         return None;
     }
-    let event = Event::new(key, &state, invocation);
-    Some(Due {
-        state,
+    let _lock = try_lock_state(state_dir)?;
+    let install = Install::read(&path)?;
+    if !install.state.due(today) {
+        return None;
+    }
+    let event = Event::new(key, &install.state, Invocation::Cli { command });
+    install.state.counted_on(today).save(&path).ok()?;
+    Some(Claim {
         event,
-        started,
+        started: install.new,
     })
 }
 
-/// The event an install would send, from its saved state or a new install's.
-fn preview(
-    compiled: Option<&'static str>,
-    saved: Option<Saved>,
-    invocation: Invocation,
-) -> serde_json::Result<String> {
-    let state = match saved {
-        Some(Saved::On(state)) => state,
-        Some(Saved::Off) | None => State::new(),
+/// One check of a running server: keeps the clients it served in its state
+/// file, and when the day's count is due, claims the day, then sends the event
+/// with the clients kept since the last count. Clients that cannot be saved
+/// are dropped.
+fn count_server(
+    state_dir: &Path,
+    clients: BTreeSet<&'static str>,
+    today: u64,
+    key: &'static str,
+    send: impl FnOnce(&Event),
+) {
+    let path = state_dir.join(STATE_FILE);
+    let Ok(saved) = Saved::read(&path) else {
+        return;
     };
-    let key = compiled.map(str::trim).unwrap_or_default();
-    serde_json::to_string_pretty(&Event::new(key, &state, invocation))
+    if clients.is_empty() && !due(saved.as_ref(), today) {
+        return;
+    }
+    let Some(lock) = try_lock_state(state_dir) else {
+        return;
+    };
+    let Some(mut install) = Install::read(&path) else {
+        return;
+    };
+    let kept = install.state.clients.len();
+    install
+        .state
+        .clients
+        .extend(clients.into_iter().map(str::to_owned));
+    if !install.state.due(today) {
+        if install.state.clients.len() > kept {
+            let _ = install.state.save(&path);
+        }
+        return;
+    }
+    let event = Event::new(key, &install.state, Invocation::Server);
+    if install.state.counted_on(today).save(&path).is_err() {
+        return;
+    }
+    drop(lock);
+    if install.new {
+        notify(SERVER_NOTICE);
+    }
+    send(&event);
 }
 
-/// Whether PostHog accepted the event.
-fn send(event: &Event) -> bool {
+/// Whether a count is due for what the state file held, read without the
+/// lock: a claim reads it again under the lock before deciding.
+fn due(saved: Option<&Saved>, today: u64) -> bool {
+    match saved {
+        Some(Saved::On(state)) => state.due(today),
+        Some(Saved::Off) => false,
+        None => true,
+    }
+}
+
+/// Sends the event. Whether PostHog accepted it changes nothing: the day was
+/// claimed before.
+fn send(event: &Event) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .build()
         .into();
-    agent.post(ENDPOINT).send_json(event).is_ok()
+    let _ = agent.post(ENDPOINT).send_json(event);
 }
 
-/// What `usage.json` holds. A missing or unreadable file means the count is on
-/// and the install has not started.
+/// Waits for the state lock, for the `usage` commands a person runs. Held
+/// until the returned file is dropped.
+fn lock_state(state_dir: &Path) -> io::Result<File> {
+    let file = open_lock(state_dir)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// The state lock, held until the returned file is dropped. `None` when
+/// another process holds it or it cannot be taken: a count never waits.
+fn try_lock_state(state_dir: &Path) -> Option<File> {
+    let file = open_lock(state_dir).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+fn open_lock(state_dir: &Path) -> io::Result<File> {
+    fs::create_dir_all(state_dir)?;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(state_dir.join(LOCK_FILE))
+}
+
+/// Whether the state file, when there is one, can be replaced. Opening it for
+/// writing checks its permissions and a read-only file system, and changes
+/// nothing.
+fn check_writable(path: &Path) -> io::Result<()> {
+    match OpenOptions::new().write(true).open(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// What `usage.json` holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "usage", rename_all = "lowercase")]
 enum Saved {
@@ -436,16 +510,51 @@ enum Saved {
 }
 
 impl Saved {
-    fn read(path: &Path) -> Option<Self> {
-        let bytes = fs::read(path).ok()?;
-        serde_json::from_slice(&bytes).ok()
+    /// `Ok(None)` when there is no state file. A file that exists but cannot
+    /// be read or parsed is an error, never a new install.
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(serde_json::from_slice(&bytes)?))
     }
 
-    fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+    /// Replaces the state file through a synced temporary file renamed over
+    /// it, so no reader sees it partly written.
+    fn save(&self, path: &Path) -> io::Result<()> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| io::Error::other("the state file has no directory"))?;
+        fs::create_dir_all(dir)?;
+        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+        staged.write_all(&serde_json::to_vec(self)?)?;
+        staged.as_file().sync_all()?;
+        staged.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    }
+}
+
+/// A counting install, read under the state lock.
+struct Install {
+    state: State,
+    /// Whether there was no state file, so this install starts now.
+    new: bool,
+}
+
+impl Install {
+    /// The install in `path`, or a new one when there is no state file.
+    /// `None` for an install turned off, a state file that cannot be read or
+    /// written, and a new install without a random id.
+    fn read(path: &Path) -> Option<Self> {
+        let saved = Saved::read(path).ok()?;
+        check_writable(path).ok()?;
+        match saved {
+            Some(Saved::On(state)) => Some(Self { state, new: false }),
+            Some(Saved::Off) => None,
+            None => State::new().ok().map(|state| Self { state, new: true }),
         }
-        fs::write(path, serde_json::to_vec(self)?)
     }
 }
 
@@ -454,21 +563,28 @@ impl Saved {
 struct State {
     /// Random, generated once: nothing about the machine, user or network.
     install_id: String,
-    /// The UTC day (days since the Unix epoch) of the last accepted event.
+    /// The UTC day (days since the Unix epoch) of the last count claimed,
+    /// whether or not its event arrived.
     last_counted_day: Option<u64>,
-    /// Short names of the clients a server served since its last accepted
-    /// event. Always empty for the CLI.
+    /// Short names of the clients a server served since its last count.
+    /// Always empty for the CLI.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     clients: BTreeSet<String>,
 }
 
 impl State {
-    fn new() -> Self {
-        Self {
-            install_id: uuid::Uuid::new_v4().to_string(),
+    /// A new install under a random version 4 UUID. Fails when the system
+    /// has no randomness to give.
+    fn new() -> io::Result<Self> {
+        let mut bytes = [0; 16];
+        getrandom::getrandom(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+        Ok(Self {
+            install_id: uuid::Builder::from_random_bytes(bytes)
+                .into_uuid()
+                .to_string(),
             last_counted_day: None,
             clients: BTreeSet::new(),
-        }
+        })
     }
 
     fn due(&self, today: u64) -> bool {
@@ -479,7 +595,7 @@ impl State {
         self.last_counted_day.is_none()
     }
 
-    /// After an accepted event: the day is counted, and its clients sent.
+    /// The day is claimed, and its clients go with its event.
     fn counted_on(self, day: u64) -> Self {
         Self {
             last_counted_day: Some(day),
@@ -488,7 +604,7 @@ impl State {
         }
     }
 
-    fn save(&self, path: &Path) -> std::io::Result<()> {
+    fn save(&self, path: &Path) -> io::Result<()> {
         Saved::On(self.clone()).save(path)
     }
 }
@@ -558,6 +674,7 @@ mod tests {
     use super::*;
 
     const KEY: Option<&str> = Some("phc_test");
+    const TODAY: u64 = 5;
 
     fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let vars: Vec<(String, String)> = vars
@@ -571,8 +688,23 @@ mod tests {
         }
     }
 
-    fn off_because(vars: &[(&str, &str)]) -> Vec<OptOut> {
+    fn off_because(vars: &[(&str, &str)]) -> Vec<OffReason> {
         opt_outs(KEY, Setting::On, env(vars))
+    }
+
+    fn claim(dir: &Path, today: u64) -> Option<Claim> {
+        claim_cli_count(dir, "run", today, KEY, env(&[]))
+    }
+
+    fn saved_state(dir: &Path) -> State {
+        match Saved::read(&dir.join(STATE_FILE)) {
+            Ok(Some(Saved::On(state))) => state,
+            other => panic!("expected a counting install, found {other:?}"),
+        }
+    }
+
+    fn clients(names: &[&'static str]) -> BTreeSet<&'static str> {
+        names.iter().copied().collect()
     }
 
     #[test]
@@ -580,16 +712,10 @@ mod tests {
         assert_eq!(opt_outs(KEY, Setting::On, env(&[])), Vec::new());
         assert_eq!(permitted_key(KEY, Setting::On, env(&[])), Some("phc_test"));
         for allowed in [
-            ("DO_NOT_TRACK", "0"),
-            ("DO_NOT_TRACK", "false"),
-            ("DO_NOT_TRACK", ""),
             ("SUBMILLI_USAGE", "1"),
             ("SUBMILLI_USAGE", "on"),
             ("SUBMILLI_USAGE", ""),
-            ("CI", "false"),
-            ("CI", "0"),
-            ("CI", ""),
-            ("GITHUB_ACTIONS", ""),
+            ("SUBMILLI_USAGE", "disabled"),
             ("SUBMILLI_TELEMETRY", "0"),
         ] {
             assert_eq!(off_because(&[allowed]), Vec::new(), "{allowed:?}");
@@ -606,67 +732,73 @@ mod tests {
         for compiled in [None, Some(""), Some("  ")] {
             assert_eq!(
                 opt_outs(compiled, Setting::On, env(&[])),
-                [OptOut::NoKey],
+                [OffReason::NoKey],
                 "{compiled:?}"
             );
             assert_eq!(permitted_key(compiled, Setting::On, env(&[])), None);
         }
     }
 
+    /// `DO_NOT_TRACK` and every CI variable read alike: any value but an empty
+    /// one or a false word, in any case, turns the count off. A value that
+    /// is not UTF-8 reads lossily, as U+FFFD, so it turns it off too.
     #[test]
-    fn do_not_track_turns_it_off() {
-        for value in ["1", "true", "yes", "on", " TRUE ", "anything"] {
+    fn do_not_track_and_ci_variables_are_set_by_any_but_a_false_value() {
+        let set = ["1", "true", "yes", "on", " TRUE ", "anything", "\u{FFFD}"];
+        let unset = ["", "  ", "0", "false", "no", "off", " Off ", "FALSE"];
+        for value in set {
             assert_eq!(
                 off_because(&[("DO_NOT_TRACK", value)]),
-                [OptOut::DoNotTrack],
+                [OffReason::DoNotTrack],
                 "{value:?}"
             );
-            assert_eq!(
-                permitted_key(KEY, Setting::On, env(&[("DO_NOT_TRACK", value)])),
-                None
-            );
+            for name in CI_VARIABLES {
+                assert_eq!(
+                    off_because(&[(name, value)]),
+                    [OffReason::Ci(name)],
+                    "{name}={value:?}"
+                );
+            }
         }
+        for value in unset {
+            assert_eq!(
+                off_because(&[("DO_NOT_TRACK", value)]),
+                Vec::new(),
+                "{value:?}"
+            );
+            for name in CI_VARIABLES {
+                assert_eq!(
+                    off_because(&[(name, value)]),
+                    Vec::new(),
+                    "{name}={value:?}"
+                );
+            }
+        }
+        // An explicit opt-in overrides neither.
+        assert_eq!(
+            off_because(&[("SUBMILLI_USAGE", "1"), ("DO_NOT_TRACK", "1")]),
+            [OffReason::DoNotTrack]
+        );
+        assert_eq!(
+            off_because(&[("CI", "true"), ("SUBMILLI_USAGE", "1")]),
+            [OffReason::Ci("CI")]
+        );
     }
 
     #[test]
-    fn submilli_usage_turns_it_off() {
+    fn submilli_usage_turns_it_off_only_with_a_false_value() {
         for value in ["0", "false", "no", "off", " Off "] {
             assert_eq!(
                 off_because(&[("SUBMILLI_USAGE", value)]),
-                [OptOut::SubmilliUsage],
+                [OffReason::SubmilliUsage],
                 "{value:?}"
             );
         }
-        // An explicit opt-in does not override `DO_NOT_TRACK`.
-        assert_eq!(
-            off_because(&[("SUBMILLI_USAGE", "1"), ("DO_NOT_TRACK", "1")]),
-            [OptOut::DoNotTrack]
-        );
-    }
-
-    #[test]
-    fn ci_turns_it_off() {
-        assert_eq!(off_because(&[("CI", "true")]), [OptOut::Ci("CI")]);
-        assert_eq!(off_because(&[("CI", "1")]), [OptOut::Ci("CI")]);
-        for name in CI_VARIABLES {
-            assert_eq!(off_because(&[(name, "true")]), [OptOut::Ci(name)]);
-        }
-        // CI wins over an explicit opt-in.
-        assert_eq!(
-            off_because(&[("CI", "true"), ("SUBMILLI_USAGE", "1")]),
-            [OptOut::Ci("CI")]
-        );
     }
 
     #[test]
     fn the_installs_setting_turns_it_off_and_every_reason_is_named() {
-        assert_eq!(opt_outs(KEY, Setting::Off, env(&[])), [OptOut::Setting]);
-        // A server whose `usage` setting is off sends nothing, whatever the
-        // environment says.
-        assert_eq!(
-            permitted_key(KEY, Setting::Off, env(&[("SUBMILLI_USAGE", "1")])),
-            None
-        );
+        assert_eq!(opt_outs(KEY, Setting::Off, env(&[])), [OffReason::Setting]);
         assert_eq!(
             opt_outs(
                 None,
@@ -678,11 +810,11 @@ mod tests {
                 ])
             ),
             [
-                OptOut::Setting,
-                OptOut::SubmilliUsage,
-                OptOut::DoNotTrack,
-                OptOut::Ci("GITLAB_CI"),
-                OptOut::NoKey,
+                OffReason::Setting,
+                OffReason::SubmilliUsage,
+                OffReason::DoNotTrack,
+                OffReason::Ci("GITLAB_CI"),
+                OffReason::NoKey,
             ]
         );
     }
@@ -694,29 +826,29 @@ mod tests {
 
         // Off before any count: saved, with no install id.
         assert_eq!(set_cli_setting(dir.path(), Setting::Off).unwrap(), path);
-        assert_eq!(Saved::read(&path), Some(Saved::Off));
+        assert_eq!(Saved::read(&path).unwrap(), Some(Saved::Off));
         assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"usage":"off"}"#);
         let status = cli_status(dir.path());
-        assert!(status.off.contains(&OptOut::Setting), "{status:?}");
+        assert!(status.off.contains(&OffReason::Setting), "{status:?}");
         assert_eq!(status.install_id, None);
         assert_eq!(status.state_file, path);
 
         // On removes the off setting, and starts no install by itself.
         set_cli_setting(dir.path(), Setting::On).unwrap();
         assert!(!path.exists());
-        assert!(!cli_status(dir.path()).off.contains(&OptOut::Setting));
+        assert!(!cli_status(dir.path()).off.contains(&OffReason::Setting));
 
         // Off after counting forgets the install id. On again keeps it gone,
         // and the next count starts a new install.
-        let first = cli_check(KEY, env(&[]), &path, 5, "run").unwrap();
-        let first_id = first.state.install_id.clone();
+        claim(dir.path(), TODAY).unwrap();
+        let first_id = saved_state(dir.path()).install_id;
         assert_eq!(cli_status(dir.path()).install_id, Some(first_id.clone()));
         set_cli_setting(dir.path(), Setting::Off).unwrap();
         assert_eq!(cli_status(dir.path()).install_id, None);
         set_cli_setting(dir.path(), Setting::On).unwrap();
-        let next = cli_check(KEY, env(&[]), &path, 5, "run").unwrap();
+        let next = claim(dir.path(), TODAY).unwrap();
         assert!(next.started);
-        assert_ne!(next.state.install_id, first_id);
+        assert_ne!(next.event.distinct_id, first_id);
 
         // On leaves a counting install as it is.
         let before = fs::read(&path).unwrap();
@@ -731,50 +863,41 @@ mod tests {
         set_cli_setting(dir.path(), Setting::Off).unwrap();
         let before = fs::read(&path).unwrap();
 
-        // No due event: `report_cli` prints no notice and sends nothing.
-        assert!(cli_check(KEY, env(&[]), &path, 5, "run").is_none());
+        // No claim: `report_cli` prints no notice and sends nothing.
+        assert!(claim(dir.path(), TODAY).is_none());
         assert_eq!(fs::read(&path).unwrap(), before);
 
         // The server's checks leave an install turned off as it is too.
-        check_server("phc_test", &path, 5, ["submilli"].into(), |_| {
-            panic!("an install turned off sent its count")
-        });
+        count_server(
+            dir.path(),
+            clients(&["submilli"]),
+            TODAY,
+            "phc_test",
+            |_| panic!("an install turned off sent its count"),
+        );
         assert_eq!(fs::read(&path).unwrap(), before);
-    }
-
-    #[test]
-    fn turning_it_off_while_an_event_is_sent_keeps_it_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
-        let due = cli_check(KEY, env(&[]), &path, 5, "run").unwrap();
-        set_cli_setting(dir.path(), Setting::Off).unwrap();
-        record_counted(due.state, 5, &path);
-        assert_eq!(Saved::read(&path), Some(Saved::Off));
-    }
-
-    #[test]
-    fn a_new_install_prints_the_notice_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
-        let first = cli_check(KEY, env(&[]), &path, 5, "run").unwrap();
-        assert!(first.started);
-        let again = cli_check(KEY, env(&[]), &path, 5, "run").unwrap();
-        assert!(!again.started);
     }
 
     #[test]
     fn an_opt_out_in_the_environment_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
+        let state_dir = dir.path().join("home");
         for vars in [
             [("DO_NOT_TRACK", "1")],
             [("SUBMILLI_USAGE", "0")],
             [("CI", "true")],
         ] {
-            assert!(cli_check(KEY, env(&vars), &path, 5, "run").is_none());
+            assert!(claim_cli_count(&state_dir, "run", TODAY, KEY, env(&vars)).is_none());
         }
-        assert!(cli_check(None, env(&[]), &path, 5, "run").is_none());
-        assert!(!path.exists());
+        assert!(claim_cli_count(&state_dir, "run", TODAY, None, env(&[])).is_none());
+        assert!(!state_dir.exists());
+    }
+
+    #[test]
+    fn a_new_install_prints_the_notice_once() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(claim(dir.path(), TODAY).unwrap().started);
+        assert!(!claim(dir.path(), TODAY + 1).unwrap().started);
     }
 
     #[test]
@@ -786,51 +909,178 @@ mod tests {
         assert_eq!(utc_day(UNIX_EPOCH - Duration::from_secs(1)), None);
     }
 
+    /// The day is saved before the event leaves, so a command that exits
+    /// while it is sent, a lost response, or a refused key never sends the
+    /// same day again.
     #[test]
-    fn the_cli_counts_once_per_utc_day() {
+    fn the_cli_claims_the_day_before_it_sends() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let first = claim(dir.path(), TODAY).unwrap();
+        assert!(first.event.properties.first_run);
+        assert_eq!(saved_state(dir.path()).last_counted_day, Some(TODAY));
+        // The event was never sent, or its send failed: the day stays claimed.
+        assert!(claim(dir.path(), TODAY).is_none());
+
+        let next = claim(dir.path(), TODAY + 1).unwrap();
+        assert!(!next.event.properties.first_run);
+        assert_eq!(next.event.distinct_id, first.event.distinct_id);
+    }
+
+    /// Two commands starting at once: the state lock lets one claim the day.
+    /// Threads stand in for processes, since each opens the lock file itself.
+    #[test]
+    fn two_claims_at_once_send_once() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(2);
+            let claimed = std::thread::scope(|scope| {
+                let racers: Vec<_> = (0..2)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            claim(dir.path(), TODAY).is_some()
+                        })
+                    })
+                    .collect();
+                racers
+                    .into_iter()
+                    .map(|racer| racer.join().unwrap())
+                    .filter(|claimed| *claimed)
+                    .count()
+            });
+            assert_eq!(claimed, 1);
+            assert_eq!(saved_state(dir.path()).last_counted_day, Some(TODAY));
+        }
+    }
+
+    /// Only a missing file starts an install. One that exists but cannot be
+    /// parsed is left as it is, and nothing is sent until `usage off` or `on`
+    /// replaces it.
+    #[test]
+    fn an_unreadable_state_file_sends_and_writes_nothing() {
+        let unreadable: [&[u8]; 6] = [
+            b"",
+            b"\xEF\xBB\xBF{\"usage\":\"off\"}",
+            b"{\0\"\0u\0s\0a\0g\0e\0\"\0:\0\"\0o\0f\0f\0\"\0}\0",
+            br#"{"usage":"Off"}"#,
+            br#"{"usage":"on","install_id":"cf8d054f"#,
+            b"not json",
+        ];
+        for contents in unreadable {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(STATE_FILE);
+            fs::write(&path, contents).unwrap();
+
+            assert!(claim(dir.path(), TODAY).is_none());
+            count_server(
+                dir.path(),
+                clients(&["submilli"]),
+                TODAY,
+                "phc_test",
+                |_| panic!("an unreadable install sent its count"),
+            );
+            assert_eq!(fs::read(&path).unwrap(), contents);
+            let status = cli_status(dir.path());
+            assert!(
+                matches!(status.off.last(), Some(OffReason::UnreadableState(_))),
+                "{status:?}"
+            );
+            assert_eq!(status.install_id, None);
+            // `show` still prints an event, and writes nothing either.
+            show(dir.path(), "run").unwrap();
+            assert_eq!(fs::read(&path).unwrap(), contents);
+
+            // `usage on` replaces it: the next command starts a new install.
+            set_cli_setting(dir.path(), Setting::On).unwrap();
+            assert!(!path.exists());
+            assert!(claim(dir.path(), TODAY).unwrap().started);
+
+            // And so does `usage off`.
+            fs::write(&path, contents).unwrap();
+            set_cli_setting(dir.path(), Setting::Off).unwrap();
+            assert_eq!(Saved::read(&path).unwrap(), Some(Saved::Off));
+        }
+    }
+
+    /// A state file that cannot be written, after `sudo` or on a read-only
+    /// `SUBMILLI_HOME`, never sends: no day could be claimed, so every run
+    /// would send again.
+    #[test]
+    fn a_state_file_that_cannot_be_written_sends_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(STATE_FILE);
+        let state = State::new().unwrap().counted_on(TODAY - 1);
+        state.save(&path).unwrap();
+        let before = fs::read(&path).unwrap();
 
-        let due = cli_check(KEY, env(&[]), &path, 5, "run").unwrap();
-        assert!(due.event.properties.first_run);
-        // Not yet accepted: the same day is still due.
-        assert!(cli_check(KEY, env(&[]), &path, 5, "run").is_some());
+        // The lock cannot be taken: a directory stands where its file goes.
+        fs::create_dir(dir.path().join(LOCK_FILE)).unwrap();
+        assert!(claim(dir.path(), TODAY).is_none());
+        count_server(
+            dir.path(),
+            clients(&["submilli"]),
+            TODAY,
+            "phc_test",
+            |_| panic!("an install whose lock cannot be taken sent its count"),
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_dir(dir.path().join(LOCK_FILE)).unwrap();
 
-        due.state.counted_on(5).save(&path).unwrap();
-        assert!(cli_check(KEY, env(&[]), &path, 5, "run").is_none());
-        let due = cli_check(KEY, env(&[]), &path, 6, "run").unwrap();
-        assert!(!due.event.properties.first_run);
+        // The file itself is read-only, which root ignores.
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        if OpenOptions::new().write(true).open(&path).is_ok() {
+            return;
+        }
+        assert!(claim(dir.path(), TODAY).is_none());
+        count_server(
+            dir.path(),
+            clients(&["submilli"]),
+            TODAY,
+            "phc_test",
+            |_| panic!("a read-only install sent its count"),
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let status = cli_status(dir.path());
+        assert!(
+            matches!(status.off.last(), Some(OffReason::UnwritableState(_))),
+            "{status:?}"
+        );
     }
 
     #[test]
     fn show_prints_the_event_the_cli_sends_and_sends_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(STATE_FILE);
-        let cli = Invocation::Cli { command: "run" };
-        let shown = |compiled| -> serde_json::Value {
-            let json = preview(compiled, Saved::read(&path), cli).unwrap();
-            serde_json::from_str(&json).unwrap()
+        let shown = || -> serde_json::Value {
+            serde_json::from_str(&show(dir.path(), "run").unwrap()).unwrap()
         };
 
         // Before the install starts: a new install's event, and no file.
-        let fresh = shown(KEY);
+        let fresh = shown();
         assert_eq!(fresh["properties"]["first_run"], true);
         assert_eq!(fresh["properties"]["command"], "run");
         assert!(!path.exists());
 
-        // Once it has started: the event the count sends, field for field.
-        let due = cli_check(KEY, env(&[]), &path, 5, "run").unwrap();
+        // Once it has started: the event the count sends, field for field,
+        // with the empty key of a build without one.
+        claim(dir.path(), TODAY).unwrap();
+        let due = serde_json::to_value(Event::new(
+            "",
+            &saved_state(dir.path()),
+            Invocation::Cli { command: "run" },
+        ))
+        .unwrap();
         let before = fs::read(&path).unwrap();
-        assert_eq!(shown(KEY), serde_json::to_value(&due.event).unwrap());
+        assert_eq!(shown(), due);
         assert_eq!(fs::read(&path).unwrap(), before);
-
-        // Without a key the event is still shown, with an empty key.
-        assert_eq!(shown(None)["api_key"], "");
 
         // Turned off: shown all the same, and the file stays off.
         set_cli_setting(dir.path(), Setting::Off).unwrap();
         let before = fs::read(&path).unwrap();
-        assert_eq!(shown(KEY)["event"], "runtime_active");
+        assert_eq!(shown()["event"], "runtime_active");
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 
@@ -853,51 +1103,64 @@ mod tests {
     #[test]
     fn the_server_sends_each_days_clients_once() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
-        let clients = |names: &[&'static str]| names.iter().copied().collect::<BTreeSet<_>>();
         let sent = std::cell::RefCell::new(Vec::new());
         let accept = |event: &Event| {
             sent.borrow_mut()
                 .push(event.properties.clients.clone().unwrap());
-            true
-        };
-        let saved_state = || match Saved::read(&path) {
-            Some(Saved::On(state)) => state,
-            other => panic!("expected a counting install, found {other:?}"),
         };
 
         // Starting: counted at once, with the clients seen so far.
-        check_server("phc_test", &path, 10, clients(&["submilli"]), accept);
-        // Later that day: saved for the next count, not sent.
-        check_server(
-            "phc_test",
-            &path,
-            10,
+        count_server(dir.path(), clients(&["submilli"]), 10, "phc_test", accept);
+        // Later that day: kept for the next count, not sent.
+        count_server(
+            dir.path(),
             clients(&["@submilli/sdk", "other"]),
+            10,
+            "phc_test",
             accept,
         );
-        check_server("phc_test", &path, 10, clients(&["other"]), accept);
+        count_server(dir.path(), clients(&["other"]), 10, "phc_test", accept);
         assert_eq!(*sent.borrow(), [vec!["submilli".to_owned()]]);
         assert_eq!(
-            saved_state().clients,
+            saved_state(dir.path()).clients,
             ["@submilli/sdk".to_owned(), "other".to_owned()].into()
         );
 
         // The next day: sent sorted, then cleared.
-        check_server("phc_test", &path, 11, BTreeSet::new(), accept);
+        count_server(dir.path(), BTreeSet::new(), 11, "phc_test", accept);
         assert_eq!(
             sent.borrow().last().unwrap(),
             &["@submilli/sdk".to_owned(), "other".to_owned()]
         );
-        let state = saved_state();
+        let state = saved_state(dir.path());
         assert_eq!(state.last_counted_day, Some(11));
         assert!(state.clients.is_empty());
+    }
 
-        // A failed send keeps the day due and its clients saved.
-        check_server("phc_test", &path, 12, clients(&["submilli-cli"]), |_| false);
-        let state = saved_state();
-        assert_eq!(state.last_counted_day, Some(11));
-        assert_eq!(state.clients, ["submilli-cli".to_owned()].into());
+    /// The day and its clients are saved before the event leaves, so a send
+    /// that fails is not repeated that day.
+    #[test]
+    fn the_server_claims_the_day_before_it_sends() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sends = 0;
+        count_server(
+            dir.path(),
+            clients(&["submilli-cli"]),
+            12,
+            "phc_test",
+            |event| {
+                sends += 1;
+                assert_eq!(
+                    event.properties.clients,
+                    Some(vec!["submilli-cli".to_owned()])
+                );
+                let state = saved_state(dir.path());
+                assert_eq!(state.last_counted_day, Some(12));
+                assert!(state.clients.is_empty());
+            },
+        );
+        count_server(dir.path(), BTreeSet::new(), 12, "phc_test", |_| sends += 1);
+        assert_eq!(sends, 1);
     }
 
     #[test]
@@ -940,7 +1203,7 @@ mod tests {
         let raw = "acme-internal-bot/7.1 (host=build-42.corp.example; user=jdoe)";
         record_client(Some(raw));
         record_client(None);
-        let recorded = take_unsaved_clients();
+        let recorded = take_clients();
         assert!(recorded.contains(OTHER_CLIENT));
         let allowed: BTreeSet<&str> = KNOWN_CLIENTS
             .iter()
@@ -950,11 +1213,9 @@ mod tests {
         assert!(recorded.is_subset(&allowed), "{recorded:?}");
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
         let mut body = String::new();
-        check_server("phc_test", &path, 1, recorded, |event| {
+        count_server(dir.path(), recorded, 1, "phc_test", |event| {
             body = serde_json::to_string(event).unwrap();
-            true
         });
         assert!(body.contains(r#""clients":["other"]"#), "{body}");
         for fragment in ["acme", "build-42", "jdoe"] {
@@ -963,24 +1224,24 @@ mod tests {
     }
 
     #[test]
-    fn state_survives_a_round_trip_and_starts_over_when_unreadable() {
+    fn state_survives_a_round_trip_and_only_a_missing_file_is_none() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join(STATE_FILE);
-        assert_eq!(Saved::read(&path), None);
+        assert_eq!(Saved::read(&path).unwrap(), None);
 
-        let mut state = State::new().counted_on(7);
+        let mut state = State::new().unwrap().counted_on(7);
         state.clients.insert("submilli".to_owned());
         state.save(&path).unwrap();
-        assert_eq!(Saved::read(&path), Some(Saved::On(state)));
+        assert_eq!(Saved::read(&path).unwrap(), Some(Saved::On(state)));
 
         fs::write(&path, b"{not json").unwrap();
-        assert_eq!(Saved::read(&path), None);
+        assert!(Saved::read(&path).is_err());
     }
 
     #[test]
     fn install_ids_are_random_v4_uuids() {
-        let first = State::new();
-        let second = State::new();
+        let first = State::new().unwrap();
+        let second = State::new().unwrap();
         assert_ne!(first.install_id, second.install_id);
         let id = uuid::Uuid::parse_str(&first.install_id).unwrap();
         assert_eq!(id.get_version(), Some(uuid::Version::Random));
@@ -988,7 +1249,7 @@ mod tests {
 
     #[test]
     fn the_cli_event_carries_only_the_listed_properties() {
-        let state = State::new();
+        let state = State::new().unwrap();
         let event = Event::new("phc_test", &state, Invocation::Cli { command: "run" });
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(
@@ -1014,7 +1275,7 @@ mod tests {
 
     #[test]
     fn the_server_event_carries_only_the_listed_properties() {
-        let mut state = State::new().counted_on(3);
+        let mut state = State::new().unwrap().counted_on(3);
         state.clients.insert("submilli".to_owned());
         state.clients.insert("@submilli/sdk".to_owned());
         let event = Event::new("phc_test", &state, Invocation::Server);

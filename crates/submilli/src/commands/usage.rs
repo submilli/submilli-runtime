@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use submilli_shared::usage::{self, OptOut, Setting};
+use submilli_shared::usage::{self, OffReason, Setting};
 
 /// The command `show` prints the event for. Every command sends its own name.
 const SHOWN_COMMAND: &str = "run";
@@ -44,13 +44,14 @@ impl Args {
 }
 
 pub fn execute(args: Args) -> Result<ExitCode> {
-    let state_dir = submilli_build::default_data_root();
-    let result = match args.cmd.unwrap_or(UsageCmd::Status) {
-        UsageCmd::Status => Ok(status(&state_dir)),
-        UsageCmd::Off => turn_off(&state_dir),
-        UsageCmd::On => turn_on(&state_dir),
-        UsageCmd::Show => show(&state_dir),
-    };
+    let result = usage::cli_state_dir()
+        .context("no directory for the usage state: set SUBMILLI_HOME or HOME")
+        .and_then(|state_dir| match args.cmd.unwrap_or(UsageCmd::Status) {
+            UsageCmd::Status => Ok(status(&state_dir)),
+            UsageCmd::Off => turn_off(&state_dir),
+            UsageCmd::On => turn_on(&state_dir),
+            UsageCmd::Show => show(&state_dir),
+        });
     match result {
         Ok(output) => {
             println!("{output}");
@@ -70,12 +71,7 @@ fn status(state_dir: &Path) -> String {
         lines.push("usage count: on".to_owned());
     } else {
         lines.push("usage count: off".to_owned());
-        lines.extend(
-            status
-                .off
-                .iter()
-                .map(|reason| format!("  {}", why(*reason))),
-        );
+        lines.extend(status.off.iter().map(|reason| format!("  {}", why(reason))));
     }
     let install_id = match (&status.install_id, status.off.is_empty()) {
         (Some(id), _) => id.as_str(),
@@ -103,7 +99,7 @@ fn turn_on(state_dir: &Path) -> Result<String> {
     let mut message = "✓ turned the usage count on".to_owned();
     let off = usage::cli_status(state_dir).off;
     if !off.is_empty() {
-        let reasons: Vec<String> = off.into_iter().map(why).collect();
+        let reasons: Vec<String> = off.iter().map(why).collect();
         message.push_str(&format!(", but it stays off: {}", reasons.join("; ")));
     }
     Ok(message)
@@ -112,8 +108,7 @@ fn turn_on(state_dir: &Path) -> Result<String> {
 /// The event on standard output, so it can be piped, and what it means on
 /// standard error.
 fn show(state_dir: &Path) -> Result<String> {
-    let event =
-        usage::cli_event_json(state_dir, SHOWN_COMMAND).context("cannot build the usage event")?;
+    let event = usage::show(state_dir, SHOWN_COMMAND).context("cannot build the usage event")?;
     let status = usage::cli_status(state_dir);
     eprintln!(
         "The event `submilli {SHOWN_COMMAND}` sends when the day's count is due. Other commands send their own name as `command`. Nothing was sent."
@@ -127,12 +122,18 @@ fn show(state_dir: &Path) -> Result<String> {
     Ok(event)
 }
 
-fn why(reason: OptOut) -> String {
+fn why(reason: &OffReason) -> String {
     match reason {
-        OptOut::Setting => "turned off with `submilli usage off`".to_owned(),
-        OptOut::SubmilliUsage => "SUBMILLI_USAGE turns it off".to_owned(),
-        OptOut::DoNotTrack => "DO_NOT_TRACK is set".to_owned(),
-        OptOut::Ci(variable) => format!("{variable} is set, so this is a CI run"),
-        OptOut::NoKey => "this build has no usage key (builds from source have none)".to_owned(),
+        OffReason::Setting => "turned off with `submilli usage off`".to_owned(),
+        OffReason::SubmilliUsage => "SUBMILLI_USAGE turns it off".to_owned(),
+        OffReason::DoNotTrack => "DO_NOT_TRACK is set".to_owned(),
+        OffReason::Ci(variable) => format!("{variable} is set, so this is a CI run"),
+        OffReason::NoKey => "this build has no usage key (builds from source have none)".to_owned(),
+        OffReason::UnreadableState(error) => format!(
+            "the state file cannot be read ({error}); `submilli usage off` or `submilli usage on` replaces it"
+        ),
+        OffReason::UnwritableState(error) => {
+            format!("the state file cannot be written ({error})")
+        }
     }
 }

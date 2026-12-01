@@ -52,7 +52,7 @@ pub use install::{
 pub use lockfile::{LOCKFILE_NAME, LockedPackage, Lockfile, LockfileError};
 pub use package_store::{
     LocatedPackage, PackageReconcile, PackageStore, PackageStoreError, PackageUnavailable,
-    default_data_root, default_package_store_dir, saved_overrides,
+    default_data_root, default_package_store_dir, saved_overrides, user_home,
 };
 pub use rebuild::{discard_rebuild_state, with_package_lock};
 pub use resolve::{

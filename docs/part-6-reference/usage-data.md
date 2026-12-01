@@ -1,6 +1,6 @@
 ---
 title: "Usage data"
-description: "The anonymous daily usage count submilli and submilli-server send: each field of the event, when it is sent, what it never carries, where it goes, how to print it with submilli usage show, and each way to turn it off."
+description: "The anonymous daily usage count submilli and submilli-server send: each field of the event, when it is sent, what it never carries, where it goes, how to print it and check whether it is on, each way to turn it off, and its state files."
 slug: reference/usage-data
 docType: reference
 # The `submilli usage` output was captured from a debug build of 0.6.4
@@ -12,14 +12,14 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "8216e5c265f5d4444a1b02d20d86128fac428a86a0a870abf280669b76427ed4"
+  contentHash: "53c5b542691944ea7829761ebf3c44fe20c6ecbed9cb9c030858c767d251eef5"
   confirmedAt: "2026-12-01T19:27:21.398Z"
 ---
 
 This page describes the anonymous usage count that release builds of
 `submilli` and `submilli-server` send. It covers the event and its fields,
-when it is sent, what it never carries, where it goes, how to print it, and
-how to turn it off. The count tells the Submilli maintainers how many
+when it is sent, what it never carries, where it goes, how to print it and
+check whether it is on, and how to turn it off. The count tells the Submilli maintainers how many
 installations are in use, on which versions and platforms, and which
 clients call a server.
 
@@ -83,7 +83,7 @@ A server's event lists its clients in place of a command:
 | `properties.binary` | `cli` for `submilli`, `server` for `submilli-server` |
 | `properties.command` | CLI only. The top-level command, such as `run` or `build`, without subcommands, arguments, or flags |
 | `properties.clients` | Server only. The short names of the clients whose requests the server accepted since its previous count, sorted. Empty when there were none |
-| `properties.first_run` | `true` until PostHog has accepted a count from this installation |
+| `properties.first_run` | `true` in the first event an installation sends |
 | `properties.schema_version` | `1` |
 | `properties.$process_person_profile` | `false`. PostHog records the event without creating a person profile |
 | `properties.$geoip_disable` | `true`. PostHog looks up no location from the request's IP address |
@@ -113,18 +113,22 @@ counted.
 ## When it is sent
 
 The CLI checks when a command starts. When this installation hasn't been
-counted today (UTC), it sends the event from a background thread with a
-2-second timeout. The command doesn't wait for it, and a failure prints
-nothing. A command that exits before the request finishes leaves the day's
-count to a later command. `submilli usage` and its subcommands never send.
+counted today (UTC), it records the day as counted in its
+[state file](#state-files), then sends the event from a background thread
+with a 2-second timeout. The command doesn't wait for the event, and a
+failure prints nothing. An event that fails, or that the command exits
+before sending, is not sent again that day. When several commands start at
+once, a lock file lets one of them count the day. `submilli usage` and its
+subcommands never send, and neither does the process `submilli playground`
+starts to serve the playground.
 
-A server sends when it starts, and checks for a new UTC day every 5
-minutes while it runs. Between counts it saves the names of new clients to
-its state file, so a restart keeps them.
+A server checks once it is listening, and then every 5 minutes. It counts
+a day the way the CLI does. At each check it saves the names of new
+clients to its state file, so a restart loses at most the last 5 minutes
+of them. A server that fails to start sends nothing.
 
-An installation records a day as counted only once PostHog accepts the
-event. The first time an installation starts counting, it prints one line
-to standard error. The CLI prints:
+The first time an installation counts, it prints one line to standard
+error. The CLI prints:
 
 ```text
 Submilli sends an anonymous daily usage count (version, OS, CPU architecture, command name). Turn it off with `submilli usage off`, SUBMILLI_USAGE=0 or DO_NOT_TRACK=1. Details: https://submilli.ai/docs/reference/usage-data
@@ -147,10 +151,6 @@ carries none of these:
 - The `User-Agent` header or any other request header.
 - An id derived from the machine, the user, or the network.
 
-PostHog builds no person profile from the event
-(`$process_person_profile`) and looks up no location from its IP address
-(`$geoip_disable`).
-
 ## Where it goes
 
 The binaries post the event to PostHog's capture endpoint,
@@ -161,10 +161,10 @@ before events are stored.
 
 ## Print the event
 
-`submilli usage show` prints the event the CLI sends, built by the code
-that builds the event it sends. It writes nothing and sends nothing,
-whether the count is on or off. The event goes to standard output and the
-notes to standard error, so the output can be piped to a JSON tool.
+`submilli usage show` prints the event `submilli run` would send, and
+writes and sends nothing, whether the count is on or off. The event goes
+to standard output and the notes to standard error, so the output can be
+piped to a JSON tool.
 
 ```text
 $ submilli usage show
@@ -189,9 +189,7 @@ The count is off, so nothing is sent. See `submilli usage status`.
 }
 ```
 
-The event shows `run` as its command. Before the installation has an id,
-`distinct_id` is a new one that isn't kept. A release build shows its key
-in `api_key`.
+## Check whether it is on
 
 `submilli usage`, or `submilli usage status`, shows whether the count is
 on, each reason it is off, the install id, and the state file:
@@ -214,16 +212,23 @@ another.
 | --- | --- | --- |
 | `submilli usage off` | The CLI, for its state directory | Saves `{"usage":"off"}` in `usage.json` and forgets the install id. `submilli usage on` removes it, and the next count starts a new install id |
 | `usage` in the server's config file | That server | `false`. See [Server settings](/docs/reference/server-settings#usage) |
-| `SUBMILLI_USAGE` | The CLI and the server | `0`, `false`, `no`, or `off`, in any case. Other values change nothing |
-| `DO_NOT_TRACK` | The CLI and the server | Any value other than `0`, `false`, `no`, or `off` |
-| `CI` | The CLI and the server | Any value other than `false` or `0` |
-| `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TRAVIS`, `JENKINS_URL`, `TF_BUILD`, `TEAMCITY_VERSION`, `BITBUCKET_BUILD_NUMBER`, `CODEBUILD_BUILD_ID`, `DRONE` | The CLI and the server | Any value |
+| `SUBMILLI_USAGE` | The CLI and the server | `0`, `false`, `no`, or `off`. Other values change nothing |
+| `DO_NOT_TRACK` | The CLI and the server | Any value other than an empty one, `0`, `false`, `no`, or `off` |
+| `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TRAVIS`, `JENKINS_URL`, `TF_BUILD`, `TEAMCITY_VERSION`, `BITBUCKET_BUILD_NUMBER`, `CODEBUILD_BUILD_ID`, `DRONE` | The CLI and the server | Any value other than an empty one, `0`, `false`, `no`, or `off` |
 | A build without a usage key | That build | See [Builds from source](#builds-from-source) |
+
+The binaries compare these values in any case and ignore spaces around
+them. A value that isn't valid UTF-8 counts as set.
 
 While the count is off, the binary writes no state file, prints no notice,
 and sends nothing. `submilli usage off` writes only the off setting.
 `submilli usage off` doesn't turn off a server's count, even one on the
 same machine. A server has its own state file and its `usage` setting.
+
+A state file that exists but can't be read or parsed, or can't be written,
+also keeps the count off. The binary sends nothing and leaves the file as
+it is, and `submilli usage status` names the problem. `submilli usage off`
+or `submilli usage on` replaces a file the CLI can't read.
 
 ## Builds from source
 
@@ -243,9 +248,11 @@ event's `clients`, as [Client names](#client-names) lists.
 
 | File | Holds |
 | --- | --- |
-| `$SUBMILLI_HOME/usage.json` | The CLI's install id and the last UTC day it was counted, or `{"usage":"off"}` |
-| `$SUBMILLI_HOME/server/usage.json` | A server's install id, the last UTC day it was counted, and the client names it hasn't sent yet |
+| `$SUBMILLI_HOME/usage.json` | The CLI's install id and the last UTC day it counted, or `{"usage":"off"}` |
+| `$SUBMILLI_HOME/server/usage.json` | A server's install id, the last UTC day it counted, and the client names it hasn't sent yet |
 
-`SUBMILLI_HOME` is `~/.submilli` when unset. A missing or unreadable file
-counts as a new installation, which gets a new install id and prints the
-notice again.
+Each directory also holds `usage.lock`, which lets one process at a time
+change its `usage.json`. `SUBMILLI_HOME` is `~/.submilli` when unset
+(`%USERPROFILE%\.submilli` on Windows). Without `SUBMILLI_HOME` or a home
+directory, nothing is counted. Only a missing `usage.json` starts a new
+installation, which gets a new install id and prints the notice again.

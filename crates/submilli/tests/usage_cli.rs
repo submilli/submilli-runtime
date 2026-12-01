@@ -77,11 +77,40 @@ fn status_names_each_opt_out_in_the_environment() {
         assert!(status.starts_with("usage count: off\n"), "{status}");
         assert!(status.contains(reason), "{vars:?}: {status}");
     }
+    // Empty and false values set nothing.
+    for vars in [
+        &[("CI", ""), ("DO_NOT_TRACK", "")][..],
+        &[("GITHUB_ACTIONS", "false"), ("DO_NOT_TRACK", "0")][..],
+    ] {
+        let status = stdout(&usage(home.path(), &["status"], vars));
+        assert!(!status.contains("CI run"), "{vars:?}: {status}");
+        assert!(!status.contains("DO_NOT_TRACK"), "{vars:?}: {status}");
+    }
     // `on` says what still keeps it off.
     let on = stdout(&usage(home.path(), &["on"], &[("DO_NOT_TRACK", "1")]));
     assert!(on.contains("but it stays off: DO_NOT_TRACK is set"), "{on}");
     // Asking writes nothing.
     assert!(!home.path().join("usage.json").exists());
+}
+
+#[test]
+fn a_state_file_that_cannot_be_read_is_reported_and_kept_until_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join("usage.json");
+    let unreadable = "\u{feff}{\"usage\":\"off\"}";
+    std::fs::write(&state, unreadable).unwrap();
+
+    let status = stdout(&usage(home.path(), &["status"], &[]));
+    assert!(status.starts_with("usage count: off\n"), "{status}");
+    assert!(status.contains("the state file cannot be read"), "{status}");
+    assert!(status.contains("install id: none\n"), "{status}");
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), unreadable);
+
+    assert!(usage(home.path(), &["off"], &[]).status.success());
+    assert_eq!(
+        std::fs::read_to_string(&state).unwrap(),
+        r#"{"usage":"off"}"#
+    );
 }
 
 #[test]

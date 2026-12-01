@@ -123,6 +123,7 @@ fn cli(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .env_clear()
         .env("SUBMILLI_HOME", home)
+        .env("SUBMILLI_USAGE", "0")
         .env(
             "SUBMILLI_SERVER_TOKEN",
             "admin-token-0123456789abcdef0123456789",
@@ -286,6 +287,7 @@ fn discovery_and_authenticated_requests_share_connect_proxy_routing() {
             .args(args)
             .env_clear()
             .env("SUBMILLI_HOME", home.path())
+            .env("SUBMILLI_USAGE", "0")
             .env("HTTPS_PROXY", &proxy_url)
             .env(
                 "SUBMILLI_SERVER_TOKEN",

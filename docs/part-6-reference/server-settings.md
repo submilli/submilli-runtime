@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "7d92b282888ce11d94a187b35776703663b5e1f4fd8465a3ebb1bc23837ba0e3"
+  contentHash: "2268272bc6df59b86a43de79771f0c3368c08a7ec1452aca09847288d9d183cf"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -78,7 +78,7 @@ flat names listed. A dash means the form doesn't exist.
 | — | — | `SUBMILLI_DENY_WARNINGS` | `1` or unset | unset | Refuse every Package install that has a code warning, whatever the caller asks. |
 | `telemetry` | — | `SUBMILLI_TELEMETRY` | boolean | `false` | Report to the Submilli maintainers. See [`telemetry`](#telemetry). |
 | `telemetry_include_source` | — | `SUBMILLI_TELEMETRY_INCLUDE_SOURCE` | boolean | `false` | Attach failed programs' source to reports. |
-| `usage` | — | `SUBMILLI_USAGE` | boolean | `true` | Send the anonymous daily usage count. The variable turns it off with `0`, `false`, `no`, or `off` and ignores other values. See [`usage`](#usage). |
+| `usage` | — | `SUBMILLI_USAGE` | boolean | `true` | Send the anonymous daily usage count. See [`usage`](#usage). |
 | `logging.file` | `--log-file` | `SUBMILLI_LOG_FILE` | path | standard output | Append server logs to a file. See [Logs](#logs). |
 | `logging.audit.enabled` | — | — | boolean | `true` | Write audit records. See [Audit trail](#audit-trail). |
 | `logging.audit.file` | — | — | path | the log's output | Append audit records to a file of their own. |
@@ -339,30 +339,25 @@ does.
 
 ## `usage`
 
-On by default. A release build of the server sends an anonymous usage
-count when it starts and on each later UTC day it runs: its version, OS, and
-CPU architecture, and the short names of the clients whose requests it
-accepted, such as `submilli` for the Python SDK. It sends them under a
-random install id kept in `$SUBMILLI_HOME/server/usage.json`, which also
-holds the client names until they are sent. The first time, the server
-prints one line about it to standard error.
+On by default. Once it is listening, a release build of the server sends
+an anonymous usage count once per UTC day it runs. The count names the
+clients whose requests it accepted, by short name, such as `submilli` for
+the Python SDK. The server keeps a random install id, and the client names
+it hasn't sent yet, in `$SUBMILLI_HOME/server/usage.json`. The first time,
+it prints one line about the count to standard error.
 
-These turn it off, and no source turns it back on over another:
-
-- `usage: false` in the config file.
-- `SUBMILLI_USAGE` set to `0`, `false`, `no`, or `off`.
-- `DO_NOT_TRACK` set to any value other than `0`, `false`, `no`, or `off`.
-- A CI variable, such as `CI` set to a value other than `false` or `0`,
-  or `GITHUB_ACTIONS`.
+`usage: false` turns the count off:
 
 ```yaml title="server.yaml (fragment)"
 usage: false
 ```
 
-While the count is off, the server writes no `usage.json`, prints nothing
-about it, and sends nothing. `submilli usage off` turns off only the CLI's
-count. [Usage data](/docs/reference/usage-data) lists each field the server
-sends, where it goes, and what it never carries.
+`SUBMILLI_USAGE`, `DO_NOT_TRACK`, and CI variables turn it off too, and no
+source turns it back on over another. While the count is off, the server
+writes no `usage.json`, prints nothing about it, and sends nothing.
+`submilli usage off` turns off only the CLI's count.
+[Usage data](/docs/reference/usage-data) lists each field the server
+sends, when, and the values of each variable that turns it off.
 
 ## Health and status
 

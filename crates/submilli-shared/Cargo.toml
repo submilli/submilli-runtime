@@ -42,6 +42,7 @@ flate2 = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true }
+getrandom = "0.2"
 
 rustls.workspace = true
 webpki-roots.workspace = true

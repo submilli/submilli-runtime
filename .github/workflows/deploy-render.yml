@@ -46,6 +46,9 @@ permissions:
 
 env:
   SUBMILLI_TELEMETRY: "0"
+  # Keeps Submilli's own runs out of the usage count. The container scripts
+  # pass it into the containers, which see none of the runner's variables.
+  SUBMILLI_USAGE: "0"
   CARGO_TERM_COLOR: always
   TARGET: x86_64-unknown-linux-musl
   PACKAGE: ${{ github.event.repository.name }}-dev

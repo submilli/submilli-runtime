@@ -14,6 +14,7 @@ fn github(home: &Path, args: &[&str]) -> Output {
         .env("SUBMILLI_HOME", home)
         .env("HOME", home)
         .env("SUBMILLI_TELEMETRY", "0")
+        .env("SUBMILLI_USAGE", "0")
         .output()
         .expect("invoke submilli github")
 }
@@ -58,6 +59,7 @@ fn authenticate_refuses_input_that_is_not_a_token_without_storing_it() {
         .env_clear()
         .env("SUBMILLI_HOME", home.path())
         .env("SUBMILLI_TELEMETRY", "0")
+        .env("SUBMILLI_USAGE", "0")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

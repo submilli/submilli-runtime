@@ -19,10 +19,10 @@
 //! `values.yaml`, a PaaS dashboard) loses without warning to a mounted
 //! ConfigMap.
 //!
-//! Four pre-existing variables deliberately sit outside this ladder:
-//! `SUBMILLI_HOME` only feeds *defaults*, `SUBMILLI_TELEMETRY` has veto
-//! semantics, `SUBMILLI_MCP_ALLOWED_HOSTS` is additive, and `SUBMILLI_USAGE`
-//! can only turn the usage count off, as the config file's `usage` can.
+//! Some variables deliberately sit outside this ladder: `SUBMILLI_HOME` only
+//! feeds *defaults*, `SUBMILLI_TELEMETRY` has veto semantics,
+//! `SUBMILLI_MCP_ALLOWED_HOSTS` is additive, and `SUBMILLI_USAGE` can only
+//! turn the usage count off, as the config file's `usage` can.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -47,7 +47,6 @@ use submilli_server::{
 };
 use submilli_shared::github::GithubToken;
 use submilli_shared::secret_store::check_key;
-use submilli_shared::usage::Setting;
 
 use crate::Cli;
 
@@ -527,7 +526,6 @@ pub(crate) fn resolve(cli: Cli) -> Result<Resolved> {
                 .as_deref(),
             file.telemetry_include_source,
         );
-    let usage = usage_setting(file.usage);
     let shutdown_grace = shutdown_grace(&cli, &file, &env)?;
     let (addr, config) = merge(cli, file, env)?;
     Ok(Resolved {
@@ -535,7 +533,6 @@ pub(crate) fn resolve(cli: Cli) -> Result<Resolved> {
         config,
         telemetry,
         telemetry_include_source,
-        usage,
         shutdown_grace,
         log_file,
     })
@@ -657,9 +654,6 @@ pub(crate) struct Resolved {
     /// Whether telemetry error reports carry the failed program's source.
     /// Always `false` when `telemetry` is.
     pub telemetry_include_source: bool,
-    /// The server's own usage-count setting. The variables that also turn
-    /// the count off are read where it is sent.
-    pub usage: Setting,
     pub shutdown_grace: Duration,
 }
 
@@ -1116,12 +1110,8 @@ fn combine_telemetry(env_setting: Option<&str>, file_setting: Option<bool>) -> b
 /// Only `false` in the file turns the usage count off here. `SUBMILLI_USAGE`
 /// and the other opt-outs are read with the CLI's, by the code that sends it,
 /// and nothing turns it back on over them.
-fn usage_setting(file_setting: Option<bool>) -> Setting {
-    if file_setting == Some(false) {
-        Setting::Off
-    } else {
-        Setting::On
-    }
+fn usage_count(file_setting: Option<bool>) -> bool {
+    file_setting != Some(false)
 }
 
 /// Merge of the CLI flags, environment, and parsed [`FileConfig`]. Split out
@@ -1244,6 +1234,7 @@ fn merge(cli: Cli, file: FileConfig, env: EnvConfig) -> Result<(SocketAddr, Serv
         volumes: file.volumes,
         volume_root,
         github_token_file: file.github_token_file,
+        usage_count: usage_count(file.usage),
         ..ServerConfig::default()
     };
     Ok((addr, config))
@@ -1747,11 +1738,11 @@ network:
     fn the_usage_setting_turns_the_count_off_only_when_false() {
         let cfg: FileConfig = serde_yml::from_str("usage: false\n").unwrap();
         assert_eq!(cfg.usage, Some(false));
-        assert_eq!(usage_setting(cfg.usage), Setting::Off);
+        assert!(!usage_count(cfg.usage));
         let cfg: FileConfig = serde_yml::from_str("usage: true\n").unwrap();
-        assert_eq!(usage_setting(cfg.usage), Setting::On);
+        assert!(usage_count(cfg.usage));
         assert!(FileConfig::default().usage.is_none());
-        assert_eq!(usage_setting(None), Setting::On);
+        assert!(usage_count(None));
     }
 
     #[test]
