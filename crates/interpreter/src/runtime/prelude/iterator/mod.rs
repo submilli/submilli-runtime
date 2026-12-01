@@ -6,6 +6,10 @@
 //! *host* `Func`, so the whole protocol — iterator object, `next` step, and the
 //! `{ done, value }` results — is produced in Rust.
 //!
+//! `next` and `close` are protocol slots, not own enumerable properties, so
+//! `Object.keys` and `for…in` see nothing. A write replaces the marker with an
+//! ordinary name.
+//!
 //! [`iter_yield`] / [`iter_done`] build the `IteratorYieldResult` /
 //! `IteratorReturnResult` objects directly, carrying the generic host
 //! `object_vtable` (identity slots: `toString` → "[object Object]", `toJson`
@@ -27,27 +31,39 @@ use crate::runtime::StoreData;
 use crate::runtime::fuel::host_func;
 use crate::runtime::gc_singleton::{singleton_func, singleton_struct};
 use crate::runtime::host::{
-    host_boxed_boolean_vtable, host_closure_vtable, host_object_vtable,
+    host_boxed_boolean_vtable, host_closure_vtable, host_iterator_vtable, host_object_vtable,
     write_submilli_array_struct, write_submilli_string_struct,
 };
 use crate::runtime::intrinsic_types::{IntrinsicTypes, intrinsic_types};
+pub(crate) use crate::runtime::prelude::vtable::IteratorTag;
 
 /// The `$closure_0_value` func + struct types: `next: () => IteratorResult<T>`
-/// under the closure ABI — funcref `(ref any) -> (ref null $object)`, struct a
-/// `$closure` subtype `{ vtable, funcref, env }`. Declared to canonicalize with
-/// `codegen::closures`, so the guest's `ref.cast` to its own `$closure_0_value`
-/// during structural dispatch succeeds. The [`next_closure_matches_codegen`] test
-/// pins the agreement; the `array_values` fixture is the runtime backstop.
+/// under the closure ABI. See [`value_closure_type`].
 pub(crate) fn next_closure_type(
     engine: &wasmtime::Engine,
     intr: &IntrinsicTypes,
 ) -> wasmtime::Result<(FuncType, StructType)> {
+    value_closure_type(engine, intr, 0)
+}
+
+/// The func + struct types of a value-returning closure taking `arity`
+/// arguments, `$closure_<arity>_value` — funcref
+/// `(ref any, (ref null $object) × arity) -> (ref null $object)`, struct a
+/// `$closure` subtype `{ vtable, funcref, env, property_state, identity_hash }`. Declared to canonicalize with
+/// `codegen::closures`, so the guest's `ref.cast` to its own closure type
+/// succeeds. The [`value_closures_match_codegen`] test pins the agreement; the
+/// `array_values` (arity 0) and `constructor_called_through_call_signature`
+/// (arity 1) fixtures are the runtime backstops.
+pub(crate) fn value_closure_type(
+    engine: &wasmtime::Engine,
+    intr: &IntrinsicTypes,
+    arity: usize,
+) -> wasmtime::Result<(FuncType, StructType)> {
     let imm = Mutability::Const;
-    let func = singleton_func(
-        engine,
-        vec![ValType::Ref(RefType::new(false, HeapType::Any))],
-        vec![ValType::Ref(RefType::new(true, intr.object.clone().into()))],
-    )?;
+    let object = ValType::Ref(RefType::new(true, intr.object.clone().into()));
+    let mut params = vec![ValType::Ref(RefType::new(false, HeapType::Any))];
+    params.extend(std::iter::repeat_n(object.clone(), arity));
+    let func = singleton_func(engine, params, vec![object])?;
     let st = singleton_struct(
         engine,
         Finality::NonFinal,
@@ -67,6 +83,13 @@ pub(crate) fn next_closure_type(
             FieldType::new(
                 imm,
                 StorageType::ValType(ValType::Ref(RefType::new(false, HeapType::Any))),
+            ),
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(
+                    false,
+                    super::map::raw_index_array_type(engine)?.into(),
+                ))),
             ),
             FieldType::new(Mutability::Var, StorageType::ValType(ValType::I64)),
         ],
@@ -130,24 +153,24 @@ pub(crate) fn iterator_result_struct(
     )
 }
 
-/// Build `{ done: false, value }` (an `IteratorYieldResult`).
+/// Build `{ value, done: false }` (an `IteratorYieldResult`).
 pub(crate) fn iter_yield(caller: &mut Caller<'_, StoreData>, value: Val) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
     let vtable = host_object_vtable(caller)?;
     let done = box_boolean(caller, false)?;
-    let names = field_names_array(caller, &intr, &["done", "value"])?;
-    let fields = object_fields_array(caller, &intr, &[done, value])?;
+    let names = field_names_array(caller, &intr, &["value", "done"])?;
+    let fields = object_fields_array(caller, &intr, &[value, done])?;
     build_result(caller, &intr, vtable, names, fields)
 }
 
-/// Build `{ done: true, value: undefined }` (an `IteratorReturnResult`).
+/// Build `{ value: undefined, done: true }` (an `IteratorReturnResult`).
 pub(crate) fn iter_done(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
     let vtable = host_object_vtable(caller)?;
     let done = box_boolean(caller, true)?;
     let value = super::undefined::value(caller)?;
-    let names = field_names_array(caller, &intr, &["done", "value"])?;
-    let fields = object_fields_array(caller, &intr, &[done, value])?;
+    let names = field_names_array(caller, &intr, &["value", "done"])?;
+    let fields = object_fields_array(caller, &intr, &[value, done])?;
     build_result(caller, &intr, vtable, names, fields)
 }
 
@@ -197,6 +220,27 @@ fn object_fields_array(
     Ok(Val::AnyRef(Some(arr.to_anyref())))
 }
 
+/// Built-in iterator results retain JavaScript's property order even though
+/// ordinary Submilli objects serialize in canonical key order. A private
+/// subtype marks these results without changing their structural field ABI.
+fn builtin_result_struct(
+    engine: &wasmtime::Engine,
+    intr: &IntrinsicTypes,
+) -> wasmtime::Result<StructType> {
+    let parent = iterator_result_struct(engine, intr)?;
+    let fields = parent.fields().collect();
+    singleton_struct(engine, Finality::Final, Some(parent), fields)
+}
+
+pub(super) fn is_builtin_result(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Rooted<wasmtime::StructRef>,
+) -> wasmtime::Result<bool> {
+    let intr = intrinsic_types(&mut *caller)?;
+    let ty = builtin_result_struct(caller.engine(), &intr)?;
+    object.matches_ty(&*caller, &ty)
+}
+
 fn build_result(
     caller: &mut Caller<'_, StoreData>,
     intr: &IntrinsicTypes,
@@ -204,7 +248,7 @@ fn build_result(
     names: Val,
     fields: Val,
 ) -> wasmtime::Result<Val> {
-    let ty = iterator_result_struct(caller.engine(), intr)?;
+    let ty = builtin_result_struct(caller.engine(), intr)?;
     let pre = StructRefPre::new(&mut *caller, ty);
     let st = StructRef::new(
         &mut *caller,
@@ -214,23 +258,25 @@ fn build_result(
     Ok(Val::AnyRef(Some(st.to_anyref())))
 }
 
-/// Assemble the iterator object: `$ObjectShape { object_vtable, ["next"], [next_closure] }`
+/// Assemble the iterator object: `$ObjectShape { iterator_vtable, ["next"], [next_closure] }`
 /// where `next_closure = $closure_0_value { closure_vtable, next_fn, env }`.
 ///
-/// The wrapper carries the host-owned generic `object_vtable`; the inner `next`
-/// closure carries `closure_vtable`. `for…of` only reads the `next`/`done`/`value`
-/// fields, so the wrapper's identity slots are never invoked.
+/// The wrapper carries the host-owned iterator vtable of `tag`, the object
+/// vtable's slots with a `toString` naming the tag; the inner `next` closure
+/// carries `closure_vtable`.
 pub(crate) fn build_iterator(
     caller: &mut Caller<'_, StoreData>,
+    tag: IteratorTag,
     next_struct_ty: StructType,
     next_fn: Func,
     env: Val,
 ) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
     let closure_vtable = host_closure_vtable(caller)?;
-    let object_vtable = host_object_vtable(caller)?;
+    let iterator_vtable = host_iterator_vtable(caller, tag)?;
 
     let closure_pre = StructRefPre::new(&mut *caller, next_struct_ty);
+    let property_state = super::closure::new_property_state(caller)?;
     let closure = StructRef::new(
         &mut *caller,
         &closure_pre,
@@ -238,6 +284,7 @@ pub(crate) fn build_iterator(
             closure_vtable,
             Val::FuncRef(Some(next_fn)),
             env,
+            property_state,
             Val::I64(0),
         ],
     )?;
@@ -262,7 +309,7 @@ pub(crate) fn build_iterator(
         &mut *caller,
         &obj_pre,
         &[
-            object_vtable,
+            iterator_vtable,
             Val::AnyRef(Some(names.to_anyref())),
             Val::AnyRef(Some(fields.to_anyref())),
             Val::AnyRef(None),
@@ -289,6 +336,7 @@ pub(crate) fn build_closable_iterator(
 
     let (_, next_struct_ty) = next_closure_type(caller.engine(), &intr)?;
     let next_pre = StructRefPre::new(&mut *caller, next_struct_ty);
+    let property_state = super::closure::new_property_state(caller)?;
     let next_closure = StructRef::new(
         &mut *caller,
         &next_pre,
@@ -296,12 +344,14 @@ pub(crate) fn build_closable_iterator(
             closure_vtable,
             Val::FuncRef(Some(next_fn)),
             env,
+            property_state,
             Val::I64(0),
         ],
     )?;
 
     let (_, close_struct_ty) = void_closure_type(caller.engine(), &intr)?;
     let close_pre = StructRefPre::new(&mut *caller, close_struct_ty);
+    let property_state = super::closure::new_property_state(caller)?;
     let close_closure = StructRef::new(
         &mut *caller,
         &close_pre,
@@ -309,6 +359,7 @@ pub(crate) fn build_closable_iterator(
             closure_vtable,
             Val::FuncRef(Some(close_fn)),
             env,
+            property_state,
             Val::I64(0),
         ],
     )?;
@@ -364,8 +415,35 @@ fn iterator_name(caller: &mut Caller<'_, StoreData>, name: &str) -> wasmtime::Re
     {
         return Ok(root.get(&mut *caller));
     }
-    let name = write_submilli_string_struct(caller, name)?;
-    retain_constant(caller, index, Val::AnyRef(Some(name.to_anyref())))
+    // `next` and `close` are protocol slots, not own enumerable properties.
+    // `done` and `value` on a result object stay ordinary fields.
+    let name = if matches!(name, "next" | "close") {
+        protocol_field_name(caller, name)?
+    } else {
+        Val::AnyRef(Some(
+            write_submilli_string_struct(caller, name)?.to_anyref(),
+        ))
+    };
+    retain_constant(caller, index, name)
+}
+
+/// A marked field name whose flag says the slot is not an own enumerable
+/// property. The text is still the lookup key for `next()` and `in`.
+fn protocol_field_name(caller: &mut Caller<'_, StoreData>, text: &str) -> wasmtime::Result<Val> {
+    let plain = write_submilli_string_struct(caller, text)?;
+    let intr = intrinsic_types(&mut *caller)?;
+    let ty = super::object::optional_field_name_type(caller.engine(), &intr)?;
+    let values = [
+        plain.field(&mut *caller, 0)?,
+        plain.field(&mut *caller, 1)?,
+        plain.field(&mut *caller, 2)?,
+        Val::I32(crate::codegen::field_names::PROTOCOL_MARKER),
+        Val::I32(0),
+    ];
+    let pre = StructRefPre::new(&mut *caller, ty);
+    Ok(Val::AnyRef(Some(
+        StructRef::new(&mut *caller, &pre, &values)?.to_anyref(),
+    )))
 }
 
 fn retain_constant(
@@ -393,6 +471,19 @@ pub(crate) enum IteratorSource {
     Set,
     String,
     Bytes,
+    Regex,
+}
+
+impl IteratorSource {
+    pub(crate) fn tag(&self) -> IteratorTag {
+        match self {
+            Self::Array | Self::Bytes => IteratorTag::Array,
+            Self::Map => IteratorTag::Map,
+            Self::Set => IteratorTag::Set,
+            Self::String => IteratorTag::String,
+            Self::Regex => IteratorTag::RegExpString,
+        }
+    }
 }
 
 pub(crate) fn shared_next(
@@ -411,13 +502,18 @@ pub(crate) fn shared_next(
         IteratorSource::Set => 6,
         IteratorSource::String => 9,
         IteratorSource::Bytes => 10,
+        IteratorSource::Regex => 13,
     };
     let kind = match kind {
         IterKind::Keys => 0,
         IterKind::Values => 1,
         IterKind::Entries => 2,
     };
-    let index = if offset == 9 { 9 } else { offset + kind };
+    let index = if matches!(offset, 9 | 13) {
+        offset
+    } else {
+        offset + kind
+    };
     if let Some(function) = caller
         .data()
         .iterator_functions
@@ -470,6 +566,7 @@ pub(crate) fn make_index_iterator(
     let intr = intrinsic_types(&mut *caller)?;
     let cursor = make_cursor(caller, payload)?;
     let (next_ty, next_struct) = next_closure_type(caller.engine(), &intr)?;
+    let tag = source.tag();
     let next = shared_next(
         caller,
         source,
@@ -477,7 +574,7 @@ pub(crate) fn make_index_iterator(
         next_ty,
         move |caller, params, results| index_step(caller, params, results, kind, step),
     )?;
-    build_iterator(caller, next_struct, next, cursor)
+    build_iterator(caller, tag, next_struct, next, cursor)
 }
 
 /// Build the `String#iterator` cursor: yields one `$string` per CODE POINT — a
@@ -497,7 +594,7 @@ pub(crate) fn make_string_iterator(
         next_ty,
         string_step,
     )?;
-    build_iterator(caller, next_struct, next, cursor)
+    build_iterator(caller, IteratorTag::String, next_struct, next, cursor)
 }
 
 /// The `String#iterator` step: read the code point at the cursor position from
@@ -628,7 +725,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         let mut fields = std::collections::BTreeMap::new();
         fields.insert(
             "done".to_string(),
-            crate::ObjectField::required(Type::BooleanLiteral(false)),
+            crate::ObjectField::optional(Type::BooleanLiteral(false)),
         );
         fields.insert(
             "value".to_string(),
@@ -636,6 +733,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         );
         Type::Object {
             index: None,
+            more_indexes: Vec::new(),
             fields,
         }
     };
@@ -646,10 +744,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("IteratorYieldResult"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Alias {
-                generics: vec!["T".to_string()],
+                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 ty: yield_result_body(),
                 doc: doc(
-                    "/** A single yielded element from an `Iterator<T>`: `{ done: false; value: T }`. The non-terminating arm of `IteratorResult<T>`. */",
+                    "/** A single yielded element from an `Iterator<T>`: `{ done?: false; value: T }`. The non-terminating arm of `IteratorResult<T>`. */",
                 ),
             },
         },
@@ -667,6 +765,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         );
         Type::Object {
             index: None,
+            more_indexes: Vec::new(),
             fields,
         }
     };
@@ -677,7 +776,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("IteratorReturnResult"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Alias {
-                generics: Vec::new(),
+                generics: Default::default(),
                 ty: return_result_body(),
                 doc: doc(
                     "/** End-of-stream marker: `{ done: true; value: undefined }`. Returned by `Iterator<T>.next()` after the iterator is exhausted; subsequent calls keep returning this same shape. */",
@@ -711,10 +810,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("IteratorResult"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Alias {
-                generics: vec!["T".to_string()],
+                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 ty: iterator_result_body(),
                 doc: doc(
-                    "/** Discriminated-union result of `Iterator<T>.next()`. Discriminate on the `done` boolean: `false` → element in `value`; `true` → end-of-stream. Designed to compose with `for-of`, which handles the discrimination automatically. */",
+                    "/** Discriminated-union result of `Iterator<T>.next()`. Discriminate on `done`: `false` or absent → element in `value`; `true` → end-of-stream. Designed to compose with `for-of`, which handles the discrimination automatically. */",
                 ),
             },
         },
@@ -726,13 +825,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Iterator".to_string(),
             mangled_name: crate::mangle::prelude("Iterator"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: vec!["T".to_string()],
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 methods: BTreeMap::from([(
                     "next".to_string(),
-                    MethodSig {
+                    MethodSig { overloads: Vec::new(),
                         optional: false,
-                        generics: Vec::new(),
+                        generics: Default::default(),
                         params: Vec::new(),
                         ret: Type::Alias { mangled: crate::mangle::prelude("IteratorResult"), package: crate::Package::prelude(),
                             name: "IteratorResult".to_string(),
@@ -748,7 +847,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 properties: BTreeMap::from([(
                     "close".to_string(),
                     PropertySig {
-                        ty: Type::Function {
+                        ty: Type::Function { generics: Default::default(),
                             optional: 0,
                             params: Vec::new(),
                             ret: Box::new(Type::Void),
@@ -763,6 +862,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                     },
                 )]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::VTable,
                 doc: doc(
                     "/** A consumed-once cursor producing values of type `T`. `for-of` walks it via `next()` until the result is `{ done: true }`. `T` may include `null` or `undefined` — the `done` field is the discriminator, not the element value. */",
@@ -776,13 +877,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Iterable".to_string(),
             mangled_name: crate::mangle::prelude("Iterable"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: vec!["T".to_string()],
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 methods: BTreeMap::from([(
                     "iterator".to_string(),
-                    MethodSig {
+                    MethodSig { overloads: Vec::new(),
                         optional: false,
-                        generics: Vec::new(),
+                        generics: Default::default(),
                         params: Vec::new(),
                         ret: Type::prelude_interface("Iterator".to_string(), vec![Type::TypeVar("T".to_string())]),
                         predicate: None,
@@ -792,6 +893,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     },
                 )]),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::VTable,
                 doc: doc(
                     "/** A re-iterable collection. `for-of` calls `iterator()` once at the loop head; each loop gets its own cursor. */",
@@ -859,23 +962,30 @@ mod tests {
         }
     }
 
-    /// The `$closure_0_value` struct `next_closure_type` declares must be
+    /// The `$closure_<arity>_value` struct `value_closure_type` declares must be
     /// canonically equal to the one `codegen::closures` emits for `ClosureSig {
-    /// arity: 0, is_void: false }` — otherwise the guest's structural-dispatch
-    /// `ref.cast` of an iterator's `next` field would trap. Mirrors the
+    /// arity, is_void: false }` — otherwise the guest's `ref.cast` of an
+    /// iterator's `next` field (arity 0) or of a constructor called as a
+    /// function (arity 1) would trap. Mirrors the
     /// `unary_void_closure_matches_codegen` backstop in the array port.
     #[test]
-    fn next_closure_matches_codegen() {
+    fn value_closures_match_codegen() {
+        for arity in [0, 1] {
+            assert_value_closure_matches_codegen(arity);
+        }
+    }
+
+    fn assert_value_closure_matches_codegen(arity: u8) {
         let mut config = Config::new();
         config.wasm_gc(true);
         config.wasm_function_references(true);
         let engine = Engine::new(&config).unwrap();
 
         let intr = build_intrinsic_types(&engine).unwrap();
-        let (_func, host) = next_closure_type(&engine, &intr).unwrap();
+        let (_func, host) = value_closure_type(&engine, &intr, usize::from(arity)).unwrap();
 
         let sig = ClosureSig {
-            arity: 0,
+            arity,
             is_void: false,
         };
         let mut module = Module::new();

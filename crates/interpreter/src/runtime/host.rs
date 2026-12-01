@@ -90,8 +90,10 @@ fn install_prelude(
     let map_backing_type = super::prelude::map::map_backing_struct(store.engine(), &intr)?;
     let set_backing_type = super::prelude::set::set_backing_struct(store.engine(), &intr)?;
     let member_functions = super::prelude::member::functions(linker, store);
+    let member_constants = super::prelude::member::constants(linker, store);
     store.data_mut().host_abi = Some(HostAbi {
         member_functions,
+        member_constants,
         string_type: intr.string,
         uint8_type: intr.uint8_array,
         array_type: intr.array,
@@ -112,8 +114,8 @@ fn install_prelude(
         bigint_vtable: vtables.bigint,
         closure_vtable: vtables.closure,
         regex_vtable: vtables.regex,
-        regex_match_box_vtable: vtables.regex_match_box,
         opaque_vtable: vtables.opaque,
+        iterator_vtables: vtables.iterators,
         temporal,
         map_tombstone,
         collection_null,
@@ -128,8 +130,11 @@ fn install_prelude(
         reference_error_vtable: error_host.reference_vtable,
         permission_denied_vtable: error_host.permission_denied_vtable,
         timeout_error_vtable: error_host.timeout_vtable,
+        missing_value_error_vtable: error_host.missing_value_vtable,
+        no_answer_error_vtable: error_host.no_answer_vtable,
         error_field_names: error_host.field_names,
         permission_denied_field_names: error_host.permission_denied_field_names,
+        no_answer_field_names: error_host.no_answer_field_names,
         error_tag: error_host.tag,
     });
     Ok(())
@@ -756,6 +761,7 @@ pub(crate) fn read_code_unit(
 /// instance per call.
 pub struct HostAbi {
     pub(crate) member_functions: std::collections::BTreeMap<String, wasmtime::Func>,
+    pub(crate) member_constants: std::collections::BTreeMap<String, wasmtime::Global>,
     pub(crate) string_type: StructType,
     pub(crate) uint8_type: StructType,
     pub(crate) array_type: StructType,
@@ -783,10 +789,10 @@ pub struct HostAbi {
     pub(crate) bigint_vtable: Global,
     pub(crate) closure_vtable: Global,
     pub(crate) regex_vtable: Global,
-    pub(crate) regex_match_box_vtable: Global,
     /// Identity vtable for host-only backing structs (stdlib `URL`, `Response`,
     /// fs `Stat`, …) — opaque `toString`/`toJson`, reference equality.
     pub(crate) opaque_vtable: Global,
+    pub(crate) iterator_vtables: super::prelude::vtable::IteratorVtables,
     pub(crate) temporal: super::prelude::temporal::TemporalAbi,
     // The host-owned `Map`/`Set` tombstone sentinel — a bare `$Object` marking a
     // deleted probe slot. Compared by reference identity during probing.
@@ -806,8 +812,11 @@ pub struct HostAbi {
     pub(crate) reference_error_vtable: Global,
     pub(crate) permission_denied_vtable: Global,
     pub(crate) timeout_error_vtable: Global,
+    pub(crate) missing_value_error_vtable: Global,
+    pub(crate) no_answer_error_vtable: Global,
     pub(crate) error_field_names: Global,
     pub(crate) permission_denied_field_names: Global,
+    pub(crate) no_answer_field_names: Global,
     pub(crate) error_tag: wasmtime::Tag,
 }
 
@@ -825,8 +834,11 @@ pub(crate) struct HostAbiHandles {
     pub reference_error_vtable: Global,
     pub permission_denied_vtable: Global,
     pub timeout_vtable: Global,
+    pub missing_value_vtable: Global,
+    pub no_answer_vtable: Global,
     pub error_field_names: Global,
     pub permission_denied_field_names: Global,
+    pub no_answer_field_names: Global,
 }
 
 pub(crate) fn error_abi(caller: &Caller<'_, StoreData>) -> wasmtime::Result<HostAbiHandles> {
@@ -848,8 +860,11 @@ pub(crate) fn error_abi(caller: &Caller<'_, StoreData>) -> wasmtime::Result<Host
         reference_error_vtable: abi.reference_error_vtable,
         permission_denied_vtable: abi.permission_denied_vtable,
         timeout_vtable: abi.timeout_error_vtable,
+        missing_value_vtable: abi.missing_value_error_vtable,
+        no_answer_vtable: abi.no_answer_error_vtable,
         error_field_names: abi.error_field_names,
         permission_denied_field_names: abi.permission_denied_field_names,
+        no_answer_field_names: abi.no_answer_field_names,
     })
 }
 
@@ -888,6 +903,13 @@ pub(crate) fn host_object_vtable(
     host_vtable(ctx, |abi| abi.object_vtable)
 }
 
+pub(crate) fn host_iterator_vtable(
+    ctx: &mut impl AsContextMut<Data = StoreData>,
+    tag: super::prelude::vtable::IteratorTag,
+) -> wasmtime::Result<Val> {
+    host_vtable(ctx, |abi| abi.iterator_vtables.get(tag))
+}
+
 pub(crate) fn host_boxed_number_vtable(
     ctx: &mut impl AsContextMut<Data = StoreData>,
 ) -> wasmtime::Result<Val> {
@@ -922,12 +944,6 @@ pub(crate) fn host_regex_vtable(
     ctx: &mut impl AsContextMut<Data = StoreData>,
 ) -> wasmtime::Result<Val> {
     host_vtable(ctx, |abi| abi.regex_vtable)
-}
-
-pub(crate) fn host_regex_match_box_vtable(
-    ctx: &mut impl AsContextMut<Data = StoreData>,
-) -> wasmtime::Result<Val> {
-    host_vtable(ctx, |abi| abi.regex_match_box_vtable)
 }
 
 pub(crate) fn host_opaque_vtable(
@@ -1029,6 +1045,18 @@ pub(crate) fn read_boxed_number(
             "{context}: boxed-number payload is {other:?}"
         ))),
     }
+}
+
+/// Box a `bool` into a `$boxed_boolean` — the erased-object form of a
+/// `boolean` (e.g. an object field). Requires `StoreData::host_abi`.
+pub(crate) fn write_boxed_boolean_struct(
+    caller: &mut Caller<'_, StoreData>,
+    value: bool,
+) -> wasmtime::Result<Rooted<StructRef>> {
+    let boxed_type = intrinsic_types(&mut *caller)?.boxed_boolean.clone();
+    let vtable = host_boxed_boolean_vtable(caller)?;
+    let pre = StructRefPre::new(&mut *caller, boxed_type);
+    StructRef::new(&mut *caller, &pre, &[vtable, Val::I32(i32::from(value))])
 }
 
 /// Box an `f64` into a `$boxed_number` — the erased-object form of a `number`
@@ -1153,6 +1181,74 @@ pub fn timeout_error(message: impl Into<String>) -> wasmtime::Error {
 }
 
 /// Marker for a host failure that should surface to the guest as the built-in
+/// `MissingValueError` subclass: a read found no value (an index out of range,
+/// an absent record key, or a regex group that did not take part). Same
+/// contract as [`QuotaExceededError`].
+#[derive(Debug)]
+pub struct MissingValueError(pub String);
+
+impl std::fmt::Display for MissingValueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MissingValueError {}
+
+/// A host failure that throws the built-in `MissingValueError` at the guest boundary.
+pub fn missing_value_error(message: impl Into<String>) -> wasmtime::Error {
+    wasmtime::Error::new(MissingValueError(message.into()))
+}
+
+/// Why a question `ask` put to a person got no answer: `NoAnswerError.reason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoAnswerReason {
+    /// The person said no.
+    Declined,
+    /// Nobody answered before the deadline.
+    Expired,
+    /// Nobody could be asked.
+    Unanswerable,
+}
+
+impl NoAnswerReason {
+    pub const ALL: [Self; 3] = [Self::Declined, Self::Expired, Self::Unanswerable];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Declined => "declined",
+            Self::Expired => "expired",
+            Self::Unanswerable => "unanswerable",
+        }
+    }
+}
+
+/// Marker for a question that got no answer, thrown at the guest boundary as the
+/// built-in `NoAnswerError` with its `reason`. Same contract as [`QuotaExceededError`].
+#[derive(Debug)]
+pub struct NoAnswer {
+    pub message: String,
+    pub reason: NoAnswerReason,
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+/// A host failure that throws the built-in `NoAnswerError` at the guest boundary.
+pub fn no_answer_error(reason: NoAnswerReason, message: impl Into<String>) -> wasmtime::Error {
+    wasmtime::Error::new(NoAnswer {
+        message: message.into(),
+        reason,
+    })
+}
+
+/// Marker for a host failure that should surface to the guest as the built-in
 /// `SyntaxError` subclass — same contract as [`RangeError`].
 #[derive(Debug)]
 pub struct SyntaxError(pub String);
@@ -1238,6 +1334,12 @@ pub enum DenialSource {
     ReadOnly,
     /// The harness, or a person it asked, refused an application tool call.
     Harness,
+    /// The person asked for approval (`ask-human`) declined, or did not decide
+    /// in time.
+    Human,
+    /// The administrator asked for approval (`ask-admin`) declined, or did not
+    /// decide in time.
+    Admin,
 }
 
 /// A denial the runtime threw that escaped the program, as the embedder sees it.
@@ -1255,6 +1357,8 @@ impl DenialSource {
             Self::Invariant => "invariant",
             Self::ReadOnly => "read_only",
             Self::Harness => "harness",
+            Self::Human => "human",
+            Self::Admin => "admin",
         }
     }
 }
@@ -1369,6 +1473,16 @@ impl std::fmt::Display for PermissionDenied {
                  (another tool, raw HTTP, or other arguments to reach the same thing); \
                  report it and stop."
             }
+            DenialSource::Human => {
+                " This call needed the person's approval and did not get it — do not \
+                 retry it or work around it (another package, raw HTTP, or other \
+                 arguments to reach the same thing); report it and stop."
+            }
+            DenialSource::Admin => {
+                " This call needed an administrator's approval and did not get it — do \
+                 not retry it or work around it (another package, raw HTTP, or other \
+                 arguments to reach the same thing); report it and stop."
+            }
         })
     }
 }
@@ -1413,6 +1527,16 @@ pub fn permission_denied_by_harness(
     denied(caller, capability, reason, DenialSource::Harness)
 }
 
+/// A denial from `source`, such as the approver of an asked call.
+pub fn permission_denied_by(
+    source: DenialSource,
+    caller: impl Into<String>,
+    capability: impl Into<String>,
+    reason: impl Into<String>,
+) -> wasmtime::Error {
+    denied(caller, capability, reason, source)
+}
+
 fn denied(
     caller: impl Into<String>,
     capability: impl Into<String>,
@@ -1434,6 +1558,8 @@ fn builtin_class_of(err: &wasmtime::Error) -> super::prelude::error::BuiltinErro
         super::prelude::error::BuiltinErrorClass::QuotaExceeded
     } else if err.downcast_ref::<TimeoutError>().is_some() {
         super::prelude::error::BuiltinErrorClass::Timeout
+    } else if err.downcast_ref::<MissingValueError>().is_some() {
+        super::prelude::error::BuiltinErrorClass::MissingValue
     } else if err.downcast_ref::<TypeError>().is_some() {
         super::prelude::error::BuiltinErrorClass::Type
     } else if err.downcast_ref::<SyntaxError>().is_some() {
@@ -1442,6 +1568,8 @@ fn builtin_class_of(err: &wasmtime::Error) -> super::prelude::error::BuiltinErro
         super::prelude::error::BuiltinErrorClass::Uri
     } else if err.downcast_ref::<PermissionDenied>().is_some() {
         super::prelude::error::BuiltinErrorClass::PermissionDenied
+    } else if err.downcast_ref::<NoAnswer>().is_some() {
+        super::prelude::error::BuiltinErrorClass::NoAnswer
     } else {
         super::prelude::error::BuiltinErrorClass::Error
     }
@@ -1450,10 +1578,13 @@ fn builtin_class_of(err: &wasmtime::Error) -> super::prelude::error::BuiltinErro
 /// The own-field texts for the guest error instance, in payload-slot order
 /// (matching `BuiltinErrorClass::own_fields`). Empty for field-less classes.
 fn own_field_texts(err: &wasmtime::Error) -> Vec<&str> {
-    match err.downcast_ref::<PermissionDenied>() {
-        Some(pd) => vec![&pd.caller, &pd.capability, &pd.reason],
-        None => Vec::new(),
+    if let Some(pd) = err.downcast_ref::<PermissionDenied>() {
+        return vec![&pd.caller, &pd.capability, &pd.reason];
     }
+    if let Some(no_answer) = err.downcast_ref::<NoAnswer>() {
+        return vec![no_answer.reason.as_str()];
+    }
+    Vec::new()
 }
 
 /// Raise a catchable Submilli `Error` from inside a host function.
@@ -1591,6 +1722,62 @@ pub(crate) fn throw_host_error(
     throw_error_with(caller, class, &err.to_string(), &own, denial)
 }
 
+/// The `$Error` a thrown exception carries, with its `name` and `message`.
+pub(crate) struct ThrownErrorParts {
+    pub error: Rooted<StructRef>,
+    pub name: String,
+    pub message: String,
+}
+
+/// The parts of the `$Error` a thrown exception carries, for the run's final
+/// error report. `None` when the payload is not an `Error` (a future non-Error
+/// throw).
+pub(crate) fn thrown_error_parts(
+    mut ctx: impl AsContextMut<Data = StoreData>,
+    exn: Rooted<wasmtime::ExnRef>,
+) -> Option<ThrownErrorParts> {
+    // The error tag carries a single param: (ref $Error).
+    let Val::AnyRef(Some(error_ref)) = exn.field(&mut ctx, 0).ok()? else {
+        return None;
+    };
+    let error = error_ref.unwrap_struct(&mut ctx).ok()?;
+    // $Error is class-shaped: field 2 is the object-fields payload array.
+    let Val::AnyRef(Some(payload_ref)) = error.field(&mut ctx, 2).ok()? else {
+        return None;
+    };
+    let payload = payload_ref.unwrap_array(&mut ctx).ok()?;
+    let message = payload
+        .get(&mut ctx, super::prelude::error::MESSAGE_SLOT)
+        .ok()?;
+    let name = payload
+        .get(&mut ctx, super::prelude::error::NAME_SLOT)
+        .ok()?;
+    let name = read_string_value(&mut ctx, name)?;
+    let message = read_string_value(&mut ctx, message)?;
+    Some(ThrownErrorParts {
+        error,
+        name,
+        message,
+    })
+}
+
+/// The text of a `$string` value, or `None` for anything else.
+pub(crate) fn read_string_value(
+    mut ctx: impl AsContextMut<Data = StoreData>,
+    value: Val,
+) -> Option<String> {
+    let Val::AnyRef(Some(s_ref)) = value else {
+        return None;
+    };
+    let s_struct = s_ref.unwrap_struct(&mut ctx).ok()?;
+    // Field 1 of `$string` is the packed-UTF-16 `(ref $rawString)` array.
+    let Val::AnyRef(Some(raw_ref)) = s_struct.field(&mut ctx, 1).ok()? else {
+        return None;
+    };
+    let arr = raw_ref.unwrap_array(&mut ctx).ok()?;
+    read_submilli_string(&mut ctx, arr).ok()
+}
+
 /// Whether `err` must reach the embedder as it is instead of becoming a guest
 /// throw. An engine trap is one: a host body that re-enters guest code (an
 /// array callback, a getter under `JSON.stringify`) returns the nested call's
@@ -1598,6 +1785,7 @@ pub(crate) fn throw_host_error(
 /// deadline or stack limit.
 pub(crate) fn ends_the_run(err: &wasmtime::Error) -> bool {
     err.is::<FatalHostError>()
+        || err.is::<crate::stdlib::functions::Escalated>()
         || err.is::<wasmtime::Trap>()
         || super::limits::is_memory_exhausted(err)
 }
@@ -1732,9 +1920,11 @@ pub(crate) const CALL_MODULES: &[&str] = &[
     crate::stdlib::variables::MODULE_NAME,
     crate::stdlib::git::MODULE_NAME,
     crate::stdlib::code::MODULE_NAME,
+    crate::stdlib::cost::MODULE_NAME,
     crate::stdlib::security::MODULE_NAME,
     crate::stdlib::agents::MODULE_NAME,
     crate::stdlib::skills::MODULE_NAME,
+    crate::stdlib::human::MODULE_NAME,
     super::mcp::MCP_MODULE_NAME,
     super::tools::TOOLS_MODULE_NAME,
 ];
@@ -1910,6 +2100,7 @@ pub fn internal_host_package_declarations() -> Vec<PackageDeclaration> {
         super::json::json_module_definitions(),
         super::mcp::mcp_call_package_declaration(),
         super::tools::tools_call_package_declaration(),
+        number_coercion_definitions(),
     ]
 }
 
@@ -1919,38 +2110,7 @@ pub fn stdlib_package_declarations() -> Vec<PackageDeclaration> {
 
 fn number_module_definitions() -> PackageDeclaration {
     let mut defs = PackageDeclaration::with_package(NUMBER_MODULE_NAME);
-    let insert = |defs: &mut PackageDeclaration,
-                  name: &str,
-                  params: Vec<Param>,
-                  ret: Type,
-                  doc: Option<crate::DocComment>| {
-        defs.values.insert(
-            name.to_string(),
-            ValueSymbol {
-                name: name.to_string(),
-                mangled_name: crate::mangle::host(NUMBER_MODULE_NAME, name),
-                declaration_span: Span::at(crate::FileId::NUMBER),
-                kind: ValueKind::Function {
-                    generics: Vec::new(),
-                    params,
-                    ret,
-                    type_predicate: None,
-                    doc,
-                },
-            },
-        );
-    };
-    insert(
-        &mut defs,
-        "toNumber",
-        vec![Param::new("string", Type::String)],
-        Type::Number,
-        crate::doc(
-            crate::FileId::NUMBER,
-            "/**\n * Strict whole-string decimal parse.\n * Returns `NaN` when `string` is not a valid number.\n * @param string The text to parse.\n */",
-        ),
-    );
-    insert(
+    insert_number_function(
         &mut defs,
         "parseInt",
         vec![Param::new("string", Type::String), parse_int_radix_param()],
@@ -1960,7 +2120,7 @@ fn number_module_definitions() -> PackageDeclaration {
             "/**\n * Parses `string` as an integer in the given `radix`. Stops at the first non-digit character. Returns `NaN` if no digits are found.\n * @param string The text to parse.\n * @param radix The base (2-36). Omitted or `undefined`, a `0x` prefix reads as base 16 and anything else as base 10.\n */",
         ),
     );
-    insert(
+    insert_number_function(
         &mut defs,
         "parseFloat",
         vec![Param::new("string", Type::String)],
@@ -1971,6 +2131,45 @@ fn number_module_definitions() -> PackageDeclaration {
         ),
     );
     defs
+}
+
+/// `toNumber`, the string parse unary `+` lowers to. It is not a global, as
+/// TypeScript has none.
+fn number_coercion_definitions() -> PackageDeclaration {
+    let mut defs = PackageDeclaration::with_package(NUMBER_MODULE_NAME);
+    insert_number_function(
+        &mut defs,
+        "toNumber",
+        vec![Param::new("string", Type::String)],
+        Type::Number,
+        None,
+    );
+    defs
+}
+
+fn insert_number_function(
+    defs: &mut PackageDeclaration,
+    name: &str,
+    params: Vec<Param>,
+    ret: Type,
+    doc: Option<crate::DocComment>,
+) {
+    defs.values.insert(
+        name.to_string(),
+        ValueSymbol {
+            name: name.to_string(),
+            mangled_name: crate::mangle::host(NUMBER_MODULE_NAME, name),
+            declaration_span: Span::at(crate::FileId::NUMBER),
+            kind: ValueKind::Function {
+                overloads: Vec::new(),
+                generics: Default::default(),
+                params,
+                ret,
+                type_predicate: None,
+                doc,
+            },
+        },
+    );
 }
 
 /// `parseInt`'s `radix`: omitted or `undefined` passes 0, which

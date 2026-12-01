@@ -268,7 +268,7 @@ fn rewrite_operation(
         TypedExprKind::MethodCall {
             receiver,
             iface,
-            name,
+            member: crate::Member::Named(name),
             args,
             ..
         } if super::dynamic_member_interface(&iface)
@@ -282,13 +282,49 @@ fn rewrite_operation(
                         )
                         .is_some())) =>
         {
-            rewrite_member_call(ast, id, receiver, &iface, &name.name, args)?;
+            rewrite_member_call(ast, id, receiver, &iface, &name.name, args, Vec::new())?;
         }
+        // A program's generic method on a wide receiver without omitted/spread
+        // argument metadata: read the method through the host, then call it as
+        // a closure that binds the call's type arguments.
         TypedExprKind::GenericMethodCall {
             receiver,
             iface,
-            name,
+            member: crate::Member::Named(name),
             args,
+            type_args,
+            ..
+        } if !type_args.is_empty()
+            && !crate::codegen::is_host_package(iface.as_str())
+            && flow.expr_is_wide(receiver)
+            && ast
+                .authored_call_arguments(
+                    ast.try_expr(id)
+                        .map_err(crate::codegen::arena_failure)?
+                        .span,
+                )
+                .is_none() =>
+        {
+            rewrite_generic_member_call(
+                ast,
+                id,
+                receiver,
+                &iface,
+                &name.name,
+                args.into_iter().map(|arg| arg.expr).collect(),
+                type_args,
+            )?;
+        }
+        // Any other generic method call on a wide receiver, or a program's
+        // call carrying authored arguments (omitted defaults/optionals or
+        // spreads), goes through the host's member call, rebinding `type_args`
+        // onto the resolved closure when present.
+        TypedExprKind::GenericMethodCall {
+            receiver,
+            iface,
+            member: crate::Member::Named(name),
+            args,
+            type_args,
             ..
         } if super::dynamic_member_interface(&iface)
             && (flow.expr_is_wide(receiver)
@@ -308,13 +344,16 @@ fn rewrite_operation(
                 &iface,
                 &name.name,
                 args.into_iter().map(|arg| arg.expr).collect(),
+                type_args,
             )?;
         }
         TypedExprKind::InterfacePropertyAccess {
             receiver,
             iface,
             name,
-        } if flow.expr_is_wide(receiver) && super::dynamic_member_interface(&iface) => {
+        } if super::deletable_match_metadata(&iface, &name.name)
+            || (flow.expr_is_wide(receiver) && super::dynamic_member_interface(&iface)) =>
+        {
             let args = member_arguments(ast, id, receiver, &iface, &name.name)?;
             ast.try_expr_mut(id)
                 .map_err(crate::codegen::arena_failure)?
@@ -464,6 +503,56 @@ fn member_arguments(
     Ok(vec![receiver, name, iface])
 }
 
+/// `receiver.name<type_args>(args)` on a wide receiver: the method value the
+/// host reads, called as a closure of a generic function type, so the call
+/// binds its type arguments as any generic closure call does.
+fn rewrite_generic_member_call(
+    ast: &mut TypedAst,
+    id: ExprId,
+    receiver: ExprId,
+    iface: &crate::MangledName,
+    name: &str,
+    args: Vec<ExprId>,
+    type_args: Vec<Type>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let call = ast.try_expr(id).map_err(crate::codegen::arena_failure)?;
+    let span = call.span;
+    let returns_void = call.ty.is_void();
+    let lookup_args = member_arguments(ast, id, receiver, iface, name)?;
+    let method_ty = Type::Function {
+        generics: crate::GenericParameters::unconstrained(
+            (0..type_args.len())
+                .map(|index| format!("$T{index}"))
+                .collect(),
+        ),
+        params: vec![Type::Unknown; args.len()],
+        optional: 0,
+        ret: Box::new(if returns_void {
+            Type::Void
+        } else {
+            Type::Unknown
+        }),
+        predicate: None,
+        has_rest: false,
+    };
+    let callee = ast
+        .try_push_expr(crate::TypedExpr {
+            kind: member_helper("property", lookup_args),
+            ty: method_ty,
+            span,
+        })
+        .map_err(crate::codegen::arena_failure)?;
+    ast.try_expr_mut(id)
+        .map_err(crate::codegen::arena_failure)?
+        .kind = TypedExprKind::CallClosure {
+        receiver: None,
+        callee,
+        args,
+        type_args,
+    };
+    Ok(())
+}
+
 fn rewrite_member_call(
     ast: &mut TypedAst,
     id: ExprId,
@@ -471,27 +560,44 @@ fn rewrite_member_call(
     iface: &crate::MangledName,
     name: &str,
     args: Vec<ExprId>,
+    type_args: Vec<Type>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let span = ast
         .try_expr(id)
         .map_err(crate::codegen::arena_failure)?
         .span;
-    let args = ast.authored_call_arguments(span).cloned().unwrap_or(args);
+    let elements = ast.authored_call_arguments(span).map_or_else(
+        || {
+            args.into_iter()
+                .map(crate::TypedArrayElement::Value)
+                .collect()
+        },
+        <[crate::TypedArrayElement]>::to_vec,
+    );
     let lookup_args = member_arguments(ast, id, receiver, iface, name)?;
-    let member = ast
+    let mut member = ast
         .try_push_expr(crate::TypedExpr {
             kind: member_helper("member", lookup_args),
             ty: Type::Unknown,
             span,
         })
         .map_err(crate::codegen::arena_failure)?;
+    if !type_args.is_empty() {
+        member = ast
+            .try_push_expr(crate::TypedExpr {
+                kind: TypedExprKind::InstantiateFunction {
+                    value: member,
+                    type_args,
+                },
+                ty: Type::Unknown,
+                span,
+            })
+            .map_err(crate::codegen::arena_failure)?;
+    }
     let args = ast
         .try_push_expr(crate::TypedExpr {
             kind: TypedExprKind::ArrayLiteral {
-                elements: args
-                    .into_iter()
-                    .map(crate::TypedArrayElement::Value)
-                    .collect(),
+                elements,
                 element_ty: Type::Unknown,
             },
             ty: Type::Array(Box::new(Type::Unknown)),

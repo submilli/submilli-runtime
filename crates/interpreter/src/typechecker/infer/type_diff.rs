@@ -1,43 +1,118 @@
+use crate::lower_local_types::display_type_name;
 use crate::rendering::{RenderError, RenderLimits, Writer};
 use crate::type_rendering::write_type;
-use crate::{ObjectField, Type};
+use crate::{MangledName, ObjectField, Type};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 #[cfg(test)]
 thread_local! {
     static FAIL_RENDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub(super) fn type_mismatch_help(expected: &Type, got: &Type) -> Result<Vec<String>, RenderError> {
-    let mut help = Vec::new();
-    help.try_reserve(2).map_err(|_| RenderError::Allocation)?;
-    if let Some(diff) = format_type_diff(expected, got)? {
-        help.push(diff);
+impl super::Inferer<'_> {
+    pub(super) fn type_mismatch_help(
+        &self,
+        expected: &Type,
+        got: &Type,
+    ) -> Result<Vec<String>, RenderError> {
+        let mut help = Vec::new();
+        help.try_reserve(4).map_err(|_| RenderError::Allocation)?;
+        if let Some(diff) = format_type_diff(expected, got)? {
+            help.push(diff);
+        }
+        if let Some(note) = guard_loss_note(got)? {
+            help.push(note);
+        }
+        if let Some(note) = weak_type_note(expected, got, self.resolver())? {
+            help.push(note);
+        }
+        if let Some(note) = same_name_note(expected, got)? {
+            help.push(note);
+        }
+        Ok(help)
     }
-    if let Some(note) = guard_loss_note(got)? {
-        help.push(note);
+}
+
+/// Two different types can share a name when they are declared in different
+/// scopes or modules, and then their spelling alone can't tell them apart.
+fn same_name_note(expected: &Type, got: &Type) -> Result<Option<String>, RenderError> {
+    let mut identity_of: BTreeMap<&str, &MangledName> = BTreeMap::new();
+    let mut pending = vec![expected, got];
+    let mut visited = 0u64;
+    while let Some(ty) = pending.pop() {
+        visited += 1;
+        // The note is a hint: a type this large goes without one.
+        if visited > crate::compiler_limits::MAX_TYPE_NODES {
+            break;
+        }
+        if let Some((name, identity)) = named_identity(ty) {
+            let shown = display_type_name(name);
+            if *identity_of.entry(shown).or_insert(identity) != identity {
+                return Ok(Some(format!(
+                    "two different types here are named `{shown}`, declared in different scopes"
+                )));
+            }
+        }
+        pending
+            .try_reserve(crate::type_size::child_count(ty))
+            .map_err(|_| RenderError::Allocation)?;
+        crate::type_size::for_each_child(ty, |child| pending.push(child));
     }
-    if let Some(note) = weak_type_note(expected, got)? {
-        help.push(note);
+    Ok(None)
+}
+
+/// A named type's name, and the declaration it stands for: an alias of a
+/// class, interface or enum stands for that type, so it and the type it names
+/// are one.
+pub(super) fn named_identity(ty: &Type) -> Option<(&str, &MangledName)> {
+    match ty {
+        Type::Alias {
+            name, mangled, ty, ..
+        } => Some((name, nominal_body(ty).unwrap_or(mangled))),
+        Type::InterfaceRef { name, mangled, .. }
+        | Type::ClassRef { name, mangled, .. }
+        | Type::AliasRef { name, mangled, .. }
+        | Type::NumberEnum { name, mangled, .. }
+        | Type::StringEnum { name, mangled, .. } => Some((name, mangled)),
+        _ => None,
     }
-    Ok(help)
+}
+
+/// The class, interface or enum an alias body names, through any aliases.
+fn nominal_body(mut ty: &Type) -> Option<&MangledName> {
+    loop {
+        match ty {
+            Type::Alias { ty: body, .. } => ty = body,
+            Type::InterfaceRef { mangled, .. }
+            | Type::ClassRef { mangled, .. }
+            | Type::NumberEnum { mangled, .. }
+            | Type::StringEnum { mangled, .. } => return Some(mangled),
+            _ => return None,
+        }
+    }
 }
 
 /// Explains a rejection by the weak-type rule: an object type whose fields are
 /// all optional takes only a value that has at least one of them.
-fn weak_type_note(expected: &Type, got: &Type) -> Result<Option<String>, RenderError> {
-    let (
-        Type::Object {
-            fields: expected_fields,
-            index: None,
-        },
-        Type::Object {
-            fields: got_fields, ..
-        },
-    ) = (expected.peel(), got.peel())
-    else {
+fn weak_type_note(
+    expected: &Type,
+    got: &Type,
+    types: super::assignable::TypeResolver<'_>,
+) -> Result<Option<String>, RenderError> {
+    use super::assignable::Signature;
+    if types.has_index_signature(expected)
+        || types.signature_of(expected, Signature::Call).is_some()
+        || types.signature_of(expected, Signature::Construct).is_some()
+    {
+        return Ok(None);
+    }
+    let (Some(expected_fields), Some(got_fields)) = (
+        diagnostic_fields(expected, types),
+        diagnostic_fields(got, types),
+    ) else {
         return Ok(None);
     };
-    if !super::assignable::weak_type_rejects(got_fields, expected_fields) {
+    if !super::assignable::weak_type_rejects(&got_fields, &expected_fields) {
         return Ok(None);
     }
     for ty in [expected, got] {
@@ -55,6 +130,28 @@ fn weak_type_note(expected: &Type, got: &Type) -> Result<Option<String>, RenderE
         out.push("` has none of them; as in TypeScript, a value must share at least one field with such a type")
     })
     .map(|rendered| Some(rendered.text))
+}
+
+/// Structural fields behind a diagnostic's displayed type name.
+fn diagnostic_fields<'a>(
+    ty: &'a Type,
+    types: super::assignable::TypeResolver<'_>,
+) -> Option<Cow<'a, BTreeMap<String, ObjectField>>> {
+    match ty.peel() {
+        Type::Object { fields, .. } => Some(Cow::Borrowed(fields)),
+        Type::InterfaceRef {
+            mangled,
+            name,
+            args,
+            ..
+        } => types
+            .interface_full_form(mangled, name, args)
+            .map(Cow::Owned),
+        Type::ClassRef { mangled, args, .. } => {
+            types.class_full_form(mangled, args).map(Cow::Owned)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn format_type_diff(expected: &Type, got: &Type) -> Result<Option<String>, RenderError> {
@@ -99,13 +196,15 @@ pub(super) fn format_type_diff(expected: &Type, got: &Type) -> Result<Option<Str
                 Type::Object {
                     fields: a,
                     index: ai,
+                    more_indexes: am,
                 },
                 Type::Object {
                     fields: b,
                     index: bi,
+                    more_indexes: bm,
                 },
             ) => {
-                if ai == bi {
+                if ai == bi && am == bm {
                     write_object_diff(out, a, b)
                 } else {
                     write_expected(out, expected, got)
@@ -174,10 +273,23 @@ pub(super) fn guard_loss_note(got: &Type) -> Result<Option<String>, RenderError>
     else {
         return Ok(None);
     };
+    let index = predicate.parameter_index;
+    let (described, called) = if predicate.kind.is_guard() {
+        ("a type guard", "guard")
+    } else {
+        ("an assertion function", "assertion")
+    };
     Writer::render(RenderLimits::default(), |out| {
-        out.format(format_args!("this value is a type guard (`arg{} is ", predicate.parameter_index))?;
-        write_type(out, &predicate.asserted_type)?;
-        out.push("`), and the rendering above is lossy: no function-type annotation can carry a predicate, so a value declared at that type compiles and then narrows nothing. Only a direct call of the guard narrows.")
+        out.format(format_args!("this value is {described} (`"))?;
+        if predicate.kind.is_assertion() {
+            out.push("asserts ")?;
+        }
+        out.format(format_args!("arg{index}"))?;
+        if predicate.kind != crate::PredicateKind::AssertsTruthy {
+            out.push(" is ")?;
+            write_type(out, &predicate.asserted_type)?;
+        }
+        out.format(format_args!("`), and the rendering above is lossy: no function-type annotation can carry a predicate, so a value declared at that type compiles and then narrows nothing. Only a direct call of the {called} narrows."))
     }).map(|rendered| Some(rendered.text))
 }
 
@@ -276,13 +388,6 @@ fn write_rest_function_diff(
         (**element).clone(),
         spread_len.saturating_sub(fixed.len()),
     ));
-    let fits = spread.len() == a.len() && a == spread.as_slice() && ar == br;
-    if a.len() == b.len() && fits {
-        return out.format(format_args!(
-            "a function with a rest parameter can't stand for one with as many parameters ({})",
-            a.len()
-        ));
-    }
     write_function_diff(out, a, ar, &spread, br)
 }
 
@@ -323,6 +428,97 @@ fn write_function_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The help lines of every diagnostic compiling `source` reports.
+    fn help_lines(source: &'static str) -> Vec<String> {
+        crate::compiler_thread::on_test_stack(move || {
+            let error = crate::compile::compile_script_checked(
+                source,
+                "names.ts",
+                crate::FileId(0),
+                &[],
+                &[],
+            )
+            .unwrap_err();
+            error
+                .diagnostics
+                .iter()
+                .flat_map(|diag| diag.help.clone())
+                .collect()
+        })
+    }
+
+    fn notes_same_name(help: &[String]) -> bool {
+        help.iter()
+            .any(|line| line.contains("declared in different scopes"))
+    }
+
+    #[test]
+    fn weak_interface_note_resolves_generics_inherited_fields_and_aliases() {
+        let help = help_lines(
+            "interface Base<T> { a?: T }\n\
+             interface Weak extends Base<number> { b?: string }\n\
+             type Target = Weak;\n\
+             interface Source { unrelated: number }\n\
+             function f(source: Source): Target { return source; }\n\
+             function main(): void {}\n",
+        );
+        assert!(
+            help.iter()
+                .any(|line| line.contains("every field of `Target` is optional")
+                    && line.contains("must share at least one field")),
+            "{help:?}"
+        );
+    }
+
+    #[test]
+    fn a_shared_field_with_the_wrong_type_is_not_a_weak_type_rejection() {
+        let help = help_lines(
+            "interface Weak { a?: number }\n\
+             function f(source: { a: string }): Weak { return source; }\n\
+             function main(): void {}\n",
+        );
+        assert!(
+            !help
+                .iter()
+                .any(|line| line.contains("must share at least one field")),
+            "{help:?}"
+        );
+    }
+
+    #[test]
+    fn notes_two_types_of_one_name_at_any_depth() {
+        let help = help_lines(
+            "interface Row { a: string }\n\
+             function f(top: Row[]): void { interface Row { a: number } const r: Row[] = top; }\n\
+             function main(): void {}\n",
+        );
+        assert!(notes_same_name(&help), "{help:?}");
+    }
+
+    #[test]
+    fn does_not_note_one_type_at_two_instantiations() {
+        let help = help_lines(
+            "function f(): void {\n\
+               interface Box<U> { v: U }\n\
+               const a: Box<number> = { v: 1 };\n\
+               const b: Box<string> = a;\n\
+             }\n\
+             function main(): void {}\n",
+        );
+        assert!(!notes_same_name(&help), "{help:?}");
+    }
+
+    #[test]
+    fn does_not_note_an_alias_of_the_type_of_its_name() {
+        let help = help_lines(
+            "interface Row { a: number }\n\
+             type Base = Row;\n\
+             function f(): void { type Row = Base; const r: Row = 1; }\n\
+             function main(): void {}\n",
+        );
+        assert!(!notes_same_name(&help), "{help:?}");
+    }
     fn format_type_diff(a: &Type, b: &Type) -> Option<String> {
         super::format_type_diff(a, b).unwrap()
     }
@@ -334,6 +530,7 @@ mod tests {
             fields.insert((*k).to_string(), ObjectField::required(v.clone()));
         }
         Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields,
         }
@@ -341,7 +538,7 @@ mod tests {
 
     #[test]
     fn rendering_failure_retains_triggering_type_mismatch() {
-        crate::type_size::tests::on_compiler_stack(|| {
+        crate::compiler_thread::on_test_stack(|| {
             FAIL_RENDER.with(|fail| fail.set(true));
             let error = crate::compile::compile_script_checked(
                 "function main(): number { return \"wrong\"; }",
@@ -425,6 +622,7 @@ mod tests {
     fn function_arity_diff() {
         let out = format_type_diff(
             &Type::Function {
+                generics: Default::default(),
                 params: vec![Type::Number],
                 ret: Box::new(Type::Void),
                 predicate: None,
@@ -432,6 +630,7 @@ mod tests {
                 optional: 0,
             },
             &Type::Function {
+                generics: Default::default(),
                 params: vec![Type::Number, Type::Number],
                 ret: Box::new(Type::Void),
                 predicate: None,
@@ -446,6 +645,7 @@ mod tests {
     fn function_param_type_diff() {
         let out = format_type_diff(
             &Type::Function {
+                generics: Default::default(),
                 params: vec![Type::Number, Type::String],
                 ret: Box::new(Type::Boolean),
                 predicate: None,
@@ -453,6 +653,7 @@ mod tests {
                 optional: 0,
             },
             &Type::Function {
+                generics: Default::default(),
                 params: vec![Type::Number, Type::Number],
                 ret: Box::new(Type::Boolean),
                 predicate: None,
@@ -467,6 +668,7 @@ mod tests {
     fn function_return_type_diff() {
         let out = format_type_diff(
             &Type::Function {
+                generics: Default::default(),
                 params: vec![],
                 ret: Box::new(Type::Number),
                 predicate: None,
@@ -474,6 +676,7 @@ mod tests {
                 optional: 0,
             },
             &Type::Function {
+                generics: Default::default(),
                 params: vec![],
                 ret: Box::new(Type::String),
                 predicate: None,
@@ -488,6 +691,7 @@ mod tests {
     fn function_combined_arity_param_return() {
         let out = format_type_diff(
             &Type::Function {
+                generics: Default::default(),
                 params: vec![Type::Number, Type::String],
                 ret: Box::new(Type::Boolean),
                 predicate: None,
@@ -495,6 +699,7 @@ mod tests {
                 optional: 0,
             },
             &Type::Function {
+                generics: Default::default(),
                 params: vec![Type::String, Type::String, Type::Number],
                 ret: Box::new(Type::Void),
                 predicate: None,

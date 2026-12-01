@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compiler_error::{CompilerFailure, CompilerStage};
 use crate::{
-    CapturedVar, ClosureBody, ExprId, Ident, StmtId, Type, TypedAst, TypedChainPart, TypedExprKind,
-    TypedStmtKind, tree_height,
+    CapturedVar, ClosureBody, ExprId, Ident, Span, StmtId, Type, TypedArrayElement, TypedAst,
+    TypedChainPart, TypedExprKind, TypedStmtKind, tree_height,
 };
 
 /// Capture-pass name for `this`. `this` is a keyword, so it can never collide
@@ -39,6 +39,7 @@ pub(crate) fn resolve_locals(
         frames: Vec::new(),
         pending: Vec::new(),
         resolved: ResolvedLocals::default(),
+        walked_exprs: BTreeSet::new(),
     };
     let function_bodies: Vec<(usize, Vec<crate::TypedParam>, StmtId)> = state
         .ta
@@ -153,6 +154,7 @@ struct State<'a> {
     frames: Vec<Frame>,
     pending: Vec<Pending>,
     resolved: ResolvedLocals,
+    walked_exprs: BTreeSet<ExprId>,
 }
 
 enum Pending {
@@ -172,8 +174,9 @@ struct Frame {
 struct LocalBinding {
     name_ident: Ident,
     ty: Type,
-    /// Captured `let`/params get boxed; captured `const`s are copied.
-    mutable: bool,
+    /// Mutable bindings and not-yet-initialized consts need a shared cell.
+    /// Initialized consts can be copied into the environment.
+    capture_by_cell: bool,
     source: BindingSource,
 }
 
@@ -185,7 +188,7 @@ enum BindingSource {
         try_stmt: StmtId,
         index: usize,
     },
-    ParameterBinding(StmtId),
+    CellBinding(StmtId),
     Const,
     Param {
         owner: ParamOwner,
@@ -291,7 +294,7 @@ impl State<'_> {
                     .span,
             },
             ty: this_ty,
-            mutable: false,
+            capture_by_cell: false,
             source: BindingSource::Const,
         })?;
         self.walk_expr(expr_id)?;
@@ -320,7 +323,7 @@ impl State<'_> {
                         .span,
                 },
                 ty,
-                mutable: false,
+                capture_by_cell: false,
                 source: BindingSource::Const,
             })?;
         }
@@ -328,7 +331,7 @@ impl State<'_> {
             self.bind(LocalBinding {
                 name_ident: p.name.clone(),
                 ty: p.ty.clone(),
-                mutable: true,
+                capture_by_cell: true,
                 source: BindingSource::Param {
                     owner: owner.clone(),
                     index: i,
@@ -380,8 +383,33 @@ impl State<'_> {
             self.bind(LocalBinding {
                 name_ident: name.clone(),
                 ty: ty.clone(),
-                mutable: true,
-                source: BindingSource::ParameterBinding(id),
+                capture_by_cell: true,
+                source: BindingSource::CellBinding(id),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A closure resolves names across the whole enclosing block, even when
+    /// its creation precedes a declaration. Such captures need a shared cell;
+    /// an initialized const can still be copied by later closures.
+    fn predeclare_block_bindings(&mut self, statements: &[StmtId]) -> Result<(), CompilerFailure> {
+        for &id in statements {
+            let kind = &self
+                .ta
+                .try_stmt(id)
+                .map_err(crate::typechecker::arena_failure)?
+                .kind;
+            let (TypedStmtKind::Let { name, ty, .. } | TypedStmtKind::Const { name, ty, .. }) =
+                kind
+            else {
+                continue;
+            };
+            self.bind(LocalBinding {
+                name_ident: name.clone(),
+                ty: ty.clone(),
+                capture_by_cell: true,
+                source: BindingSource::CellBinding(id),
             })?;
         }
         Ok(())
@@ -399,8 +427,23 @@ impl State<'_> {
                 // Blocks change lexical lookup without introducing a closure
                 // boundary. Deferred references retain their binding source.
                 let locals = self.frames.last().map(|frame| frame.locals.clone());
-                for s in stmts {
-                    self.walk_stmt(s)?;
+                let prologue = self
+                    .ta
+                    .parameter_default_prologues
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(0);
+                let (defaults, body) = stmts.split_at_checked(prologue).ok_or_else(|| {
+                    crate::typechecker::invariant_failure("parameter prologue exceeds body length")
+                })?;
+                // Parameter defaults have their own scope: body declarations
+                // must not shadow the bindings those defaults capture.
+                for &statement in defaults {
+                    self.walk_stmt(statement)?;
+                }
+                self.predeclare_block_bindings(body)?;
+                for &statement in body {
+                    self.walk_stmt(statement)?;
                 }
                 if let (Some(frame), Some(locals)) = (self.frames.last_mut(), locals) {
                     frame.locals = locals;
@@ -416,7 +459,7 @@ impl State<'_> {
                 self.bind(LocalBinding {
                     name_ident: name,
                     ty,
-                    mutable: true,
+                    capture_by_cell: true,
                     source: BindingSource::Let(id),
                 })?;
             }
@@ -430,8 +473,14 @@ impl State<'_> {
                 self.bind(LocalBinding {
                     name_ident: name,
                     ty,
-                    mutable: false,
-                    source: BindingSource::Const,
+                    capture_by_cell: matches!(
+                        self.ta
+                            .try_stmt(id)
+                            .map_err(crate::typechecker::arena_failure)?
+                            .kind,
+                        TypedStmtKind::Let { boxed: true, .. }
+                    ),
+                    source: BindingSource::CellBinding(id),
                 })?;
             }
             TypedStmtKind::If {
@@ -457,6 +506,7 @@ impl State<'_> {
             } => {
                 // Init binding's scope is the for-body.
                 self.frames.push(Frame::default());
+                self.predeclare_block_bindings(&init)?;
                 for i in init {
                     self.walk_stmt(i)?;
                 }
@@ -482,7 +532,7 @@ impl State<'_> {
                 self.bind(LocalBinding {
                     name_ident: name,
                     ty: element_ty,
-                    mutable: matches!(binding_kind, crate::BindingKind::Let),
+                    capture_by_cell: matches!(binding_kind, crate::BindingKind::Let),
                     source: BindingSource::Const,
                 })?;
                 self.walk_stmt(body)?;
@@ -537,6 +587,13 @@ impl State<'_> {
                 self.walk_expr(receiver)?;
                 self.walk_expr(value)?;
             }
+            // `super.x = v` dispatches on the receiver without naming `this`,
+            // so it captures `this` just like an explicit `this` would.
+            TypedStmtKind::SuperSet { value, .. } => {
+                self.walk_expr(value)?;
+                let b = self.require_source(THIS_BINDING)?;
+                self.mark_cross_frame_capture(THIS_BINDING, &b)?;
+            }
             TypedStmtKind::AssignIndex {
                 receiver,
                 index,
@@ -570,7 +627,7 @@ impl State<'_> {
                     self.bind(LocalBinding {
                         name_ident: clause.binding.clone(),
                         ty: clause.ty.clone(),
-                        mutable: true,
+                        capture_by_cell: true,
                         source: BindingSource::Catch {
                             try_stmt: id,
                             index,
@@ -588,6 +645,9 @@ impl State<'_> {
     }
 
     fn walk_expr(&mut self, id: ExprId) -> Result<(), crate::compiler_error::CompilerFailure> {
+        if !self.walked_exprs.insert(id) {
+            return Ok(());
+        }
         let expr = self
             .ta
             .try_expr(id)
@@ -611,17 +671,23 @@ impl State<'_> {
                 let b = self.require_source(THIS_BINDING)?;
                 self.mark_cross_frame_capture(THIS_BINDING, &b)?;
             }
-            TypedExprKind::LocalNarrowRef { path, .. } => {
+            TypedExprKind::LocalNarrowRef {
+                binding: narrow_binding,
+                path,
+            } => {
                 if path.chain.is_empty()
                     && let super::infer::narrowing::BindingId::Local { name, .. } = &path.root
                 {
                     let binding = self
                         .require_source(name)
                         .map_err(|failure| failure.with_span(span))?;
-                    // Codegen reads a local narrowed to `never` as it is (a
-                    // `never[]` an alias filled holds real values), so a
-                    // closure needs it.
-                    if matches!(expr_ty, Type::Never) {
+                    // Codegen reads the local itself for a narrowing rebound
+                    // to it (after an `if` or an assertion call), and for a
+                    // local narrowed to `never` (a `never[]` an alias filled
+                    // holds real values), so a closure needs it. A closure
+                    // may read it no other way: `check(ok); v.length` where
+                    // `ok` holds `typeof v === "string"`.
+                    if narrow_binding.name == *name || matches!(expr_ty, Type::Never) {
                         self.mark_cross_frame_capture(name, &binding)?;
                     }
                     self.resolved.reads.insert(id, binding.name_ident);
@@ -640,7 +706,7 @@ impl State<'_> {
                                 .span,
                         },
                         ty: Type::Unknown,
-                        mutable: false,
+                        capture_by_cell: false,
                         source: BindingSource::Const,
                     })?;
                 }
@@ -653,7 +719,7 @@ impl State<'_> {
                             .map_err(crate::typechecker::arena_failure)?
                             .ty
                             .clone(),
-                        mutable: false,
+                        capture_by_cell: false,
                         source: BindingSource::Const,
                     })?;
                 }
@@ -661,7 +727,7 @@ impl State<'_> {
                     self.bind(LocalBinding {
                         name_ident: p.name.clone(),
                         ty: p.ty.clone(),
-                        mutable: true,
+                        capture_by_cell: true,
                         source: BindingSource::Param {
                             owner: ParamOwner::Closure(id),
                             index: i,
@@ -712,46 +778,65 @@ impl State<'_> {
                 for a in args {
                     self.walk_expr(a)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
-            // `super.m()` dispatches on the receiver without naming `this`, so
-            // it captures it just like an explicit `this` would.
+            // `super.m()` / `super.x` dispatches on the receiver without naming
+            // `this`, so it captures it just like an explicit `this` would.
             TypedExprKind::SuperCtorCall { args, .. }
             | TypedExprKind::SuperMethodCall { args, .. } => {
                 for a in args {
                     self.walk_expr(a)?;
                 }
+                self.walk_authored_call_arguments(span)?;
                 {
                     let b = self.require_source(THIS_BINDING)?;
                     self.mark_cross_frame_capture(THIS_BINDING, &b)?;
                 }
             }
-            TypedExprKind::CallClosure { callee, args } => {
+            TypedExprKind::SuperGet { .. } => {
+                let b = self.require_source(THIS_BINDING)?;
+                self.mark_cross_frame_capture(THIS_BINDING, &b)?;
+            }
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
                 self.walk_expr(callee)?;
+                if let Some(receiver) = receiver {
+                    self.walk_expr(receiver)?;
+                }
                 for a in args {
                     self.walk_expr(a)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::GenericCall { args, .. } => {
                 for a in args {
                     self.walk_expr(a.expr)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::MethodCall { receiver, args, .. } => {
                 self.walk_expr(receiver)?;
                 for a in args {
                     self.walk_expr(a)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::GenericMethodCall { receiver, args, .. } => {
                 self.walk_expr(receiver)?;
                 for a in args {
                     self.walk_expr(a.expr)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::IntrinsicCall { args, .. } => {
                 for a in args {
                     self.walk_expr(a)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::ObjectLiteral { members, .. } => {
                 for member in members {
@@ -771,6 +856,7 @@ impl State<'_> {
                 }
             }
             TypedExprKind::FieldAccess { receiver, .. }
+            | TypedExprKind::DeleteField { receiver, .. }
             | TypedExprKind::InterfacePropertyAccess { receiver, .. } => {
                 self.walk_expr(receiver)?;
             }
@@ -796,15 +882,17 @@ impl State<'_> {
                 for part in parts {
                     match part {
                         TypedChainPart::Index { idx, .. } => self.walk_expr(idx)?,
-                        TypedChainPart::Call { args, .. }
-                        | TypedChainPart::MethodCall { args, .. } => {
+                        TypedChainPart::Call { args, span, .. }
+                        | TypedChainPart::MethodCall { args, span, .. } => {
                             for a in args {
                                 self.walk_expr(a)?;
                             }
+                            self.walk_authored_call_arguments(span)?;
                         }
                         TypedChainPart::Field { .. }
                         | TypedChainPart::InterfaceProperty { .. }
-                        | TypedChainPart::NonNull { .. } => {}
+                        | TypedChainPart::NonNull { .. }
+                        | TypedChainPart::Constraint { .. } => {}
                     }
                 }
             }
@@ -824,7 +912,9 @@ impl State<'_> {
                     self.walk_expr(index)?;
                 }
             },
-            TypedExprKind::NonNullAssert { value } | TypedExprKind::Cast { value, .. } => {
+            TypedExprKind::NonNullAssert { value }
+            | TypedExprKind::InstantiateFunction { value, .. }
+            | TypedExprKind::Cast { value, .. } => {
                 self.walk_expr(value)?;
             }
             TypedExprKind::Number(_)
@@ -834,11 +924,30 @@ impl State<'_> {
             | TypedExprKind::Null
             | TypedExprKind::Undefined
             | TypedExprKind::Regex { .. }
+            | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
         };
+        Ok(())
+    }
+
+    fn walk_authored_call_arguments(
+        &mut self,
+        span: Span,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        let Some(authored) = self.ta.authored_call_arguments(span).map(|elements| {
+            elements
+                .iter()
+                .map(TypedArrayElement::expr_id)
+                .collect::<Vec<_>>()
+        }) else {
+            return Ok(());
+        };
+        for expr in authored {
+            self.walk_expr(expr)?;
+        }
         Ok(())
     }
 
@@ -902,11 +1011,11 @@ impl State<'_> {
                 f.captures.push(CapturedVar {
                     name: binding.name_ident.clone(),
                     ty: binding.ty.clone(),
-                    boxed: binding.mutable,
+                    boxed: binding.capture_by_cell,
                 });
             }
         }
-        let _: () = if binding.mutable {
+        let _: () = if binding.capture_by_cell {
             let source = binding.source.clone();
             self.mark_source_boxed(&source)?;
         };
@@ -934,7 +1043,7 @@ impl State<'_> {
             BindingSource::Catch { try_stmt, index } => {
                 self.catch_clause_mut(*try_stmt, *index)?.boxed = true;
             }
-            BindingSource::ParameterBinding(sid) => self.box_parameter_binding(*sid)?,
+            BindingSource::CellBinding(sid) => self.box_local_binding(*sid)?,
             BindingSource::Const => {} // ordinary const captures are copied
             BindingSource::Param { owner, index } => match owner {
                 ParamOwner::Function(fidx) => {
@@ -1019,7 +1128,7 @@ impl State<'_> {
             .ok_or_else(|| crate::typechecker::invariant_failure("missing catch capture binding"))
     }
 
-    fn box_parameter_binding(&mut self, id: StmtId) -> Result<(), CompilerFailure> {
+    fn box_local_binding(&mut self, id: StmtId) -> Result<(), CompilerFailure> {
         let statement = self
             .ta
             .try_stmt_mut(id)
@@ -1042,7 +1151,7 @@ impl State<'_> {
             }
             _ => {
                 return Err(crate::typechecker::invariant_failure(
-                    "parameter capture source is not a binding",
+                    "capture source is not a binding",
                 ));
             }
         }
@@ -1123,7 +1232,7 @@ impl State<'_> {
                 }
             },
             BindingSource::Catch { try_stmt, index } => self.catch_clause(*try_stmt, *index)?.boxed,
-            BindingSource::ParameterBinding(sid) => match &self
+            BindingSource::CellBinding(sid) => match &self
                 .ta
                 .try_stmt(*sid)
                 .map_err(crate::typechecker::arena_failure)?
@@ -1133,7 +1242,7 @@ impl State<'_> {
                 TypedStmtKind::Const { .. } => false,
                 _ => {
                     return Err(crate::typechecker::invariant_failure(
-                        "parameter capture source is not a binding",
+                        "capture source is not a binding",
                     ));
                 }
             },
@@ -1204,6 +1313,7 @@ mod tests {
             frames: Vec::new(),
             pending: Vec::new(),
             resolved: super::ResolvedLocals::default(),
+            walked_exprs: std::collections::BTreeSet::new(),
         };
         let source = super::BindingSource::Param {
             owner: super::ParamOwner::Function(0),
@@ -1423,6 +1533,7 @@ mod tests {
                 walk_expr(ta, *receiver, out);
                 walk_expr(ta, *value, out);
             }
+            TypedStmtKind::SuperSet { value, .. } => walk_expr(ta, *value, out),
             TypedStmtKind::AssignIndex {
                 receiver,
                 index,
@@ -1479,7 +1590,9 @@ mod tests {
             | TypedExprKind::Null
             | TypedExprKind::Undefined
             | TypedExprKind::This
+            | TypedExprKind::SuperGet { .. }
             | TypedExprKind::Regex { .. }
+            | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
             TypedExprKind::Binary { lhs, rhs, .. } => {
@@ -1508,8 +1621,16 @@ mod tests {
                     walk_expr(ta, a, out);
                 }
             }
-            TypedExprKind::CallClosure { callee, args } => {
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
                 walk_expr(ta, *callee, out);
+                if let Some(receiver) = receiver {
+                    walk_expr(ta, *receiver, out);
+                }
                 for &a in args {
                     walk_expr(ta, a, out);
                 }
@@ -1554,6 +1675,7 @@ mod tests {
                 }
             }
             TypedExprKind::FieldAccess { receiver, .. }
+            | TypedExprKind::DeleteField { receiver, .. }
             | TypedExprKind::InterfacePropertyAccess { receiver, .. } => {
                 walk_expr(ta, *receiver, out);
             }
@@ -1600,7 +1722,8 @@ mod tests {
                         }
                         TypedChainPart::Field { .. }
                         | TypedChainPart::InterfaceProperty { .. }
-                        | TypedChainPart::NonNull { .. } => {}
+                        | TypedChainPart::NonNull { .. }
+                        | TypedChainPart::Constraint { .. } => {}
                     }
                 }
             }
@@ -1619,7 +1742,9 @@ mod tests {
                     walk_expr(ta, *index, out);
                 }
             },
-            TypedExprKind::NonNullAssert { value } | TypedExprKind::Cast { value, .. } => {
+            TypedExprKind::NonNullAssert { value }
+            | TypedExprKind::InstantiateFunction { value, .. }
+            | TypedExprKind::Cast { value, .. } => {
                 walk_expr(ta, *value, out);
             }
         }
@@ -1689,6 +1814,7 @@ mod tests {
             TypedStmtKind::AssignField {
                 receiver, value, ..
             } => scan_expr(ta, *receiver).or_else(|| scan_expr(ta, *value)),
+            TypedStmtKind::SuperSet { value, .. } => scan_expr(ta, *value),
             TypedStmtKind::AssignIndex {
                 receiver,
                 index,
@@ -1726,9 +1852,14 @@ mod tests {
             TypedExprKind::Call { args, .. } | TypedExprKind::VirtualCall { args, .. } => {
                 args.iter().find_map(|&a| scan_expr(ta, a))
             }
-            TypedExprKind::CallClosure { callee, args } => {
-                scan_expr(ta, *callee).or_else(|| args.iter().find_map(|&a| scan_expr(ta, a)))
-            }
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => scan_expr(ta, *callee)
+                .or_else(|| receiver.and_then(|id| scan_expr(ta, id)))
+                .or_else(|| args.iter().find_map(|&a| scan_expr(ta, a))),
             TypedExprKind::GenericCall { args, .. } => {
                 args.iter().find_map(|a| scan_expr(ta, a.expr))
             }
@@ -1749,6 +1880,7 @@ mod tests {
                 elements.iter().find_map(|e| scan_expr(ta, e.expr_id()))
             }
             TypedExprKind::FieldAccess { receiver, .. }
+            | TypedExprKind::DeleteField { receiver, .. }
             | TypedExprKind::InterfacePropertyAccess { receiver, .. } => scan_expr(ta, *receiver),
             TypedExprKind::IndexAccess { receiver, index } => {
                 scan_expr(ta, *receiver).or_else(|| scan_expr(ta, *index))

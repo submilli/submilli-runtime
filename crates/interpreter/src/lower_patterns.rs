@@ -3,6 +3,8 @@
 //! `Let`/`Const`/`ObjectRest`/`ForOf` and `ParamDecl` with `pattern: None`.
 //! Synthesised array-pattern `IndexAccess` nodes are tagged in [`Ast::pattern_origins`]
 //! so the typechecker can rephrase index errors as destructure-specific diagnostics.
+//! Lowering ends by lifting block-local type declarations to module scope
+//! ([`crate::lower_local_types`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +20,7 @@ pub fn lower(mut ast: Ast) -> Result<Ast, CompilerFailure> {
     // Callers may supply an AST that did not come from `parse_checked`. Pattern
     // lowering reports its failures in the inference stage it feeds.
     tree_height::check_syntax(&ast).map_err(|failure| failure.with_stage(CompilerStage::Infer))?;
+    crate::lower_json_initializers::lower(&mut ast)?;
     let mut ctx = LowerCtx { next_tmp: 0 };
     ctx.lower_arrows(&mut ast)?;
     ctx.lower_function_params(&mut ast)?;
@@ -25,6 +28,7 @@ pub fn lower(mut ast: Ast) -> Result<Ast, CompilerFailure> {
     ctx.lower_for_of_patterns(&mut ast)?;
     ctx.lower_for_pattern_inits(&mut ast)?;
     ctx.lower_pattern_stmts(&mut ast)?;
+    ast.lowered_local_types = Some(crate::lower_local_types::lower(&mut ast)?);
     Ok(ast)
 }
 
@@ -118,6 +122,7 @@ impl LowerCtx {
             .kind
             .clone();
         let ExprKind::Arrow {
+            generics: _,
             mut params,
             return_type,
             type_predicate,
@@ -134,6 +139,7 @@ impl LowerCtx {
         ast.try_expr_mut(id)
             .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?
             .kind = ExprKind::Arrow {
+            generics: Default::default(),
             params,
             return_type,
             type_predicate,
@@ -1705,7 +1711,11 @@ mod tests {
             let (ast, _) = parse(src, tokens, crate::FileId(0));
             ast
         };
-        let after = pipeline(src);
+        let mut after = pipeline(src);
+        // Lowering records that it lifted the program's local types, of which
+        // it has none.
+        let lowered = after.lowered_local_types.take().unwrap();
+        assert!(lowered.diagnostics.is_empty() && lowered.scopes.is_empty());
         assert_eq!(format!("{before:?}"), format!("{after:?}"));
     }
 

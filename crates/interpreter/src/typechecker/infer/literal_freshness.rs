@@ -92,10 +92,9 @@ pub(super) struct LiteralFreshness {
     /// The origin of each module-level `let` and `const` of this module. One
     /// absent here (an import, a prelude constant) is [`LiteralOrigin::Unknown`].
     globals: BTreeMap<MangledName, LiteralOrigin>,
-    /// The regular literal members of each narrowed read, worked out while its
-    /// narrowing was still active: a read inside a `?:` branch or the right of
-    /// `&&` outlives the narrowing frame it was inferred under.
-    narrowed_reads: BTreeMap<ExprId, BTreeSet<Type>>,
+    /// Regular literals proved by narrowing or constraint context, retained
+    /// after the expression's inference scope has ended.
+    contextual_regular_literals: BTreeMap<ExprId, BTreeSet<Type>>,
     /// The value each temporary an assignment used as a value holds, by the
     /// temporary's name. Such a temporary is never a scope entry.
     held_values: BTreeMap<String, ExprId>,
@@ -187,6 +186,32 @@ impl ArgumentBinding {
 }
 
 impl Inferer<'_> {
+    pub(super) fn record_constraint_literal_freshness(
+        &mut self,
+        value: ExprId,
+        ty: &Type,
+        span: crate::Span,
+    ) {
+        let kinds = self.constraint_literal_kinds(span);
+        if kinds.is_empty() {
+            return;
+        }
+        if let Err(exceeded) = self.type_limits.budget().charge_copy(ty, 0) {
+            self.type_limits.record(exceeded);
+            return;
+        }
+        let regular: BTreeSet<_> = declared_literals(ty)
+            .into_iter()
+            .filter(|literal| kinds.keeps(literal))
+            .collect();
+        if !regular.is_empty() {
+            self.literal_freshness
+                .contextual_regular_literals
+                .entry(value)
+                .or_default()
+                .extend(regular);
+        }
+    }
     /// The type a function literal infers from a value it returns, `value` of
     /// type `ty`. As in tsc, only a single literal widens, and only when it is
     /// known to be fresh (`() => id(1)` is `() => number`). A union of
@@ -425,7 +450,11 @@ impl Inferer<'_> {
             declared.contains(literal) && !matches!(literal, Type::BooleanLiteral(_))
         });
         if !regular.is_empty() {
-            self.literal_freshness.narrowed_reads.insert(id, regular);
+            self.literal_freshness
+                .contextual_regular_literals
+                .entry(id)
+                .or_default()
+                .extend(regular);
         }
         Ok(())
     }
@@ -448,6 +477,9 @@ impl Inferer<'_> {
                 .try_expr(id)
                 .map_err(crate::typechecker::arena_failure)?;
             // Before the pass-through below, which skips the rest of the loop.
+            if let Some(literals) = self.literal_freshness.contextual_regular_literals.get(&id) {
+                regular.extend(literals.iter().cloned());
+            }
             if let TypedExprKind::Binary {
                 op: op @ (BinOp::And | BinOp::Or),
                 lhs,
@@ -471,11 +503,6 @@ impl Inferer<'_> {
                         regular.extend(origin.regular_members(&declared_ty));
                     }
                 }
-                TypedExprKind::LocalNarrowRef { .. } => {
-                    if let Some(read) = self.literal_freshness.narrowed_reads.get(&id) {
-                        regular.extend(read.iter().cloned());
-                    }
-                }
                 TypedExprKind::Cast { .. } | TypedExprKind::Call { .. } => {
                     regular.extend(declared_literals(&expr.ty));
                 }
@@ -486,9 +513,11 @@ impl Inferer<'_> {
                         regular.extend(declared_literals(&expr.ty));
                     }
                 }
-                TypedExprKind::MethodCall { receiver, name, .. } => {
+                TypedExprKind::MethodCall {
+                    receiver, member, ..
+                } => {
                     let declared = self.are_nested_literals_regular(*receiver)?
-                        && self.method_result_is_declared(*receiver, &name.name, &expr.ty)?;
+                        && self.method_result_is_declared(*receiver, member, &expr.ty)?;
                     if declared {
                         regular.extend(declared_literals(&expr.ty));
                     }
@@ -503,10 +532,9 @@ impl Inferer<'_> {
         Ok(regular)
     }
 
-    /// The element type of an array literal whose elements were checked
-    /// against `seed`, their first element's type with every literal type
-    /// widened: the union of the elements' own types with only their fresh
-    /// literal types widened.
+    /// The element type of an array literal whose elements joined as `seed`,
+    /// with every literal type widened: the union of the elements' own types
+    /// with only their fresh literal types widened.
     ///
     /// Only an array of primitives narrows, and only when every element that
     /// holds a value fits `seed`, so the result names no type `seed` doesn't.
@@ -725,9 +753,11 @@ impl Inferer<'_> {
                     pending.push(*receiver);
                     true
                 }
-                TypedExprKind::MethodCall { receiver, name, .. } => {
+                TypedExprKind::MethodCall {
+                    receiver, member, ..
+                } => {
                     pending.push(*receiver);
-                    self.method_result_is_declared(*receiver, &name.name, &expr.ty)?
+                    self.method_result_is_declared(*receiver, member, &expr.ty)?
                 }
                 // A generic call's literal types are declared but for those
                 // it may have inferred from a fresh literal (`create(phase)`
@@ -998,7 +1028,7 @@ impl Inferer<'_> {
             let part = field.source.literal_expr_id()?;
             let positions = objects
                 .iter()
-                .filter_map(|object| field_position(object, &field.name.name));
+                .filter_map(|object| field_position(object, &field.name.name, &self.type_limits));
             Some((part, union_of(positions)?))
         });
         let unnamed = members
@@ -1120,7 +1150,7 @@ impl Inferer<'_> {
     fn method_result_is_declared(
         &self,
         receiver: ExprId,
-        method: &str,
+        method: &crate::Member,
         result_ty: &Type,
     ) -> Result<bool, CompilerFailure> {
         let receiver_ty = &self
@@ -1129,7 +1159,7 @@ impl Inferer<'_> {
             .map_err(crate::typechecker::arena_failure)?
             .ty;
         if self
-            .find_method(receiver_ty, method)
+            .find_member(receiver_ty, method.key())
             .is_some_and(|(signature, ..)| signature.generics.is_empty())
         {
             return Ok(true);
@@ -1230,6 +1260,15 @@ impl Inferer<'_> {
         )
     }
 
+    /// Whether the module variable `mangled` is this module's and has no
+    /// annotated type. An import's type is always declared.
+    pub(super) fn is_global_inferred(&self, mangled: &MangledName) -> bool {
+        self.literal_freshness
+            .globals
+            .get(mangled)
+            .is_some_and(|origin| !matches!(origin, LiteralOrigin::Declared))
+    }
+
     fn global_literal_origin(&self, mangled: &MangledName) -> Option<(LiteralOrigin, Type)> {
         let origin = self.literal_freshness.globals.get(mangled)?;
         let declared_ty = self.declared_root_ty(&narrowing::ReferencePath::root(
@@ -1324,7 +1363,7 @@ fn tuple_part_positions(
     }
     let slot = |index: usize| {
         union_of(param_members.iter().filter_map(move |member| match member {
-            Type::Tuple(slots) => slots.get(index),
+            Type::Tuple(slots) => slots.fixed_element(index),
             other => array_element(other),
         }))
     };
@@ -1347,14 +1386,27 @@ fn array_element(member: &Type) -> Option<&Type> {
 
 /// The type an object type `object` gives its field `name`: the field's
 /// own, or else its index signature's value type.
-fn field_position<'a>(object: &'a Type, name: &str) -> Option<&'a Type> {
-    let Type::Object { fields, index } = object else {
+fn field_position<'a>(
+    object: &'a Type,
+    name: &str,
+    limits: &crate::type_size::TypeLimits,
+) -> Option<&'a Type> {
+    let Type::Object {
+        fields,
+        index,
+        more_indexes,
+    } = object
+    else {
         return None;
     };
-    fields
-        .get(name)
-        .map(|field| &field.ty)
-        .or_else(|| index.as_ref().map(|index| &*index.value))
+    fields.get(name).map(|field| &field.ty).or_else(|| {
+        crate::property_keys::named_index(
+            crate::stored_index_signatures(index, more_indexes),
+            name,
+            limits,
+        )
+        .map(|index| &*index.value)
+    })
 }
 
 /// The union of the `positions` that name a type parameter, or None when
@@ -1403,18 +1455,21 @@ fn deep_literals_bound_to(
     }
     match (param.peel(), ty.peel()) {
         (Type::TypeVar(_), _) => deep_literals(ty),
-        (Type::Tuple(params), Type::Tuple(parts)) if params.len() == parts.len() => params
-            .iter()
-            .zip(parts)
-            .flat_map(|(param, part)| deep_literals_bound_to(param, part, is_counted))
-            .collect(),
+        (Type::Tuple(params), Type::Tuple(parts))
+            if !params.is_variadic() && !parts.is_variadic() && params.len() == parts.len() =>
+        {
+            params
+                .iter()
+                .zip(parts)
+                .flat_map(|(param, part)| deep_literals_bound_to(param, part, is_counted))
+                .collect()
+        }
         (Type::Array(param), Type::Array(element)) => {
             deep_literals_bound_to(param, element, is_counted)
         }
-        (Type::Array(param), Type::Tuple(parts)) => parts
-            .iter()
-            .flat_map(|part| deep_literals_bound_to(param, part, is_counted))
-            .collect(),
+        (Type::Array(param), Type::Tuple(parts)) => {
+            deep_literals_bound_to(param, &parts.element_union(), is_counted)
+        }
         (Type::Object { fields: params, .. }, Type::Object { fields: parts, .. }) => parts
             .iter()
             .filter_map(|(name, part)| Some((params.get(name)?, part)))
@@ -1504,16 +1559,20 @@ fn deep_literals(ty: &Type) -> BTreeSet<Type> {
                 literals.insert(literal.clone());
             }
             Type::Union(members) => pending.extend(members),
-            Type::Tuple(tuple) => pending.extend(&tuple.elements),
+            Type::Tuple(tuple) => pending.extend(tuple.all_types()),
             Type::Array(inner) | Type::Readonly(inner) => pending.push(inner),
             Type::Refined { ty, .. } => pending.push(ty),
             Type::Function { params, ret, .. } => {
                 pending.extend(params);
                 pending.push(ret);
             }
-            Type::Object { fields, index } => {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
                 pending.extend(fields.values().map(|field| &field.ty));
-                if let Some(index) = index {
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     pending.push(&index.value);
                 }
             }

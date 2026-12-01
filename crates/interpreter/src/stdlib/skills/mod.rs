@@ -30,7 +30,8 @@ use crate::stdlib::abi::{
     self, HostView, backing_struct, install_field_getters, nullable_object_field, string_field,
 };
 use crate::stdlib::shared::{
-    check_security_call, permitted_candidates, preflight_listing, sanitize_description, truncated,
+    check_and_approve_call, check_candidate, permitted_candidates, preflight_listing,
+    sanitize_description, truncated,
 };
 
 pub use declaration::package_declaration;
@@ -40,18 +41,11 @@ pub const MODULE_NAME: &str = crate::runtime::skills::SKILLS_MODULE_NAME;
 /// The capability gating every op in this package.
 pub const CAPABILITY: &str = "skill.load";
 
-// Backing field indices (0 is the vtable). `Skill` extends `SkillInfo`'s layout.
+// `Skill` backing field indices (0 is the vtable).
 const S_NAME: usize = 1;
 const S_DESCRIPTION: usize = 2;
 const S_CONTENT: usize = 3;
 const S_FILES: usize = 4;
-
-const SKILL_INFO_VIEW: HostView = HostView {
-    module: MODULE_NAME,
-    interface: "SkillInfo",
-    backing: info_backing_struct,
-    properties: &[("name", S_NAME), ("description", S_DESCRIPTION)],
-};
 
 const SKILL_VIEW: HostView = HostView {
     module: MODULE_NAME,
@@ -66,7 +60,7 @@ const SKILL_VIEW: HostView = HostView {
 };
 
 /// The host-backed interfaces this package's values are.
-pub(crate) const HOST_VIEWS: &[&HostView] = &[&SKILL_INFO_VIEW, &SKILL_VIEW];
+pub(crate) const HOST_VIEWS: &[&HostView] = &[&SKILL_VIEW];
 
 #[derive(serde::Serialize)]
 struct SkillFile {
@@ -139,16 +133,19 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         },
     )?;
 
-    install_field_getters(linker, &engine, &object, &SKILL_INFO_VIEW)?;
     install_field_getters(linker, &engine, &object, &SKILL_VIEW)
 }
 
 /// The capability check, run before anything reaches the harness.
-fn gate(
+async fn gate(
     caller: &mut wasmtime::Caller<'_, StoreData>,
     name: &str,
 ) -> wasmtime::Result<Option<CallTicket>> {
-    check_security_call(caller, CAPABILITY, serde_json::json!({ "name": name }))
+    check_and_approve_call(caller, CAPABILITY, gate_context(name)).await
+}
+
+fn gate_context(name: &str) -> serde_json::Value {
+    serde_json::json!({ "name": name })
 }
 
 /// `list()`: every skill the harness offers that the caller may load. A denied
@@ -175,7 +172,7 @@ async fn list(caller: &mut wasmtime::Caller<'_, StoreData>) -> wasmtime::Result<
         caller,
         loadable,
         |skill| skill.name.as_str(),
-        |caller, name| gate(caller, name).map(|_| ()),
+        |caller, name| check_candidate(caller, CAPABILITY, gate_context(name)),
     )?;
     let mut built = Vec::with_capacity(visible.len());
     for skill in visible {
@@ -188,7 +185,7 @@ async fn list(caller: &mut wasmtime::Caller<'_, StoreData>) -> wasmtime::Result<
 /// the provider. A refusal before the provider is asked is recorded as the
 /// call's error, with no request.
 async fn load(caller: &mut wasmtime::Caller<'_, StoreData>, name: String) -> wasmtime::Result<Val> {
-    let ticket = gate(caller, &name)?;
+    let ticket = gate(caller, &name).await?;
     if !is_skill_name(&name) {
         return Err(fail(
             caller,
@@ -255,7 +252,7 @@ async fn read_file(
     name: String,
     path: String,
 ) -> wasmtime::Result<Val> {
-    let ticket = gate(caller, &name)?;
+    let ticket = gate(caller, &name).await?;
     if !is_skill_name(&name) {
         return Err(fail(
             caller,
@@ -394,15 +391,6 @@ fn call_error_record(error: &SkillError) -> serde_json::Value {
     }
 }
 
-fn info_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
-    let intr = build_intrinsic_types(engine)?;
-    backing_struct(
-        engine,
-        &intr,
-        vec![string_field(&intr), nullable_object_field(&intr)],
-    )
-}
-
 fn skill_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
     let intr = build_intrinsic_types(engine)?;
     backing_struct(
@@ -423,11 +411,12 @@ fn build_skill_info(
 ) -> wasmtime::Result<Val> {
     let name = write_submilli_string_struct(caller, &skill.name)?;
     let description = listing_description(caller, skill.description.as_deref())?;
-    let ty = info_backing_struct(caller.engine())?;
-    abi::new_backing(
+    abi::new_object(
         caller,
-        ty,
-        &[Val::AnyRef(Some(name.to_anyref())), description],
+        std::collections::BTreeMap::from([
+            ("name".to_string(), Val::AnyRef(Some(name.to_anyref()))),
+            ("description".to_string(), description),
+        ]),
     )
 }
 

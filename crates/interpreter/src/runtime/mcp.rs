@@ -21,11 +21,10 @@ use crate::runtime::StoreData;
 use crate::runtime::call_log::{Payload, Side, record_payload};
 use crate::runtime::fuel;
 use crate::runtime::host::{intrinsic_string_type, read_string_arg, register_host_fn_async};
-use crate::stdlib::shared::check_security_call;
+use crate::stdlib::shared::check_and_approve_call;
 use crate::{PackageDeclaration, Param, Span, Type, ValueKind, ValueSymbol};
 
-/// The single internal host module every MCP call dispatches through.
-pub const MCP_MODULE_NAME: &str = "submilli:mcp";
+pub use crate::mangle::MCP_MODULE_NAME;
 pub const MCP_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 mod response;
@@ -132,11 +131,12 @@ pub fn install_mcp_async(linker: &mut Linker<StoreData>) -> wasmtime::Result<()>
                 // Deny before any network bytes leave. One capability per server
                 // (`mcp.<server>`, known when the blueprint is written); the tool is
                 // in the filter context so a policy can constrain by tool.
-                let ticket = check_security_call(
+                let ticket = check_and_approve_call(
                     &mut *caller,
                     &format!("mcp.{server}"),
                     serde_json::json!({ "tool": tool, "transport": "streamable_http" }),
-                )?;
+                )
+                .await?;
                 record_payload(&*caller, ticket, Side::Request, || {
                     request_payload(&server, &tool, &args_json)
                 });
@@ -234,7 +234,8 @@ pub fn mcp_call_package_declaration() -> PackageDeclaration {
             mangled_name: crate::mangle::host(MCP_MODULE_NAME, "call"),
             declaration_span: Span::at(crate::FileId::MCP),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![
                     Param::new("server", Type::String),
                     Param::new("tool", Type::String),
@@ -312,18 +313,21 @@ mod tests {
         let mut arg_fields = BTreeMap::new();
         arg_fields.insert("msg".to_string(), ObjectField::required(Type::String));
         let arg_obj = Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields: arg_fields,
         };
         let mut ret_fields = BTreeMap::new();
         ret_fields.insert("reply".to_string(), ObjectField::required(Type::String));
         let ret_obj = Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields: ret_fields,
         };
         let mut opt_fields = BTreeMap::new();
         opt_fields.insert("user".to_string(), ObjectField::optional(Type::String));
         let opt_arg_obj = Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields: opt_fields,
         };
@@ -339,7 +343,8 @@ mod tests {
                     mangled_name: mangle::host(pkg, name),
                     declaration_span: Span::at(crate::FileId::MCP),
                     kind: ValueKind::Function {
-                        generics: Vec::new(),
+                        overloads: Vec::new(),
+                        generics: Default::default(),
                         params,
                         ret,
                         type_predicate: None,
@@ -463,6 +468,35 @@ mod tests {
                 }
             })
         }
+    }
+
+    #[tokio::test]
+    async fn an_mcp_tool_read_as_a_value_calls_the_server() {
+        let (out, calls) = run(
+            r#"import { echo, getTeams } from "@mcp/test";
+               function main(): string {
+                   const f = echo;
+                   const teams: (args?: { user?: string }) => unknown = getTeams;
+                   teams();
+                   return typeof getTeams + " " + f({ msg: "hi" }).reply;
+               }"#,
+            serde_json::json!({ "reply": "hello" }),
+            None,
+        )
+        .await;
+        assert_eq!(out.unwrap().as_deref(), Some("function hello"));
+        let calls = calls.lock().unwrap();
+        let sent: Vec<_> = calls
+            .iter()
+            .map(|(server, tool, args)| (server.as_str(), tool.as_str(), args.as_str()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("test", "getTeams", "{}"),
+                ("test", "echo", r#"{"msg":"hi"}"#),
+            ]
+        );
     }
 
     #[tokio::test]

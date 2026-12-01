@@ -12,7 +12,7 @@ use crate::runtime::host::{
     abi_arg, abi_result, read_boxed_number, read_string_arg, read_uint8_array_arg,
     register_host_fn, register_host_value_async, write_submilli_string_struct,
 };
-mod declaration;
+pub(crate) mod declaration;
 pub mod policy;
 mod redirect_guard;
 pub mod transport;
@@ -39,7 +39,7 @@ use crate::stdlib::abi::{
 };
 use crate::stdlib::dot_segments::refuse_dot_segments;
 use crate::stdlib::fs::backend_error;
-use crate::stdlib::shared::{check_security_call, require_writable};
+use crate::stdlib::shared::{check_and_approve_call, require_writable};
 use redirect_guard::{
     CapabilityGuard, DownloadTarget, GuardedRequest, RequestForm, host_and_path, request_check,
 };
@@ -72,14 +72,6 @@ const R_STATUS: usize = 4;
 const R_STATUS_TEXT: usize = 5;
 const R_URL: usize = 6;
 
-// `$DownloadResultBacking` field indices (0 is the vtable).
-const D_BYTES_WRITTEN: usize = 1;
-const D_CONTENT_TYPE: usize = 2;
-const D_DURATION_MS: usize = 3;
-const D_FINAL_URL: usize = 4;
-const D_PATH: usize = 5;
-const D_STATUS: usize = 6;
-
 /// `$ResponseBacking` — a host-only `$Object` subtype; the guest holds it as
 /// `(ref null $Object)` and reads it through the registered getters, so the
 /// layout is the host's to choose.
@@ -95,23 +87,6 @@ fn response_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<Struct
             f64_field(),                  // status
             string_field(&intr),          // statusText
             string_field(&intr),          // url (final, after redirects)
-        ],
-    )
-}
-
-/// `$DownloadResultBacking` — same host-only pattern as `$ResponseBacking`.
-fn download_result_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
-    let intr = build_intrinsic_types(engine)?;
-    backing_struct(
-        engine,
-        &intr,
-        vec![
-            f64_field(),         // bytesWritten
-            string_field(&intr), // contentType
-            f64_field(),         // duration_ms
-            string_field(&intr), // finalUrl
-            string_field(&intr), // path
-            f64_field(),         // status
         ],
     )
 }
@@ -250,7 +225,6 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     )?;
 
     install_response_members(linker, &engine, &intr, object.clone())?;
-    install_download_result_members(linker, &engine, &intr, object)?;
     Ok(())
 }
 
@@ -392,7 +366,7 @@ async fn perform_request(
         body.len() as u64,
         DEFAULT_TIMEOUT_MS,
     );
-    let ticket = check_security_call(&mut *caller, &capability, context)?;
+    let ticket = check_and_approve_call(&mut *caller, &capability, context).await?;
     // The program's own request, before the auth proxy adds credentials.
     record_payload(&*caller, ticket, Side::Request, || {
         request_payload(method, url, &headers, &body)
@@ -562,6 +536,7 @@ fn request_principal(
     let guard = CapabilityGuard::new(
         who.clone(),
         std::sync::Arc::clone(&caller.data().security_check),
+        std::sync::Arc::clone(&caller.data().metrics),
         request,
         caller.data().vfs.cwd().to_owned(),
         ticket,
@@ -613,11 +588,18 @@ fn read_download_options(
     caller: &mut Caller<'_, StoreData>,
     val: &Val,
 ) -> wasmtime::Result<DownloadOptions> {
+    let max_timeout_ms = caller.data().http_max_download_timeout_ms;
+    let max_download_size = caller.data().http_max_download_size;
+    if max_timeout_ms == 0 {
+        return Err(crate::runtime::host::fatal_host_error(
+            "http.download: timeout cap must be at least 1 ms",
+        ));
+    }
     let mut options = DownloadOptions {
         overwrite: false,
-        max_bytes: caller.data().http_max_response_size,
+        max_bytes: max_download_size,
         headers: Vec::new(),
-        timeout_ms: DOWNLOAD_TIMEOUT_MS.min(caller.data().http_max_download_timeout_ms),
+        timeout_ms: DOWNLOAD_TIMEOUT_MS.min(max_timeout_ms),
         decompress: false,
     };
     if crate::runtime::prelude::undefined::is_undefined(caller, val)? {
@@ -628,15 +610,14 @@ fn read_download_options(
     }
     if let Some(v) = present_field(caller, val, "maxBytes")? {
         let n = read_boxed_number(caller, &v, "http.download (maxBytes)")?;
-        options.max_bytes = download_limit(n, caller.data().http_max_response_size, "maxBytes")?;
+        options.max_bytes = download_limit(n, 0, max_download_size, "maxBytes")?;
     }
     if let Some(v) = present_field(caller, val, "headers")? {
         options.headers = read_headers(caller, &v)?;
     }
     if let Some(v) = present_field(caller, val, "timeout")? {
         let n = read_boxed_number(caller, &v, "http.download (timeout)")?;
-        options.timeout_ms =
-            download_limit(n, caller.data().http_max_download_timeout_ms, "timeout")?;
+        options.timeout_ms = download_limit(n, 1, max_timeout_ms, "timeout")?;
     }
     if let Some(v) = present_field(caller, val, "decompress")? {
         options.decompress = unbox_bool(caller, &v)?;
@@ -644,13 +625,31 @@ fn read_download_options(
     Ok(options)
 }
 
-fn download_limit(value: f64, ceiling: u64, name: &str) -> wasmtime::Result<u64> {
-    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > ceiling as f64 {
-        return Err(crate::runtime::host::range_error(format!(
-            "http.download: {name} must be a finite integer between 0 and {ceiling}; use a smaller value"
-        )));
+// 2^64: every finite non-negative integer f64 strictly below this converts losslessly to u64.
+const U64_UPPER_BOUND: f64 = 18_446_744_073_709_551_616.0;
+
+fn download_limit(value: f64, min: u64, ceiling: u64, name: &str) -> wasmtime::Result<u64> {
+    let parsed =
+        if value.is_finite() && (0.0..U64_UPPER_BOUND).contains(&value) && value.fract() == 0.0 {
+            Some(value as u64)
+        } else {
+            None
+        };
+    match parsed {
+        Some(int) if int >= min && int <= ceiling => Ok(int),
+        _ => {
+            let over_ceiling = parsed.is_some_and(|int| int > ceiling)
+                || (value.is_finite() && value >= U64_UPPER_BOUND);
+            let hint = if over_ceiling {
+                "; use a smaller value"
+            } else {
+                ""
+            };
+            Err(crate::runtime::host::range_error(format!(
+                "http.download: {name} must be a finite integer between {min} and {ceiling}{hint}"
+            )))
+        }
     }
-    Ok((value as u64).min(ceiling))
 }
 
 /// An options-bag field, `None` when absent — an omitted optional field may
@@ -689,19 +688,21 @@ async fn perform_download(
         decompress: options.decompress,
     };
     // http-side check first; remote-only policies can deny without path-context cost.
-    let ticket = check_security_call(
+    let ticket = check_and_approve_call(
         &mut *caller,
         "http.download",
         target.context(&host_str, &url_path_str),
-    )?;
-    let write_ticket = check_security_call(
+    )
+    .await?;
+    let write_ticket = check_and_approve_call(
         &mut *caller,
         "fs.write",
         serde_json::json!({
             "path": guest_path,
             "max_bytes": options.max_bytes,
         }),
-    )?;
+    )
+    .await?;
 
     let request = DownloadRequest {
         url,
@@ -803,12 +804,14 @@ async fn perform_download(
         },
     )
     .await?;
-    write_download_result(
-        caller,
-        &downloaded.meta,
-        &guest_path,
-        downloaded.duration_ms,
-    )
+    fuel::settle_result(caller, |caller| {
+        write_download_result(
+            caller,
+            &downloaded.meta,
+            &guest_path,
+            downloaded.duration_ms,
+        )
+    })
 }
 
 /// Keep admission and its SQL acknowledgement handling on the execution's drain
@@ -961,7 +964,7 @@ async fn stream_download(
     })
 }
 
-/// Build the `$DownloadResultBacking` from the committed download's metadata.
+/// Build a structural result from the committed download's metadata.
 fn write_download_result(
     caller: &mut Caller<'_, StoreData>,
     meta: &DownloadMeta,
@@ -979,18 +982,27 @@ fn write_download_result(
     let final_url = write_submilli_string_struct(caller, &meta.final_url)?.to_anyref();
     let path = write_submilli_string_struct(caller, guest_path)?.to_anyref();
 
-    let ty = download_result_backing_struct(caller.engine())?;
-    abi::new_backing(
+    let bytes_written_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, meta.bytes_written as f64)?
+            .to_anyref(),
+    ));
+    let duration_ms_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, duration_ms)?.to_anyref(),
+    ));
+    let status_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, f64::from(meta.status))?
+            .to_anyref(),
+    ));
+    abi::new_object(
         caller,
-        ty,
-        &[
-            Val::F64((meta.bytes_written as f64).to_bits()),
-            Val::AnyRef(Some(content_type)),
-            Val::F64(duration_ms.to_bits()),
-            Val::AnyRef(Some(final_url)),
-            Val::AnyRef(Some(path)),
-            Val::F64(f64::from(meta.status).to_bits()),
-        ],
+        std::collections::BTreeMap::from([
+            ("bytesWritten".to_string(), bytes_written_value),
+            ("contentType".to_string(), Val::AnyRef(Some(content_type))),
+            ("duration_ms".to_string(), duration_ms_value),
+            ("finalUrl".to_string(), Val::AnyRef(Some(final_url))),
+            ("path".to_string(), Val::AnyRef(Some(path))),
+            ("status".to_string(), status_value),
+        ]),
     )
 }
 
@@ -1012,22 +1024,8 @@ const RESPONSE_VIEW: HostView = HostView {
     ],
 };
 
-const DOWNLOAD_RESULT_VIEW: HostView = HostView {
-    module: MODULE_NAME,
-    interface: "DownloadResult",
-    backing: download_result_backing_struct,
-    properties: &[
-        ("bytesWritten", D_BYTES_WRITTEN),
-        ("contentType", D_CONTENT_TYPE),
-        ("duration_ms", D_DURATION_MS),
-        ("finalUrl", D_FINAL_URL),
-        ("path", D_PATH),
-        ("status", D_STATUS),
-    ],
-};
-
 /// The host-backed interfaces this package's values are.
-pub(crate) const HOST_VIEWS: &[&HostView] = &[&RESPONSE_VIEW, &DOWNLOAD_RESULT_VIEW];
+pub(crate) const HOST_VIEWS: &[&HostView] = &[&RESPONSE_VIEW];
 
 fn install_response_members(
     linker: &mut Linker<StoreData>,
@@ -1049,7 +1047,7 @@ fn install_response_members(
         FuncType::new(engine, [receiver.clone()], []),
         |caller, params, _results| {
             let st = backing_receiver(caller, abi_arg(params, 0)?)?;
-            if matches!(st.field(&mut *caller, R_OK)?, Val::I32(ok) if ok != 0) {
+            if response_is_ok(caller, &st)? {
                 return Ok(());
             }
             let (status, status_text, url) = read_response_status_line(caller, &st)?;
@@ -1065,7 +1063,7 @@ fn install_response_members(
         linker,
         MODULE_NAME,
         crate::mangle::extend(&response_key, "toString"),
-        FuncType::new(engine, [receiver], [string]),
+        FuncType::new(engine, [receiver.clone()], [string]),
         |caller, params, results| {
             let st = backing_receiver(caller, abi_arg(params, 0)?)?;
             let (status, status_text, url) = read_response_status_line(caller, &st)?;
@@ -1080,62 +1078,83 @@ fn install_response_members(
         },
     )?;
 
+    // `json<T>` is generic: after the receiver comes the `$types`
+    // environment every generic call passes, holding the `$TypeDescriptor`
+    // for `T`. The result travels in the erased `T` slot.
+    let types = ValType::Ref(RefType::new(
+        false,
+        HeapType::ConcreteArray(intr.object_fields.clone()),
+    ));
+    let erased = ValType::Ref(RefType::new(
+        true,
+        HeapType::ConcreteStruct(intr.object.clone()),
+    ));
+    register_host_value_async(
+        linker,
+        MODULE_NAME,
+        declaration::response_json(),
+        FuncType::new(engine, [receiver, types], [erased]),
+        |caller, params| {
+            Box::pin(async move {
+                let st = backing_receiver(caller, abi_arg(params, 0)?)?;
+                let body_val = st.field(&mut *caller, R_BODY)?;
+                let body = read_string_arg(caller, &body_val, "Response (body)")?;
+                let descriptor = abi::read_type_argument(caller, abi_arg(params, 1)?, 0)?;
+                // A failed response may contain an HTML error document. Syntax
+                // errors include its status, but never echo the response body.
+                let failed_status = if response_is_ok(caller, &st)? {
+                    None
+                } else {
+                    Some(response_status(caller, &st)?)
+                };
+                let status_note = match failed_status {
+                    None => String::new(),
+                    Some(status) => format!(
+                        " on a {status} response (if you expected a success body, \
+                         check `r.ok` first)"
+                    ),
+                };
+                let value = crate::runtime::json::parse_json_as_unknown(
+                    caller,
+                    &body,
+                    &format!("r.json(){status_note}: cannot parse the body"),
+                )?;
+                descriptor.decode_json(caller, value).await
+            })
+        },
+    )?;
+
     Ok(())
+}
+
+/// Whether the response's status is a success, as `r.ok` reports it.
+fn response_is_ok(
+    caller: &mut Caller<'_, StoreData>,
+    st: &Rooted<StructRef>,
+) -> wasmtime::Result<bool> {
+    Ok(matches!(st.field(&mut *caller, R_OK)?, Val::I32(ok) if ok != 0))
+}
+
+fn response_status(
+    caller: &mut Caller<'_, StoreData>,
+    st: &Rooted<StructRef>,
+) -> wasmtime::Result<i64> {
+    let Val::F64(bits) = st.field(&mut *caller, R_STATUS)? else {
+        wasmtime::bail!("Response: status is not a number");
+    };
+    Ok(f64::from_bits(bits) as i64)
 }
 
 fn read_response_status_line(
     caller: &mut Caller<'_, StoreData>,
     st: &Rooted<StructRef>,
 ) -> wasmtime::Result<(i64, String, String)> {
-    let Val::F64(bits) = st.field(&mut *caller, R_STATUS)? else {
-        wasmtime::bail!("Response: status is not a number");
-    };
-    let status = f64::from_bits(bits) as i64;
+    let status = response_status(caller, st)?;
     let status_text_val = st.field(&mut *caller, R_STATUS_TEXT)?;
     let status_text = read_string_arg(caller, &status_text_val, "Response (statusText)")?;
     let url_val = st.field(&mut *caller, R_URL)?;
     let url = read_string_arg(caller, &url_val, "Response (url)")?;
     Ok((status, status_text, url))
-}
-
-fn install_download_result_members(
-    linker: &mut Linker<StoreData>,
-    engine: &wasmtime::Engine,
-    intr: &IntrinsicTypes,
-    receiver: ValType,
-) -> wasmtime::Result<()> {
-    let string = ValType::Ref(RefType::new(
-        false,
-        HeapType::ConcreteStruct(intr.string.clone()),
-    ));
-    install_field_getters(linker, engine, &receiver, &DOWNLOAD_RESULT_VIEW)?;
-
-    let result_key = crate::mangle::package_symbol(MODULE_NAME, "DownloadResult");
-    register_host_fn(
-        linker,
-        MODULE_NAME,
-        crate::mangle::extend(&result_key, "toString"),
-        FuncType::new(engine, [receiver], [string]),
-        |caller, params, results| {
-            let st = backing_receiver(caller, abi_arg(params, 0)?)?;
-            let Val::F64(status_bits) = st.field(&mut *caller, D_STATUS)? else {
-                wasmtime::bail!("DownloadResult: status is not a number");
-            };
-            let Val::F64(bytes_bits) = st.field(&mut *caller, D_BYTES_WRITTEN)? else {
-                wasmtime::bail!("DownloadResult: bytesWritten is not a number");
-            };
-            let path_val = st.field(&mut *caller, D_PATH)?;
-            let path = read_string_arg(caller, &path_val, "DownloadResult (path)")?;
-            let status = f64::from_bits(status_bits) as i64;
-            let bytes_written = f64::from_bits(bytes_bits) as i64;
-            let text = format!("Download({status}, {bytes_written} bytes -> {path})");
-            let out = write_submilli_string_struct(caller, &text)?;
-            *abi_result(results, 0)? = Val::AnyRef(Some(out.to_anyref()));
-            Ok(())
-        },
-    )?;
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2615,10 +2634,33 @@ function main(): void {
     #[test]
     fn download_options_cannot_exceed_operator_limits() {
         for value in [-1.0, 0.5, f64::NAN, f64::INFINITY, 129.0] {
-            assert!(super::download_limit(value, 128, "maxBytes").is_err());
+            assert!(super::download_limit(value, 0, 128, "maxBytes").is_err());
         }
-        assert_eq!(super::download_limit(0.0, 128, "maxBytes").unwrap(), 0);
-        assert_eq!(super::download_limit(128.0, 128, "maxBytes").unwrap(), 128);
+        let inf_err = super::download_limit(f64::INFINITY, 0, 128, "maxBytes")
+            .unwrap_err()
+            .to_string();
+        assert!(!inf_err.contains("use a smaller value"), "{inf_err}");
+        assert_eq!(super::download_limit(0.0, 0, 128, "maxBytes").unwrap(), 0);
+        assert_eq!(super::download_limit(0.0, 0, 0, "maxBytes").unwrap(), 0);
+        assert!(super::download_limit(1.0, 0, 0, "maxBytes").is_err());
+        assert_eq!(
+            super::download_limit(128.0, 0, 128, "maxBytes").unwrap(),
+            128
+        );
+        // Ceilings above 2^53 whose `as f64` rounds up must still reject the rounded-up value.
+        let unrepresentable_ceiling = (1u64 << 53) + 3;
+        assert!(
+            super::download_limit(
+                unrepresentable_ceiling as f64,
+                0,
+                unrepresentable_ceiling,
+                "maxBytes"
+            )
+            .is_err()
+        );
+        assert!(super::download_limit(2.0_f64.powi(64), 0, u64::MAX, "maxBytes").is_err());
+        assert!(super::download_limit(0.0, 1, 128, "timeout").is_err());
+        assert_eq!(super::download_limit(1.0, 1, 128, "timeout").unwrap(), 1);
     }
 
     #[tokio::test]
@@ -2627,7 +2669,7 @@ function main(): void {
             import { download } from "submilli:http";
             function main(): void {
                 let caught = 0;
-                try { download("https://example.test/f", "/out", {maxBytes: 52428801}); }
+                try { download("https://example.test/f", "/out", {maxBytes: 524288001}); }
                 catch (e: RangeError) { caught += 1; }
                 try { download("https://example.test/f", "/out", {timeout: 60001}); }
                 catch (e: RangeError) { caught += 1; }
@@ -3419,47 +3461,313 @@ function main(): void {
     }
 
     #[tokio::test]
-    async fn response_json_type_arg_errors() {
+    async fn response_json_checks_the_body_against_its_type_argument() {
         let source = r#"
             import { get, Response } from "submilli:http";
             function main(): void {
                 const r: Response = get("https://example.test/json");
-                const o: { k: string } = r.json<{ k: string }>();
-                assert(o.k === "v", "parsed json field");
+                const o = r.json<{ k: string }>();
+                assert(o.k === "v", "parsed and checked json field");
             }
         "#;
-        let diags = compile_script(source, "test.subm", crate::FileId(0), &[], &[])
-            .expect_err("Response#json type arguments must error");
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("`r.json` does not take type arguments")),
-            "expected the type-argument diagnostic; got: {:?}",
-            diags.iter().map(|d| &d.message).collect::<Vec<_>>(),
-        );
+        run_with_mock(source, vec![json_response(r#"{"k":"v"}"#)]).await;
     }
 
     #[tokio::test]
-    async fn response_json_assignment_to_concrete_type_errors() {
+    async fn response_json_decodes_temporal_values() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            function read<T>(r: Response | null): T | undefined { return r?.json<T>(); }
+            function main(): void {
+                assert(read<Temporal.Instant>(null) === undefined, "skip decoder");
+                const r = get("https://example.test/json");
+                const direct = r.json<Temporal.Instant>();
+                const contextual: Temporal.Instant = r.json();
+                const chained = read<Temporal.Instant>(r);
+                assert(direct.toString() === "2026-10-15T06:00:00Z", "direct decoder");
+                assert(contextual.equals(direct), "contextual decoder");
+                assert(chained !== undefined && chained.equals(direct), "chain decoder");
+                assert(r.json<unknown>() === "2026-10-15T06:00:00Z", "unknown stays JSON");
+                try {
+                    r.json<Response>();
+                    assert(false, "JSON cannot manufacture a response");
+                } catch (e: TypeError) {
+                    assert(e.message.includes("does not match"), e.message);
+                }
+            }
+        "#;
+        run_with_mock(source, vec![json_response(r#""2026-10-15T06:00:00Z""#)]).await;
+    }
+
+    #[tokio::test]
+    async fn response_json_optional_chain_preserves_decoder_errors() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            function read(r: Response | null): Temporal.Instant | undefined {
+                return r?.json<Temporal.Instant>();
+            }
+            function main(): void {
+                assert(read(null) === undefined, "no decode on missing receiver");
+                const r = get("https://example.test/json");
+                let rejected = false;
+                try { read(r); } catch (e) { rejected = e instanceof RangeError; }
+                assert(rejected, "decoder RangeError remains catchable");
+            }
+        "#;
+        run_with_mock(source, vec![json_response(r#""not-an-instant""#)]).await;
+    }
+
+    #[tokio::test]
+    async fn response_json_optional_chain_checks_and_short_circuits() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            type User = { k: string };
+            function read(r: Response | null | undefined): User | undefined {
+                return r?.json<User>();
+            }
+            function contextual(r: Response | null): User | undefined {
+                const value: User | undefined = r?.json();
+                return value;
+            }
+            function generic<T>(r: Response | null): T | undefined {
+                return r?.json<T>();
+            }
+            function bare(r: Response | null): unknown { return r?.json(); }
+            function main(): void {
+                assert(read(null) === undefined, "null short circuits");
+                assert(read(undefined) === undefined, "undefined short circuits");
+                const r = get("https://example.test/json");
+                assert(read(r)?.k === "v", "explicit type argument");
+                assert(contextual(r)?.k === "v", "contextual type argument");
+                assert(generic<User>(r)?.k === "v", "forwarded type argument");
+                assert(bare(r) !== undefined, "unchecked call");
+                try {
+                    generic<{ k: number }>(r);
+                    assert(false, "mismatch must throw");
+                } catch (e: TypeError) {
+                    assert(e.message.length > 0, "checked mismatch");
+                }
+            }
+        "#;
+        run_with_mock(source, vec![json_response(r#"{"k":"v"}"#)]).await;
+    }
+
+    #[tokio::test]
+    async fn response_json_takes_its_type_from_the_expected_type() {
         let source = r#"
             import { get, Response } from "submilli:http";
             function main(): void {
                 const r: Response = get("https://example.test/json");
                 const o: { k: string } = r.json();
+                assert(o.k === "v", "checked through the expected type");
+                try {
+                    const n: { k: number } = r.json();
+                    assert(false, "a mismatch must throw");
+                } catch (e: TypeError) {
+                    assert(
+                        e.message === "JSON value does not match { k: number }",
+                        e.message
+                    );
+                }
             }
         "#;
-        let diags = compile_script(source, "test.subm", crate::FileId(0), &[], &[])
-            .expect_err("assigning unknown to concrete type must error");
-        assert!(
-            diags.iter().any(|d| d.message.contains("got `unknown`")),
-            "expected the `unknown` assignment diagnostic; got: {:?}",
-            diags.iter().map(|d| &d.message).collect::<Vec<_>>(),
-        );
+        run_with_mock(source, vec![json_response(r#"{"k":"v"}"#)]).await;
+    }
+
+    #[tokio::test]
+    async fn response_json_of_a_body_that_is_not_json_is_a_syntax_error() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            function main(): void {
+                const r: Response = get("https://example.test/json");
+                try {
+                    r.json<{ k: string }>();
+                    assert(false, "a non-JSON body must throw");
+                } catch (e: SyntaxError) {
+                    assert(e.message.startsWith("r.json(): cannot parse the body: "), e.message);
+                }
+            }
+        "#;
+        run_with_mock(source, vec![json_response("not json")]).await;
+    }
+
+    /// A failed status does not bypass descriptor validation.
+    #[tokio::test]
+    async fn a_mismatched_error_body_uses_the_shared_decoder_error() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            function main(): void {
+                const r: Response = get("https://example.test/json");
+                try {
+                    r.json<{ id: string; name: string }>();
+                    assert(false, "a mismatch must throw");
+                } catch (e: TypeError) {
+                    assert(
+                        e.message === "JSON value does not match { id: string; name: string }",
+                        e.message
+                    );
+                }
+            }
+        "#;
+        let mut response = json_response(r#"{"error":"not found"}"#);
+        response.status = 404;
+        response.status_text = "Not Found".to_string();
+        run_with_mock(source, vec![response]).await;
+    }
+
+    /// A program that reads a failed response's error document on purpose
+    /// gets it when it matches; a mismatched type uses the shared error.
+    #[tokio::test]
+    async fn a_failed_response_body_reads_when_it_matches() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            interface ApiError { error: string; }
+            function main(): void {
+                const r: Response = get("https://example.test/json");
+                assert(!r.ok, "the mock answers 404");
+                const e = r.json<ApiError>();
+                assert(e.error === "not found", e.error);
+                try {
+                    r.json<number>();
+                    assert(false, "a mismatch must throw");
+                } catch (n: TypeError) {
+                    assert(
+                        n.message === "JSON value does not match number",
+                        n.message
+                    );
+                }
+            }
+        "#;
+        let mut response = json_response(r#"{"error":"not found"}"#);
+        response.status = 404;
+        response.status_text = "Not Found".to_string();
+        run_with_mock(source, vec![response]).await;
+    }
+
+    /// A gateway's HTML error page isn't JSON: the parse failure names the
+    /// status too.
+    #[tokio::test]
+    async fn an_unparsable_error_body_names_the_status() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            function main(): void {
+                const r: Response = get("https://example.test/json");
+                try {
+                    r.json<{ id: string }>();
+                    assert(false, "an HTML body must not parse");
+                } catch (e: SyntaxError) {
+                    assert(
+                        e.message.startsWith("r.json() on a 502 response (if you expected a success body, check `r.ok` first): cannot parse the body: "),
+                        e.message
+                    );
+                }
+            }
+        "#;
+        let mut response = json_response("<html>Bad Gateway</html>");
+        response.status = 502;
+        response.status_text = "Bad Gateway".to_string();
+        run_with_mock(source, vec![response]).await;
+    }
+
+    /// SUB-2084: a mismatch names the type, never a key the server chose,
+    /// so remote content does not reach an error message.
+    #[tokio::test]
+    async fn a_mismatched_response_json_never_names_a_key_of_the_body() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            function main(): void {
+                const r: Response = get("https://example.test/json");
+                try {
+                    r.json<Record<string, number>>();
+                    assert(false, "a mismatch must throw");
+                } catch (e: TypeError) {
+                    assert(!e.message.includes("sk-live"), e.message);
+                    assert(
+                        e.message === "JSON value does not match { [key: string]: number }",
+                        e.message
+                    );
+                }
+            }
+        "#;
+        run_with_mock(source, vec![json_response(r#"{"sk-live-SECRET":"high"}"#)]).await;
+    }
+
+    /// A number past the `number` range is a `RangeError`, a primitive `T`
+    /// travels through the erased slot, and the expected type of a `return`
+    /// or an argument supplies `T` too.
+    #[tokio::test]
+    async fn response_json_reads_primitives_and_takes_t_from_returns_and_arguments() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            interface Pair { k: string }
+            function read(r: Response): Pair { return r.json(); }
+            function show(p: Pair): string { return p.k; }
+            function main(): void {
+                const r: Response = get("https://example.test/json");
+                assert(read(r).k === "v", "return position");
+                assert(show(r.json()) === "v", "argument position");
+                const n = get("https://example.test/n").json<number>();
+                assert(n === 7, "a primitive T");
+                const big = get("https://example.test/big").json<number>();
+                assert(big === Infinity, "an out-of-range number reads as Infinity");
+            }
+        "#;
+        run_with_mock(
+            source,
+            vec![
+                json_response(r#"{"k":"v"}"#),
+                json_response("7"),
+                json_response("1e400"),
+            ],
+        )
+        .await;
+    }
+
+    /// A generic class's `T` comes from its instance context, not a call's
+    /// type arguments, and forwards into `r.json<T>()` all the same.
+    #[tokio::test]
+    async fn a_generic_class_forwards_its_type_to_response_json() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            class Loader<T> { load(r: Response): T { return r.json<T>(); } }
+            function main(): void {
+                const r: Response = get("https://example.test/json");
+                const o = new Loader<{ k: string }>().load(r);
+                assert(o.k === "v", "class-forwarded type checked");
+                try {
+                    new Loader<number>().load(r);
+                    assert(false, "a mismatch must throw");
+                } catch (e: TypeError) {
+                    assert(e.message === "JSON value does not match number", e.message);
+                }
+            }
+        "#;
+        run_with_mock(source, vec![json_response(r#"{"k":"v"}"#)]).await;
+    }
+
+    #[tokio::test]
+    async fn a_generic_forwards_its_type_to_response_json() {
+        let source = r#"
+            import { get, Response } from "submilli:http";
+            function load<T>(r: Response): T { return r.json<T>(); }
+            function main(): void {
+                const r: Response = get("https://example.test/json");
+                const o = load<{ k: string }>(r);
+                assert(o.k === "v", "forwarded type checked");
+                try {
+                    load<number[]>(r);
+                    assert(false, "a forwarded mismatch must throw");
+                } catch (e: TypeError) {
+                    assert(e.message === "JSON value does not match number[]", e.message);
+                }
+            }
+        "#;
+        run_with_mock(source, vec![json_response(r#"{"k":"v"}"#)]).await;
     }
 
     #[tokio::test]
     async fn response_json_as_cast() {
-        // `r.json()` returns `unknown`; `as T` performs normal runtime validation.
+        // A bare `r.json()` returns `unknown`; `as T` performs normal runtime validation.
         let source = r#"
             import { get, Response } from "submilli:http";
             function main(): void {
@@ -3505,7 +3813,7 @@ function main(): void {
 
     #[tokio::test]
     async fn importless_response_json() {
-        // The `json()` rewrite must also fire without a `Response` import.
+        // `json()` resolves without a `Response` import.
         let source = r#"
             import { get } from "submilli:http";
             function main(): void {
@@ -3721,7 +4029,7 @@ function main(): void {
                 "host": "evil.test",
                 "url_path": "/f",
                 "vfs_path": "/out.bin",
-                "max_bytes": 50 * 1024 * 1024,
+                "max_bytes": 500 * 1024 * 1024,
                 "overwrite": false,
                 "decompress": false,
             })
@@ -3824,5 +4132,189 @@ function main(): void {
         );
         assert!(!sent);
         assert_eq!(seen[1].2["host"], "evil.test");
+    }
+
+    #[tokio::test]
+    async fn download_rejects_zero_timeout_and_zero_timeout_cap() {
+        let source = r#"
+            import { download } from "submilli:http";
+            function main(): void {
+                let caught = "";
+                try {
+                    download("https://example.test/file", "/out.bin", { timeout: 0 });
+                } catch (e: RangeError) {
+                    caught = e.message;
+                }
+                assert(caught.includes("between 1 and"), caught);
+            }
+        "#;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let client = Arc::new(MockHttpClient::new(vec![]));
+        run_download_with_client(source, client.clone(), None, tmp.path())
+            .await
+            .expect("zero timeout must throw catchable RangeError");
+
+        // A misconfigured zero host cap fails fatally and bypasses guest try/catch.
+        let cap_source = r#"
+            import { download } from "submilli:http";
+            function main(): void {
+                try {
+                    download("https://example.test/file", "/out.bin");
+                } catch (_e) {
+                    assert(false, "fatal host error must not be caught by guest");
+                }
+            }
+        "#;
+        let compiled = crate::compile_script(cap_source, "test.ts", crate::FileId(0), &[], &[])
+            .expect("compile clean");
+        let cfg = RuntimeConfig::default();
+        let engine = cfg.engine().expect("engine");
+        let mut data = StoreData::with_vfs("test-run".into(), Vfs::tempdir().expect("tempdir"));
+        data.http_client = client;
+        data.http_max_download_timeout_ms = 0;
+        let mut store = cfg.store(&engine, data).expect("store");
+        let module = wasmtime::Module::new(&engine, &compiled.wasm).expect("module");
+        let mut linker = wasmtime::Linker::<StoreData>::new(&engine);
+        install_runtime_async(&mut linker, &mut store)
+            .await
+            .expect("install");
+        let inst = linker
+            .instantiate_async(&mut store, &module)
+            .await
+            .expect("instantiate");
+        let err = dispatch_main_async(&mut store, &inst)
+            .await
+            .expect_err("zero cap must terminate execution fatally");
+        assert!(crate::runtime::host::ends_the_run(&err), "{err:?}");
+        assert!(
+            err.to_string()
+                .contains("timeout cap must be at least 1 ms"),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_and_buffered_response_enforce_separate_limits() {
+        struct RecordingContextCheck(Arc<Mutex<Vec<(String, serde_json::Value)>>>);
+        impl SecurityCheck for RecordingContextCheck {
+            fn check(
+                &self,
+                _caller: &str,
+                capability: &str,
+                context: &serde_json::Value,
+            ) -> CheckOutcome {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((capability.to_string(), context.clone()));
+                CheckOutcome::Allow { rule: None }
+            }
+        }
+
+        let source = r#"
+            import { download, get } from "submilli:http";
+            function main(): void {
+                // Buffered GET passes http_max_response_size (64) to the transport.
+                const got = get("https://example.test/small");
+                assert(got.status === 200);
+
+                // Streaming download exceeds http_max_response_size (64) but fits
+                // within http_max_download_size (256), using it as default maxBytes.
+                const res = download("https://example.test/big", "/out.bin");
+                assert(res.status === 200);
+                assert(res.bytesWritten === 100);
+
+                // Explicit maxBytes above http_max_download_size (256) throws RangeError.
+                let overCap = false;
+                try {
+                    download("https://example.test/big", "/out2.bin", { maxBytes: 257 });
+                } catch (e: RangeError) {
+                    overCap = true;
+                }
+                assert(overCap, "download maxBytes cannot exceed http_max_download_size");
+
+                // A body exceeding http_max_download_size (256) fails during streaming.
+                let streamOversize = false;
+                try {
+                    download("https://example.test/huge", "/out3.bin");
+                } catch (e: Error) {
+                    assert(
+                        e.message.includes("256")
+                            || e.message.includes("limit")
+                            || e.message.includes("too large"),
+                        "expected oversize error, got: " + e.message
+                    );
+                    streamOversize = true;
+                }
+                assert(streamOversize, "streaming download enforces http_max_download_size");
+            }
+        "#;
+        let compiled = crate::compile_script(source, "test.ts", crate::FileId(0), &[], &[])
+            .expect("compile clean");
+        let cfg = RuntimeConfig {
+            http_max_response_size: 64,
+            http_max_download_size: 256,
+            ..RuntimeConfig::default()
+        };
+        let engine = cfg.engine().expect("engine");
+        let root = tempfile::tempdir().expect("tempdir");
+        let vfs = Vfs::external(root.path().to_path_buf()).expect("vfs");
+        let mut data = StoreData::with_vfs_and_config("test-run".into(), vfs, &cfg);
+        assert_eq!(data.http_max_response_size, 64);
+        assert_eq!(data.http_max_download_size, 256);
+        let client = Arc::new(MockHttpClient::new(vec![
+            HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![],
+                body: b"ok".to_vec(),
+                final_url: "https://example.test/small".into(),
+            },
+            HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![],
+                body: vec![b'x'; 100],
+                final_url: "https://example.test/big".into(),
+            },
+            HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![],
+                body: vec![b'y'; 300],
+                final_url: "https://example.test/huge".into(),
+            },
+        ]));
+        let checks = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        data.security_check = Arc::new(RecordingContextCheck(Arc::clone(&checks)));
+        data.http_client = client.clone();
+        let mut store = cfg.store_async(&engine, data).expect("store");
+        let module = wasmtime::Module::new(&engine, &compiled.wasm).expect("module");
+        let mut linker = wasmtime::Linker::<StoreData>::new(&engine);
+        install_runtime_async(&mut linker, &mut store)
+            .await
+            .expect("install");
+        let inst = linker
+            .instantiate_async(&mut store, &module)
+            .await
+            .expect("instantiate");
+        dispatch_main_async(&mut store, &inst)
+            .await
+            .expect("script succeeds");
+        let seen = client.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].max_response_size, 64);
+        assert_eq!(seen[1].max_response_size, 256);
+        assert_eq!(seen[2].max_response_size, 256);
+        let recorded = checks.lock().unwrap();
+        assert_eq!(recorded[1].0, "http.download");
+        assert_eq!(recorded[1].1["max_bytes"], serde_json::json!(256));
+        assert_eq!(recorded[2].0, "fs.write");
+        assert_eq!(recorded[2].1["max_bytes"], serde_json::json!(256));
+        assert_eq!(
+            std::fs::read(root.path().join("out.bin")).expect("downloaded file"),
+            vec![b'x'; 100]
+        );
+        assert!(!root.path().join("out3.bin").exists());
     }
 }

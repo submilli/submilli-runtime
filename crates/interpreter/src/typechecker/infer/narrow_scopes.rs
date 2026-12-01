@@ -38,11 +38,22 @@ fn field_member_ty(fields: &BTreeMap<String, ObjectField>, field_name: &str) -> 
 /// narrowed outside reads as its declared type inside.
 pub(in crate::typechecker) struct SuspendedNarrowing {
     narrow_scopes: Vec<narrowing::NarrowEnv>,
-    clause_write_scopes: Vec<std::collections::BTreeSet<narrowing::ReferencePath>>,
+    clause_write_scopes: Vec<narrowing::ClauseWrites>,
     assigned_scopes: Vec<std::collections::BTreeSet<narrowing::ReferencePath>>,
     tombstone_scopes:
         Vec<std::collections::BTreeMap<narrowing::ReferencePath, narrowing::InvalidationReason>>,
     pending_materializations: Vec<narrowing::PendingPostIfMaterialization>,
+}
+
+/// The flow an expression's writes change and a second inference of the
+/// expression must not see: the narrowing, the read types of the parameters it
+/// assigns, reachability, and where each path was last written. Bindings the
+/// expression declares live in scopes it pops itself.
+pub(super) struct FlowSnapshot {
+    narrowing: SuspendedNarrowing,
+    scopes: super::scopes::Scopes,
+    reachable: bool,
+    last_write_spans: BTreeMap<narrowing::ReferencePath, Span>,
 }
 
 impl<'a> Inferer<'a> {
@@ -66,15 +77,29 @@ impl<'a> Inferer<'a> {
         immediately_invoked: bool,
     ) -> Result<narrowing::NarrowEnv, crate::compiler_error::CompilerFailure> {
         let (active, _assigned) = self.snapshot_active_narrowings(0);
-        self.suspend_narrow_scopes();
+        self.suspend_narrow_scopes(if immediately_invoked {
+            narrowing::PendingJoinKind::InvokedFunction
+        } else {
+            narrowing::PendingJoinKind::Function
+        });
         let mut seed = narrowing::NarrowEnv::new();
+        seed.definitely_assigned = active.definitely_assigned.clone();
         for (path, view) in active {
             let survives = if immediately_invoked {
                 self.narrowing_reaches_invoked_body(&path)
             } else {
                 self.narrowing_survives_closure(&path, span)
             };
-            if !survives {
+            if !survives
+                || (!immediately_invoked
+                    && matches!(
+                        view.evolving,
+                        Some(
+                            narrowing::EvolvingType::Array
+                                | narrowing::EvolvingType::UnresolvedArray
+                        )
+                    ))
+            {
                 continue;
             }
             let Some(source_kind) = self.synthesize_unnarrowed_source(&path, span)? else {
@@ -112,7 +137,7 @@ impl<'a> Inferer<'a> {
     /// variables it reads, however they are narrowed where it is declared.
     /// Leave it with [`Self::exit_closure_narrow_boundary`].
     pub(super) fn enter_function_declaration_narrow_boundary(&mut self) {
-        self.suspend_narrow_scopes();
+        self.suspend_narrow_scopes(narrowing::PendingJoinKind::Function);
         self.push_narrow_frame(narrowing::NarrowEnv::new());
     }
 
@@ -149,7 +174,25 @@ impl<'a> Inferer<'a> {
         self.pending_post_if_materializations = saved.pending_materializations;
     }
 
-    fn suspend_narrow_scopes(&mut self) {
+    /// A copy of the flow, for a discarded inference to put back with
+    /// [`Self::restore_flow`].
+    pub(super) fn copy_flow(&self) -> FlowSnapshot {
+        FlowSnapshot {
+            narrowing: self.copy_narrowing(),
+            scopes: self.scopes.clone(),
+            reachable: self.reachable,
+            last_write_spans: self.last_write_spans.clone(),
+        }
+    }
+
+    pub(super) fn restore_flow(&mut self, saved: FlowSnapshot) {
+        self.restore_narrowing(saved.narrowing);
+        self.scopes.restore(saved.scopes);
+        self.reachable = saved.reachable;
+        self.last_write_spans = saved.last_write_spans;
+    }
+
+    fn suspend_narrow_scopes(&mut self, kind: narrowing::PendingJoinKind) {
         self.suspended_narrow_scopes.push(SuspendedNarrowing {
             narrow_scopes: std::mem::take(&mut self.narrow_scopes),
             assigned_scopes: std::mem::take(&mut self.assigned_scopes),
@@ -157,6 +200,7 @@ impl<'a> Inferer<'a> {
             tombstone_scopes: std::mem::take(&mut self.tombstone_scopes),
             pending_materializations: std::mem::take(&mut self.pending_post_if_materializations),
         });
+        self.push_pending_join_frame(kind);
     }
 
     /// Drops the seed frame and restores the enclosing narrowing state. The
@@ -164,6 +208,7 @@ impl<'a> Inferer<'a> {
     /// inside a closure body says nothing about the enclosing frame's flow.
     pub(super) fn exit_closure_narrow_boundary(&mut self) -> Result<(), CompilerFailure> {
         self.pop_narrow_frame()?;
+        self.pop_pending_join_frame()?;
         let saved = self
             .suspended_narrow_scopes
             .pop()
@@ -250,6 +295,8 @@ impl<'a> Inferer<'a> {
                 .kind
             {
                 crate::TypedExprKind::FieldAccess { receiver, .. }
+                | crate::TypedExprKind::DeleteField { receiver, .. }
+                | crate::TypedExprKind::InterfacePropertyAccess { receiver, .. }
                 | crate::TypedExprKind::IndexAccess { receiver, .. } => id = *receiver,
                 crate::TypedExprKind::LocalNarrowRef { binding, .. } => {
                     return Ok(Some(binding.name.clone()));
@@ -270,6 +317,7 @@ impl<'a> Inferer<'a> {
         let doomed: Vec<narrowing::ReferencePath> = match self.narrow_scopes.last() {
             Some(frame) => frame
                 .keys()
+                .chain(frame.definitely_assigned.iter())
                 .filter(|p| !self.path_root_in_scope(p))
                 .cloned()
                 .collect(),
@@ -278,6 +326,7 @@ impl<'a> Inferer<'a> {
         if let Some(frame) = self.narrow_scopes.last_mut() {
             for path in doomed {
                 frame.remove(&path);
+                frame.definitely_assigned.remove(&path);
             }
         }
         let pending = std::mem::take(&mut self.pending_post_if_materializations);
@@ -394,6 +443,12 @@ impl<'a> Inferer<'a> {
         env: &narrowing::NarrowEnv,
     ) -> Result<narrowing::NarrowEnv, crate::compiler_error::CompilerFailure> {
         let mut tail = narrowing::NarrowEnv::new();
+        tail.definitely_assigned = env
+            .definitely_assigned
+            .iter()
+            .filter(|path| self.path_root_in_scope(path))
+            .cloned()
+            .collect();
         tail.dropped = env
             .dropped
             .iter()
@@ -421,6 +476,14 @@ impl<'a> Inferer<'a> {
     }
 
     pub(super) fn push_narrow_frame(&mut self, mut env: narrowing::NarrowEnv) {
+        // Guards refine a binding's value without ending its assignment inference.
+        for (path, view) in env.iter_mut() {
+            if view.evolving.is_none() && !narrowing::is_ruled_out(&view.narrowed_ty) {
+                view.evolving = self
+                    .lookup_narrowed_view(path)
+                    .and_then(|active| active.evolving);
+            }
+        }
         let tombstones = std::mem::take(&mut env.dropped)
             .into_iter()
             .map(|(path, narrowed_ty)| {
@@ -451,17 +514,24 @@ impl<'a> Inferer<'a> {
         operand: ExprId,
         env: &narrowing::NarrowEnv,
         expected: Option<&Type>,
-    ) -> Result<(ExprId, Type), CompilerFailure> {
+    ) -> Result<
+        (
+            ExprId,
+            Type,
+            std::collections::BTreeSet<narrowing::ReferencePath>,
+        ),
+        CompilerFailure,
+    > {
         self.push_narrow_frame(env.clone());
         let inferred = self.infer_expr_keeping_literals(operand, expected, true)?;
-        let (_, assigned) = self.pop_narrow_frame_capture()?;
+        let (outcome, assigned) = self.pop_narrow_frame_capture()?;
         let span = self
             .ast
             .try_expr(operand)
             .map_err(super::arena_failure)?
             .span;
         self.merge_assigned_into_outer(assigned, span);
-        Ok(inferred)
+        Ok((inferred.0, inferred.1, outcome.definitely_assigned))
     }
 
     pub(super) fn pop_narrow_frame_capture(
@@ -508,6 +578,7 @@ impl<'a> Inferer<'a> {
             narrow_depth: self.narrow_scopes.len(),
             breaks: Vec::new(),
             continues: Vec::new(),
+            returns: Vec::new(),
         });
     }
 
@@ -531,6 +602,12 @@ impl<'a> Inferer<'a> {
         let mut env = narrowing::NarrowEnv::new();
         let mut assigned = std::collections::BTreeSet::new();
         for frame_idx in base_depth..self.narrow_scopes.len() {
+            env.definitely_assigned.extend(
+                self.narrow_scopes[frame_idx]
+                    .definitely_assigned
+                    .iter()
+                    .cloned(),
+            );
             if let Some(tombs) = self.tombstone_scopes.get(frame_idx) {
                 env.retain(|path, _| {
                     !tombs
@@ -811,10 +888,19 @@ impl<'a> Inferer<'a> {
             }
             (Type::Tuple(cs), Type::Tuple(os)) => {
                 cs.len() == os.len()
+                    && cs.is_variadic() == os.is_variadic()
                     && cs
                         .iter()
                         .zip(os.iter())
                         .all(|(c, o)| self.fields_within_compared(c, o, comparison))
+                    && cs
+                        .variadic
+                        .as_ref()
+                        .zip(os.variadic.as_ref())
+                        .is_none_or(|(cv, ov)| {
+                            cv.at == ov.at
+                                && self.fields_within_compared(&cv.ty, &ov.ty, comparison)
+                        })
             }
             _ => match (self.member_shape(candidate), self.member_shape(other)) {
                 (Some(candidate_fields), Some(other_fields)) => {
@@ -884,10 +970,19 @@ impl<'a> Inferer<'a> {
             (_, Type::Readonly(m)) => self.may_lose_readonly_within(&part, m, compared),
             (Type::Tuple(ps), Type::Tuple(ms)) => {
                 ps.len() != ms.len()
+                    || ps.is_variadic() != ms.is_variadic()
                     || ps
                         .iter()
                         .zip(ms.iter())
                         .any(|(p, m)| self.may_lose_readonly_within(p, m, compared))
+                    || ps
+                        .variadic
+                        .as_ref()
+                        .zip(ms.variadic.as_ref())
+                        .is_some_and(|(pv, mv)| {
+                            pv.at != mv.at
+                                || self.may_lose_readonly_within(&pv.ty, &mv.ty, compared)
+                        })
             }
             (Type::Function { ret: p, .. }, Type::Function { ret: m, .. }) => {
                 self.may_lose_readonly_within(p, m, compared)
@@ -930,15 +1025,19 @@ impl<'a> Inferer<'a> {
         match ty.peel_preserving_readonly() {
             Type::Readonly(_) => true,
             Type::Array(element) => self.declares_readonly_within(element, opened),
-            Type::Tuple(crate::types::TupleType { elements, .. }) | Type::Union(elements) => {
-                elements
-                    .iter()
-                    .any(|element| self.declares_readonly_within(element, opened))
-            }
-            Type::Object { fields, index } => {
-                index
-                    .as_ref()
-                    .is_some_and(|i| i.readonly || self.declares_readonly_within(&i.value, opened))
+            Type::Tuple(tuple) => tuple
+                .all_types()
+                .any(|element| self.declares_readonly_within(element, opened)),
+            Type::Union(elements) => elements
+                .iter()
+                .any(|element| self.declares_readonly_within(element, opened)),
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                crate::stored_index_signatures(index, more_indexes)
+                    .any(|i| i.readonly || self.declares_readonly_within(&i.value, opened))
                     || fields
                         .values()
                         .any(|f| f.readonly || self.declares_readonly_within(&f.ty, opened))
@@ -1043,6 +1142,7 @@ impl<'a> Inferer<'a> {
             })
             .map_err(crate::typechecker::arena_failure)?;
         let view = narrowing::NarrowedView {
+            evolving: None,
             narrowed_ty,
             facts: narrowing::TypeFacts::EMPTY,
             excluded_literals: std::collections::BTreeSet::new(),
@@ -1114,6 +1214,209 @@ impl<'a> Inferer<'a> {
         );
     }
 
+    /// Calls may run another function that writes a module binding. Imported
+    /// mutable bindings have no local write inventory, so treat them as writable.
+    pub(super) fn invalidate_globals_after_call(&mut self, span: Span) {
+        for path in self.function_written_global_paths() {
+            self.invalidate(path, narrowing::InvalidationReason::Call { span });
+        }
+    }
+
+    pub(super) fn function_written_global_paths(&self) -> Vec<narrowing::ReferencePath> {
+        self.top_symbols
+            .iter()
+            .filter(|(name, entry)| {
+                matches!(entry.kind, ValueKind::Let { .. })
+                    && (self.function_written_globals.contains(*name)
+                        || self
+                            .mangle_top_symbol(name)
+                            .is_ok_and(|own| own != entry.mangled_name))
+            })
+            .map(|(_, entry)| narrowing::ReferencePath {
+                root: narrowing::BindingId::Global(entry.mangled_name.clone()),
+                chain: Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Calls whose implementation only inspects the already-evaluated arguments.
+    /// Argument expressions still apply their own invalidations before this check.
+    pub(super) fn call_preserves_globals(kind: &crate::TypedExprKind) -> bool {
+        match kind {
+            crate::TypedExprKind::IntrinsicCall {
+                kind: crate::Intrinsic::Assert,
+                ..
+            } => true,
+            crate::TypedExprKind::MethodCall { iface, member, .. }
+            | crate::TypedExprKind::GenericMethodCall { iface, member, .. } => {
+                *iface == crate::mangle::prelude("ArrayConstructor")
+                    && member.key().is_named("isArray")
+            }
+            _ => false,
+        }
+    }
+
+    /// Structural property contracts do not reveal whether a class getter or
+    /// setter implements them. Concrete class data fields need no call boundary.
+    pub(super) fn property_access_may_run_code(&self, receiver: &Type, name: &str) -> bool {
+        match receiver.peel() {
+            Type::ClassRef { mangled, args, .. } => {
+                self.class_getter(mangled, args, name).is_some()
+                    || self.class_setter(mangled, args, name).is_some()
+            }
+            Type::InterfaceRef { .. }
+            | Type::Object { .. }
+            | Type::GenericParam { .. }
+            | Type::TypeVar(_)
+            | Type::IndexedAccess { .. }
+            | Type::Mapped { .. }
+            | Type::Conditional { .. }
+            | Type::KeyOf(_)
+            | Type::AliasRef { .. } => true,
+            Type::Union(members) | Type::Intersection(members) => members
+                .iter()
+                .any(|member| self.property_access_may_run_code(member, name)),
+            _ => false,
+        }
+    }
+
+    /// Effects that must also invalidate earlier predicates when a condition is
+    /// reconstructed after inference. Child expressions have their own arena IDs.
+    pub(super) fn expression_may_write_globals(
+        &self,
+        kind: &crate::TypedExprKind,
+    ) -> Result<bool, CompilerFailure> {
+        use crate::TypedExprKind;
+        let effectful = match kind {
+            TypedExprKind::Call { .. }
+            | TypedExprKind::GenericCall { .. }
+            | TypedExprKind::VirtualCall { .. }
+            | TypedExprKind::SuperCtorCall { .. }
+            | TypedExprKind::SuperMethodCall { .. }
+            | TypedExprKind::SuperGet { .. }
+            | TypedExprKind::MethodCall { .. }
+            | TypedExprKind::GenericMethodCall { .. }
+            | TypedExprKind::IntrinsicCall { .. } => !Self::call_preserves_globals(kind),
+            TypedExprKind::CallClosure { callee, .. } => {
+                self.directly_invoked_body(*callee)?.is_none()
+            }
+            TypedExprKind::PostfixUnary { target, .. } => match target {
+                crate::PostfixTarget::Field { receiver, name, .. } => {
+                    let ty = &self
+                        .typed_ast
+                        .try_expr(*receiver)
+                        .map_err(super::arena_failure)?
+                        .ty;
+                    self.property_access_may_run_code(ty, &name.name)
+                }
+                crate::PostfixTarget::Index { receiver, .. } => {
+                    let ty = &self
+                        .typed_ast
+                        .try_expr(*receiver)
+                        .map_err(super::arena_failure)?
+                        .ty;
+                    ty.is_structural_object()
+                        || matches!(ty.peel(), Type::ClassRef { .. })
+                        || self.is_generic_index_receiver(ty)
+                }
+                crate::PostfixTarget::Local { .. } | crate::PostfixTarget::Global { .. } => false,
+            },
+            TypedExprKind::FieldAccess { receiver, name }
+            | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
+                let ty = &self
+                    .typed_ast
+                    .try_expr(*receiver)
+                    .map_err(super::arena_failure)?
+                    .ty;
+                self.property_access_may_run_code(ty, &name.name)
+            }
+            TypedExprKind::IndexAccess { receiver, .. } => {
+                let ty = &self
+                    .typed_ast
+                    .try_expr(*receiver)
+                    .map_err(super::arena_failure)?
+                    .ty;
+                ty.is_structural_object()
+                    || matches!(ty.peel(), Type::ClassRef { .. })
+                    || self.is_generic_index_receiver(ty)
+            }
+            TypedExprKind::OptionalChain { base, parts } => {
+                self.chain_may_write_globals(*base, parts)?
+            }
+            _ => false,
+        };
+        Ok(effectful)
+    }
+
+    fn chain_may_write_globals(
+        &self,
+        base: ExprId,
+        parts: &[crate::TypedChainPart],
+    ) -> Result<bool, CompilerFailure> {
+        use crate::TypedChainPart;
+        let mut receiver = &self
+            .typed_ast
+            .try_expr(base)
+            .map_err(super::arena_failure)?
+            .ty;
+        for part in parts {
+            let (effectful, result) = match part {
+                TypedChainPart::Call { result_ty, .. }
+                | TypedChainPart::MethodCall { result_ty, .. } => (true, result_ty),
+                TypedChainPart::Field {
+                    name, result_ty, ..
+                }
+                | TypedChainPart::InterfaceProperty {
+                    name, result_ty, ..
+                } => (
+                    self.property_access_may_run_code(receiver, &name.name),
+                    result_ty,
+                ),
+                TypedChainPart::Index { result_ty, .. } => (
+                    receiver.is_structural_object()
+                        || matches!(receiver.peel(), Type::ClassRef { .. })
+                        || self.is_generic_index_receiver(receiver),
+                    result_ty,
+                ),
+                TypedChainPart::Constraint { result_ty, .. }
+                | TypedChainPart::NonNull { result_ty, .. } => (false, result_ty),
+            };
+            if effectful {
+                return Ok(true);
+            }
+            receiver = result;
+        }
+        Ok(false)
+    }
+
+    pub(super) fn statement_may_write_globals(
+        &self,
+        kind: &TypedStmtKind,
+    ) -> Result<bool, CompilerFailure> {
+        Ok(match kind {
+            TypedStmtKind::AssignField { receiver, name, .. } => {
+                let ty = &self
+                    .typed_ast
+                    .try_expr(*receiver)
+                    .map_err(super::arena_failure)?
+                    .ty;
+                self.property_access_may_run_code(ty, &name.name)
+            }
+            TypedStmtKind::SuperSet { .. } => true,
+            TypedStmtKind::AssignIndex { receiver, .. } => {
+                let ty = &self
+                    .typed_ast
+                    .try_expr(*receiver)
+                    .map_err(super::arena_failure)?
+                    .ty;
+                ty.is_structural_object()
+                    || matches!(ty.peel(), Type::ClassRef { .. })
+                    || self.is_generic_index_receiver(ty)
+            }
+            _ => false,
+        })
+    }
+
     /// Drops narrowings on `path` and its extensions, and records `path` as
     /// assigned so the kill outlives the frame.
     ///
@@ -1127,7 +1430,7 @@ impl<'a> Inferer<'a> {
         reason: narrowing::InvalidationReason,
     ) {
         for writes in &mut self.clause_write_scopes {
-            writes.insert(path.clone());
+            writes.paths.insert(path.clone());
         }
         if let Some(span) = reason.span() {
             self.last_write_spans.insert(path.clone(), span);
@@ -1291,8 +1594,18 @@ impl<'a> Inferer<'a> {
         field_name: &str,
     ) -> Option<Type> {
         match receiver_ty.peel() {
-            Type::Object { fields, index } => field_member_ty(fields, field_name)
-                .or_else(|| index.as_ref().map(crate::IndexSignature::read_ty)),
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => field_member_ty(fields, field_name).or_else(|| {
+                crate::property_keys::named_index(
+                    crate::stored_index_signatures(index, more_indexes),
+                    field_name,
+                    &self.type_limits,
+                )
+                .map(crate::IndexSignature::read_ty)
+            }),
             Type::InterfaceRef {
                 mangled,
                 name,
@@ -1498,7 +1811,7 @@ impl<'a> Inferer<'a> {
     /// One unnarrowed read of a path element on `receiver`, typed `receiver_ty`:
     /// the read and its declared type. None when the declared types can't
     /// rebuild it.
-    fn synthesize_path_step(
+    pub(super) fn synthesize_path_step(
         &mut self,
         receiver: ExprId,
         receiver_ty: &Type,
@@ -1507,6 +1820,29 @@ impl<'a> Inferer<'a> {
     ) -> Result<Option<(crate::TypedExprKind, Type)>, crate::compiler_error::CompilerFailure> {
         let (index_kind, key_ty) = match elem {
             narrowing::PathElem::Field(field_name) => {
+                // Host properties must keep their getter dispatch when a narrowed
+                // path is rebuilt; their values need not use an object-shape carrier.
+                if let Some((property, bindings, iface, crate::Dispatch::Direct)) =
+                    self.lookup_interface_property(receiver_ty, field_name)
+                {
+                    let ty = super::generic::substitute_typevars(
+                        &property.ty,
+                        &bindings,
+                        &self.type_limits,
+                    )
+                    .map_err(super::type_limit_at(span))?;
+                    return Ok(Some((
+                        crate::TypedExprKind::InterfacePropertyAccess {
+                            receiver,
+                            iface,
+                            name: crate::Ident {
+                                name: field_name.clone(),
+                                span,
+                            },
+                        },
+                        ty,
+                    )));
+                }
                 let Some(field_ty) = self.narrow_source_field_ty(receiver_ty, field_name) else {
                     return Ok(None);
                 };
@@ -1586,7 +1922,7 @@ impl<'a> Inferer<'a> {
         };
         let element_at = |member: &Type| match (member.peel(), position) {
             (Type::Array(element), _) => Some((**element).clone()),
-            (Type::Tuple(elements), Some(position)) => elements.get(position).cloned(),
+            (Type::Tuple(elements), Some(position)) => elements.element_at(position),
             _ => None,
         };
         match receiver_ty.peel() {
@@ -1612,6 +1948,15 @@ impl<'a> Inferer<'a> {
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
         let mut joined_rebound: Vec<(narrowing::ReferencePath, narrowing::NarrowedView)> =
             Vec::new();
+        let definitely_assigned: Vec<_> = joined_narrowings
+            .definitely_assigned
+            .iter()
+            .filter(|path| self.path_root_in_scope(path))
+            .cloned()
+            .collect();
+        if let Some(outer) = self.narrow_scopes.last_mut() {
+            outer.definitely_assigned.extend(definitely_assigned);
+        }
         let mut field_path_mats: Vec<(narrowing::ReferencePath, narrowing::NarrowedView)> =
             Vec::new();
         if let Some(tombstones) = self.tombstone_scopes.last_mut() {
@@ -1626,7 +1971,9 @@ impl<'a> Inferer<'a> {
         }
         for (path, view) in joined_narrowings {
             if self.lookup_narrowed_view(&path).is_some_and(|active| {
-                active.binding == view.binding && active.narrowed_ty == view.narrowed_ty
+                active.binding == view.binding
+                    && active.narrowed_ty == view.narrowed_ty
+                    && active.evolving == view.evolving
             }) {
                 continue;
             }
@@ -1792,11 +2139,16 @@ fn has_function_part(ty: &Type) -> bool {
     match ty.peel() {
         Type::Function { .. } => true,
         Type::Union(members) => members.iter().any(has_function_part),
-        Type::Tuple(members) => members.iter().any(has_function_part),
+        Type::Tuple(members) => members.all_types().any(has_function_part),
         Type::Array(elem) => has_function_part(elem),
-        Type::Object { fields, index } => {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
             fields.values().any(|field| has_function_part(&field.ty))
-                || index.as_ref().is_some_and(|i| has_function_part(&i.value))
+                || crate::stored_index_signatures(index, more_indexes)
+                    .any(|i| has_function_part(&i.value))
         }
         _ => false,
     }

@@ -1,9 +1,12 @@
 use crate::codegen::CodegenCtx;
+use crate::codegen::bounds::receiver_name;
 use crate::codegen::bounds::{
     emit_checked_index, emit_checked_index_with_length, stash_array_length, stash_index_operand,
 };
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::init_guard;
+use crate::codegen::symbol_table::TopLevelFn;
+use crate::runtime::prelude::index::IndexAccess;
 use crate::{
     EnumVariantPayload, ExprId, Ident, MangledName, StmtId, Type, TypedStmtKind, TypedSwitchCase,
     TypedSwitchValue,
@@ -12,7 +15,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction, RefType, ValType};
 
 use super::cast;
 use super::expr::{
-    emit_expr, emit_method_call, emit_object_property_write, stash_receiver_as_object_shape,
+    class_has_accessor, emit_expr, emit_object_property_write, stash_receiver_as_object_shape,
 };
 
 /// Does this statement contain a body some execution can skip, or re-enter?
@@ -54,7 +57,20 @@ pub fn emit_statement(
             // Wasm locals are function-scoped, so a source-level block only
             // needs a fresh name-resolution scope — no Wasm `block`.
             emitter.push_scope();
-            for &child in stmts {
+            let prologue = ctx
+                .ta
+                .parameter_default_prologues
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            let (defaults, body) = stmts.split_at_checked(prologue).ok_or_else(|| {
+                crate::codegen::internal_failure("parameter prologue exceeds body length")
+            })?;
+            for &child in defaults {
+                emit_statement(emitter, ctx, child)?;
+            }
+            emitter.prepare_block_bindings(body)?;
+            for &child in body {
                 emit_statement(emitter, ctx, child)?;
             }
             emitter.pop_scope()?;
@@ -88,7 +104,8 @@ pub fn emit_statement(
             boxed,
             ..
         } => {
-            emit_expr(emitter, ctx, *value)?;
+            let present_flag = present_flag_for(emitter, ctx, name)?;
+            super::expr::emit_value_with_present_flag(emitter, ctx, *value, present_flag)?;
             let value_ty = ctx
                 .ta
                 .try_expr(*value)
@@ -100,16 +117,7 @@ pub fn emit_statement(
                 let box_idx = ctx.symbols.box_type_idx(ty)?.ok_or_else(|| {
                     crate::codegen::internal_failure("box type registered for every boxed Let")
                 })?;
-                if ctx.ta.parameter_initializations.contains(&id) {
-                    let slot = emitter
-                        .parameter_binding_cells
-                        .get(name)
-                        .copied()
-                        .ok_or_else(|| {
-                            crate::codegen::internal_failure(
-                                "parameter pattern cell was not reserved",
-                            )
-                        })?;
+                if let Some(slot) = emitter.binding_cells.get(name).copied() {
                     let value_slot = emitter.add_anonymous_local(ctx.symbols.value_type(ty)?)?;
                     emitter.instruction(Instruction::LocalSet(value_slot));
                     emitter.instruction(Instruction::LocalGet(slot));
@@ -119,6 +127,7 @@ pub fn emit_statement(
                         field_index: 0,
                     });
                     super::binding_cells::mark_initialized(emitter, slot, box_idx);
+                    note_maybe_missing_slot(emitter, ctx, name, slot, ty, present_flag);
                     return Ok(());
                 }
                 emitter.instruction(Instruction::I32Const(1));
@@ -129,9 +138,11 @@ pub fn emit_statement(
                 });
                 let slot = emitter.define_local(name, box_val)?;
                 emitter.instruction(Instruction::LocalSet(slot));
+                note_maybe_missing_slot(emitter, ctx, name, slot, ty, present_flag);
             } else {
                 let slot = emitter.define_local(name, ctx.symbols.value_type(ty)?)?;
                 emitter.instruction(Instruction::LocalSet(slot));
+                note_maybe_missing_slot(emitter, ctx, name, slot, ty, present_flag);
             }
         }
         TypedStmtKind::ReboxLocal { ident, ty } => {
@@ -148,7 +159,8 @@ pub fn emit_statement(
             name, ty, value, ..
         } => {
             // captured const is copied into closure env, not boxed
-            emit_expr(emitter, ctx, *value)?;
+            let present_flag = present_flag_for(emitter, ctx, name)?;
+            super::expr::emit_value_with_present_flag(emitter, ctx, *value, present_flag)?;
             let value_ty = ctx
                 .ta
                 .try_expr(*value)
@@ -158,6 +170,7 @@ pub fn emit_statement(
             cast::emit_coerce_to_slot(emitter, ctx, &value_ty, ty)?;
             let slot = emitter.define_local(name, ctx.symbols.value_type(ty)?)?;
             emitter.instruction(Instruction::LocalSet(slot));
+            note_maybe_missing_slot(emitter, ctx, name, slot, ty, present_flag);
         }
         TypedStmtKind::AssignLocal {
             ident,
@@ -184,7 +197,8 @@ pub fn emit_statement(
                     .ty
                     .clone();
                 emitter.instruction(Instruction::LocalGet(slot));
-                emit_expr(emitter, ctx, *value)?;
+                let present_flag = emitter.present_flag(slot);
+                super::expr::emit_value_with_present_flag(emitter, ctx, *value, present_flag)?;
                 cast::emit_coerce_to_slot(emitter, ctx, &value_ty, target_ty)?;
                 let initialization = ctx.ta.parameter_initializations.contains(&id);
                 if !initialization {
@@ -198,7 +212,8 @@ pub fn emit_statement(
                     super::binding_cells::mark_initialized(emitter, slot, box_idx);
                 }
             } else {
-                emit_expr(emitter, ctx, *value)?;
+                let present_flag = emitter.present_flag(slot);
+                super::expr::emit_value_with_present_flag(emitter, ctx, *value, present_flag)?;
                 let value_ty = ctx
                     .ta
                     .try_expr(*value)
@@ -241,6 +256,9 @@ pub fn emit_statement(
             value,
         } => {
             emit_assign_field(emitter, ctx, *receiver, name, *value)?;
+        }
+        TypedStmtKind::SuperSet { owner, name, value } => {
+            emit_super_set(emitter, ctx, owner, name, *value)?;
         }
         TypedStmtKind::AssignIndex {
             receiver,
@@ -315,6 +333,7 @@ pub fn emit_statement(
             discriminant_ty,
             cases,
             default,
+            ..
         } => {
             emit_switch(
                 emitter,
@@ -334,12 +353,15 @@ pub fn emit_statement(
         } => {
             emitter.push_scope();
             if path.chain.is_empty() {
-                let shadow_val = ctx.symbols.value_type(&cast_info.to_ty)?;
-                let shadow = emitter.add_anonymous_local(shadow_val)?;
-                emit_expr(emitter, ctx, *source)?;
-                cast::emit_narrowing_cast(emitter, ctx, cast_info)?;
-                emitter.instruction(Instruction::LocalSet(shadow));
-                emitter.install_narrow_shadow(&binding.name, shadow, shadow_val)?;
+                // See `reads_maybe_missing_local`: such a local takes no shadow.
+                if !super::expr::reads_maybe_missing_local(emitter, ctx, *source)? {
+                    let shadow_val = ctx.symbols.value_type(&cast_info.to_ty)?;
+                    let shadow = emitter.add_anonymous_local(shadow_val)?;
+                    emit_expr(emitter, ctx, *source)?;
+                    cast::emit_narrowing_cast(emitter, ctx, cast_info)?;
+                    emitter.instruction(Instruction::LocalSet(shadow));
+                    emitter.install_narrow_shadow(&binding.name, shadow, shadow_val)?;
+                }
             } else {
                 // The predicate proved a field-path value that may already have
                 // changed while evaluating the rest of the condition. Defer its
@@ -460,21 +482,40 @@ fn emit_assign_field(
             &receiver_ty,
         )?;
     }
+    // Dynamic property writes take the universal object ABI. Boxing a
+    // primitive preserves evaluation order and lets setField throw TypeError.
+    let receiver_ty = if crate::codegen::field_write_needs_dynamic_receiver(&receiver_ty) {
+        cast::emit_box(emitter, ctx, &receiver_ty)?;
+        Type::Unknown
+    } else {
+        receiver_ty
+    };
     let recv = emitter.add_anonymous_local(ctx.symbols.value_type(&receiver_ty)?)?;
     emitter.instruction(Instruction::LocalSet(recv));
     if let Some(setter) = host_property_setter(ctx, &receiver_ty, name) {
+        let [_, parameter] = setter.params.as_slice() else {
+            return Err(crate::codegen::internal_failure(
+                "a host property setter takes a receiver and one value",
+            ));
+        };
+        let value_ty = &ctx
+            .ta
+            .try_expr(value)
+            .map_err(crate::codegen::arena_failure)?
+            .ty;
         // The setter's Direct wrapper takes a non-null receiver, as a method's does.
         emitter.instruction(Instruction::LocalGet(recv));
         emitter.instruction(Instruction::RefAsNonNull);
         emit_expr(emitter, ctx, value)?;
-        emitter.instruction(Instruction::Call(setter));
+        cast::emit_coerce_to_slot(emitter, ctx, value_ty, parameter)?;
+        emitter.instruction(Instruction::Call(setter.wasm_idx));
         emitter.end_single_evaluations(mark)?;
         return Ok(());
     }
     match receiver_ty.lowered() {
         // Class instance: nominal receiver, array-backed object payload.
         Type::ClassRef { mangled, .. } => {
-            emit_class_field_store(emitter, ctx, receiver, recv, mangled, name, value)?;
+            emit_class_field_store(emitter, ctx, recv, mangled, name, value)?;
         }
         _ => emit_object_field_store(emitter, ctx, &receiver_ty, recv, name, value)?,
     }
@@ -482,40 +523,87 @@ fn emit_assign_field(
     Ok(())
 }
 
-/// The host setter a prelude interface declares for a writable property it
-/// implements (`RegExp#lastIndex`), which takes the receiver and the value.
-fn host_property_setter(ctx: &CodegenCtx, receiver_ty: &Type, name: &Ident) -> Option<u32> {
-    let iface = crate::codegen::host_property_iface(receiver_ty)?;
-    let key = crate::mangle::extend(&iface, &crate::mangle::property_setter(&name.name));
-    ctx.symbols.func_idx(&key)
+fn emit_super_set(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    owner: &MangledName,
+    name: &Ident,
+    value: ExprId,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let this = emitter.this_local().ok_or_else(|| {
+        crate::codegen::internal_failure("super.x = v only inside a class member body")
+    })?;
+    let setter = crate::codegen::classes::accessor_setter_name(&name.name);
+    let abi = ctx.symbols.class_method_abi(owner, &setter).cloned();
+    let func = ctx
+        .symbols
+        .class_method_func_idx(owner, &setter)
+        .ok_or_else(|| crate::codegen::internal_failure("parent setter body fn allocated"))?;
+    let mark = emitter.single_evaluation_mark();
+    emitter.instruction(Instruction::LocalGet(this));
+    super::expr::emit_args_into_slots(
+        emitter,
+        ctx,
+        std::slice::from_ref(&value),
+        abi.as_ref().map(|a| a.params.as_slice()),
+    )?;
+    if abi.as_ref().is_some_and(|abi| abi.types) {
+        crate::codegen::generic_binding::emit_no_types(emitter, ctx)?;
+    }
+    emitter.instruction(Instruction::Call(func));
+    if abi.as_ref().is_none_or(|abi| abi.ret.is_some()) {
+        emitter.instruction(Instruction::Drop);
+    }
+    emitter.end_single_evaluations(mark)?;
+    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The host setter a prelude interface declares for a writable property it
+/// implements (`RegExp#lastIndex`), which takes the receiver and the value.
+fn host_property_setter<'a>(
+    ctx: &CodegenCtx<'a>,
+    receiver_ty: &Type,
+    name: &Ident,
+) -> Option<&'a TopLevelFn> {
+    let iface = crate::codegen::host_property_iface(receiver_ty)?;
+    let key = crate::mangle::extend(&iface, &crate::mangle::property_setter(&name.name));
+    ctx.symbols.top_level_fn(&key)
+}
+
 fn emit_class_field_store(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    receiver: ExprId,
     recv: u32,
     mangled: &crate::MangledName,
     name: &Ident,
     value: ExprId,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    // Accessor property (no data slot): dispatch the synthetic setter. The
-    // call leaves its `undefined` result, which the store discards.
-    let Some(slot) = ctx.symbols.class_field_slot(mangled, &name.name) else {
-        let setter = crate::codegen::classes::accessor_setter_name(&name.name);
-        emit_method_call(
-            emitter,
-            ctx,
-            receiver,
-            mangled,
-            &setter,
-            std::slice::from_ref(&value),
-            None,
-            None,
-            &Type::Void,
-        )?;
-        emitter.instruction(Instruction::Drop);
+    let has_accessor = class_has_accessor(ctx, mangled, &name.name);
+    // Accessor properties, unimplemented abstract properties, fields shadowing
+    // an inherited accessor, and writes over methods or inherited Object
+    // members (e.g. `toString`) go through the property write helper: an
+    // existing own data property wins, an accessor calls its setter (or throws
+    // when getter-only), and a method/missing name creates an own data property
+    // without mutating the prototype slot.
+    let Some(slot) = ctx
+        .symbols
+        .class_field_slot(mangled, &name.name)
+        .filter(|_| !has_accessor)
+    else {
+        let object_shape = ctx
+            .symbols
+            .intrinsic_type_indices()
+            .ok_or_else(|| {
+                crate::codegen::internal_failure("intrinsics declared by codegen entry")
+            })?
+            .object_shape;
+        let rcv_shape = emitter.add_anonymous_local(ValType::Ref(RefType {
+            nullable: false,
+            heap_type: HeapType::Concrete(object_shape),
+        }))?;
+        emitter.instruction(Instruction::LocalGet(recv));
+        emitter.instruction(Instruction::LocalSet(rcv_shape));
+        emit_object_property_write(emitter, ctx, rcv_shape, name, value)?;
         return Ok(());
     };
     let struct_idx = ctx.symbols.class_struct_type_idx(mangled).ok_or_else(|| {
@@ -631,7 +719,7 @@ fn emit_assign_index(
         .ta
         .source_type(receiver)
         .map_err(crate::codegen::arena_failure)?
-        .is_structural_object()
+        .indexes_by_name()
     {
         let object = emit_operand_once(emitter, ctx, receiver)?;
         let key = emit_operand_once(emitter, ctx, index)?;
@@ -751,7 +839,14 @@ fn emit_uint8_index_store(
         field_index: 1,
     });
     emitter.instruction(Instruction::LocalSet(raw_local));
-    let idx_local = emit_checked_index(emitter, ctx, raw_local, idx_f64_local)?;
+    let idx_local = emit_checked_index(
+        emitter,
+        ctx,
+        raw_local,
+        idx_f64_local,
+        &receiver_name(ctx.ta, receiver)?,
+        IndexAccess::FixedWrite,
+    )?;
     emitter.instruction(Instruction::LocalGet(raw_local));
     emitter.instruction(Instruction::LocalGet(idx_local));
     emitter.instruction(Instruction::LocalGet(value_local));
@@ -836,6 +931,11 @@ fn emit_array_index_store(
             .ty,
         &Type::Array(Box::new(Type::Unknown)),
     )?;
+    let array_local = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(array_idx),
+    }))?;
+    emitter.instruction(Instruction::LocalTee(array_local));
     emitter.instruction(Instruction::LocalGet(key));
     super::expr::emit_index_number(
         emitter,
@@ -852,11 +952,38 @@ fn emit_array_index_store(
         field_index: 1,
     });
     emitter.instruction(Instruction::LocalSet(raw_arr_local));
-    let idx_local = emit_checked_index_with_length(emitter, ctx, length, idx_f64_local)?;
+    crate::codegen::template_objects::emit_write_guard(emitter, ctx, array_local)?;
+    // Only the current end can grow a dense array. The RHS may have changed
+    // the length, so decide between append and overwrite after it runs.
+    emitter.instruction(Instruction::LocalGet(idx_f64_local));
+    emitter.instruction(Instruction::LocalGet(length));
+    emitter.instruction(Instruction::F64ConvertI32U);
+    emitter.instruction(Instruction::F64Eq);
+    emitter.emit_if(BlockType::Empty);
+    let append = ctx
+        .symbols
+        .func_idx(&crate::mangle::extend(
+            &crate::mangle::prelude("Array"),
+            "append",
+        ))
+        .ok_or_else(|| crate::codegen::internal_failure("array append helper imported"))?;
+    emitter.instruction(Instruction::LocalGet(array_local));
+    emitter.instruction(Instruction::LocalGet(value_local));
+    emitter.instruction(Instruction::Call(append));
+    emitter.emit_else();
+    let idx_local = emit_checked_index_with_length(
+        emitter,
+        ctx,
+        length,
+        idx_f64_local,
+        &receiver_name(ctx.ta, receiver)?,
+        IndexAccess::Write,
+    )?;
     emitter.instruction(Instruction::LocalGet(raw_arr_local));
     emitter.instruction(Instruction::LocalGet(idx_local));
     emitter.instruction(Instruction::LocalGet(value_local));
     emitter.instruction(Instruction::ArraySet(raw_array_idx));
+    emitter.emit_end();
     Ok(())
 }
 
@@ -1049,11 +1176,20 @@ fn emit_switch(
     cases: &[TypedSwitchCase],
     default: Option<StmtId>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    // A discriminant kept as a bare alias reference compares as its alias body.
+    let compared_ty = &super::cast::alias_reference_body(ctx, discriminant_ty)?
+        .unwrap_or_else(|| discriminant_ty.clone());
+    emit_expr(emitter, ctx, discriminant)?;
+    let read_ty = &ctx
+        .ta
+        .try_expr(discriminant)
+        .map_err(crate::codegen::arena_failure)?
+        .ty;
+    super::cast::emit_alias_reference_to(emitter, ctx, read_ty, compared_ty)?;
     // Stash discriminant in an anonymous local; numeric enums unboxed to f64
     // so per-case tests use f64.eq instead of a structural-equality call.
-    emit_expr(emitter, ctx, discriminant)?;
-    let disc_val = switch_disc_local_type(ctx, discriminant_ty)?;
-    if matches!(discriminant_ty.lowered(), Type::NumberEnum { .. }) {
+    let disc_val = switch_disc_local_type(ctx, compared_ty)?;
+    if matches!(compared_ty.lowered(), Type::NumberEnum { .. }) {
         let boxed_idx = ctx.symbols.boxed_number_type_idx().ok_or_else(|| {
             crate::codegen::internal_failure("boxed_number type registered with intrinsics")
         })?;
@@ -1079,7 +1215,7 @@ fn emit_switch(
     for (source_idx, case) in cases.iter().enumerate() {
         emitter.record_span(case.span);
         for value in &case.values {
-            emit_case_comparison(emitter, ctx, disc_local, discriminant_ty, value)?;
+            emit_case_comparison(emitter, ctx, disc_local, compared_ty, value)?;
             emitter.instruction(Instruction::BrIf(crate::codegen::wasm_u32(source_idx)?));
         }
     }
@@ -1140,42 +1276,56 @@ fn emit_case_comparison(
         emit_boxed_case_comparison(emitter, ctx, disc_local, &case_ty, value)?;
         return Ok(());
     }
-    match value {
-        TypedSwitchValue::Expr { comparison, .. } => {
+    match (value, disc_val) {
+        (TypedSwitchValue::Expr { comparison, .. }, _) => {
             emit_expr(emitter, ctx, *comparison)?;
         }
-        TypedSwitchValue::Undefined { .. } => {
+        (TypedSwitchValue::Undefined { .. }, ValType::Ref(_)) => {
             emitter.instruction(Instruction::LocalGet(disc_local));
             super::expr::emit_is_undefined(emitter, ctx)?;
         }
-        TypedSwitchValue::Null { .. } => {
-            // case null: accepted only when discriminant can hold null (nullable ref)
+        (TypedSwitchValue::Null { .. }, ValType::Ref(_)) => {
             emitter.instruction(Instruction::LocalGet(disc_local));
             emitter.instruction(Instruction::RefIsNull);
         }
-        TypedSwitchValue::Number { value, .. } => {
+        (
+            TypedSwitchValue::Number { value, .. }
+            | TypedSwitchValue::Enum {
+                value: EnumVariantPayload::Number(value),
+                ..
+            },
+            ValType::F64,
+        ) => {
             emitter.instruction(Instruction::LocalGet(disc_local));
             emitter.instruction(Instruction::F64Const((*value).into()));
             emitter.instruction(Instruction::F64Eq);
         }
-        TypedSwitchValue::Boolean { value, .. } => {
+        (TypedSwitchValue::Boolean { value, .. }, ValType::I32) => {
             emitter.instruction(Instruction::LocalGet(disc_local));
-            emitter.instruction(Instruction::I32Const(if *value { 1 } else { 0 }));
+            emitter.instruction(Instruction::I32Const(i32::from(*value)));
             emitter.instruction(Instruction::I32Eq);
         }
-        TypedSwitchValue::String { value, .. } => {
+        (
+            TypedSwitchValue::String { value, .. }
+            | TypedSwitchValue::Enum {
+                value: EnumVariantPayload::String(value),
+                ..
+            },
+            ValType::Ref(_),
+        ) => {
             emit_string_compare(emitter, ctx, disc_local, disc_val, value)?;
         }
-        TypedSwitchValue::Enum { value: payload, .. } => match payload {
-            EnumVariantPayload::Number(n) => {
-                emitter.instruction(Instruction::LocalGet(disc_local));
-                emitter.instruction(Instruction::F64Const((*n).into()));
-                emitter.instruction(Instruction::F64Eq);
-            }
-            EnumVariantPayload::String(s) => {
-                emit_string_compare(emitter, ctx, disc_local, disc_val, s)?;
-            }
-        },
+        (
+            TypedSwitchValue::Undefined { .. }
+            | TypedSwitchValue::Null { .. }
+            | TypedSwitchValue::Number { .. }
+            | TypedSwitchValue::Boolean { .. }
+            | TypedSwitchValue::String { .. }
+            | TypedSwitchValue::Enum { .. },
+            _,
+        ) => {
+            emitter.instruction(Instruction::I32Const(0));
+        }
     };
     Ok(())
 }
@@ -1274,4 +1424,44 @@ fn emit_string_compare(
         emitter.instruction(Instruction::Call(string_eq_idx));
     }
     Ok(())
+}
+
+/// Records `slot`, the local `name` declares with storage `ty`, when it holds
+/// a read that may have found no value (see `typechecker::infer::missing_reads`).
+fn note_maybe_missing_slot(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    name: &crate::Ident,
+    slot: u32,
+    ty: &Type,
+    present_flag: Option<u32>,
+) {
+    if let Some(local) = ctx.ta.maybe_missing_locals.get(&name.span) {
+        emitter.maybe_missing_slots.insert(
+            slot,
+            super::MaybeMissingSlot {
+                message: local.message.clone(),
+                storage: ty.clone(),
+                present_flag,
+            },
+        );
+    }
+}
+
+/// The present flag of the local `name`, when it holds a maybe-missing read
+/// typed with a type parameter (see `MaybeMissingSlot::present_flag`).
+fn present_flag_for(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    name: &crate::Ident,
+) -> Result<Option<u32>, crate::compiler_error::CompilerFailure> {
+    if ctx
+        .ta
+        .maybe_missing_locals
+        .get(&name.span)
+        .is_some_and(|local| local.has_present_flag)
+    {
+        return Ok(Some(emitter.add_anonymous_local(ValType::I32)?));
+    }
+    Ok(None)
 }

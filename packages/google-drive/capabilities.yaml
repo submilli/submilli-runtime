@@ -7,10 +7,38 @@ provides:
       type: string
     parentId:
       type: string
+- name: submilli/google-drive.createComment
+  description: 'Create a new comment on a Drive file (Google Slides, PDF, image, or binary Drive file). Note: For Google Docs and Google Sheets, prefer `@submilli/google-docs` / `@submilli/google-sheets`''s `addComment` for native text- and cell-anchored comments; Drive API comments on Docs/Sheets are unanchored (file-level) and Google normalizes `quotedFileContent.mimeType` to `"text/html"` in responses.'
+  fields:
+    fileId:
+      type: string
 - name: submilli/google-drive.createFolder
   description: Create a folder, optionally under a parent.
   fields:
     parentId:
+      type: string
+- name: submilli/google-drive.createReply
+  description: Create a reply on a Drive comment, optionally resolving or reopening the comment.
+  fields:
+    commentId:
+      type: string
+    fileId:
+      type: string
+- name: submilli/google-drive.deleteComment
+  description: Delete a comment on a Drive file; an already-absent comment (HTTP 404) is not an error.
+  fields:
+    commentId:
+      type: string
+    fileId:
+      type: string
+- name: submilli/google-drive.deleteReply
+  description: Delete a reply on a Drive comment; an already-absent reply (HTTP 404) is not an error.
+  fields:
+    commentId:
+      type: string
+    fileId:
+      type: string
+    replyId:
       type: string
 - name: submilli/google-drive.downloadFile
   description: Stream a Drive file or native-document export into the VFS. The caller's `fs.write` rule checks the normalized destination and byte limit. The package capability retains the caller's original `path` for compatibility.
@@ -19,8 +47,20 @@ provides:
       type: string
     path:
       type: string
+- name: submilli/google-drive.getComment
+  description: Fetch one comment (and its replies) on a Drive file, or `null` when not found.
+  fields:
+    commentId:
+      type: string
+    fileId:
+      type: string
 - name: submilli/google-drive.getFile
   description: Fetch one Drive file, returning null when absent.
+  fields:
+    fileId:
+      type: string
+- name: submilli/google-drive.listComments
+  description: List comments (and their replies) on a Drive file, including Google Docs, Sheets, and Slides.
   fields:
     fileId:
       type: string
@@ -78,9 +118,25 @@ provides:
     type:
       type: string
 - name: submilli/google-drive.trashFile
-  description: Move a file to trash. This package intentionally has no permanent-delete API.
+  description: Move a file to trash. This package intentionally has no permanent-delete API for files.
   fields:
     fileId:
+      type: string
+- name: submilli/google-drive.updateComment
+  description: Update the text of an existing Drive comment.
+  fields:
+    commentId:
+      type: string
+    fileId:
+      type: string
+- name: submilli/google-drive.updateReply
+  description: Update the text of an existing reply on a Drive comment.
+  fields:
+    commentId:
+      type: string
+    fileId:
+      type: string
+    replyId:
       type: string
 - name: submilli/google-drive.uploadFile
   description: Upload a VFS file using Google's resumable protocol and fixed 8 MiB chunks. `parentId` in the check is the destination folder as the caller named it, or "" when the caller names none and the file goes to My Drive root. The alias `root` names that folder too, so a rule on `parentId` lists the folders it allows.

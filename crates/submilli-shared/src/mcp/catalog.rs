@@ -150,7 +150,8 @@ fn register_tool(
             mangled_name: mangle::host(&defs.package_name, &tool.name),
             declaration_span: Span::at(interpreter::FileId::MCP),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params,
                 ret,
                 type_predicate: None,
@@ -339,6 +340,7 @@ fn object_type(
         fields.insert(name.clone(), field);
     }
     Some(Type::Object {
+        more_indexes: Vec::new(),
         index: None,
         fields,
     })
@@ -445,7 +447,7 @@ fn collect_shapes(ty: &Type, out: &mut Vec<Shape>) {
         }
         Type::Array(elem) | Type::Readonly(elem) => collect_shapes(elem, out),
         Type::Tuple(elements) => {
-            for elem in elements {
+            for elem in elements.all_types() {
                 collect_shapes(elem, out);
             }
         }
@@ -746,6 +748,7 @@ mod tests {
         assert_eq!(
             args_fields(&defs, "search")["filter"].ty,
             Type::Object {
+                more_indexes: Vec::new(),
                 index: None,
                 fields: inner
             }
@@ -904,6 +907,7 @@ mod tests {
         assert_eq!(
             func_ret(&defs, "getUser"),
             Type::Object {
+                more_indexes: Vec::new(),
                 index: None,
                 fields
             }
@@ -928,6 +932,7 @@ mod tests {
         fields.insert("id".to_string(), ObjectField::required(Type::String));
         assert!(
             defs.shapes.contains(&Shape::Object {
+                more_indexes: Vec::new(),
                 index: None,
                 fields
             }),
@@ -1080,6 +1085,7 @@ mod tests {
         assert_eq!(
             func_ret(&defs, "act"),
             Type::Object {
+                more_indexes: Vec::new(),
                 index: None,
                 fields
             }
@@ -1115,6 +1121,7 @@ mod tests {
         assert_eq!(
             func_ret(&defs, "act"),
             Type::Object {
+                more_indexes: Vec::new(),
                 index: None,
                 fields
             }

@@ -9,6 +9,9 @@ use wasm_encoder::{
 #[derive(Clone, Copy, Debug)]
 pub struct IntrinsicTypeIndices {
     pub undefined: u32,
+    pub type_descriptor: u32,
+    pub callable_shape: u32,
+    pub frozen_array: u32,
     pub raw_string: u32,
     pub vtable: u32,
     pub object: u32,
@@ -65,10 +68,17 @@ pub struct IntrinsicTypeIndices {
 
 /// Number of types [`declare_intrinsic_types`] emits — the first free type index
 /// in every module.
-pub const INTRINSIC_TYPE_COUNT: u32 = 52;
+pub const INTRINSIC_TYPE_COUNT: u32 = 55;
+
+/// The field of a `$CallableShape` that holds its closure, after the four
+/// `$ObjectShape` fields. The host reads it too (`closure::hybrid_closure`).
+pub const CALLABLE_SHAPE_CLOSURE: u32 = 4;
 
 pub fn declare_intrinsic_types(types: &mut TypeSection) -> IntrinsicTypeIndices {
     let undefined = 51u32;
+    let type_descriptor = 52u32;
+    let callable_shape = 53u32;
+    let frozen_array = 54u32;
     let raw_string = 0u32;
     let vtable = 1u32;
     let object = 2u32;
@@ -527,7 +537,7 @@ pub fn declare_intrinsic_types(types: &mut TypeSection) -> IntrinsicTypeIndices 
                         mutable: false,
                     },
                     FieldType {
-                        element_type: StorageType::Val(ValType::I32),
+                        element_type: StorageType::Val(ValType::F64),
                         mutable: true,
                     },
                     FieldType {
@@ -555,38 +565,35 @@ pub fn declare_intrinsic_types(types: &mut TypeSection) -> IntrinsicTypeIndices 
         },
     });
 
-    // $RegExpMatchBox: fields 1=match, 2=index, 3=input, 4=numbered captures, 5=alternating name/value array.
+    // Match arrays extend Array with index, input and named groups metadata.
     types.ty().subtype(&SubType {
         is_final: false,
-        supertype_idx: Some(object),
+        supertype_idx: Some(array),
         composite_type: CompositeType {
             inner: CompositeInnerType::Struct(StructType {
                 fields: vec![
                     fieldtype_ref(vtable),
                     FieldType {
-                        element_type: StorageType::Val(ref_to(string)),
-                        mutable: false,
+                        element_type: StorageType::Val(ref_to(raw_array)),
+                        mutable: true,
+                    },
+                    FieldType {
+                        element_type: StorageType::Val(ValType::I32),
+                        mutable: true,
                     },
                     FieldType {
                         element_type: StorageType::Val(ValType::I32),
                         mutable: false,
                     },
+                    fieldtype_ref(string),
                     FieldType {
-                        element_type: StorageType::Val(ref_to(string)),
+                        element_type: StorageType::Val(ref_null(object)),
                         mutable: false,
                     },
                     FieldType {
-                        element_type: StorageType::Val(ref_to(regex_capture_array)),
-                        mutable: false,
-                    },
-                    FieldType {
-                        element_type: StorageType::Val(ref_to(regex_capture_array)),
-                        mutable: false,
-                    },
-                    FieldType {
-                        element_type: StorageType::Val(ValType::I64),
+                        element_type: StorageType::Val(ValType::I32),
                         mutable: true,
-                    },
+                    }, // present metadata properties: index, input, groups
                 ]
                 .into_boxed_slice(),
             }),
@@ -1018,8 +1025,89 @@ pub fn declare_intrinsic_types(types: &mut TypeSection) -> IntrinsicTypeIndices 
         )
     });
 
+    // `$TypeDescriptor` — what every generic call passes per type argument,
+    // in its `$types` environment: the type's structural predicate (a
+    // `$Closure`), its display name, and its JSON Schema (null when the type
+    // has none), and an optional `fromJson` closure. An `$Object` subtype so it
+    // fits a `$object_fields` slot. The host mirrors this in `runtime::intrinsic_types`.
+    types.ty().subtype(&SubType {
+        is_final: true,
+        ..substruct(
+            vec![
+                fieldtype_ref(vtable),
+                fieldtype_ref(closure),
+                fieldtype_ref(string),
+                FieldType {
+                    element_type: StorageType::Val(ref_null(string)),
+                    mutable: false,
+                },
+                FieldType {
+                    element_type: StorageType::Val(ref_null(closure)),
+                    mutable: false,
+                },
+            ],
+            Some(object),
+        )
+    });
+
+    // `$CallableShape` — a hybrid, an object shape that is also callable, as
+    // `Object.assign(fn, props)` makes: `$ObjectShape`'s fields, then the
+    // closure a call runs. Property reads see an ordinary shape; `typeof`
+    // answers "function". The host mirrors this in `runtime::intrinsic_types`.
+    types.ty().subtype(&SubType {
+        is_final: true,
+        ..substruct(
+            vec![
+                fieldtype_ref(vtable),
+                FieldType {
+                    mutable: true,
+                    ..fieldtype_ref(field_names)
+                },
+                FieldType {
+                    mutable: true,
+                    ..fieldtype_ref(object_fields)
+                },
+                FieldType {
+                    element_type: StorageType::Val(ValType::Ref(RefType::ANYREF)),
+                    mutable: true,
+                },
+                fieldtype_ref(closure),
+            ],
+            Some(object_shape),
+        )
+    });
+
+    // `$FrozenArray` — a frozen `$Array`, as a tagged template's template
+    // object and its `raw` array are: `$Array`'s fields, then the template
+    // object's `raw` (null on the `raw` array itself). A write to one throws
+    // `TypeError`. The host mirrors this in `runtime::intrinsic_types`.
+    types.ty().subtype(&SubType {
+        is_final: true,
+        ..substruct(
+            vec![
+                fieldtype_ref(vtable),
+                FieldType {
+                    element_type: StorageType::Val(ref_to(raw_array)),
+                    mutable: true,
+                },
+                FieldType {
+                    element_type: StorageType::Val(ValType::I32),
+                    mutable: true,
+                },
+                FieldType {
+                    element_type: StorageType::Val(ref_null(array)),
+                    mutable: false,
+                },
+            ],
+            Some(array),
+        )
+    });
+
     IntrinsicTypeIndices {
         undefined,
+        type_descriptor,
+        callable_shape,
+        frozen_array,
         raw_string,
         vtable,
         object,
@@ -1087,6 +1175,9 @@ pub(crate) fn intrinsic_supertypes(
 ) -> impl IntoIterator<Item = (u32, u32)> {
     [
         (indices.undefined, indices.object),
+        (indices.type_descriptor, indices.object),
+        (indices.callable_shape, indices.object_shape),
+        (indices.frozen_array, indices.array),
         (indices.string, indices.object),
         (indices.boxed_number, indices.object),
         (indices.boxed_boolean, indices.object),
@@ -1099,7 +1190,7 @@ pub(crate) fn intrinsic_supertypes(
         (indices.error, indices.object_shape),
         (indices.bigint, indices.object),
         (indices.regex, indices.object),
-        (indices.regex_match_box, indices.object),
+        (indices.regex_match_box, indices.array),
         (indices.temporal_instant, indices.object),
         (indices.temporal_duration, indices.object),
         (indices.temporal_zdt, indices.object),
@@ -1162,14 +1253,14 @@ fn ref_null(idx: u32) -> ValType {
     })
 }
 
-fn fieldtype_ref(idx: u32) -> FieldType {
+pub(super) fn fieldtype_ref(idx: u32) -> FieldType {
     FieldType {
         element_type: StorageType::Val(ref_to(idx)),
         mutable: false,
     }
 }
 
-fn substruct(fields: Vec<FieldType>, supertype: Option<u32>) -> SubType {
+pub(super) fn substruct(fields: Vec<FieldType>, supertype: Option<u32>) -> SubType {
     SubType {
         is_final: false,
         supertype_idx: supertype,
@@ -1294,6 +1385,9 @@ mod tests {
         assert_eq!(indices.temporal_plain_month_day, 40);
         assert_eq!(indices.fs_mount_info, 50);
         assert_eq!(indices.undefined, 51);
-        assert_eq!(super::INTRINSIC_TYPE_COUNT, 52);
+        assert_eq!(indices.type_descriptor, 52);
+        assert_eq!(indices.callable_shape, 53);
+        assert_eq!(indices.frozen_array, 54);
+        assert_eq!(super::INTRINSIC_TYPE_COUNT, 55);
     }
 }

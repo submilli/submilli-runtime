@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use interpreter::compile::compile_parsed_script;
 use interpreter::diagnostics::{self, Severity};
 use interpreter::runtime::limits::ExecutionUsage;
 use interpreter::runtime::{
@@ -21,15 +22,14 @@ use interpreter::runtime::{
     is_memory_exhausted,
 };
 use interpreter::{
-    BacktraceMode, Diagnostic, FileId, ParsedScript, ScriptImports, Sources,
-    compile_parsed_script_timed, dispatch_main_async, failure_message, instantiate_program_async,
-    parse_script,
+    BacktraceMode, Diagnostic, FileId, FrontEnd, PackageDeclaration, ParsedScript, ScriptImports,
+    ScriptRequest, Sources, dispatch_main_async, failure_message, instantiate_program_async,
+    script_request,
 };
 use tracing::debug;
 use wasmtime::{Engine, Linker, Module, Trap};
 
 use crate::app::PreparedBlueprintPackages;
-use crate::compiler_thread;
 use crate::error::{DenialDetails, DiagnosticNote, DiagnosticPayload, ErrorKind, ExecuteError};
 use crate::mcp::McpCatalog;
 
@@ -49,6 +49,9 @@ pub struct RunOutcome {
     /// degraded because their schema wasn't representable. Empty when there's
     /// nothing to report.
     pub discovery_warnings: Vec<String>,
+    /// What the run's model calls and package reports cost. `None` when it made
+    /// none, or when it ended before the store could be read.
+    pub cost: Option<submilli_shared::cost::RunCost>,
 }
 
 const FILENAME: &str = "<execute>";
@@ -56,12 +59,17 @@ const FILENAME: &str = "<execute>";
 pub(crate) struct ParsedExecute {
     sources: Sources,
     file: FileId,
-    parsed: ParsedScript,
+    parsed: Box<dyn ParsedScript>,
+    /// How long [`FrontEnd::parse_script`] took.
+    parse_time: std::time::Duration,
 }
 
 impl ParsedExecute {
+    /// What the script imports, classified against the core stdlib.
     pub(crate) fn imports(&self) -> Result<ScriptImports, String> {
-        self.parsed.external_imports().map_err(|error| {
+        let stdlib = interpreter::runtime::stdlib_package_declarations();
+        let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+        let specifiers = self.parsed.imports().map_err(|error| {
             let diagnostics = error.into_diagnostics(self.file);
             diagnostics::render_collection(&diagnostics, &self.sources).map_or_else(
                 |failure| {
@@ -72,17 +80,23 @@ impl ParsedExecute {
                 },
                 |rendered| rendered.text,
             )
-        })
+        })?;
+        Ok(interpreter::classify_imports(&specifiers, &stdlib))
     }
 }
 
-pub(crate) fn parse(code: &str) -> Result<ParsedExecute, interpreter::source::SourceError> {
+pub(crate) fn parse(
+    front_end: &dyn FrontEnd,
+    code: &str,
+) -> Result<ParsedExecute, interpreter::source::SourceError> {
     let (sources, file) = Sources::single(FILENAME, code)?;
-    let parsed = parse_script(code, file);
+    let started = Instant::now();
+    let parsed = front_end.parse_script(code.to_owned(), file);
     Ok(ParsedExecute {
         sources,
         file,
         parsed,
+        parse_time: started.elapsed(),
     })
 }
 
@@ -105,6 +119,12 @@ pub struct HostServices {
     /// What answers the session's `@tools` calls. `None` when the run has no
     /// application tools.
     pub tool_provider: Option<Arc<dyn ToolProvider>>,
+    /// What decides a call an `ask-human` or `ask-admin` rule matches. `None`
+    /// when the run cannot suspend, which refuses such a call.
+    pub approval_provider: Option<Arc<dyn interpreter::runtime::ApprovalProvider>>,
+    /// What answers `submilli:human`'s `ask`. `None` when the run cannot put a
+    /// question to a person, which makes every `ask` unanswerable.
+    pub ask_provider: Option<Arc<dyn interpreter::runtime::AskProvider>>,
     /// `submilli:session` storage for the session this run belongs to.
     pub session_kv: Arc<dyn SessionKvStore>,
     pub session_finalizers:
@@ -127,6 +147,9 @@ pub struct HostServices {
     pub embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     /// This execution's embedding budget, released on drop like `llm_budget`.
     pub embedding_budget: Option<Arc<EmbeddingTokenBudget>>,
+    /// The blueprint the run's model calls are priced against. `None` leaves
+    /// the run without a cost.
+    pub cost_blueprint: Option<Arc<submilli_blueprint::Blueprint>>,
     /// Fires when someone other than the caller asks to cancel the run.
     pub(crate) cancel_requested: Option<tokio::sync::oneshot::Receiver<()>>,
 }
@@ -270,6 +293,7 @@ async fn run_inner(
     mut caller_gone: tokio::sync::oneshot::Receiver<()>,
 ) -> RunOutcome {
     let cancel_receiver = services.cancel_requested.take();
+    let cost_blueprint = services.cost_blueprint.take();
     let git = match services.git {
         Ok(git) => git,
         Err(error) => return internal_failure(&error),
@@ -304,28 +328,37 @@ async fn run_inner(
     if let Err(error) = register_package_sources(&mut parsed.sources, imports.packages) {
         return internal_failure(&error.to_string());
     }
-    let compiled = compiler_thread::run(|| {
-        compile_parsed_script_timed(
-            code,
-            FILENAME,
-            &parsed.parsed,
-            &imports.packages.stdlib_declarations,
-            &package_refs,
-            &virtual_refs,
-        )
-    });
-    let compiled = match compiled {
-        Ok(Ok(out)) => out,
-        Ok(Err(diags)) => {
+    let stdlib_refs: Vec<&PackageDeclaration> =
+        imports.packages.stdlib_declarations.iter().collect();
+    let request = ScriptRequest {
+        dependencies: &package_refs,
+        mcp: &virtual_refs,
+        ..script_request(&stdlib_refs)
+    };
+    let compiled = match compile_parsed_script(parsed.parsed, FILENAME, &request) {
+        Ok(mut compiled) => {
+            compiled.timings.parse = parsed.parse_time;
+            compiled
+        }
+        // The compiler could not run: say nothing about the program, and keep a
+        // durable run resumable.
+        Err(error) => {
+            if let Some(fatal) = error.unavailable() {
+                return internal_failure(&fatal.to_string());
+            }
+            let mut diags = error.into_diagnostics(parsed.file);
+            if let Some(suggestions) = &imports.packages.import_suggestions {
+                for error in suggestions.enrich(code, &mut diags) {
+                    tracing::warn!(%error, "import hint lookup failed");
+                }
+            }
             return compile_failure(&parsed.sources, parsed.file, &diags, discovery_warnings);
         }
-        Err(error) => return internal_failure(&error.to_string()),
     };
     crate::metrics::compile_phases(&compiled.timings);
 
     let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let mut data =
-        StoreData::with_vfs_and_cap(runtime.run_id.clone(), vfs, runtime.config.max_store_bytes);
+    let mut data = StoreData::with_vfs_and_config(runtime.run_id.clone(), vfs, runtime.config);
     data.effects = services.effects;
     if let Some(filesystem) = services.filesystem {
         data.filesystem = filesystem;
@@ -339,6 +372,8 @@ async fn run_inner(
     data.http_client = services.http_client;
     data.mcp_transport = Some(services.mcp_transport);
     data.tool_provider = services.tool_provider;
+    data.approval_provider = services.approval_provider;
+    data.ask_provider = services.ask_provider;
     data.session_kv = Some(services.session_kv);
     data.session_finalizers = services.session_finalizers;
     data.cursor_keys = services.cursor_keys;
@@ -437,6 +472,7 @@ async fn run_inner(
                 console_raw,
                 error: None,
                 discovery_warnings,
+                cost: None,
             },
             Err(err) => RunOutcome {
                 durable_completion: !err.is::<interpreter::runtime::host::FatalHostError>()
@@ -447,6 +483,7 @@ async fn run_inner(
                 error: Some(classify_runtime_error(&err, &parsed.sources, parsed.file)),
                 console_raw,
                 discovery_warnings,
+                cost: None,
             },
         }
     };
@@ -483,6 +520,8 @@ async fn run_inner(
         Ok(usage) => outcome.usage = usage,
         Err(error) => return internal_failure(&format!("usage capture failed: {error}")),
     }
+    outcome.cost = cost_blueprint
+        .and_then(|blueprint| submilli_shared::cost::price_run(&blueprint, store.data()));
     outcome
 }
 
@@ -572,6 +611,7 @@ fn compile_failure(
             denial: None,
         }),
         discovery_warnings,
+        cost: None,
     }
 }
 
@@ -718,8 +758,7 @@ fn log_phase_breakdown(
     rt: &crate::metrics::RuntimePhaseTimings,
 ) {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
-    let total = compile.lex
-        + compile.parse
+    let total = compile.parse
         + compile.typecheck
         + compile.capture
         + compile.desugar
@@ -731,10 +770,9 @@ fn log_phase_breakdown(
         + rt.instantiate
         + rt.execute;
     debug!(
-        "run phases (ms): lex={:.2} parse={:.2} typecheck={:.2} capture={:.2} \
+        "run phases (ms): parse={:.2} typecheck={:.2} capture={:.2} \
          desugar={:.2} codegen={:.2} | store_init={:.2} module_compile={:.2} \
          link_runtime={:.2} link_packages={:.2} instantiate={:.2} execute={:.2} | total={:.2}",
-        ms(compile.lex),
         ms(compile.parse),
         ms(compile.typecheck),
         ms(compile.capture),
@@ -851,6 +889,7 @@ fn internal_failure(msg: &str) -> RunOutcome {
             denial: None,
         }),
         discovery_warnings: Vec::new(),
+        cost: None,
     }
 }
 
@@ -1089,6 +1128,8 @@ mod tests {
             http_client: defaults.http_client,
             mcp_transport: Arc::new(UnusedMcp),
             tool_provider: None,
+            approval_provider: None,
+            ask_provider: None,
             session_kv: Arc::new(InMemorySessionKv::default()),
             session_finalizers: None,
             resource_use: None,
@@ -1097,6 +1138,7 @@ mod tests {
             llm_budget: None,
             embedding_provider: None,
             embedding_budget: None,
+            cost_blueprint: None,
             cancel_requested: None,
         };
         let config = RuntimeConfig::default();
@@ -1119,7 +1161,7 @@ mod tests {
         let run_id = "test-run".into();
         let mut request = Box::pin(run(
             code,
-            parse(code).unwrap(),
+            parse(&interpreter::EngineFrontEnd, code).unwrap(),
             RunnerRuntime {
                 run_id: &run_id,
                 blueprint: "test",
@@ -1221,6 +1263,7 @@ mod worker_cleanup_tests {
             console_raw: "before\n".into(),
             error: None,
             discovery_warnings: vec!["discovery warning".into()],
+            cost: None,
         };
         record_worker_cleanup_failure(&mut outcome, &cleanup);
         assert!(!outcome.durable_completion);

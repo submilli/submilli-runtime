@@ -9,17 +9,17 @@ function main(): void {
   fs.writeText("/a.txt", "hi");
   const stat = fs.stat("/a.txt")!;
   assert(
-    JSON.stringify(stat) === `{"kind":"file","size":2,"modifiedAt":${stat.modifiedAt}}`,
+    JSON.stringify(stat) === `{"kind":"file","modifiedAt":${stat.modifiedAt},"size":2}`,
     JSON.stringify(stat)!,
   );
   const back = JSON.parse(JSON.stringify(stat)!) as { kind: string; size: number; modifiedAt: number };
   assert(back.kind === stat.kind && back.size === stat.size && back.modifiedAt === stat.modifiedAt, "round trip");
   assert(
-    JSON.stringify(fs.peek("/a.txt")) === `{"preview":"hi","encoding":"utf-8","lineEnding":"lf","size":2}`,
+    JSON.stringify(fs.peek("/a.txt")) === `{"encoding":"utf-8","lineEnding":"lf","preview":"hi","size":2}`,
     "Peek",
   );
   const entries: string[] = [];
-  for (const entry of fs.list("/", false)) entries.push(JSON.stringify(entry)!);
+  for (const entry of fs.list("/", { recursive: false })) entries.push(JSON.stringify(entry)!);
   assert(entries.includes(`{"kind":"file","name":"a.txt","path":"/a.txt","size":2}`), entries.join());
   const info = JSON.parse(JSON.stringify(fs.info())!) as { mode: string; sizeLimit: number; mounts: unknown[] };
   assert(info.mode === fs.info().mode && info.sizeLimit === fs.info().sizeLimit, "Info");

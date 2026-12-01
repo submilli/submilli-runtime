@@ -287,6 +287,8 @@ Ast {
             3,
         ),
     ],
+    call_spread_args: {},
+    implicit_json_casts: {},
     pattern_origins: {},
     tuple_pattern_sources: {},
     tuple_pattern_pad_defaults: {},
@@ -302,4 +304,5 @@ Ast {
     synthetic_undefined: {},
     binding_defaults: {},
     unparsed_main: false,
+    lowered_local_types: None,
 }

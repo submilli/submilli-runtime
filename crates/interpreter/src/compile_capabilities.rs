@@ -39,10 +39,10 @@ struct CapabilityLookup<'a> {
 /// `dependencies` are the packages `package` imports from and `transitive`
 /// the ones those build on: a class from either can declare a method that a
 /// call reaches through inheritance.
-pub(crate) fn derive_package_requirements(
+pub fn derive_package_requirements(
     package: &PackageDeclaration,
     ta: &TypedAst,
-    stdlib_defs: &[PackageDeclaration],
+    stdlib_defs: &[&PackageDeclaration],
     dependencies: &[&PackageDeclaration],
     transitive: &[&PackageDeclaration],
 ) -> Result<(Vec<DerivedCapability>, Vec<Diagnostic>), crate::compiler_error::CompileError> {
@@ -50,7 +50,9 @@ pub(crate) fn derive_package_requirements(
         package,
         stdlib_defs
             .iter()
-            .chain(dependencies.iter().chain(transitive).copied()),
+            .chain(dependencies)
+            .chain(transitive)
+            .copied(),
     );
     let mut required = Vec::new();
     let mut warnings = Vec::new();
@@ -77,33 +79,77 @@ pub(crate) fn derive_package_requirements(
                 derive(lookup.callees.get(mangled).copied(), &args)?;
             }
             TypedExprKind::MethodCall {
-                iface, name, args, ..
+                iface,
+                member,
+                args,
+                ..
             } => {
-                derive(lookup.method(iface, &name.name), args)?;
+                derive(lookup.member(iface, member), args)?;
             }
             TypedExprKind::GenericMethodCall {
-                iface, name, args, ..
+                iface,
+                member,
+                args,
+                ..
             } => {
                 let args = args.iter().map(|arg| arg.expr).collect::<Vec<_>>();
-                derive(lookup.method(iface, &name.name), &args)?;
+                derive(lookup.member(iface, member), &args)?;
             }
-            TypedExprKind::SuperMethodCall { owner, name, args } => {
+            TypedExprKind::SuperMethodCall {
+                owner, name, args, ..
+            } => {
                 derive(lookup.method(owner, &name.name), args)?;
             }
             TypedExprKind::OptionalChain { parts, .. } => {
                 for part in parts {
                     if let TypedChainPart::MethodCall {
-                        iface, name, args, ..
+                        iface,
+                        member,
+                        args,
+                        ..
                     } = part
                     {
-                        derive(lookup.method(iface, &name.name), args)?;
+                        derive(lookup.member(iface, member), args)?;
                     }
                 }
+            }
+            TypedExprKind::VirtualCall { target, tool, .. } => {
+                required.push(derive_virtual_call_capability(target, tool));
             }
             _ => {}
         }
     }
     Ok((required, warnings))
+}
+
+fn derive_virtual_call_capability(
+    target: &crate::VirtualDispatch,
+    tool: &str,
+) -> DerivedCapability {
+    let mut known_bindings = BTreeMap::new();
+    if let Some(tool_operand) = crate::capability_derivation::filter_string_literal(tool) {
+        known_bindings.insert("tool".to_string(), tool_operand);
+    }
+    let capability = match target {
+        crate::VirtualDispatch::Mcp { server } => {
+            known_bindings.insert("transport".to_string(), "\"streamable_http\"".to_string());
+            format!("mcp.{server}")
+        }
+        crate::VirtualDispatch::Tools => crate::runtime::TOOLS_CAPABILITY.to_string(),
+    };
+    let filter = (!known_bindings.is_empty()).then(|| {
+        known_bindings
+            .iter()
+            .map(|(field, operand)| format!("{field} == {operand}"))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    });
+    DerivedCapability {
+        capability,
+        filter,
+        known_bindings,
+        warnings: Vec::new(),
+    }
 }
 
 impl<'a> CapabilityLookup<'a> {
@@ -157,6 +203,12 @@ impl<'a> CapabilityLookup<'a> {
     /// The tags of the method a call on a `class` receiver runs: the nearest
     /// declaration up its inheritance chain. An override declared in the
     /// calling package hides an inherited tag, since its own body is checked.
+    /// The capability-declaring method a member call reaches. Only class
+    /// methods declare capabilities here; signatures have no class.
+    fn member(&self, class: &MangledName, member: &crate::Member) -> Option<CapabilityCallee<'a>> {
+        self.method(class, &member.as_named()?.name)
+    }
+
     fn method(&self, class: &MangledName, name: &str) -> Option<CapabilityCallee<'a>> {
         let mut current = class;
         // Each step visits another class, so a longer walk has met a cycle.

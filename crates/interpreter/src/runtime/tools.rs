@@ -27,13 +27,10 @@ use crate::runtime::call_log::{Payload, Side, record_payload};
 use crate::runtime::fuel;
 use crate::runtime::host::{intrinsic_string_type, read_string_arg, register_host_fn_async};
 use crate::runtime::mcp::McpResponse;
-use crate::stdlib::shared::{audit_denial_in, check_security_call, running_package};
+use crate::stdlib::shared::{audit_denial_in, check_and_approve_call, running_package};
 use crate::{PackageDeclaration, Param, Span, Type, ValueKind, ValueSymbol};
 
-/// The internal host module every `@tools` call dispatches through.
-pub const TOOLS_MODULE_NAME: &str = "submilli:tools";
-/// The source-level name of the virtual package.
-pub const TOOLS_PACKAGE: &str = "@tools";
+pub use crate::mangle::{TOOLS_MODULE_NAME, TOOLS_PACKAGE};
 /// The capability every call is checked against, with the tool in its `tool` field.
 pub const TOOLS_CAPABILITY: &str = "tools.call";
 
@@ -117,11 +114,12 @@ pub fn install_tools_async(linker: &mut Linker<StoreData>) -> wasmtime::Result<(
 
                 // Deny before the harness hears of the call. The tool is in the
                 // filter context so a policy can choose which tools a program reaches.
-                let ticket = check_security_call(
+                let ticket = check_and_approve_call(
                     &mut *caller,
                     TOOLS_CAPABILITY,
                     serde_json::json!({ "tool": tool }),
-                )?;
+                )
+                .await?;
                 record_payload(&*caller, ticket, Side::Request, || {
                     Payload::meta(serde_json::json!({ "tool": tool }))
                         .with_body(args_json.as_bytes())
@@ -221,7 +219,8 @@ pub fn tools_call_package_declaration() -> PackageDeclaration {
             mangled_name: crate::mangle::host(TOOLS_MODULE_NAME, "call"),
             declaration_span: Span::at(crate::FileId::MCP),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![
                     Param::new("tool", Type::String),
                     Param::new("args", Type::String),
@@ -263,6 +262,7 @@ mod tests {
         let mut defs = PackageDeclaration::with_package(pkg);
         defs.virtual_dispatch = Some(VirtualDispatch::Tools);
         let object = |field: &str| Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields: BTreeMap::from([(field.to_string(), ObjectField::required(Type::String))]),
         };
@@ -277,7 +277,8 @@ mod tests {
                     mangled_name: mangle::host(pkg, name),
                     declaration_span: Span::at(crate::FileId::MCP),
                     kind: ValueKind::Function {
-                        generics: Vec::new(),
+                        overloads: Vec::new(),
+                        generics: Default::default(),
                         params,
                         ret,
                         type_predicate: None,
@@ -288,6 +289,7 @@ mod tests {
         };
         insert("echo", vec![Param::new("args", args)], ret);
         insert("raw", Vec::new(), Type::Unknown);
+        insert("main", Vec::new(), Type::Unknown);
         defs
     }
 
@@ -545,6 +547,83 @@ mod tests {
             "{:?}",
             run.clock_paused
         );
+    }
+
+    #[tokio::test]
+    async fn a_tool_read_as_a_value_is_a_function_that_calls_the_tool() {
+        let run = run(
+            r#"import { echo, raw } from "@tools";
+               function apply(f: (args: { msg: string }) => { reply: string }): string {
+                   return f({ msg: "passed" }).reply;
+               }
+               function main(): string {
+                   const f = echo;
+                   const g: () => unknown = raw;
+                   const mapped = [{ msg: "mapped" }].map(echo);
+                   return [
+                       typeof echo,
+                       f({ msg: "bound" }).reply,
+                       apply(echo),
+                       mapped[0].reply,
+                       JSON.stringify(g()) ?? "",
+                       String(f === echo),
+                   ].join(" ");
+               }"#,
+            Ok(serde_json::json!({ "reply": "r" })),
+        )
+        .await;
+        assert_eq!(
+            run.result.unwrap().as_deref(),
+            Some(r#"function r r r {"reply":"r"} true"#)
+        );
+        let calls = run.calls.lock().unwrap();
+        let sent: Vec<_> = calls
+            .iter()
+            .map(|(tool, args)| (tool.as_str(), args.as_str()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("echo", r#"{"msg":"mapped"}"#),
+                ("echo", r#"{"msg":"bound"}"#),
+                ("echo", r#"{"msg":"passed"}"#),
+                ("raw", "{}"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_named_main_read_as_a_value_leaves_the_program_main_the_entry() {
+        let run = run(
+            r#"import { main as runMain, echo as e } from "@tools";
+               function main(): string {
+                   const f = runMain;
+                   f();
+                   return typeof f + " " + String(e === e);
+               }"#,
+            Ok(serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(run.result.unwrap().as_deref(), Some("function true"));
+        assert_eq!(
+            *run.calls.lock().unwrap(),
+            [("main".to_string(), "{}".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_value_checks_the_answer_like_a_direct_call() {
+        let run = run(
+            r#"import { echo } from "@tools";
+               function main(): string {
+                   const f = echo;
+                   try { return f({ msg: "hi" }).reply; }
+                   catch (e) { return e instanceof TypeError ? "type" : "other"; }
+               }"#,
+            Ok(serde_json::json!({ "reply": 5 })),
+        )
+        .await;
+        assert_eq!(run.result.unwrap().as_deref(), Some("type"));
     }
 
     #[test]

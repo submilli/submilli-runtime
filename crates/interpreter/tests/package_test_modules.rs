@@ -3,14 +3,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_engine::compile::compile_package_configured;
+use submilli_engine::compile::{
+    compile_package_request, compile_parsed_script, package_modules, package_sources,
+};
 use submilli_engine::runtime::{
     LinkedPackageModule, StoreData, Vfs, install_package_modules_async, install_runtime_async,
     install_tenant_limits,
 };
 use submilli_engine::{
-    CompiledPackage, FileId, ModulePath, PackageSourceModule, PackageSurface, PackageTestSurface,
-    RuntimeConfig, Severity, Stdlib, compile_package_test, compile_script, dispatch_main_async,
+    CompiledPackage, EngineFrontEnd, FileId, FrontEnd, ModulePath, PackageDeclaration,
+    PackageRequest, PackageSourceModule, PackageSurface, PackageTest, PackageTestSurface,
+    RuntimeConfig, ScriptOwner, ScriptRequest, Severity, Stdlib, compile_script,
+    dispatch_main_async, runtime_declarations, script_request,
 };
 use wasmtime::{Linker, Module};
 
@@ -56,15 +60,27 @@ fn modules<'a>(entries: &[(&str, &'a str)]) -> Vec<PackageSourceModule<'a>> {
 }
 
 fn compile(entries: &[(&str, &str)], surface: PackageSurface) -> CompiledPackage {
-    compile_package_configured(
-        Stdlib::core(),
-        PACKAGE,
-        ModulePath::from("lib"),
-        &modules(entries),
-        &[],
-        &[],
-        &BTreeMap::new(),
-        surface,
+    let stdlib = Stdlib::core().package_declarations();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let sources = package_sources(&modules(entries)).expect("sources");
+    let package_modules = package_modules(&sources);
+    let runtime = runtime_declarations();
+    let config = BTreeMap::new();
+    compile_package_request(
+        &EngineFrontEnd,
+        &PackageRequest {
+            name: PACKAGE,
+            root_module: &ModulePath::from("lib"),
+            modules: &package_modules,
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib,
+            dependencies: &[],
+            transitive: &[],
+            config: Some(&config),
+            surface,
+        },
     )
     .expect("package compiles")
 }
@@ -91,17 +107,26 @@ fn compile_test(
     source: &str,
 ) -> Result<submilli_engine::CompiledScript, Vec<String>> {
     let no_modules = PackageTestSurface::default();
-    compile_package_test(
-        &package.declaration,
-        package.test_surface.as_ref().unwrap_or(&no_modules),
-        &ModulePath::from(importer),
-        source,
+    let stdlib = Stdlib::core().package_declarations();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let importer = ModulePath::from(importer);
+    let request = ScriptRequest {
+        owner: ScriptOwner::Test(PackageTest {
+            owner: &package.declaration,
+            surface: package.test_surface.as_ref().unwrap_or(&no_modules),
+            importer: &importer,
+        }),
+        dependencies: &[&package.declaration],
+        ..script_request(&stdlib)
+    };
+    compile_parsed_script(
+        EngineFrontEnd.parse_script(source.to_owned(), FileId(0)),
         "paths.test.ts",
-        FileId(0),
-        &[&package.declaration],
+        &request,
     )
-    .map_err(|diagnostics| {
-        diagnostics
+    .map_err(|error| {
+        error
+            .into_diagnostics(FileId(0))
             .into_iter()
             .filter(|diagnostic| diagnostic.severity == Severity::Error)
             .map(|diagnostic| format!("{} | {}", diagnostic.message, diagnostic.help.join(" ")))
@@ -365,4 +390,228 @@ fn check_discipline_sees_a_non_entry_function_as_internal_in_both_builds() {
     );
     assert_eq!(public.warnings, test.warnings);
     assert!(export_names(&test.wasm).contains(&format!("mod:{PACKAGE}#ops#guard")));
+}
+
+fn intersection_method_package() -> CompiledPackage {
+    let mut package = compile(
+        &[(
+            "lib",
+            r#"
+        export interface Numbers { read(value: number): number; }
+        export interface Strings { read(value: string): string; }
+        export interface Generic { read<T>(value: T): T; }
+        export interface OptionalNumbers { read?(value: number): number; }
+        export interface OptionalStrings { read?(value: string): string; }
+        export interface NumberCall { (value: number): number; }
+        export interface StringCall { (value: string): string; }
+        export const identity: (value: unknown) => unknown = (value: unknown): unknown => value;
+        export class Identity { read<T>(value: T): T { return value; } }
+    "#,
+        )],
+        PackageSurface::Public,
+    );
+    let reference = |name: &str| {
+        submilli_engine::Type::interface_ref(
+            submilli_engine::Package(PACKAGE.into()),
+            name,
+            package.declaration.types[name].mangled_name.clone(),
+            vec![],
+        )
+    };
+    let body = submilli_engine::Type::intersection(vec![
+        reference("Numbers"),
+        reference("Strings"),
+        reference("Generic"),
+    ]);
+    package.declaration.types.insert(
+        "Both".into(),
+        submilli_engine::TypeSymbol {
+            name: "Both".into(),
+            mangled_name: submilli_engine::mangle::package_symbol(PACKAGE, "Both"),
+            declaration_span: submilli_engine::Span::at(FileId(0)),
+            kind: submilli_engine::TypeKind::Alias {
+                generics: Default::default(),
+                ty: body,
+                doc: None,
+            },
+        },
+    );
+    let body = submilli_engine::Type::intersection(
+        ["OptionalNumbers", "OptionalStrings"]
+            .into_iter()
+            .map(|name| {
+                submilli_engine::Type::interface_ref(
+                    submilli_engine::Package(PACKAGE.into()),
+                    name,
+                    package.declaration.types[name].mangled_name.clone(),
+                    vec![],
+                )
+            })
+            .collect(),
+    );
+    package.declaration.types.insert(
+        "Maybe".into(),
+        submilli_engine::TypeSymbol {
+            name: "Maybe".into(),
+            mangled_name: submilli_engine::mangle::package_symbol(PACKAGE, "Maybe"),
+            declaration_span: submilli_engine::Span::at(FileId(0)),
+            kind: submilli_engine::TypeKind::Alias {
+                generics: Default::default(),
+                ty: body,
+                doc: None,
+            },
+        },
+    );
+    let body = submilli_engine::Type::intersection(
+        ["NumberCall", "StringCall"]
+            .into_iter()
+            .map(|name| {
+                submilli_engine::Type::interface_ref(
+                    submilli_engine::Package(PACKAGE.into()),
+                    name,
+                    package.declaration.types[name].mangled_name.clone(),
+                    vec![],
+                )
+            })
+            .collect(),
+    );
+    package.declaration.types.insert(
+        "Callable".into(),
+        submilli_engine::TypeSymbol {
+            name: "Callable".into(),
+            mangled_name: submilli_engine::mangle::package_symbol(PACKAGE, "Callable"),
+            declaration_span: submilli_engine::Span::at(FileId(0)),
+            kind: submilli_engine::TypeKind::Alias {
+                generics: Default::default(),
+                ty: body,
+                doc: None,
+            },
+        },
+    );
+    // An external front end supplies the overloaded public callable contract;
+    // runtime_globals retains the compiled closure's erased physical signature.
+    let mut call = match &package.declaration.types["NumberCall"].kind {
+        submilli_engine::TypeKind::Interface {
+            call: Some(call), ..
+        } => call.clone(),
+        _ => panic!("callable interface"),
+    };
+    let submilli_engine::TypeKind::Interface {
+        call: Some(string), ..
+    } = &package.declaration.types["StringCall"].kind
+    else {
+        panic!("callable interface");
+    };
+    call.overloads.push(submilli_engine::MethodOverload {
+        generics: string.generics.clone(),
+        params: string.params.clone(),
+        ret: string.ret.clone(),
+        predicate: string.predicate.clone(),
+    });
+    let mangled = submilli_engine::mangle::package_symbol(PACKAGE, "CallableValue");
+    package.declaration.types.insert(
+        "CallableValue".into(),
+        submilli_engine::TypeSymbol {
+            name: "CallableValue".into(),
+            mangled_name: mangled.clone(),
+            declaration_span: submilli_engine::Span::at(FileId(0)),
+            kind: submilli_engine::TypeKind::Interface {
+                extends: vec![],
+                generics: Default::default(),
+                methods: BTreeMap::new(),
+                properties: BTreeMap::new(),
+                index: None,
+                more_indexes: Vec::new(),
+                call: Some(call),
+                construct: None,
+                dispatch: submilli_engine::Dispatch::VTable,
+                doc: None,
+            },
+        },
+    );
+    let submilli_engine::ValueKind::Const { ty, .. } =
+        &mut package.declaration.values.get_mut("identity").unwrap().kind
+    else {
+        panic!("identity closure");
+    };
+    *ty = submilli_engine::Type::interface_ref(
+        submilli_engine::Package(PACKAGE.into()),
+        "CallableValue",
+        mangled,
+        vec![],
+    );
+    package
+}
+
+#[test]
+fn intersection_method_overloads_preserve_runtime_values_and_argument_effects() {
+    let package = intersection_method_package();
+    assert_eq!(
+        run_test(
+            &package,
+            r#"
+        import { Both, Maybe, Callable, identity } from "@test/paths";
+        interface Child extends Both {}
+        interface OptionalChild extends Maybe {}
+        interface Calls extends Callable {}
+        let count: number = 0;
+        function stringArg(): string { count++; return "ok"; }
+        function missingReader(): OptionalChild { return {}; }
+        function main(): string {
+            const fn: Calls = identity;
+            const called: string = fn?.("called");
+            const direct: number = fn(7);
+            assert(called === "called" && direct === 7);
+            const missing: OptionalChild = missingReader();
+            const absent = missing.read?.(stringArg());
+            assert(absent === undefined && count === 0);
+            return "ok";
+        }
+    "#
+        ),
+        "ok"
+    );
+}
+
+#[test]
+fn generic_method_does_not_satisfy_plain_overloads() {
+    // A generic method takes its type arguments by position, so it can't
+    // stand for an intersection's non-generic overloads (SUB-2137).
+    let package = intersection_method_package();
+    let errors = compile_test(
+        &package,
+        "tests/generic",
+        r#"
+        import { Both, Identity } from "@test/paths";
+        interface Child extends Both {}
+        function main(): void { const reader: Child = new Identity(); }
+    "#,
+    )
+    .expect_err("a generic method can't stand for plain overloads");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("expected `Child`, got `Identity`")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn intersection_method_implementation_must_cover_every_overload() {
+    let package = intersection_method_package();
+    let errors = compile_test(
+        &package,
+        "tests/missing",
+        r#"
+        import { Both } from "@test/paths";
+        interface Child extends Both {}
+        class Bad implements Child { read(value: number): number { return value; } }
+        function main(): void {}
+    "#,
+    )
+    .expect_err("one signature does not implement every overload");
+    assert!(
+        errors.iter().any(|error| error.contains("read")),
+        "{errors:?}"
+    );
 }

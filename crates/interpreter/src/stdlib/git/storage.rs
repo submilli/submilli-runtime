@@ -341,7 +341,7 @@ impl Snapshot {
         self.meter.syscalls(3);
         self.meter.elements(state.entries().len() as u64);
         gix::index::File::from_state(state, stage.metadata_path("index"))
-            .write(Default::default())?;
+            .write(Default::default(), Default::default())?;
         Ok(())
     }
 
@@ -364,20 +364,22 @@ impl Snapshot {
         Ok(())
     }
 
+    /// Marks this snapshot's stage as a fresh clone into an empty directory.
+    pub fn mark_fresh_worktree(&mut self) {
+        if let Some(stage) = &mut self.stage {
+            stage.mark_fresh_worktree();
+        }
+    }
+
     /// Stages a checked-out file; see [`Stage::write_worktree_file`].
     pub fn stage_worktree_file(&self, path: &str, mode: u32, contents: &[u8]) -> Result<()> {
         self.stage()?.write_worktree_file(path, mode, contents)
     }
 
-    /// A directory in the stage for fetched responses, which are never published.
-    pub fn spool(&self) -> Result<Dir> {
-        let stage = self.stage()?;
-        match stage.dir.create_dir("spool") {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        Ok(stage.dir.open_dir("spool")?)
+    /// Handle to the stage directory, used as a fallback spool if OS temp storage
+    /// is unavailable.
+    pub fn stage_dir(&self) -> Result<Dir> {
+        Ok(self.stage()?.dir.try_clone()?)
     }
 
     /// Counts reading and parsing `packed-refs`, which listing references
@@ -503,6 +505,63 @@ impl Snapshot {
         })?;
         *cache = ReferenceCache::default();
         Ok(())
+    }
+
+    /// Reads the repository's current shallow boundary commits directly from
+    /// disk (sorted for binary search), bypassing `gix`'s mtime-cached snapshot
+    /// which can remain stale when a fetch rewrites `shallow` within one
+    /// filesystem timestamp tick.
+    pub fn shallow_commits(&self) -> Result<Vec<gix::ObjectId>> {
+        use std::io::Read as _;
+        self.check_cancelled()?;
+        self.record_algorithm_fuel(crate::runtime::fuel::SYSCALL.cost(2))?;
+        let path = self.repo.shallow_file()?;
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            bail!("git: invalid shallow file");
+        }
+        let declared = meta.len();
+        if declared > self.max_bytes {
+            return Err(memory_limit("shallow history resource"));
+        }
+        self.record_algorithm_fuel(
+            crate::runtime::fuel::IO
+                .cost(declared)
+                .saturating_add(crate::runtime::fuel::PARSE.cost(declared)),
+        )?;
+        let mut contents = Vec::new();
+        contents
+            .try_reserve_exact(declared as usize)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        file.take(self.max_bytes.saturating_add(1))
+            .read_to_end(&mut contents)?;
+        if contents.len() as u64 > self.max_bytes {
+            return Err(memory_limit("shallow history resource"));
+        }
+        let mut ids = Vec::new();
+        for line in contents.lines() {
+            self.check_cancelled()?;
+            let id = gix::ObjectId::from_hex(line)
+                .map_err(|_| wasmtime::Error::msg("git: invalid shallow boundary entry"))?;
+            if id.kind() != gix::hash::Kind::Sha1 {
+                bail!("git: unsupported shallow object hash");
+            }
+            if (ids.len() as u64).saturating_add(1).saturating_mul(128) > self.max_bytes {
+                return Err(memory_limit("shallow history resource"));
+            }
+            ids.try_reserve(1)
+                .map_err(crate::runtime::host::fatal_host_error)?;
+            ids.push(id);
+        }
+        self.record_algorithm_fuel(crate::runtime::fuel::sort_cost(ids.len() as u64))?;
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
     }
 
     pub fn validate_reference_updates(&self, names: &[String]) -> Result<()> {
@@ -840,7 +899,7 @@ fn open_in_place(git_dir: &Path, max_bytes: u64) -> Result<gix::Repository> {
         git_dir,
         gix::open::Options::isolated()
             .open_path_as_is(true)
-            .with(gix::sec::Trust::Reduced)
+            .with_enforced_trust(gix::sec::Trust::Reduced)
             .filter_config_section(|meta| {
                 !matches!(
                     meta.source,
@@ -1300,7 +1359,7 @@ mod tests {
     }
 
     use super::super::location::Location;
-    use super::super::stage::WorktreeChange;
+    use super::super::stage::{StagedWorktreeFile, WorktreeChange};
 
     fn init(vfs: &crate::runtime::Vfs) -> Snapshot {
         Snapshot::init_unmetered(&Location::of_vfs(vfs), "main", Default::default(), 4096).unwrap()
@@ -1317,9 +1376,168 @@ mod tests {
             snapshot
                 .stage_worktree_file(path, 0o100644, &vec![b'x'; *len])
                 .unwrap();
-            change.place.push((*path).to_owned());
+            change
+                .place
+                .push(StagedWorktreeFile::new((*path).to_owned(), 0o100644, *len));
         }
         *snapshot.pending_worktree.borrow_mut() = Some(change);
+    }
+
+    #[test]
+    fn fresh_worktree_publishes_subtrees_and_rolls_back_on_failure() {
+        let vfs = crate::runtime::Vfs::tempdir().unwrap();
+        let mut snapshot = init(&vfs);
+        snapshot.mark_fresh_worktree();
+        stage_files(
+            &snapshot,
+            &[
+                ("README.md", 12),
+                ("src/a/one.ts", 24),
+                ("src/a/two.ts", 36),
+                ("src/b/three.ts", 48),
+            ],
+        );
+        // Inject failure mid-publication and confirm rollback removes everything placed.
+        super::super::stage::FAIL_AFTER.with(|after| after.set(Some(2)));
+        let err = snapshot.publish().unwrap_err();
+        super::super::stage::FAIL_AFTER.with(|after| after.set(None));
+        assert!(err.to_string().contains("injected"), "{err}");
+        let root = vfs.dir().unwrap();
+        assert!(!root.try_exists("README.md").unwrap());
+        assert!(!root.try_exists("src").unwrap());
+        assert!(!root.try_exists(".git").unwrap());
+
+        // Now publish cleanly and confirm all nested files are present.
+        let mut snapshot = init(&vfs);
+        snapshot.mark_fresh_worktree();
+        stage_files(
+            &snapshot,
+            &[
+                ("README.md", 12),
+                ("src/a/one.ts", 24),
+                ("src/a/two.ts", 36),
+                ("src/b/three.ts", 48),
+            ],
+        );
+        snapshot.publish().unwrap();
+        assert_eq!(root.read("README.md").unwrap().len(), 12);
+        assert_eq!(root.read("src/a/one.ts").unwrap().len(), 24);
+        assert_eq!(root.read("src/a/two.ts").unwrap().len(), 36);
+        assert_eq!(root.read("src/b/three.ts").unwrap().len(), 48);
+    }
+
+    #[test]
+    fn fresh_worktree_preserves_quota_modes_symlinks_empty_tree_and_rejects_aliases() {
+        // 1. Empty tree publishes cleanly with exact DiskQuota accounting.
+        let vfs = crate::runtime::Vfs::tempdir().unwrap();
+        let quota = Arc::new(crate::runtime::DiskQuota::new(1 << 20, 0));
+        let mut empty = with_quota(&vfs, &quota, true).unwrap();
+        empty.mark_fresh_worktree();
+        *empty.pending_worktree.borrow_mut() = Some(WorktreeChange::default());
+        empty.publish().unwrap();
+        assert_eq!(
+            quota.used(),
+            crate::runtime::measure_dir(vfs.dir().unwrap()).unwrap()
+        );
+
+        // 2. Regular files, executable files, and symlinks under nested dirs
+        // preserve modes and exact DiskQuota accounting.
+        let vfs = crate::runtime::Vfs::tempdir().unwrap();
+        let quota = Arc::new(crate::runtime::DiskQuota::new(1 << 20, 0));
+        let mut snapshot = with_quota(&vfs, &quota, true).unwrap();
+        snapshot.mark_fresh_worktree();
+        let mut change = WorktreeChange::default();
+        let staged: Vec<(&str, u32, &[u8])> = vec![
+            ("README.md", 0o100644, b"readme"),
+            ("bin/run.sh", 0o100755, b"#!/bin/sh\necho ok\n"),
+            #[cfg(unix)]
+            ("bin/link", 0o120000, b"run.sh"),
+        ];
+        for (path, mode, body) in &staged {
+            snapshot.stage_worktree_file(path, *mode, body).unwrap();
+            change.place.push(StagedWorktreeFile::new(
+                (*path).to_owned(),
+                *mode,
+                body.len(),
+            ));
+        }
+        *snapshot.pending_worktree.borrow_mut() = Some(change);
+        snapshot.publish().unwrap();
+        let root = vfs.dir().unwrap();
+        assert_eq!(root.read("README.md").unwrap(), b"readme");
+        assert_eq!(root.read("bin/run.sh").unwrap(), b"#!/bin/sh\necho ok\n");
+        #[cfg(unix)]
+        {
+            use cap_std::fs::PermissionsExt;
+            assert_eq!(
+                root.symlink_metadata("README.md")
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o111,
+                0
+            );
+            assert_ne!(
+                root.symlink_metadata("bin/run.sh")
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o111,
+                0
+            );
+            assert!(
+                root.symlink_metadata("bin/link")
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
+        assert_eq!(
+            quota.used(),
+            crate::runtime::measure_dir(root).unwrap(),
+            "top-level fresh-worktree publication must match measured disk usage"
+        );
+
+        // 3. Tight quota refuses staging and releases reserved bytes on drop.
+        let vfs = crate::runtime::Vfs::tempdir().unwrap();
+        let tight = Arc::new(crate::runtime::DiskQuota::new(100, 0));
+        let mut snapshot = with_quota(&vfs, &tight, true).unwrap();
+        snapshot.mark_fresh_worktree();
+        snapshot
+            .stage_worktree_file("dir/small.txt", 0o100644, &[b'a'; 60])
+            .unwrap();
+        assert!(
+            snapshot
+                .stage_worktree_file("dir/large.txt", 0o100644, &[b'b'; 80])
+                .is_err()
+        );
+        drop(snapshot);
+        assert_eq!(tight.used(), 0);
+
+        // 4. Nested symlink/file collision under a parent directory is rejected
+        // rather than swallowing AlreadyExists during staging.
+        #[cfg(unix)]
+        {
+            let vfs = crate::runtime::Vfs::tempdir().unwrap();
+            let mut snapshot = init(&vfs);
+            snapshot.mark_fresh_worktree();
+            snapshot
+                .stage_worktree_file("sub/e\u{301}", 0o120000, b"target")
+                .unwrap();
+            let direct = snapshot.stage_worktree_file("sub/e\u{301}/evil", 0o100644, b"x");
+            assert!(
+                direct.is_err(),
+                "nested path through staged symlink must fail"
+            );
+            // On Unicode-normalizing filesystems (e.g. macOS APFS), NFC vs NFD
+            // aliases the same entry and must also be rejected rather than merged.
+            let nfc = snapshot.stage_worktree_file("sub/\u{00e9}/evil", 0o100644, b"x");
+            if let Ok(()) = nfc {
+                // Case/normalization-sensitive filesystem: verify no traversal occurred.
+                let root = vfs.dir().unwrap();
+                assert!(!root.try_exists("sub/target/evil").unwrap());
+            }
+        }
     }
 
     #[test]
@@ -1521,7 +1739,10 @@ mod tests {
                 {
                     *snapshot.pending_worktree.borrow_mut() = Some(WorktreeChange {
                         remove: Vec::new(),
-                        place: vec![link.to_owned(), target],
+                        place: vec![
+                            StagedWorktreeFile::new(link.to_owned(), 0o120000, b".git".len()),
+                            StagedWorktreeFile::new(target, mode, b"overwrite".len()),
+                        ],
                     });
                     let _ = snapshot.publish();
                 }

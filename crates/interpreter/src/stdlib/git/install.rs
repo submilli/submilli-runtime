@@ -34,7 +34,7 @@ fn install_repository_reads(
     ));
     let object = ValType::Ref(RefType::new(
         false,
-        HeapType::ConcreteStruct(intr.object_shape.clone()),
+        HeapType::ConcreteStruct(intr.object.clone()),
     ));
     let bytes = ValType::Ref(RefType::new(
         false,
@@ -52,11 +52,13 @@ fn install_repository_reads(
         FuncType::new(engine, [receiver.clone()], [object.clone()]),
         |caller, params| {
             Box::pin(async move {
-                let call = GitCall::new(caller, "status")?;
+                let mut call = GitCall::new(caller, "status")?;
                 let arguments = ();
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                let result = call.execute(caller, path, arguments, super::status).await?;
-                encode_json(caller, &result, call.max_bytes)
+                let result = call
+                    .execute(caller, path, arguments, super::path_meta, super::status)
+                    .await?;
+                encode_json(caller, &call, &result)
             })
         },
     )?;
@@ -72,7 +74,7 @@ fn install_repository_reads(
         |caller, params| {
             Box::pin(async move {
                 prepare_history_cache(caller)?;
-                let call = GitCall::new(caller, "log")?;
+                let mut call = GitCall::new(caller, "log")?;
                 let arguments = read_argument(
                     caller,
                     abi_arg(params, 1)?,
@@ -81,8 +83,10 @@ fn install_repository_reads(
                 )
                 .await?;
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                let result = call.execute(caller, path, arguments, super::log).await?;
-                encode_json(caller, &result, call.max_bytes)
+                let result = call
+                    .execute(caller, path, arguments, super::log_meta, super::log)
+                    .await?;
+                encode_json(caller, &call, &result)
             })
         },
     )?;
@@ -97,7 +101,7 @@ fn install_repository_reads(
         ),
         |caller, params| {
             Box::pin(async move {
-                let call = GitCall::new(caller, "diff")?;
+                let mut call = GitCall::new(caller, "diff")?;
                 let arguments = read_argument(
                     caller,
                     abi_arg(params, 1)?,
@@ -106,8 +110,10 @@ fn install_repository_reads(
                 )
                 .await?;
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                let result = call.execute(caller, path, arguments, super::diff).await?;
-                encode_json(caller, &result, call.max_bytes)
+                let result = call
+                    .execute(caller, path, arguments, super::diff_meta, super::diff)
+                    .await?;
+                encode_json(caller, &call, &result)
             })
         },
     )?;
@@ -122,16 +128,45 @@ fn install_repository_reads(
         ),
         |caller, params| {
             Box::pin(async move {
-                let call = GitCall::new(caller, "show")?;
+                let mut call = GitCall::new(caller, "show")?;
                 let arguments = super::ShowArguments {
                     revision: read_argument(caller, abi_arg(params, 1)?, None, &call).await?,
                     path: read_argument(caller, abi_arg(params, 2)?, None, &call).await?,
                 };
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                let result = call.execute(caller, path, arguments, super::show).await?;
-                Ok(Val::AnyRef(Some(
+                let result = call
+                    .execute(caller, path, arguments, super::show_meta, super::show)
+                    .await?;
+                let value = Val::AnyRef(Some(
                     write_submilli_uint8array_struct(caller, &result.0)?.to_anyref(),
-                )))
+                ));
+                call.record_response(&*caller, &result.0);
+                Ok(value)
+            })
+        },
+    )?;
+    register_host_value_async(
+        linker,
+        MODULE_NAME,
+        crate::mangle::extend(&repository, "ls"),
+        FuncType::new(
+            engine,
+            [receiver.clone(), argument.clone(), argument.clone()],
+            [array.clone()],
+        ),
+        |caller, params| {
+            Box::pin(async move {
+                let mut call = GitCall::new(caller, "ls")?;
+                let arguments = super::ListArguments {
+                    revision: read_argument(caller, abi_arg(params, 1)?, None, &call).await?,
+                    path: read_argument(caller, abi_arg(params, 2)?, Some(String::new()), &call)
+                        .await?,
+                };
+                let path = repository_path(caller, abi_arg(params, 0)?)?;
+                let result = call
+                    .execute(caller, path, arguments, super::ls_meta, super::ls)
+                    .await?;
+                encode_json(caller, &call, &result)
             })
         },
     )?;
@@ -142,13 +177,13 @@ fn install_repository_reads(
         FuncType::new(engine, [receiver.clone()], [array.clone()]),
         |caller, params| {
             Box::pin(async move {
-                let call = GitCall::new(caller, "branches")?;
+                let mut call = GitCall::new(caller, "branches")?;
                 let arguments = ();
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
                 let result = call
-                    .execute(caller, path, arguments, super::branches)
+                    .execute(caller, path, arguments, super::path_meta, super::branches)
                     .await?;
-                encode_json(caller, &result, call.max_bytes)
+                encode_json(caller, &call, &result)
             })
         },
     )?;
@@ -159,13 +194,13 @@ fn install_repository_reads(
         FuncType::new(engine, [receiver.clone()], [array.clone()]),
         |caller, params| {
             Box::pin(async move {
-                let call = GitCall::new(caller, "remotes")?;
+                let mut call = GitCall::new(caller, "remotes")?;
                 let arguments = ();
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
                 let result = call
-                    .execute(caller, path, arguments, super::remotes)
+                    .execute(caller, path, arguments, super::path_meta, super::remotes)
                     .await?;
-                encode_json(caller, &result, call.max_bytes)
+                encode_json(caller, &call, &result)
             })
         },
     )?;
@@ -187,7 +222,7 @@ fn install_repository_writes(
     ));
     let object = ValType::Ref(RefType::new(
         false,
-        HeapType::ConcreteStruct(intr.object_shape.clone()),
+        HeapType::ConcreteStruct(intr.object.clone()),
     ));
     // Class method slots carry a value even when their source return type is void.
     let completion = argument.clone();
@@ -204,10 +239,11 @@ fn install_repository_writes(
         |caller, params| {
             Box::pin(async move {
                 invalidate_history_cache(caller)?;
-                let call = GitCall::new(caller, "add")?;
+                let mut call = GitCall::new(caller, "add")?;
                 let arguments = read_argument(caller, abi_arg(params, 1)?, None, &call).await?;
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                call.execute(caller, path, arguments, super::add).await?;
+                call.execute(caller, path, arguments, super::add_meta, super::add)
+                    .await?;
                 crate::runtime::prelude::undefined::value(caller)
             })
         },
@@ -218,7 +254,7 @@ fn install_repository_writes(
         crate::mangle::extend(&repository, "commit"),
         FuncType::new(
             engine,
-            [receiver.clone(), argument.clone()],
+            [receiver.clone(), argument.clone(), argument.clone()],
             [ValType::Ref(RefType::new(
                 false,
                 intr.string.clone().into(),
@@ -227,13 +263,28 @@ fn install_repository_writes(
         |caller, params| {
             Box::pin(async move {
                 invalidate_history_cache(caller)?;
-                let call = GitCall::new(caller, "commit")?;
-                let arguments = read_argument(caller, abi_arg(params, 1)?, None, &call).await?;
+                let mut call = GitCall::new(caller, "commit")?;
+                let message = read_argument(caller, abi_arg(params, 1)?, None, &call).await?;
+                let options = read_argument(
+                    caller,
+                    abi_arg(params, 2)?,
+                    Some(serde_json::json!({})),
+                    &call,
+                )
+                .await?;
+                let arguments = super::CommitArguments {
+                    message,
+                    allow_empty: super::allow_empty(&options)?,
+                };
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                let result = call.execute(caller, path, arguments, super::commit).await?;
-                Ok(Val::AnyRef(Some(
+                let result = call
+                    .execute(caller, path, arguments, super::commit_meta, super::commit)
+                    .await?;
+                let value = Val::AnyRef(Some(
                     write_submilli_string_struct(caller, &result)?.to_anyref(),
-                )))
+                ));
+                call.record_response(&*caller, result.as_bytes());
+                Ok(value)
             })
         },
     )?;
@@ -249,7 +300,7 @@ fn install_repository_writes(
         |caller, params| {
             Box::pin(async move {
                 invalidate_history_cache(caller)?;
-                let call = GitCall::new(caller, "createBranch")?;
+                let mut call = GitCall::new(caller, "createBranch")?;
                 let arguments = super::BranchArguments {
                     name: read_argument(caller, abi_arg(params, 1)?, None, &call).await?,
                     start: read_argument(
@@ -261,8 +312,14 @@ fn install_repository_writes(
                     .await?,
                 };
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                call.execute(caller, path, arguments, super::create_branch)
-                    .await?;
+                call.execute(
+                    caller,
+                    path,
+                    arguments,
+                    super::branch_meta,
+                    super::create_branch,
+                )
+                .await?;
                 crate::runtime::prelude::undefined::value(caller)
             })
         },
@@ -279,11 +336,17 @@ fn install_repository_writes(
         |caller, params| {
             Box::pin(async move {
                 invalidate_history_cache(caller)?;
-                let call = GitCall::new(caller, "switchBranch")?;
+                let mut call = GitCall::new(caller, "switchBranch")?;
                 let arguments = read_argument(caller, abi_arg(params, 1)?, None, &call).await?;
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                call.execute(caller, path, arguments, super::switch_branch)
-                    .await?;
+                call.execute(
+                    caller,
+                    path,
+                    arguments,
+                    super::switch_branch_meta,
+                    super::switch_branch,
+                )
+                .await?;
                 crate::runtime::prelude::undefined::value(caller)
             })
         },
@@ -299,14 +362,20 @@ fn install_repository_writes(
         ),
         |caller, params| {
             Box::pin(async move {
-                let call = GitCall::new(caller, "addRemote")?;
+                let mut call = GitCall::new(caller, "addRemote")?;
                 let arguments = super::RemoteArguments {
                     name: read_argument(caller, abi_arg(params, 1)?, None, &call).await?,
                     url: read_argument(caller, abi_arg(params, 2)?, None, &call).await?,
                 };
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                call.execute(caller, path, arguments, super::add_remote)
-                    .await?;
+                call.execute(
+                    caller,
+                    path,
+                    arguments,
+                    super::remote_meta,
+                    super::add_remote,
+                )
+                .await?;
                 crate::runtime::prelude::undefined::value(caller)
             })
         },
@@ -322,14 +391,20 @@ fn install_repository_writes(
         ),
         |caller, params| {
             Box::pin(async move {
-                let call = GitCall::new(caller, "setRemoteUrl")?;
+                let mut call = GitCall::new(caller, "setRemoteUrl")?;
                 let arguments = super::RemoteArguments {
                     name: read_argument(caller, abi_arg(params, 1)?, None, &call).await?,
                     url: read_argument(caller, abi_arg(params, 2)?, None, &call).await?,
                 };
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                call.execute(caller, path, arguments, super::set_remote_url)
-                    .await?;
+                call.execute(
+                    caller,
+                    path,
+                    arguments,
+                    super::remote_meta,
+                    super::set_remote_url,
+                )
+                .await?;
                 crate::runtime::prelude::undefined::value(caller)
             })
         },
@@ -340,27 +415,24 @@ fn install_repository_writes(
         crate::mangle::extend(&repository, "fetch"),
         FuncType::new(
             engine,
-            [receiver.clone(), argument.clone(), argument.clone()],
+            [
+                receiver.clone(),
+                argument.clone(),
+                argument.clone(),
+                argument.clone(),
+            ],
             [object.clone()],
         ),
         |caller, params| {
             Box::pin(async move {
                 invalidate_history_cache(caller)?;
-                let call = GitCall::new(caller, "fetch")?;
-                let arguments = super::FetchArguments {
-                    remote: read_argument(
-                        caller,
-                        abi_arg(params, 1)?,
-                        Some(String::from("origin")),
-                        &call,
-                    )
-                    .await?,
-                    branch: read_argument(caller, abi_arg(params, 2)?, Some(String::new()), &call)
-                        .await?,
-                };
+                let mut call = GitCall::new(caller, "fetch")?;
+                let arguments = read_fetch_arguments(caller, params, &call).await?;
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                let result = call.execute(caller, path, arguments, super::fetch).await?;
-                encode_json(caller, &result, call.max_bytes)
+                let result = call
+                    .execute(caller, path, arguments, super::fetch_meta, super::fetch)
+                    .await?;
+                encode_json(caller, &call, &result)
             })
         },
     )?;
@@ -370,14 +442,40 @@ fn install_repository_writes(
         crate::mangle::extend(&repository, "pull"),
         FuncType::new(
             engine,
-            [receiver.clone(), argument.clone(), argument.clone()],
+            [
+                receiver.clone(),
+                argument.clone(),
+                argument.clone(),
+                argument.clone(),
+            ],
             [object.clone()],
         ),
         |caller, params| {
             Box::pin(async move {
                 invalidate_history_cache(caller)?;
-                let call = GitCall::new(caller, "pull")?;
-                let arguments = super::FetchArguments {
+                let mut call = GitCall::new(caller, "pull")?;
+                let arguments = read_fetch_arguments(caller, params, &call).await?;
+                let path = repository_path(caller, abi_arg(params, 0)?)?;
+                let result = call
+                    .execute(caller, path, arguments, super::fetch_meta, super::pull)
+                    .await?;
+                encode_json(caller, &call, &result)
+            })
+        },
+    )?;
+    register_host_value_async(
+        linker,
+        MODULE_NAME,
+        crate::mangle::extend(&repository, "push"),
+        FuncType::new(
+            engine,
+            [receiver.clone(), argument.clone(), argument.clone()],
+            [object.clone()],
+        ),
+        |caller, params| {
+            Box::pin(async move {
+                let mut call = GitCall::new(caller, "push")?;
+                let arguments = super::PushArguments {
                     remote: read_argument(
                         caller,
                         abi_arg(params, 1)?,
@@ -389,8 +487,10 @@ fn install_repository_writes(
                         .await?,
                 };
                 let path = repository_path(caller, abi_arg(params, 0)?)?;
-                let result = call.execute(caller, path, arguments, super::pull).await?;
-                encode_json(caller, &result, call.max_bytes)
+                let result = call
+                    .execute(caller, path, arguments, super::push_meta, super::push)
+                    .await?;
+                fuel::settle_result(caller, |caller| encode_json(caller, &call, &result))
             })
         },
     )?;
@@ -400,22 +500,21 @@ fn install_repository_writes(
 pub(super) async fn open_repository(
     caller: &mut Caller<'_, StoreData>,
     params: &[Val],
-) -> Result<Val> {
-    let call = GitCall::new(caller, "open")?;
+) -> Result<(GitCall, String)> {
+    let mut call = GitCall::new(caller, "open")?;
     let path: String = read_argument(caller, abi_arg(params, 0)?, None, &call).await?;
     let path = normalize_repository_path(caller, &path)?;
-    call.execute(caller, path.clone(), (), super::open).await?;
-    Ok(Val::AnyRef(Some(
-        write_submilli_string_struct(caller, &path)?.to_anyref(),
-    )))
+    call.execute(caller, path.clone(), (), super::path_meta, super::open)
+        .await?;
+    Ok((call, path))
 }
 
 pub(super) async fn init_repository(
     caller: &mut Caller<'_, StoreData>,
     params: &[Val],
-) -> Result<Val> {
+) -> Result<(GitCall, String)> {
     invalidate_history_cache(caller)?;
-    let call = GitCall::new(caller, "init")?;
+    let mut call = GitCall::new(caller, "init")?;
     let path: String = read_argument(caller, abi_arg(params, 0)?, None, &call).await?;
     let options = read_argument(
         caller,
@@ -425,19 +524,17 @@ pub(super) async fn init_repository(
     )
     .await?;
     let path = normalize_repository_path(caller, &path)?;
-    call.execute(caller, path.clone(), options, super::init)
+    call.execute(caller, path.clone(), options, super::init_meta, super::init)
         .await?;
-    Ok(Val::AnyRef(Some(
-        write_submilli_string_struct(caller, &path)?.to_anyref(),
-    )))
+    Ok((call, path))
 }
 
 pub(super) async fn clone_repository(
     caller: &mut Caller<'_, StoreData>,
     params: &[Val],
-) -> Result<Val> {
+) -> Result<(GitCall, String)> {
     invalidate_history_cache(caller)?;
-    let call = GitCall::new(caller, "clone")?;
+    let mut call = GitCall::new(caller, "clone")?;
     let url = read_argument(caller, abi_arg(params, 0)?, None, &call).await?;
     let path: String = read_argument(caller, abi_arg(params, 1)?, None, &call).await?;
     let options = read_argument(
@@ -452,12 +549,38 @@ pub(super) async fn clone_repository(
         caller,
         path.clone(),
         super::CloneArguments { url, options },
+        super::clone_meta,
         super::clone_repository,
     )
     .await?;
-    Ok(Val::AnyRef(Some(
-        write_submilli_string_struct(caller, &path)?.to_anyref(),
-    )))
+    Ok((call, path))
+}
+
+async fn read_fetch_arguments(
+    caller: &mut Caller<'_, StoreData>,
+    params: &[Val],
+    call: &GitCall,
+) -> Result<super::FetchArguments> {
+    let remote = read_argument(
+        caller,
+        abi_arg(params, 1)?,
+        Some(String::from("origin")),
+        call,
+    )
+    .await?;
+    let branch = read_argument(caller, abi_arg(params, 2)?, Some(String::new()), call).await?;
+    let options = read_argument(
+        caller,
+        abi_arg(params, 3)?,
+        Some(serde_json::json!({})),
+        call,
+    )
+    .await?;
+    Ok(super::FetchArguments {
+        remote,
+        branch,
+        depth: super::fetch_depth(call.operation, &options)?,
+    })
 }
 
 async fn read_argument<T: DeserializeOwned>(
@@ -474,9 +597,8 @@ async fn read_argument<T: DeserializeOwned>(
             ))
         });
     }
-    // Serializing a guest value may run callbacks. Keep that work outside the effect
-    // and within the same deadline as the worker it will start.
-    let units = super::before_deadline(call.deadline, value::serialize(caller, argument)).await??;
+    // Serializing a guest value may run callbacks; keep that work outside the effect.
+    let units = value::serialize(caller, argument).await?;
     if units.len() as u64 * 2 > call.max_bytes {
         bail!("git: argument size limit exceeded");
     }
@@ -521,11 +643,13 @@ fn invalidate_history_cache(caller: &Caller<'_, StoreData>) -> Result<()> {
     Ok(())
 }
 
-fn encode_json(caller: &mut Caller<'_, StoreData>, result: &Value, max_bytes: u64) -> Result<Val> {
+fn encode_json(caller: &mut Caller<'_, StoreData>, call: &GitCall, result: &Value) -> Result<Val> {
     let text = serde_json::to_string(result)?;
-    if text.len() as u64 > max_bytes {
+    if text.len() as u64 > call.max_bytes {
         bail!("git: result limit exceeded");
     }
     fuel::charge(&mut *caller, fuel::PARSE, 2 * text.len() as u64)?;
-    value::deserialize(caller, &text.encode_utf16().collect::<Vec<_>>())
+    let value = value::deserialize(caller, &text.encode_utf16().collect::<Vec<_>>())?;
+    call.record_response(&*caller, text.as_bytes());
+    Ok(value)
 }

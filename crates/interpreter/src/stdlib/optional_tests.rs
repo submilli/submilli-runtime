@@ -240,16 +240,7 @@ impl Harness {
     /// Compile `source` under the harness set and run it; `main`'s result.
     async fn run(self, source: &str) -> wasmtime::Result<String> {
         let stdlib = harness_stdlib();
-        let parsed = crate::parse_script(source, crate::FileId(0));
-        let compiled = crate::compile_parsed_script_timed(
-            source,
-            "test.ts",
-            &parsed,
-            &stdlib.package_declarations(),
-            &[],
-            &[],
-        )
-        .expect("compile clean");
+        let compiled = compile_with(source, stdlib).expect("compile clean");
         let cfg = RuntimeConfig::default();
         let engine = cfg.engine().expect("engine");
         let mut data = StoreData::with_vfs("test-run".into(), Vfs::tempdir().expect("tempdir"));
@@ -275,16 +266,33 @@ impl Harness {
     }
 }
 
+/// `source` compiled by the engine front end against `stdlib`.
+fn compile_with(
+    source: &str,
+    stdlib: Stdlib,
+) -> Result<crate::CompiledScript, Vec<crate::Diagnostic>> {
+    use crate::FrontEnd;
+    let declarations = stdlib.package_declarations();
+    let stdlib_refs: Vec<&crate::PackageDeclaration> = declarations.iter().collect();
+    let parsed = crate::EngineFrontEnd.parse_script(source.to_owned(), crate::FileId(0));
+    crate::compile::compile_parsed_script(parsed, "test.ts", &crate::script_request(&stdlib_refs))
+        .map_err(|error| error.into_diagnostics(crate::FileId(0)))
+}
+
+/// `source` checked by the engine front end against `stdlib`.
+fn typecheck_with(
+    source: &str,
+    stdlib: Stdlib,
+) -> Result<Vec<crate::Diagnostic>, crate::CompileError> {
+    use crate::FrontEnd;
+    let declarations = stdlib.package_declarations();
+    let stdlib_refs: Vec<&crate::PackageDeclaration> = declarations.iter().collect();
+    let parsed = crate::EngineFrontEnd.parse_script(source.to_owned(), crate::FileId(0));
+    crate::compile::check_parsed_script(parsed, &crate::script_request(&stdlib_refs))
+}
+
 fn compile_errors(source: &str, stdlib: Stdlib) -> Vec<String> {
-    let parsed = crate::parse_script(source, crate::FileId(0));
-    match crate::compile_parsed_script_timed(
-        source,
-        "test.ts",
-        &parsed,
-        &stdlib.package_declarations(),
-        &[],
-        &[],
-    ) {
+    match compile_with(source, stdlib) {
         Ok(_) => Vec::new(),
         Err(diagnostics) => diagnostics
             .into_iter()
@@ -305,7 +313,7 @@ fn a_disabled_package_is_not_available_in_this_harness() {
                 .any(|e| e.contains(&format!("`{module}` is not available in this harness"))),
             "{errors:?}"
         );
-        let parsed = crate::parse_script(&source, crate::FileId(0));
+        let parsed = crate::compile::parse_script(&source, crate::FileId(0));
         let imports = parsed.external_imports().expect("imports");
         assert!(
             imports.stdlib.contains(module),
@@ -347,17 +355,103 @@ fn only_an_enabling_set_discovers_and_catalogs_the_packages() {
     assert!(capabilities::find_for(agents_only, "skill.load").is_none());
 }
 
+/// `run<T>` has no default `T`: with nothing to supply it the call is an
+/// error naming the text form, never an unchecked answer wearing a type.
 #[test]
-fn a_written_schema_argument_is_refused() {
+fn a_run_without_its_type_argument_names_the_text_form() {
     let errors = compile_errors(
         "import agents from \"submilli:agents\";\n\
-         function main(): void { agents.run(\"researcher\", \"go\", \"{}\"); }\n",
+         function main(): void { agents.run(\"r\", \"go\"); }\n",
         harness_stdlib(),
     );
     assert!(
         errors
             .iter()
-            .any(|e| e.contains("takes the agent and the input")),
+            .any(|e| e.contains("`agents.run` needs its type argument")),
+        "{errors:?}"
+    );
+}
+
+/// An expected type that supplies `T` makes the run typed: the schema of
+/// `Verdict` is sent and the answer is checked against it.
+#[tokio::test]
+async fn a_run_whose_type_comes_from_the_binding_is_typed() {
+    let agents = FakeAgents::answering(r#"{"label": "ok"}"#);
+    let out = Harness::default()
+        .agents(agents.clone())
+        .run(
+            r#"import agents from "submilli:agents";
+               interface Verdict { label: string; }
+               function main(): string { const v: Verdict = agents.run("r", "go"); return v.label; }"#,
+        )
+        .await
+        .expect("program completes");
+    assert_eq!(out, "ok");
+    let schema = agents.requests()[0]
+        .schema
+        .clone()
+        .expect("a run typed by its binding sends the schema");
+    assert!(schema.contains("\"label\""), "{schema}");
+}
+
+/// `runText` sends a program's own schema unchanged and returns the answer as
+/// text, unparsed and unchecked.
+#[tokio::test]
+async fn run_text_sends_a_written_schema_and_returns_the_text() {
+    let agents = FakeAgents::answering("not json at all");
+    let out = Harness::default()
+        .agents(agents.clone())
+        .run(
+            r#"import agents from "submilli:agents";
+               function main(): string { return agents.runText("r", "go", "{\"type\":\"object\"}"); }"#,
+        )
+        .await
+        .expect("a text answer is never parsed");
+    assert_eq!(out, "not json at all");
+    assert_eq!(
+        agents.requests()[0].schema.as_deref(),
+        Some("{\"type\":\"object\"}")
+    );
+}
+
+/// A written schema must be a JSON Schema document; anything else is a
+/// catchable `TypeError` naming `runText`, and nothing reaches the harness.
+#[tokio::test]
+async fn run_text_refuses_a_schema_that_is_not_a_json_schema() {
+    let agents = FakeAgents::answering("unused");
+    let out = Harness::default()
+        .agents(agents.clone())
+        .run(
+            r#"import agents from "submilli:agents";
+               function main(): string {
+                 try { agents.runText("r", "go", "42"); return "sent"; }
+                 catch (e) { return (e instanceof TypeError ? "TypeError:" : "other:") + e.message; }
+               }"#,
+        )
+        .await
+        .expect("program completes");
+    assert!(
+        out.starts_with("TypeError:agents.runText: `schema` is not a JSON Schema"),
+        "{out}"
+    );
+    assert!(agents.requests().is_empty(), "nothing reached the harness");
+}
+
+/// `run<T>` takes the agent and the input: nothing else. The JSON Schema it
+/// sends travels in the type descriptor of `T`, never as an argument, so a
+/// written one hits the ordinary arity error.
+#[test]
+fn a_written_schema_argument_is_refused() {
+    let errors = compile_errors(
+        "import agents from \"submilli:agents\";\n\
+         interface Verdict { label: string; }\n\
+         function main(): void { agents.run<Verdict>(\"researcher\", \"go\", \"{}\"); }\n",
+        harness_stdlib(),
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("`agents.run` expects 2 argument(s), got 3")),
         "{errors:?}"
     );
 }
@@ -369,7 +463,7 @@ async fn an_untyped_run_returns_the_agents_text() {
         .agents(agents.clone())
         .run(
             r#"import agents from "submilli:agents";
-               function main(): string { return agents.run("researcher", "find sources"); }"#,
+               function main(): string { return agents.runText("researcher", "find sources"); }"#,
         )
         .await
         .expect("program completes");
@@ -417,13 +511,80 @@ async fn a_typed_run_throws_when_the_answer_does_not_match() {
                    agents.run<Review>("researcher", "review it");
                    return "accepted";
                  } catch (e: TypeError) {
-                   return "rejected";
+                   return e.message;
                  }
                }"#,
         )
         .await
         .expect("program completes");
-    assert_eq!(out, "rejected");
+    assert_eq!(
+        out,
+        "agents.run(\"researcher\"): the agent's answer does not match `Review`"
+    );
+}
+
+/// SUB-2084: a mismatched answer's `TypeError` names the type, never a key
+/// the agent wrote, so agent output does not reach the message.
+#[tokio::test]
+async fn a_mismatched_run_never_names_a_key_of_the_answer() {
+    let out = Harness::default()
+        .agents(FakeAgents::answering(r#"{"sk-live-SECRET": "high"}"#))
+        .run(
+            r#"import agents from "submilli:agents";
+               function main(): string {
+                 try {
+                   agents.run<Record<string, number>>("researcher", "score it");
+                   return "accepted";
+                 } catch (e: TypeError) {
+                   return e.message;
+                 }
+               }"#,
+        )
+        .await
+        .expect("program completes");
+    assert!(!out.contains("sk-live"), "{out}");
+    assert_eq!(
+        out,
+        "agents.run(\"researcher\"): the agent's answer does not match `{ [key: string]: number }`"
+    );
+}
+
+/// A generic forwards its own `T` into `agents.run<T>`: the caller's type is
+/// what is asked for and what the answer is checked against.
+#[tokio::test]
+async fn a_generic_forwards_its_type_to_run() {
+    let agents = FakeAgents::answering(r#"{"score": 7}"#);
+    let out = Harness::default()
+        .agents(agents.clone())
+        .run(
+            r#"import agents from "submilli:agents";
+               interface Review { score: number }
+               interface Other { label: string }
+               function ask<T>(input: string): T { return agents.run<T>("researcher", input); }
+               function main(): string {
+                 const review = ask<Review>("review it");
+                 try { ask<Other>("again"); return "accepted"; }
+                 catch (e: TypeError) { return String(review.score) + "|" + e.message; }
+               }"#,
+        )
+        .await
+        .expect("program completes");
+    assert_eq!(
+        out,
+        "7|agents.run(\"researcher\"): the agent's answer does not match `Other`"
+    );
+    let schemas: Vec<String> = agents
+        .requests()
+        .iter()
+        .map(|request| {
+            request
+                .schema
+                .clone()
+                .expect("a forwarded run sends a schema")
+        })
+        .collect();
+    assert!(schemas[0].contains("\"score\""), "{schemas:?}");
+    assert!(schemas[1].contains("\"label\""), "{schemas:?}");
 }
 
 #[tokio::test]
@@ -437,7 +598,7 @@ async fn a_denied_run_never_reaches_the_harness() {
             r#"import agents from "submilli:agents";
                function main(): string {
                  try {
-                   agents.run("deployer", "ship it");
+                   agents.runText("deployer", "ship it");
                    return "ran";
                  } catch (e: PermissionDeniedError) {
                    return "denied";
@@ -480,7 +641,7 @@ async fn agent_and_skill_values_stringify_their_properties() {
         .expect("program completes");
     assert_eq!(
         agents,
-        r#"{"name":"researcher","description":"Finds sources"}"#
+        r#"{"description":"Finds sources","name":"researcher"}"#
     );
     let skills = Harness::default()
         .skills(FakeSkills::new())
@@ -504,7 +665,7 @@ async fn agent_and_skill_values_stringify_their_properties() {
 async fn harness_failures_and_a_missing_provider_are_catchable() {
     let source = r#"import agents from "submilli:agents";
         function main(): string {
-          try { agents.run("researcher", "go"); return "ran"; }
+          try { agents.runText("researcher", "go"); return "ran"; }
           catch (e) { return e.message; }
         }"#;
     let failed = Harness::default()
@@ -517,7 +678,7 @@ async fn harness_failures_and_a_missing_provider_are_catchable() {
         .expect("program completes");
     assert_eq!(
         failed,
-        "agents.run: agent `researcher` failed: step limit reached"
+        "agents.runText: agent `researcher` failed: step limit reached"
     );
 
     let unconfigured = Harness::default()
@@ -737,21 +898,8 @@ fn an_unknown_type_argument_is_refused_in_agents_words() {
 #[test]
 fn a_parsed_script_typechecks_against_an_enabling_set() {
     let source = "import { list } from \"submilli:skills\";\nfunction main(): void { list(); }\n";
-    let parsed = crate::parse_script(source, crate::FileId(0));
-    crate::compile::typecheck_parsed_checked(
-        source,
-        &parsed,
-        &harness_stdlib().package_declarations(),
-    )
-    .expect("skills is available");
-    assert!(
-        crate::compile::typecheck_parsed_checked(
-            source,
-            &parsed,
-            &Stdlib::core().package_declarations()
-        )
-        .is_err()
-    );
+    typecheck_with(source, harness_stdlib()).expect("skills is available");
+    assert!(typecheck_with(source, Stdlib::core()).is_err());
 }
 
 #[test]
@@ -762,13 +910,27 @@ fn a_package_compiles_against_an_enabling_set() {
         path: crate::ModulePath::from("lib"),
         source,
     }];
-    crate::compile::compile_package_with_transitive_checked_for(
-        harness_stdlib(),
-        "@pied-piper/fanout",
-        crate::ModulePath::from("lib"),
-        &modules,
-        &[],
-        &[],
+    let declarations = harness_stdlib().package_declarations();
+    let stdlib_refs: Vec<&crate::PackageDeclaration> = declarations.iter().collect();
+    let sources = crate::compile::package_sources(&modules).unwrap();
+    let package_modules = crate::compile::package_modules(&sources);
+    let runtime = crate::runtime_declarations();
+    let root = crate::ModulePath::from("lib");
+    crate::compile::compile_package_request(
+        &crate::EngineFrontEnd,
+        &crate::PackageRequest {
+            name: "@pied-piper/fanout",
+            root_module: &root,
+            modules: &package_modules,
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib_refs,
+            dependencies: &[],
+            transitive: &[],
+            config: None,
+            surface: crate::PackageSurface::Public,
+        },
     )
     .expect("agents is importable");
     assert!(
@@ -959,4 +1121,77 @@ async fn an_oversized_name_is_refused_with_a_short_message() {
         .expect("program completes");
     assert!(out.contains("at most 4096 bytes"), "{out}");
     assert!(out.len() < 600, "{}", out.len());
+}
+
+#[tokio::test]
+async fn agent_listing_objects_preserve_shape_and_identity() {
+    let result = Harness::default()
+        .agents(FakeAgents::listing(Ok(two_agents())))
+        .run(
+            r#"
+        import * as agents from "submilli:agents";
+        function main(): string {
+            const item = agents.list()[0];
+            const absent = agents.list()[1];
+            assert(absent.description === undefined, "missing description value");
+            assert(Object.keys(absent).includes("description"), "missing description retains key");
+            assert(!JSON.stringify(absent).includes("description"), "JSON omits undefined description");
+            const record = item as Record<string, unknown>;
+            const subset = item as { name: string };
+            assert(record === item && subset === item, "identity");
+            assert(record["name"] === item.name, "indexed name");
+            assert(Object.keys(item).sort().join(",") === "description,name", "present fields");
+            return "ok";
+        }
+    "#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[tokio::test]
+async fn skill_listing_objects_are_structural() {
+    let result = Harness::default()
+        .skills(FakeSkills::new())
+        .run(
+            r#"
+        import * as skills from "submilli:skills";
+        function main(): string {
+            const item = skills.list()[0];
+            const absent = skills.list()[1];
+            assert(absent.description === undefined, "missing description value");
+            assert(Object.keys(absent).includes("description"), "missing description retains key");
+            assert(!JSON.stringify(absent).includes("description"), "JSON omits undefined description");
+            const record = item as Record<string, unknown>;
+            assert(record === item, "identity");
+            assert(record["name"] === item.name, "indexed name");
+            assert(Object.keys(item).sort().join(",") === "description,name", "present fields");
+            return "ok";
+        }
+    "#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn loaded_skill_cannot_be_used_as_a_shape() {
+    let errors = compile_errors(
+        r#"
+        import * as skills from "submilli:skills";
+        function main(): void {
+            const info: skills.SkillInfo = skills.load("review");
+            console.log(info.name);
+        }
+    "#,
+        harness_stdlib(),
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("expected `SkillInfo`, got `Skill`")),
+        "{errors:?}"
+    );
 }

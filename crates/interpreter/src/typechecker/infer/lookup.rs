@@ -28,9 +28,6 @@ pub(super) enum MemberFieldMiss {
     /// It declares it as a method. A union read resolves by field name at
     /// runtime; methods live in the vtable, not the field payload.
     Method,
-    /// A host interface's property, reachable only through a getter import
-    /// keyed to that one interface.
-    HostDispatched,
 }
 
 impl<'a> Inferer<'a> {
@@ -112,6 +109,7 @@ impl<'a> Inferer<'a> {
             registry: &self.type_registry,
             limits: &self.type_limits,
             strict_subtype: false,
+            generic_constraints: &self.generic_constraints,
         }
     }
 
@@ -119,24 +117,49 @@ impl<'a> Inferer<'a> {
         &self,
         recv_ty: &Type,
         name: &str,
-    ) -> Option<(
-        MethodSig,
-        BTreeMap<String, Type>,
-        crate::MangledName,
-        crate::Dispatch,
-    )> {
+    ) -> Option<super::expr::FoundMethod> {
+        self.find_member(recv_ty, crate::MemberKey::Named(name))
+    }
+
+    /// The call signature of an interface-typed callee.
+    pub(super) fn find_call_signature(&self, recv_ty: &Type) -> Option<super::expr::FoundMethod> {
+        self.find_member(recv_ty, crate::MemberKey::Call)
+    }
+
+    /// The construct signature `new (…)` of an interface-typed callee.
+    pub(super) fn find_construct_signature(
+        &self,
+        recv_ty: &Type,
+    ) -> Option<super::expr::FoundMethod> {
+        self.find_member(recv_ty, crate::MemberKey::Construct)
+    }
+
+    pub(super) fn find_member(
+        &self,
+        recv_ty: &Type,
+        key: crate::MemberKey<'_>,
+    ) -> Option<super::expr::FoundMethod> {
+        if let Some(members) = recv_ty.primitive_union_members() {
+            return self.find_primitive_union_method(&members, key);
+        }
+        if let Some(members) = recv_ty.interface_instance_union_members() {
+            return self.find_interface_instances_method(members, key);
+        }
+        if recv_ty.is_regexp_match_array() {
+            return self.find_member(&Type::Array(Box::new(Type::regexp_element())), key);
+        }
         let array_view = recv_ty.array_like_union_view();
         let recv_ty = array_view.as_ref().unwrap_or(recv_ty);
         let (mangled, _package, interface_name, args) = recv_ty.interface_routing()?;
         let sym = self.lookup_structural_type(&mangled, interface_name)?;
         match &sym.kind {
             TypeKind::Interface {
-                generics,
-                methods,
-                dispatch,
-                ..
+                generics, dispatch, ..
             } => {
-                let Some(sig) = methods.get(name) else {
+                let Some(sig) = sym.kind.interface_member(key) else {
+                    let crate::MemberKey::Named(name) = key else {
+                        return None;
+                    };
                     return self.undeclared_interface_to_string(sym, name, *dispatch);
                 };
                 let mut sig = sig.clone();
@@ -152,6 +175,9 @@ impl<'a> Inferer<'a> {
                 Some((sig, bindings, sym.mangled_name.clone(), *dispatch))
             }
             TypeKind::Class { .. } => {
+                let crate::MemberKey::Named(name) = key else {
+                    return None;
+                };
                 let Some(resolved) = self.class_method_in_chain(&sym.mangled_name, &args, name)
                 else {
                     // Universal vtable methods: every class instance answers
@@ -161,8 +187,9 @@ impl<'a> Inferer<'a> {
                     if matches!(name, "toString" | "toJson") {
                         return Some((
                             MethodSig {
+                                overloads: Vec::new(),
                                 optional: false,
-                                generics: Vec::new(),
+                                generics: Default::default(),
                                 params: Vec::new(),
                                 ret: Type::String,
                                 predicate: None,
@@ -193,14 +220,120 @@ impl<'a> Inferer<'a> {
         }
     }
 
-    /// `toString` on a value of a program-declared interface that doesn't declare it.
+    /// Primitive methods with a common parameter prefix share the longest
+    /// signature: members with fewer parameters ignore trailing arguments.
+    /// Runtime member lookup dispatches to the actual primitive receiver.
+    fn find_primitive_union_method(
+        &self,
+        members: &[Type],
+        key: crate::MemberKey<'_>,
+    ) -> Option<(
+        MethodSig,
+        BTreeMap<String, Type>,
+        crate::MangledName,
+        crate::Dispatch,
+    )> {
+        let methods = members
+            .iter()
+            .map(|member| self.find_member(member, key))
+            .collect::<Option<Vec<_>>>()?;
+        let mut combined = methods
+            .iter()
+            .max_by_key(|method| method.0.params.len())?
+            .clone();
+        if methods.iter().any(|method| {
+            !method.0.generics.is_empty()
+                || method.0.params.iter().any(|param| param.rest)
+                || method
+                    .0
+                    .params
+                    .iter()
+                    .zip(&combined.0.params)
+                    .any(|(own, common)| own.ty != common.ty)
+        }) {
+            return None;
+        }
+        combined.0.ret = Type::union(methods.iter().map(|method| method.0.ret.clone()).collect());
+        Some(combined)
+    }
+
+    /// A method of a union whose members are all instances of one interface
+    /// (`Iterator<number> | Iterator<string>`): each member is a value of the
+    /// interface, so the call dispatches as on one instance. The members'
+    /// signatures, with their own type arguments substituted, must take the
+    /// same parameters; the call returns the union of their results. Method
+    /// generics and differing type guards stay unsupported.
+    fn find_interface_instances_method(
+        &self,
+        members: &[Type],
+        key: crate::MemberKey<'_>,
+    ) -> Option<(
+        MethodSig,
+        BTreeMap<String, Type>,
+        crate::MangledName,
+        crate::Dispatch,
+    )> {
+        let mut sigs = Vec::new();
+        let mut interface: Option<crate::MangledName> = None;
+        for member in members {
+            let (sig, bindings, mangled, dispatch) = self.find_member(member, key)?;
+            if dispatch != crate::Dispatch::VTable
+                || sig
+                    .signatures()
+                    .any(|signature| !signature.generics.is_empty())
+            {
+                return None;
+            }
+            if *interface.get_or_insert_with(|| mangled.clone()) != mangled {
+                return None;
+            }
+            sigs.push(
+                super::classes::substitute_method_sig(&sig, &bindings, &self.type_limits).ok()?,
+            );
+        }
+        let mangled = interface?;
+        let mut signatures: Vec<_> = sigs
+            .first()?
+            .signatures()
+            .map(|sig| (sig, Vec::new()))
+            .collect();
+        for sig in &sigs {
+            if sig.overloads.len() + 1 != signatures.len() {
+                return None;
+            }
+            for ((combined, returns), other) in signatures.iter_mut().zip(sig.signatures()) {
+                if !self.type_limits.spend_work(1)
+                    || combined.params != other.params
+                    || combined.predicate != other.predicate
+                    || combined.optional != other.optional
+                {
+                    return None;
+                }
+                returns.push(other.ret);
+            }
+        }
+        let mut signatures = signatures.into_iter().map(|(mut sig, returns)| {
+            sig.ret = Type::union(returns);
+            sig
+        });
+        let mut combined = signatures.next()?;
+        for signature in signatures {
+            combined.append_signatures(signature);
+        }
+        Some((combined, BTreeMap::new(), mangled, crate::Dispatch::VTable))
+    }
+
+    /// `toString` on a structural interface that does not declare it.
     ///
     /// Every non-null value answers `toString` (spec §1.6). Such a value is an
     /// object, so the call dispatches as `Object`'s does, through vtable slot 0: the
     /// value's own `toString`, else `"[object Object]"`. An interface whose
     /// `toString` is a property keeps that property's rules, so an optional one
-    /// still needs a guard. The runtime's own interfaces stay out: their host
-    /// values would print `[object Object]` where JS names the class.
+    /// still needs a guard. Data-only runtime shapes use the same object path,
+    /// and so does `Iterator`, whose built-in values print their JavaScript tag
+    /// (`[object Array Iterator]`). Other runtime interfaces keep their own
+    /// method contracts: their host values would print `[object Object]` where
+    /// JavaScript names the class.
     fn undeclared_interface_to_string(
         &self,
         sym: &crate::TypeSymbol,
@@ -212,13 +345,19 @@ impl<'a> Inferer<'a> {
         crate::MangledName,
         crate::Dispatch,
     )> {
-        let TypeKind::Interface { properties, .. } = &sym.kind else {
+        let TypeKind::Interface {
+            properties,
+            methods,
+            ..
+        } = &sym.kind
+        else {
             return None;
         };
         let is_runtime_interface = sym.mangled_name.as_str().starts_with("submilli:");
+        let prints_its_tag = sym.mangled_name == crate::mangle::prelude("Iterator");
         if name != "toString"
             || dispatch != crate::Dispatch::VTable
-            || is_runtime_interface
+            || (is_runtime_interface && !methods.is_empty() && !prints_its_tag)
             || properties.contains_key(name)
         {
             return None;
@@ -226,6 +365,7 @@ impl<'a> Inferer<'a> {
         let object = Type::Object {
             fields: BTreeMap::new(),
             index: None,
+            more_indexes: Vec::new(),
         };
         self.find_method(&object, name)
     }
@@ -245,6 +385,10 @@ impl<'a> Inferer<'a> {
         crate::MangledName,
         crate::Dispatch,
     )> {
+        if recv_ty.is_regexp_match_array() && name == "length" {
+            return self
+                .lookup_interface_property(&Type::Array(Box::new(Type::regexp_element())), name);
+        }
         let original_recv_ty = recv_ty;
         let array_view = recv_ty.array_like_union_view();
         let recv_ty = array_view.as_ref().unwrap_or(recv_ty);
@@ -272,12 +416,10 @@ impl<'a> Inferer<'a> {
     /// Field read type for one member of a union receiver, resolved by the same
     /// authority the single-member receiver uses — the interface's *property*
     /// map, not its methods; `class_field_visible`, so module-scoped privacy
-    /// still applies. Compare `narrow_scopes::narrow_source_field_ty`, which
-    /// answers the same question for a *narrow source*: it accepts any
-    /// interface dispatch and skips `null` members, because it is rebuilding a
-    /// read the access site already accepted rather than deciding one.
+    /// still applies. Built-in properties use the same declared read type;
+    /// codegen selects their getter from the live receiver.
     ///
-    /// The `Err` carries which of the three rejections it was, produced at the
+    /// The `Err` carries the rejection reason, produced at the
     /// site that knows. The caller turns it into a diagnostic naming the member;
     /// it must not fall back to a laxer lookup, or the read would compile to a
     /// shape scan for something the member doesn't carry.
@@ -289,37 +431,36 @@ impl<'a> Inferer<'a> {
         if self.find_method(member, field).is_some() {
             return Err(MemberFieldMiss::Method);
         }
-        match member.peel() {
-            Type::Object { fields, index } => fields
+        if let Some((_, fields)) = super::assignable::hybrid_parts(member) {
+            return fields
                 .get(field)
                 .map(ObjectField::read_ty)
-                .or_else(|| index.as_ref().map(crate::IndexSignature::read_ty))
-                .ok_or(MemberFieldMiss::Absent),
-            Type::InterfaceRef { .. } => {
-                let Some((sig, bindings, _, dispatch)) =
-                    self.lookup_interface_property(member, field)
-                else {
-                    // An index signature backs every name it doesn't declare.
-                    return self
-                        .resolver()
-                        .index_signature(member)
+                .ok_or(MemberFieldMiss::Absent);
+        }
+        if field == "length"
+            && let Some(ty) = super::expr::tuple_receiver_length_type(member)
+        {
+            return Ok(ty);
+        }
+        if let Some((sig, bindings, _, _)) = self.lookup_interface_property(member, field) {
+            let ty = substitute_or_record(&sig.ty, &bindings, &self.type_limits);
+            return Ok(ObjectField::widen_optional(sig.optional, ty));
+        }
+        match member.peel() {
+            Type::Object { fields, .. } => fields
+                .get(field)
+                .map(ObjectField::read_ty)
+                .or_else(|| {
+                    self.resolver()
+                        .index_for_name(member, field)
                         .map(|index| index.read_ty())
-                        .ok_or(MemberFieldMiss::Absent);
-                };
-                // Every user-declared interface is VTable-dispatched and reads
-                // through the shape scan, which is what a union receiver can
-                // emit. A Direct/Static one reads through a getter import keyed
-                // by its own interface — a union has no single key.
-                if dispatch != crate::Dispatch::VTable {
-                    return Err(MemberFieldMiss::HostDispatched);
-                }
-                let ty = if bindings.is_empty() {
-                    sig.ty.clone()
-                } else {
-                    substitute_or_record(&sig.ty, &bindings, &self.type_limits)
-                };
-                Ok(ObjectField::widen_optional(sig.optional, ty))
-            }
+                })
+                .ok_or(MemberFieldMiss::Absent),
+            Type::InterfaceRef { .. } => self
+                .resolver()
+                .index_for_name(member, field)
+                .map(|index| index.read_ty())
+                .ok_or(MemberFieldMiss::Absent),
             Type::ClassRef { mangled, args, .. } => {
                 let (sig, _decl) = self
                     .class_field_visible(mangled, args, field)
@@ -328,6 +469,12 @@ impl<'a> Inferer<'a> {
             }
             _ => Err(MemberFieldMiss::Absent),
         }
+    }
+
+    /// A structural field carrier or a built-in with the requested property.
+    /// Built-ins read through their live carrier rather than a shape payload.
+    pub(super) fn can_read_union_field(&self, member: &Type, field: &str) -> bool {
+        Self::is_field_bearing(member) || self.lookup_interface_property(member, field).is_some()
     }
 
     /// The field map of one union member, expanded through the type registry so
@@ -408,14 +555,17 @@ impl<'a> Inferer<'a> {
                 && args.iter().all(|a| self.name_resolves_here(a));
         }
         match ty.peel() {
-            Type::Object { fields, index } => {
-                index
-                    .as_ref()
-                    .is_none_or(|i| self.name_resolves_here(&i.value))
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                crate::stored_index_signatures(index, more_indexes)
+                    .all(|i| self.name_resolves_here(&i.value))
                     && fields.values().all(|f| self.name_resolves_here(&f.ty))
             }
             Type::Array(elem) => self.name_resolves_here(elem),
-            Type::Tuple(elements) => elements.iter().all(|e| self.name_resolves_here(e)),
+            Type::Tuple(elements) => elements.all_types().all(|e| self.name_resolves_here(e)),
             Type::Union(elements) => elements.iter().all(|e| self.name_resolves_here(e)),
             Type::Function { params, ret, .. } => {
                 params.iter().all(|p| self.name_resolves_here(p)) && self.name_resolves_here(ret)
@@ -461,12 +611,15 @@ impl<'a> Inferer<'a> {
             return None;
         }
         match member.peel() {
-            Type::Object { fields, index } => {
+            Type::Object { fields, .. } => {
                 let Some(f) = fields.get(field) else {
-                    return index.as_ref().map(|i| FieldWrite {
-                        ty: (*i.value).clone(),
-                        writable: !i.readonly,
-                    });
+                    return self
+                        .resolver()
+                        .index_for_name(member, field)
+                        .map(|i| FieldWrite {
+                            ty: *i.value,
+                            writable: !i.readonly,
+                        });
                 };
                 Some(FieldWrite {
                     ty: ObjectField::widen_optional(f.optional, f.ty.clone()),
@@ -564,7 +717,7 @@ impl<'a> Inferer<'a> {
         matches!(
             member.peel(),
             Type::Object { .. } | Type::InterfaceRef { .. } | Type::ClassRef { .. }
-        )
+        ) || super::assignable::is_hybrid(member)
     }
 
     pub(super) fn find_property(
@@ -604,6 +757,10 @@ impl<'a> Inferer<'a> {
                 args,
                 ..
             } => self.structural_form(mangled, name, args),
+            // A hybrid's properties are those of its object members.
+            Type::Intersection(_) => {
+                super::assignable::hybrid_parts(recv_ty).map(|(_, fields)| fields)
+            }
             _ => None,
         }
     }
@@ -637,8 +794,17 @@ impl<'a> Inferer<'a> {
             generics.iter().cloned().zip(args.iter().cloned()).collect();
         let mut result: BTreeMap<String, ObjectField> = BTreeMap::new();
         for (name, sig) in methods {
-            // Method-level generics can't be represented as object-literal field shapes.
+            // A generic method is a field of a generic function type.
             if !sig.generics.is_empty() {
+                result.insert(
+                    name.clone(),
+                    ObjectField {
+                        ty: self.resolver().method_value_type(sig, &bindings),
+                        optional: sig.optional,
+                        readonly: true,
+                        method: true,
+                    },
+                );
                 continue;
             }
             let params: Vec<Type> = sig
@@ -656,6 +822,7 @@ impl<'a> Inferer<'a> {
                 name.clone(),
                 ObjectField {
                     ty: Type::Function {
+                        generics: Default::default(),
                         params,
                         ret: Box::new(ret),
                         predicate: None,
@@ -724,12 +891,14 @@ fn restrict_to_reads(mut sig: MethodSig, generics: &[String]) -> Option<MethodSi
 fn readonly_callback_arrays(ty: &Type, generics: &[String]) -> Type {
     match ty {
         Type::Function {
+            generics: own,
             params,
             optional,
             ret,
             predicate,
             has_rest,
         } => Type::Function {
+            generics: own.clone(),
             optional: *optional,
             params: params
                 .iter()
@@ -761,6 +930,7 @@ fn readonly_callback_arrays(ty: &Type, generics: &[String]) -> Type {
 /// `ReadonlyMap`, as tsc declares it.
 fn readonly_callback_receivers(ty: &Type, mangled: &crate::MangledName) -> Type {
     let Type::Function {
+        generics,
         params,
         optional,
         ret,
@@ -771,6 +941,7 @@ fn readonly_callback_receivers(ty: &Type, mangled: &crate::MangledName) -> Type 
         return ty.clone();
     };
     Type::Function {
+        generics: generics.clone(),
         optional: *optional,
         params: params
             .iter()
@@ -795,16 +966,18 @@ fn generic_flows_in(ty: &Type, generics: &[String]) -> bool {
         Type::Function { ret, .. } => generic_flows_in(ret, generics),
         Type::Array(element) | Type::Readonly(element) => generic_flows_in(element, generics),
         Type::Tuple(tuple) => tuple
-            .elements
-            .iter()
+            .all_types()
             .any(|element| generic_flows_in(element, generics)),
         Type::Union(elements) => elements
             .iter()
             .any(|element| generic_flows_in(element, generics)),
-        Type::Object { fields, index } => {
-            index
-                .as_ref()
-                .is_some_and(|index| generic_flows_in(&index.value, generics))
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            crate::stored_index_signatures(index, more_indexes)
+                .any(|index| generic_flows_in(&index.value, generics))
                 || fields
                     .values()
                     .any(|field| generic_flows_in(&field.ty, generics))

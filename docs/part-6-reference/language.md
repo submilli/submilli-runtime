@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "4b12bc7c7f6a7cd396b4f7b20a62dc0b7ae90fa53449387948384198269cbf4c"
+  contentHash: "bbd2ae84d86b84c8e57392009968c2a986e583c414dbbe006eaca3f0be70ccd1"
   confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
@@ -63,7 +63,7 @@ checked against the Blueprint.
 
 ### `unknown` instead of `any`
 
-`JSON.parse` and `response.json()` return `unknown`, and Submilli has no
+`JSON.parse` and an untyped `response.json()` return `unknown`, and Submilli has no
 `any`, so data from outside can't bypass type checking and fail later in the
 program. Narrow an `unknown` value with `typeof`, `Array.isArray`,
 `instanceof`, `in`, `=== null`, or `=== undefined`, or cast it with `as`:
@@ -71,6 +71,12 @@ program. Narrow an `unknown` value with `typeof`, `Array.isArray`,
 ```typescript
 const tickets = JSON.parse(text) as Ticket[];
 ```
+
+An annotated `const` or `let` initialized directly by `JSON.parse` performs
+the same runtime check: `const tickets: Ticket[] = JSON.parse(text)` checks
+every element and throws `TypeError` on a mismatch. This shorthand applies
+only to binding initializers. Assignments, arguments, returns, and values
+already held as `unknown` still require narrowing or an explicit cast.
 
 ### `as` checks the value
 
@@ -150,10 +156,13 @@ callback as `() => void` does not change its runtime result.
 
 ### JSON and stored values
 
-JSON has no undefined value. `JSON.stringify` omits undefined object
-properties, writes undefined array elements as JSON null, and returns
-undefined for top-level undefined. Parsing JSON null produces null. HTTP calls use undefined for no body and
-explicit null for the JSON body `null`.
+JSON has no undefined value. `JSON.stringify` is `string` for every argument.
+It omits undefined object properties and writes undefined array elements as
+JSON null. A top-level `undefined` or function has no JSON text: a check, or
+a place whose type names `undefined` (`string | undefined`, not `unknown`),
+reads that as `undefined`; anywhere else the call throws `MissingValueError`.
+Parsing JSON null produces null.
+HTTP calls use undefined for no body and explicit null for the JSON body `null`.
 
 Generated input schemas include only JSON-representable members of a union.
 An `a: string | undefined` property stays required; `a?: string` is optional.
@@ -178,8 +187,10 @@ fs.writeText("notes.md", summarize(page));
 
 ### `Record<string, V>` for runtime keys
 
-An object whose keys are known only at runtime is a `Record<string, V>`, and
-reading a missing key gives `undefined` (the read type is `V | undefined`):
+An object whose keys are known only at runtime is a `Record<string, V>`.
+Reading a key gives `V`, as in TypeScript's `--strict`. A check where you read
+a missing key sees `undefined`: `??`, `===` and `!==`, `!`, `||`, a test,
+`?.` and `typeof`. Any other read of a missing key throws `MissingValueError`:
 
 ```typescript
 const counts: Record<string, number> = {};
@@ -195,8 +206,8 @@ for (const word of words) {
 | `==` and `!=` | Strict, like `===` and `!==`, so `1 == "1"` and `x == null` are compile errors |
 | `+` with a string | Concatenates another string, a number, or an `Error`, converted as `String(x)` converts it (`"n=" + 1.5` is `"n=1.5"`, `"err " + e` is `"err Error: <message>"`). A boolean, a bigint, `null`, `undefined`, or an object is a compile error: write `String(x)` or a template literal |
 | Return types | Declared on functions and methods; arrow functions infer them |
-| `items[i]` | Out-of-range reads and writes throw `RangeError`. `items.at(i)` returns `undefined`. `push` appends |
-| `text[i]` | Reads one UTF-16 code unit as a string; out of range it throws `RangeError`. `text.charAt(i)` returns `""` |
+| `items[i]` | An out-of-range read is missing, as a record key is: checked where you read it (`items[i] ?? d`) it is `undefined`, and otherwise it throws `MissingValueError`. An out-of-range write throws `RangeError`. `items.at(i)` returns `undefined`. `push` appends |
+| `text[i]` | Reads one UTF-16 code unit as a string. Out of range it is missing, as `items[i]` is. `text.charAt(i)` returns `""` |
 | `let x: T;` | Needs an initializer unless `T` includes `undefined` |
 | Runtime APIs | The standard library and Submilli Packages, in place of Node.js APIs, browser globals, and npm |
 | Dates and times | `Temporal`, in place of `Date` |

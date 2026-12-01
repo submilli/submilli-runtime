@@ -3,7 +3,9 @@
 use interpreter::runtime::durable::RunId;
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,6 +14,7 @@ use interpreter::runtime::limits::ExecutionUsage;
 
 use anyhow::{Context, anyhow};
 use interpreter::runtime::{
+    ApprovalError, ApprovalOutcome, ApprovalProvider, ApprovalRequest,
     DEFAULT_MAX_EMBEDDING_REQUESTS, DEFAULT_MAX_EXECUTION_EMBEDDING_TOKENS,
     DEFAULT_MAX_EXECUTION_TOKENS, EmbeddingLimits, EmbeddingTokenBudget, ExecutionTokenBudget,
     HttpClient, LinkedPackageModule, LlmLimits, McpTransport, NetworkPolicy, ReqwestHttpClient,
@@ -46,7 +49,7 @@ pub struct Args {
     #[arg(long)]
     fuel: Option<u64>,
 
-    /// Print fuel, peak accounted memory, and timings to stderr after execution.
+    /// Print fuel, peak accounted memory, timings, and the run cost to stderr after execution.
     #[arg(long)]
     report: bool,
 
@@ -54,7 +57,8 @@ pub struct Args {
     #[arg(long = "max-stack")]
     max_stack: Option<usize>,
 
-    /// Wall-clock deadline in milliseconds. Omit for no deadline.
+    /// Wall-clock deadline in milliseconds. Time spent waiting at an approval
+    /// prompt doesn't count. Omit for no deadline.
     #[arg(long)]
     timeout: Option<u64>,
 
@@ -70,6 +74,9 @@ pub struct Args {
     /// unrestricted (allow-all). `store:` secrets resolve from the local
     /// secret store, and authenticated
     /// `@mcp/<server>` servers are called in-process — no running server needed.
+    /// A call an `ask-human` or `ask-admin` rule matches is asked about on the
+    /// terminal: `y` approves, anything else denies. Without a terminal to ask on,
+    /// it is denied.
     #[arg(long)]
     blueprint: Option<PathBuf>,
 
@@ -90,7 +97,7 @@ pub struct Args {
     #[arg(long, value_name = "TOKENS")]
     max_llm_tokens: Option<u64>,
 
-    /// Prompts one `llm.batch` dispatches at once. [default: 4]
+    /// Prompts one `llm.batch` or `llm.texts` dispatches at once. [default: 4]
     /// Env: `$SUBMILLI_MAX_LLM_CONCURRENCY`.
     #[arg(long, value_name = "PROMPTS")]
     max_llm_concurrency: Option<usize>,
@@ -282,6 +289,17 @@ fn exit_status_of(err: &wasmtime::Error) -> u8 {
 }
 
 pub fn execute(args: Args) -> anyhow::Result<ExitCode> {
+    // The engine's warnings are for whoever runs the program, as a server's are for
+    // its operator. `RUST_LOG` replaces the filter.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "submilli_engine=warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .without_time()
+        .with_target(false)
+        .try_init();
     // `None` means "build the real HTTP dispatch below, once the blueprint and
     // the secret store it needs are in hand". A test passes `Some(fake)` to
     // drive `llm.call` without a socket.
@@ -359,15 +377,17 @@ fn execute_on_this_thread(
         },
         None => Arc::new(VarBindings::new()),
     };
-    let package_artifacts = match blueprint.as_ref() {
+    let parsed = crate::commands::front_end().parse_script(source.clone(), file);
+    let mut stdlib = interpreter::runtime::stdlib_package_declarations();
+    let (direct_packages, package_artifacts) = match blueprint.as_ref() {
         Some(bp) => match load_blueprint_packages(bp) {
-            Ok(artifacts) => artifacts,
+            Ok(artifacts) => (bp.packages.clone(), artifacts),
             Err(err) => {
                 eprintln!("error: {err}");
                 return Ok(ExitCode::from(1));
             }
         },
-        None => Vec::new(),
+        None => load_project_packages(&*parsed, &stdlib)?,
     };
     register_package_sources(&mut sources, &package_artifacts)?;
 
@@ -375,21 +395,13 @@ fn execute_on_this_thread(
     // linked but stay out of the script's importable surface.
     let package_refs: Vec<_> = package_artifacts
         .iter()
-        .filter(|artifact| {
-            blueprint
-                .as_ref()
-                .is_some_and(|bp| bp.packages.contains(&artifact.metadata.package_name))
-        })
+        .filter(|artifact| direct_packages.contains(&artifact.metadata.package_name))
         .map(|artifact| &artifact.package_declaration)
         .collect();
 
     let transitive_refs: Vec<_> = package_artifacts
         .iter()
-        .filter(|artifact| {
-            !blueprint
-                .as_ref()
-                .is_some_and(|bp| bp.packages.contains(&artifact.metadata.package_name))
-        })
+        .filter(|artifact| !direct_packages.contains(&artifact.metadata.package_name))
         .map(|artifact| &artifact.package_declaration)
         .collect();
 
@@ -448,24 +460,25 @@ fn execute_on_this_thread(
     }
     let mcp_defs = mcp_catalog.defs_refs();
     let git_enabled = blueprint.as_ref().is_some_and(|bp| bp.git.is_some());
-    let parsed = interpreter::parse_script(&source, file);
-    let mut stdlib = interpreter::runtime::stdlib_package_declarations();
     stdlib.retain(|decl| git_enabled || decl.package_name != "submilli:git");
-    let compiled = interpreter::compile::compile_parsed_script_with_transitive(
-        &source,
-        &filename,
-        &parsed,
-        &stdlib,
-        &package_refs,
-        &mcp_defs,
-        &transitive_refs,
-    );
+    let stdlib_refs: Vec<&interpreter::PackageDeclaration> = stdlib.iter().collect();
+    let request = interpreter::ScriptRequest {
+        dependencies: &package_refs,
+        transitive: &transitive_refs,
+        mcp: &mcp_defs,
+        ..interpreter::script_request(&stdlib_refs)
+    };
+    let compiled = interpreter::compile::compile_parsed_script(parsed, &filename, &request);
     let compiled = match compiled {
         Ok(compiled) => {
             crate::commands::check::render(&compiled.warnings, &sources)?;
             compiled
         }
-        Err(diags) => {
+        Err(error) => {
+            let mut diags = error.into_diagnostics(file);
+            if let Err(error) = add_import_suggestions(&source, &mut diags, blueprint.as_deref()) {
+                tracing::warn!(%error, "import hint lookup failed");
+            }
             crate::commands::check::render(&diags, &sources)?;
             return Ok(ExitCode::from(1));
         }
@@ -497,14 +510,17 @@ fn execute_on_this_thread(
         }
         vfs = vfs.with_measured_limit(limit, measured.ok());
     }
-    // Use with_vfs_and_cap directly rather than RuntimeConfig::run to keep console output streaming, not buffered.
-    let mut data = StoreData::with_vfs_and_cap(RunId::generate()?, vfs, cfg.max_store_bytes);
+    // Use with_vfs_and_config directly rather than RuntimeConfig::run to keep console output streaming, not buffered.
+    let mut data = StoreData::with_vfs_and_config(RunId::generate()?, vfs, &cfg);
     data.variables = Arc::clone(&variables);
     data.vfs_info.size_limit = size_limit;
     data.install_type_info(compiled.type_info.clone());
     if let Some(bp) = &blueprint {
         data.git = submilli_shared::resolve_git(bp, &variables)?;
         data.security_check = Arc::new(PolicyCheck::with_variables(bp.clone(), variables));
+        if TerminalApprovalProvider::can_ask() {
+            data.approval_provider = Some(Arc::new(TerminalApprovalProvider));
+        }
         data.auth_proxy = Arc::new(BlueprintAuthProxy::new(bp.clone(), secret_store.clone()));
         data.secret_provider = Arc::new(BlueprintSecretProvider::new(
             bp.clone(),
@@ -588,7 +604,7 @@ fn execute_on_this_thread(
         install_runtime_async(&mut linker, &mut store).await?;
         // Installing a package runs its top-level statements, so the deadline
         // covers them as it covers the program's.
-        let _watchdog = cfg.arm_timeout(&engine)?;
+        let _watchdog = arm_timeout_excluding_waits(&cfg, &engine, &mut store)?;
         install_package_modules_async(&mut linker, &mut store, &linked_packages).await?;
         let instance = instantiate_program_async(&linker, &mut store, &module).await?;
         dispatch_main_async(&mut store, &instance).await
@@ -630,6 +646,12 @@ fn execute_on_this_thread(
             compile_elapsed.as_millis(),
             run_elapsed.as_millis(),
         );
+        let cost = blueprint
+            .as_deref()
+            .and_then(|blueprint| submilli_shared::cost::price_run(blueprint, store.data()));
+        for line in cost.iter().flat_map(submilli_shared::cost::RunCost::lines) {
+            eprintln!("{line}");
+        }
     }
     exit
 }
@@ -716,6 +738,86 @@ fn named_volume_refusal(blueprint: &Blueprint) -> Option<String> {
     ))
 }
 
+fn add_import_suggestions(
+    source: &str,
+    diagnostics: &mut [interpreter::Diagnostic],
+    blueprint: Option<&Blueprint>,
+) -> anyhow::Result<()> {
+    if !interpreter::import_suggestions::ImportSuggestions::needed(diagnostics) {
+        return Ok(());
+    }
+    let mut packages = std::collections::BTreeSet::new();
+    if let Some(blueprint) = blueprint {
+        packages.clone_from(&blueprint.packages);
+    } else {
+        packages = project_package_versions()?.into_keys().collect();
+    }
+    let suggestions = submilli_build::import_suggestions::ImportSuggestionSource::new(
+        PackageStore::default(),
+        packages,
+        blueprint.is_some_and(|blueprint| blueprint.git.is_some()),
+    );
+    for error in suggestions.enrich(source, diagnostics) {
+        tracing::warn!(%error, "import hint lookup failed");
+    }
+    Ok(())
+}
+
+fn project_package_versions() -> anyhow::Result<BTreeMap<String, Option<String>>> {
+    let cwd = std::env::current_dir().context("resolving project directory")?;
+    let Some(path) = submilli_build::find_manifest_upwards(&cwd) else {
+        return Ok(BTreeMap::new());
+    };
+    let manifest = submilli_build::load_manifest(&path)
+        .map_err(|diagnostics| anyhow!("cannot read {}: {diagnostics:?}", path.display()))?;
+    let dependencies = manifest.dependencies.iter().map(|(name, source)| {
+        let version = match source {
+            submilli_build::DependencySource::Version(version) => Some(version.as_str().to_owned()),
+            submilli_build::DependencySource::Github { .. } => None,
+        };
+        (name.as_str().to_owned(), version)
+    });
+    Ok(dependencies
+        .chain(manifest.packages.iter().map(|package| {
+            (
+                package.name.as_str().to_owned(),
+                Some(package.version.as_str().to_owned()),
+            )
+        }))
+        .collect())
+}
+
+fn load_project_packages(
+    parsed: &dyn interpreter::ParsedScript,
+    stdlib: &[interpreter::PackageDeclaration],
+) -> anyhow::Result<(std::collections::BTreeSet<String>, Vec<Artifact>)> {
+    let stdlib: Vec<&interpreter::PackageDeclaration> = stdlib.iter().collect();
+    let imports = interpreter::classify_imports(&parsed.imports()?, &stdlib);
+    if imports.registry_packages.is_empty() {
+        return Ok((std::collections::BTreeSet::new(), Vec::new()));
+    }
+    let versions = project_package_versions()?;
+    let direct: std::collections::BTreeSet<_> = imports
+        .registry_packages
+        .into_iter()
+        .filter(|name| versions.contains_key(name))
+        .collect();
+    let artifacts = PackageStore::default().load_closure(direct.iter().map(String::as_str))?;
+    for artifact in &artifacts {
+        let name = &artifact.metadata.package_name;
+        if direct.contains(name)
+            && let Some(Some(required)) = versions.get(name)
+            && artifact.metadata.package_version != *required
+        {
+            anyhow::bail!(
+                "package `{name}` has version {} in the store, but submilli.toml requires {required}; rebuild the package or update submilli.toml",
+                artifact.metadata.package_version
+            );
+        }
+    }
+    Ok((direct, artifacts))
+}
+
 fn load_blueprint_packages(blueprint: &Blueprint) -> anyhow::Result<Vec<Artifact>> {
     let store = PackageStore::default();
     store
@@ -762,6 +864,113 @@ fn prepare_llm_dispatch(
     match installed {
         Some(dispatch) => Ok(dispatch),
         None => build().context("initialize LLM provider"),
+    }
+}
+
+/// How often the epoch advances once a run has waited at an approval prompt.
+const WAITED_TICK: Duration = Duration::from_millis(10);
+
+/// Arms the configured timeout to count the program's work, not the time it waited
+/// at an approval prompt (`clock_paused`): waiting is not running. The one-shot
+/// watchdog decides while nothing has waited. Once something has, its firing
+/// re-derives the work done, and a ticking watchdog counts out what is left, as the
+/// server's `execution_timeout::arm` does.
+fn arm_timeout_excluding_waits(
+    cfg: &RuntimeConfig,
+    engine: &wasmtime::Engine,
+    store: &mut wasmtime::Store<StoreData>,
+) -> wasmtime::Result<Option<interpreter::runtime::watchdog::Watchdog>> {
+    let watchdog = cfg.arm_timeout(engine)?;
+    let Some(budget) = cfg.timeout else {
+        return Ok(watchdog);
+    };
+    let armed = Instant::now();
+    // Held by the callback, so it ticks until the store is dropped.
+    let mut ticker = None;
+    store.epoch_deadline_callback(move |store| {
+        let paused = store.data().clock_paused;
+        if paused.is_zero() {
+            return Ok(wasmtime::UpdateDeadline::Interrupt);
+        }
+        let worked = armed.elapsed().saturating_sub(paused);
+        let Some(left) = budget.checked_sub(worked).filter(|left| !left.is_zero()) else {
+            return Ok(wasmtime::UpdateDeadline::Interrupt);
+        };
+        if ticker.is_none() {
+            ticker = Some(interpreter::runtime::watchdog::tick(
+                store.engine(),
+                WAITED_TICK,
+            )?);
+        }
+        // One tick more, since the next can land as soon as this returns.
+        let ticks = left.as_nanos().div_ceil(WAITED_TICK.as_nanos());
+        Ok(wasmtime::UpdateDeadline::Continue(
+            u64::try_from(ticks).unwrap_or(u64::MAX).saturating_add(1),
+        ))
+    });
+    Ok(watchdog)
+}
+
+/// Asks on the terminal whether a call a rule marks `ask-human` or `ask-admin`
+/// may run: locally, whoever runs the program is both the person and the
+/// administrator.
+struct TerminalApprovalProvider;
+
+impl TerminalApprovalProvider {
+    /// Whether there is a terminal to ask on. Without one, no provider is
+    /// installed, and an asked call is refused as a policy denial.
+    fn can_ask() -> bool {
+        use std::io::IsTerminal;
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    }
+}
+
+impl ApprovalProvider for TerminalApprovalProvider {
+    fn request<'a>(
+        &'a self,
+        _effect_id: interpreter::runtime::durable::EffectId,
+        request: &'a ApprovalRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<ApprovalOutcome, ApprovalError>> + Send + 'a>> {
+        Box::pin(async move {
+            let rule = &request.rule;
+            let question = format!(
+                "\n{} wants {} with {}\n(rule {} under `{}`{} is `{}`). Approve? [y/N] ",
+                request.caller,
+                request.capability,
+                request.context,
+                rule.index + 1,
+                rule.caller,
+                rule.name
+                    .as_deref()
+                    .map(|name| format!(" {name}"))
+                    .unwrap_or_default(),
+                request.approver.action(),
+            );
+            let answer = tokio::task::spawn_blocking(move || {
+                use std::io::Write;
+                let mut stderr = std::io::stderr().lock();
+                let _ = stderr.write_all(question.as_bytes());
+                let _ = stderr.flush();
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map(|_| line)
+            })
+            .await;
+            Ok(match answer {
+                Ok(Ok(line))
+                    if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") =>
+                {
+                    ApprovalOutcome::Approved { reason: None }
+                }
+                Ok(Ok(line)) if !line.is_empty() => ApprovalOutcome::Denied { reason: None },
+                // End of input is no answer, not a no.
+                Ok(Ok(_)) => ApprovalOutcome::Unanswerable {
+                    message: "the terminal's input ended before an answer".to_owned(),
+                },
+                _ => ApprovalOutcome::Unanswerable {
+                    message: "the terminal could not be read".to_owned(),
+                },
+            })
+        })
     }
 }
 
@@ -817,8 +1026,8 @@ llm:
     const CATCH: &str = r#"import llm from "submilli:llm";
 function main(): string {
     try {
-        const t = llm.call("test-model", "hi").text;
-        return "OK:" + (t === null ? "NULL" : (t as string));
+        const r = llm.text("test-model", "hi");
+        return "OK:" + (r.ok ? r.value : r.reason);
     } catch (e: Error) {
         return e.message;
     }

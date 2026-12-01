@@ -21,6 +21,7 @@ pub fn collect(
         symbols,
         seen: HashSet::new(),
         order: Vec::new(),
+        walked_exprs: std::collections::BTreeSet::new(),
     };
     let function_bodies: Vec<(Vec<TypedParam>, StmtId)> = ta
         .functions
@@ -84,6 +85,7 @@ struct Collector<'a> {
     symbols: &'a SymbolTable,
     seen: HashSet<ValType>,
     order: Vec<ValType>,
+    walked_exprs: std::collections::BTreeSet<ExprId>,
 }
 
 impl Collector<'_> {
@@ -192,6 +194,9 @@ impl Collector<'_> {
                 self.walk_expr(*receiver)?;
                 self.walk_expr(*value)?;
             }
+            TypedStmtKind::SuperSet { value, .. } => {
+                self.walk_expr(*value)?;
+            }
             TypedStmtKind::AssignIndex {
                 receiver,
                 index,
@@ -228,12 +233,15 @@ impl Collector<'_> {
     }
 
     fn walk_expr(&mut self, id: ExprId) -> Result<(), crate::compiler_error::CompilerFailure> {
-        let _: () = match &self
+        if !self.walked_exprs.insert(id) {
+            return Ok(());
+        }
+        let expr = self
             .ta
             .try_expr(id)
-            .map_err(crate::codegen::arena_failure)?
-            .kind
-        {
+            .map_err(crate::codegen::arena_failure)?;
+        let span = expr.span;
+        let _: () = match &expr.kind {
             TypedExprKind::Closure {
                 params,
                 captured,
@@ -276,38 +284,47 @@ impl Collector<'_> {
             TypedExprKind::Call { args, .. }
             | TypedExprKind::VirtualCall { args, .. }
             | TypedExprKind::SuperCtorCall { args, .. }
-            | TypedExprKind::SuperMethodCall { args, .. } => {
+            | TypedExprKind::SuperMethodCall { args, .. }
+            | TypedExprKind::IntrinsicCall { args, .. } => {
                 for &a in args {
                     self.walk_expr(a)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
-            TypedExprKind::CallClosure { callee, args } => {
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
                 self.walk_expr(*callee)?;
+                if let Some(receiver) = receiver {
+                    self.walk_expr(*receiver)?;
+                }
                 for &a in args {
                     self.walk_expr(a)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::GenericCall { args, .. } => {
                 for a in args {
                     self.walk_expr(a.expr)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::MethodCall { receiver, args, .. } => {
                 self.walk_expr(*receiver)?;
                 for &a in args {
                     self.walk_expr(a)?;
                 }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::GenericMethodCall { receiver, args, .. } => {
                 self.walk_expr(*receiver)?;
                 for a in args {
                     self.walk_expr(a.expr)?;
                 }
-            }
-            TypedExprKind::IntrinsicCall { args, .. } => {
-                for &a in args {
-                    self.walk_expr(a)?;
-                }
+                self.walk_authored_call_arguments(span)?;
             }
             TypedExprKind::ObjectLiteral { members, .. } => {
                 for member in members {
@@ -327,6 +344,7 @@ impl Collector<'_> {
                 }
             }
             TypedExprKind::FieldAccess { receiver, .. }
+            | TypedExprKind::DeleteField { receiver, .. }
             | TypedExprKind::InterfacePropertyAccess { receiver, .. } => {
                 self.walk_expr(*receiver)?;
             }
@@ -352,15 +370,17 @@ impl Collector<'_> {
                 for part in parts {
                     match part {
                         crate::TypedChainPart::Index { idx, .. } => self.walk_expr(*idx)?,
-                        crate::TypedChainPart::Call { args, .. }
-                        | crate::TypedChainPart::MethodCall { args, .. } => {
+                        crate::TypedChainPart::Call { args, span, .. }
+                        | crate::TypedChainPart::MethodCall { args, span, .. } => {
                             for a in args {
                                 self.walk_expr(*a)?;
                             }
+                            self.walk_authored_call_arguments(*span)?;
                         }
                         crate::TypedChainPart::Field { .. }
                         | crate::TypedChainPart::InterfaceProperty { .. }
-                        | crate::TypedChainPart::NonNull { .. } => {}
+                        | crate::TypedChainPart::NonNull { .. }
+                        | crate::TypedChainPart::Constraint { .. } => {}
                     }
                 }
             }
@@ -381,7 +401,9 @@ impl Collector<'_> {
                     self.walk_expr(*index)?;
                 }
             },
-            TypedExprKind::NonNullAssert { value } | TypedExprKind::Cast { value, .. } => {
+            TypedExprKind::NonNullAssert { value }
+            | TypedExprKind::InstantiateFunction { value, .. }
+            | TypedExprKind::Cast { value, .. } => {
                 self.walk_expr(*value)?;
             }
             TypedExprKind::Number(_)
@@ -392,13 +414,28 @@ impl Collector<'_> {
             | TypedExprKind::Undefined
             | TypedExprKind::This
             | TypedExprKind::Regex { .. }
+            | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
+            | TypedExprKind::SuperGet { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
         };
+        Ok(())
+    }
+
+    fn walk_authored_call_arguments(
+        &mut self,
+        span: crate::Span,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        let Some(authored) = self.ta.authored_call_arguments(span) else {
+            return Ok(());
+        };
+        for element in authored {
+            self.walk_expr(element.expr_id())?;
+        }
         Ok(())
     }
 }

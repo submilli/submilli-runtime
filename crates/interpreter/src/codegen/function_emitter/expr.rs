@@ -9,6 +9,7 @@
 //! the owned emitter and module before publishing Wasm.
 
 use crate::codegen::CodegenCtx;
+use crate::codegen::bounds::receiver_name;
 use crate::codegen::bounds::{
     emit_checked_index, emit_checked_index_with_length, stash_array_length, stash_index_operand,
 };
@@ -16,6 +17,7 @@ use crate::codegen::cast_check::emit_structural_test;
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::function_emitter::cast;
 use crate::codegen::symbol_table::{MethodSlotAbi, may_hold_null};
+use crate::runtime::prelude::index::IndexAccess;
 use crate::typechecker::infer::narrowing::{
     BindingId, ReferencePath, cast_info_for, falsy_part, truthy_part,
 };
@@ -40,7 +42,42 @@ pub fn emit_expr(
     if let Some(class) = ctx.ta.inherited_static_receivers.get(&id) {
         crate::codegen::init_guard::emit_check(emitter, ctx, class);
     }
+    let kind = &ctx
+        .ta
+        .try_expr(id)
+        .map_err(crate::codegen::arena_failure)?
+        .kind;
+    let call_boundary = matches!(
+        kind,
+        TypedExprKind::Call { .. }
+            | TypedExprKind::CallClosure { .. }
+            | TypedExprKind::VirtualCall { .. }
+            | TypedExprKind::GenericCall { .. }
+            | TypedExprKind::MethodCall { .. }
+            | TypedExprKind::GenericMethodCall { .. }
+            | TypedExprKind::IntrinsicCall { .. }
+            | TypedExprKind::SuperCtorCall { .. }
+            | TypedExprKind::SuperMethodCall { .. }
+            | TypedExprKind::SuperGet { .. }
+            | TypedExprKind::OptionalChain { .. }
+    );
+    let mark = call_boundary.then(|| emitter.single_evaluation_mark());
+    let cache_tuple_source =
+        ctx.ta.tuple_call_spread_sources.contains(&id) && emitter.evaluated_slot(id).is_none();
     emit_expr_value(emitter, ctx, id)?;
+    if let Some(mark) = mark {
+        emitter.end_single_evaluations(mark)?;
+    }
+    if cache_tuple_source {
+        let ty = &ctx
+            .ta
+            .try_expr(id)
+            .map_err(crate::codegen::arena_failure)?
+            .ty;
+        let slot = emitter.add_anonymous_local(ctx.symbols.value_type(ty)?)?;
+        emitter.instruction(Instruction::LocalTee(slot));
+        emitter.record_single_evaluation(id, slot)?;
+    }
     // Preserve concrete field validators while the expression still carries
     // its class arguments, before a surrounding cast or slot erases them.
     crate::codegen::field_guards::attach(
@@ -108,6 +145,9 @@ fn emit_expr_value(
         TypedExprKind::Regex { source, flags } => {
             emit_regex_literal(emitter, ctx, source, flags)?;
         }
+        TypedExprKind::TemplateObject { cooked, raw } => {
+            crate::codegen::template_objects::emit(emitter, ctx, id, cooked, raw)?;
+        }
         TypedExprKind::Sequence { stmts, result } => {
             for &stmt in stmts {
                 super::stmt::emit_statement(emitter, ctx, stmt)?;
@@ -146,14 +186,45 @@ fn emit_expr_value(
             // field, then recover the declared type from the cell's
             // erased payload. Non-boxed reads are a plain `local.get`.
             let slot = emitter.require_local_slot(&ident.name)?;
+            // A local holding a read that may have found no value is stored,
+            // and boxed, as `T | undefined`.
+            let maybe_missing = emitter.maybe_missing_slots.get(&slot).cloned();
+            let stored_ty = maybe_missing
+                .as_ref()
+                .map_or(&expr.ty, |local| &local.storage);
             if *boxed {
-                let box_idx = ctx.symbols.box_type_idx(&expr.ty)?.ok_or_else(|| {
+                let box_idx = ctx.symbols.box_type_idx(stored_ty)?.ok_or_else(|| {
                     crate::codegen::internal_failure("box type registered for every boxed LocalRef")
                 })?;
                 super::binding_cells::read(emitter, ctx, slot, box_idx)?;
-                cast::emit_unerase(emitter, ctx, &expr.ty)?;
+                cast::emit_unerase(emitter, ctx, stored_ty)?;
             } else {
                 emitter.instruction(Instruction::LocalGet(slot));
+            }
+            if let Some(local) = maybe_missing.as_ref() {
+                // A use the typechecker left at `T` tests the value: a missing
+                // one throws here. A check takes it as it is, at
+                // `T | undefined`, which the typechecker records. A use typed
+                // with room for `undefined` also takes it as it is when the
+                // local has no present flag: a local declared `T | undefined`
+                // may hold a real `undefined` (never assigned, `v = undefined`),
+                // which only a flag could tell from a missing read. A local
+                // with a flag decides by the record alone: its narrowed type
+                // `T & ({} | undefined)` holds `undefined` too.
+                let checked = ctx.ta.widened_missing_reads.contains_key(&id)
+                    || (local.present_flag.is_none()
+                        && ctx
+                            .ta
+                            .source_type(id)
+                            .map_err(crate::codegen::arena_failure)?
+                            .holds_undefined());
+                if checked {
+                    cast::emit_coerce_to_slot(emitter, ctx, &local.storage, &expr.ty)?;
+                } else {
+                    let stack = ctx.symbols.value_type(stored_ty)?;
+                    emit_missing_local_check(emitter, ctx, slot, stack)?;
+                    cast::emit_cast_to(emitter, ctx, &expr.ty)?;
+                }
             }
         }
         // A guard that rules out every value leaves no shadow to read, and
@@ -173,6 +244,9 @@ fn emit_expr_value(
         }
         TypedExprKind::Call { mangled, args, .. } => {
             crate::codegen::init_guard::emit_check(emitter, ctx, mangled);
+            if args.is_empty() {
+                emit_discarded_call_arguments(emitter, ctx, expr.span)?;
+            }
             emit_symbol_call(emitter, ctx, mangled, args, &expr.ty)?;
         }
         TypedExprKind::SuperCtorCall { parent, args } => {
@@ -184,13 +258,28 @@ fn emit_expr_value(
             })?;
             emitter.instruction(Instruction::LocalGet(this));
             let ctor_abi = ctx.symbols.class_ctor_abi(parent).map(<[ValType]>::to_vec);
+            let ctor_param_tys = ctx.symbols.class_ctor_param_types(parent);
             let init = ctx
                 .symbols
                 .class_ctor_init_func_idx(parent)
                 .ok_or_else(|| crate::codegen::internal_failure("parent ctor init fn allocated"))?;
             // A host parent's declared defaults replace an `undefined` argument.
             let defaults = ctx.symbols.host_call_defaults(init, args.len()).to_vec();
-            emit_args_into_slots_with_defaults(emitter, ctx, args, ctor_abi.as_deref(), &defaults)?;
+            if args.is_empty() {
+                emit_discarded_call_arguments(emitter, ctx, expr.span)?;
+            }
+            emit_args_into_slots_with_defaults(
+                emitter,
+                ctx,
+                args,
+                ctor_abi.as_deref(),
+                |i| {
+                    ctor_param_tys
+                        .get(i)
+                        .is_some_and(crate::codegen::closure_coercions::is_rest_function)
+                },
+                &defaults,
+            )?;
             emitter.instruction(Instruction::Call(init));
             // Own field initializers / parameter-property copies run right after
             // the parent is initialized, before the rest of the constructor body.
@@ -199,7 +288,12 @@ fn emit_expr_value(
             }
             emit_undefined(emitter, ctx)?;
         }
-        TypedExprKind::SuperMethodCall { owner, name, args } => {
+        TypedExprKind::SuperMethodCall {
+            owner,
+            name,
+            args,
+            type_args,
+        } => {
             // Direct call of the parent body that declares the method (skips
             // vtable dispatch, which would re-resolve to the override). The
             // owner's physical sig is the slot sig — same erasure handling as
@@ -207,36 +301,98 @@ fn emit_expr_value(
             let this = emitter.this_local().ok_or_else(|| {
                 crate::codegen::internal_failure("super.method() only inside a method body")
             })?;
-            emitter.instruction(Instruction::LocalGet(this));
-            let abi = ctx.symbols.class_method_abi(owner, &name.name).cloned();
-            emit_args_into_slots(
-                emitter,
-                ctx,
-                args,
-                abi.as_ref().map(|a| a.params.as_slice()),
-            )?;
+            if let Some(func) = ctx.symbols.class_method_func_idx(owner, &name.name) {
+                emitter.instruction(Instruction::LocalGet(this));
+                let abi = ctx.symbols.class_method_abi(owner, &name.name).cloned();
+                if args.is_empty() {
+                    emit_discarded_call_arguments(emitter, ctx, expr.span)?;
+                }
+                emit_args_into_slots(
+                    emitter,
+                    ctx,
+                    args,
+                    abi.as_ref().map(|a| a.params.as_slice()),
+                )?;
+                // A generic slot takes the method's own type arguments after its
+                // parameters; a call without any (a parent body that is a plain
+                // override) passes null, which a generic body binds as poisoned.
+                if abi.as_ref().is_some_and(|abi| abi.types) {
+                    if type_args.is_empty() {
+                        crate::codegen::generic_binding::emit_no_types(emitter, ctx)?;
+                    } else {
+                        crate::codegen::runtime_descriptors::environment(emitter, ctx, type_args)?;
+                    }
+                }
+                emitter.instruction(Instruction::Call(func));
+                emit_slot_return_cast(emitter, ctx, &expr.ty, abi.as_ref())?;
+            } else if name.name == "toString" {
+                emit_super_prototype_to_string(
+                    emitter, ctx, this, owner, args, expr.span, &expr.ty,
+                )?;
+            } else {
+                return Err(crate::codegen::internal_failure(
+                    "parent method body fn allocated",
+                ));
+            }
+        }
+        TypedExprKind::SuperGet { owner, name } => {
+            // Direct call of `owner`'s synthetic getter body (`get <name>`),
+            // skipping vtable dispatch so an override in the class itself or
+            // below is not called.
+            let this = emitter.this_local().ok_or_else(|| {
+                crate::codegen::internal_failure("super.x only inside a class member body")
+            })?;
+            let getter = crate::codegen::classes::accessor_getter_name(&name.name);
+            let abi = ctx.symbols.class_method_abi(owner, &getter).cloned();
             let func = ctx
                 .symbols
-                .class_method_func_idx(owner, &name.name)
+                .class_method_func_idx(owner, &getter)
                 .ok_or_else(|| {
-                    crate::codegen::internal_failure("parent method body fn allocated")
+                    crate::codegen::internal_failure("parent getter body fn allocated")
                 })?;
+            emitter.instruction(Instruction::LocalGet(this));
+            if abi.as_ref().is_some_and(|abi| abi.types) {
+                crate::codegen::generic_binding::emit_no_types(emitter, ctx)?;
+            }
             emitter.instruction(Instruction::Call(func));
-            emit_slot_return_cast(emitter, ctx, &expr.ty.clone(), abi.as_ref())?;
+            emit_slot_return_cast(emitter, ctx, &expr.ty, abi.as_ref())?;
         }
         TypedExprKind::VirtualCall { target, tool, args } => {
             // No per-tool import: serialize the args to JSON, dispatch the package's
             // single host fn, which returns guest objects as `unknown`. Known-return
             // tools are wrapped in a normal `Cast` by typecheck.
+            if args.is_empty() {
+                emit_discarded_call_arguments(emitter, ctx, expr.span)?;
+            }
             super::virtual_call::emit_virtual_call(emitter, ctx, target, tool, args)?;
         }
-        TypedExprKind::CallClosure { callee, args } => {
-            // Indirect dispatch via `call_ref` through a closure
-            // struct: `LocalRef` to a function-typed binding, an
-            // inline `Closure` expression, a function-typed field,
-            // etc. The typechecker decided this isn't a static
-            // top-level call.
-            emit_indirect_closure_call(emitter, ctx, *callee, args, &expr.ty)?;
+        TypedExprKind::CallClosure {
+            receiver,
+            type_args,
+            callee,
+            args,
+        } => {
+            let callee_ty = ctx
+                .ta
+                .source_type(*callee)
+                .map_err(crate::codegen::arena_failure)?;
+            emitter.call_receiver = if let Some(receiver) = receiver {
+                emit_expr(emitter, ctx, *callee)?;
+                let slot = emit_boxed_local(emitter, ctx, *receiver)?;
+                crate::codegen::this_binding::preserve_explicit_null(emitter, ctx, slot)?;
+                Some(slot)
+            } else {
+                emit_callee(emitter, ctx, *callee)?
+            };
+            emit_indirect_closure_call_with_receiver_on_stack(
+                emitter,
+                ctx,
+                callee_ty,
+                args,
+                type_args,
+                &expr.ty,
+                Some(expr.span),
+            )?;
         }
         TypedExprKind::GenericCall {
             mangled,
@@ -246,6 +402,9 @@ fn emit_expr_value(
             type_predicate: _,
         } => {
             crate::codegen::init_guard::emit_check(emitter, ctx, mangled);
+            if args.is_empty() {
+                emit_discarded_call_arguments(emitter, ctx, expr.span)?;
+            }
             emit_generic_call(
                 emitter,
                 ctx,
@@ -257,42 +416,84 @@ fn emit_expr_value(
             )?;
         }
         TypedExprKind::IntrinsicCall { kind, args } => {
-            emit_intrinsic_call(emitter, ctx, *kind, args, &expr.ty)?;
+            let source_ty = ctx
+                .ta
+                .source_type(id)
+                .map_err(crate::codegen::arena_failure)?;
+            if args.is_empty() {
+                emit_discarded_call_arguments(emitter, ctx, expr.span)?;
+            }
+            emit_intrinsic_call(emitter, ctx, *kind, args, &expr.ty, source_ty)?;
         }
         TypedExprKind::MethodCall {
             receiver,
             iface,
-            name,
+            member,
             args,
             type_predicate: _,
         } => {
-            emit_method_call(
-                emitter, ctx, *receiver, iface, &name.name, args, None, None, &expr.ty,
+            emit_method_call_at(
+                emitter,
+                ctx,
+                *receiver,
+                iface,
+                member.key(),
+                args,
+                None,
+                &[],
+                None,
+                &expr.ty,
+                Some(expr.span),
             )?;
         }
         TypedExprKind::GenericMethodCall {
             receiver,
             iface,
-            name,
+            member,
+            type_args,
             args,
             return_cast,
             type_predicate: _,
         } => {
             let plain_args: Vec<ExprId> = args.iter().map(|a| a.expr).collect();
-            emit_method_call(
+            emit_method_call_at(
                 emitter,
                 ctx,
                 *receiver,
                 iface,
-                &name.name,
+                member.key(),
                 &plain_args,
                 Some(args),
+                type_args,
                 return_cast.as_ref(),
                 &expr.ty,
+                Some(expr.span),
             )?;
         }
         TypedExprKind::ObjectLiteral { members, fields } => {
             emit_object_literal(emitter, ctx, &expr.ty, members, fields)?;
+        }
+        TypedExprKind::DeleteField { receiver, name } => {
+            emit_receiver(emitter, ctx, *receiver)?;
+            let ty = ctx
+                .ta
+                .try_expr(*receiver)
+                .map_err(crate::codegen::arena_failure)?
+                .ty
+                .clone();
+            cast::emit_box(emitter, ctx, &ty)?;
+            let name = ctx
+                .symbols
+                .field_name_string_global_idx(&name.name)
+                .ok_or_else(|| crate::codegen::internal_failure("delete field name collected"))?;
+            let delete = ctx
+                .symbols
+                .prelude_func_idx("ObjectConstructor##deleteField")
+                .ok_or_else(|| {
+                    crate::codegen::internal_failure("delete field host function collected")
+                })?;
+            emitter.instruction(Instruction::GlobalGet(name));
+            emitter.instruction(Instruction::Call(delete));
         }
         TypedExprKind::FieldAccess { receiver, name } => {
             emit_field_access(emitter, ctx, id, &expr.ty, receiver, name)?;
@@ -301,7 +502,7 @@ fn emit_expr_value(
             receiver,
             iface,
             name,
-        } => emit_interface_property(emitter, ctx, receiver, iface, name)?,
+        } => emit_interface_property(emitter, ctx, receiver, iface, name, &expr.ty)?,
         TypedExprKind::ArrayLiteral { elements, .. } => {
             emit_array_literal(emitter, ctx, elements)?;
         }
@@ -343,15 +544,15 @@ fn emit_expr_value(
                     "Unbound function has no this receiver",
                 );
                 emitter.emit_end();
-            }
-            emitter.instruction(Instruction::LocalGet(slot));
-            if emitter.dynamic_this {
+                crate::codegen::this_binding::read_bound_receiver(emitter, ctx, slot)?;
                 crate::codegen::cast_check::emit_operation_cast_on_stack(
                     emitter,
                     ctx,
                     &Type::Unknown,
                     &expr.ty,
                 )?;
+            } else {
+                emitter.instruction(Instruction::LocalGet(slot));
             }
         }
         TypedExprKind::NumberEnumMember { value, .. } => {
@@ -427,7 +628,9 @@ fn emit_expr_value(
             // bindings snapshot once, while field/index paths register their
             // source for checked live reads. This scope lasts only for `inner`.
             emitter.push_scope();
-            if path.chain.is_empty() {
+            if !path.chain.is_empty() {
+                emitter.register_narrow_source(&binding.name, *source)?;
+            } else if !reads_maybe_missing_local(emitter, ctx, *source)? {
                 let shadow_val = ctx.symbols.value_type(&cast_info.to_ty)?;
                 let shadow = emitter.define_local(binding, shadow_val)?;
                 emit_expr(emitter, ctx, *source)?;
@@ -435,13 +638,12 @@ fn emit_expr_value(
                     emitter, ctx, cast_info,
                 )?;
                 emitter.instruction(Instruction::LocalSet(shadow));
-            } else {
-                emitter.register_narrow_source(&binding.name, *source)?;
             }
             emit_expr(emitter, ctx, *inner)?;
             emitter.pop_scope()?;
         }
         TypedExprKind::Closure {
+            generics,
             params,
             captured,
             runtime_generics,
@@ -455,6 +657,7 @@ fn emit_expr_value(
                 params,
                 captured,
                 runtime_generics,
+                !generics.is_empty(),
             )?;
         }
         // `cond ? then_: else_`. Wasm `if`-with-result lifts
@@ -491,6 +694,10 @@ fn emit_expr_value(
         // InterfaceProperty land alongside their non-chain siblings'
         // refactor).
         TypedExprKind::OptionalChain { base, parts } => {
+            let present_flag = take_present_flag(emitter, id);
+            if let Some(flag) = present_flag {
+                set_present_flag(emitter, flag, true);
+            }
             let result_ty = expr.ty.clone();
             let base_ty = ctx
                 .ta
@@ -498,21 +705,29 @@ fn emit_expr_value(
                 .map_err(crate::codegen::arena_failure)?
                 .ty
                 .clone();
-            let receiver = if matches!(parts.first(), Some(crate::TypedChainPart::Call { .. })) {
-                emit_callee(emitter, ctx, *base)?
-            } else {
-                emit_expr(emitter, ctx, *base)?;
-                None
+            let receiver = match parts.first() {
+                Some(crate::TypedChainPart::Call { .. }) => emit_callee(emitter, ctx, *base)?,
+                Some(crate::TypedChainPart::MethodCall { member, .. })
+                    if member.is_call_signature() =>
+                {
+                    emit_callee(emitter, ctx, *base)?
+                }
+                _ => {
+                    emit_expr(emitter, ctx, *base)?;
+                    None
+                }
             };
             emitter.call_receiver = receiver;
             emit_chain_parts(
                 emitter,
                 ctx,
+                *base,
                 parts,
                 0,
                 &base_ty,
                 &result_ty,
                 ctx.ta.runtime_chain_types.get(&id).map(Vec::as_slice),
+                present_flag,
             )?;
         }
         TypedExprKind::PostfixUnary { op, target } => {
@@ -523,7 +738,7 @@ fn emit_expr_value(
                     .ta
                     .source_type(*receiver)
                     .map_err(crate::codegen::arena_failure)?
-                    .is_structural_object()
+                    .indexes_by_name()
             {
                 emit_object_index_postfix(
                     emitter,
@@ -537,11 +752,20 @@ fn emit_expr_value(
                 )?;
                 cast::emit_coerce_to_slot(emitter, ctx, &Type::Unknown, &expr.ty)?;
             } else {
-                emit_postfix_unary(emitter, ctx, *op, target, &expr.ty)?;
+                let check_ty = ctx
+                    .ta
+                    .source_type(id)
+                    .map_err(crate::codegen::arena_failure)?;
+                emit_postfix_unary(emitter, ctx, *op, target, &expr.ty, check_ty)?;
             }
         }
         TypedExprKind::NonNullAssert { value } => {
             crate::codegen::cast_check::emit_non_null_assert(emitter, ctx, *value, &expr.ty)?;
+        }
+        TypedExprKind::InstantiateFunction { value, type_args } => {
+            crate::codegen::generic_binding::emit_instantiation(
+                emitter, ctx, id, *value, type_args,
+            )?;
         }
         TypedExprKind::Cast {
             value,
@@ -642,10 +866,11 @@ fn emit_global_ref(
     // function-as-value path separately.
     //
     // Static-interface bindings (`console`, `Map`, `Temporal.Instant`) have
-    // no global behind them (see `static_interface_of` in codegen::mod). As
-    // a value, one reads as the host object that prints like the binding.
-    if let Some(iface) = static_interface(ctx, result_ty) {
-        emit_static_value(emitter, ctx, iface)?;
+    // no global behind them (see `PackageDeclaration::static_interface_of`). As
+    // a value, one reads as the host object that prints like the binding;
+    // a user global typed at a static-dispatch interface reads its own global.
+    if let Some(tag) = ctx.symbols.static_binding_tag(mangled) {
+        emit_static_value(emitter, ctx, tag)?;
         if let ValType::Ref(RefType {
             nullable: false, ..
         }) = ctx.symbols.value_type(result_ty)?
@@ -669,26 +894,11 @@ fn emit_global_ref(
     Ok(())
 }
 
-/// The static-dispatch interface `ty` names, if any.
-fn static_interface<'a>(ctx: &CodegenCtx, ty: &'a Type) -> Option<&'a crate::MangledName> {
-    match ty.lowered() {
-        Type::InterfaceRef { mangled, .. }
-            if ctx.symbols.iface_dispatch(mangled) == Some(crate::Dispatch::Static) =>
-        {
-            Some(mangled)
-        }
-        _ => None,
-    }
-}
-
 fn emit_static_value(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    iface: &crate::MangledName,
+    tag: &str,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let tag = ctx.symbols.static_value_tag(iface).ok_or_else(|| {
-        crate::codegen::internal_failure("a static binding read as a value has a recorded tag")
-    })?;
     super::emit_inline_string_literal(emitter, ctx, tag)?;
     let helper = ctx
         .symbols
@@ -742,9 +952,13 @@ fn emit_function_ref(
     emitter.instruction(Instruction::GlobalGet(vtable_idx));
     emitter.instruction(Instruction::RefFunc(adapter_idx));
     emitter.instruction(Instruction::GlobalGet(vtable_idx));
+    if ctx.symbols.runtime_generic_functions.contains(mangled) {
+        crate::codegen::generic_binding::emit_creation_wrapper(emitter, ctx)?;
+    }
     if let Some(metadata) = ctx.symbols.function_argument_metadata.get(mangled) {
         crate::codegen::call_arguments::wrap(emitter, ctx, metadata)?;
     }
+    crate::codegen::closures::emit_property_state(emitter, ctx)?;
     emitter.instruction(Instruction::I64Const(0));
     emitter.instruction(Instruction::StructNew(closure_struct_idx));
     emitter.instruction(Instruction::GlobalSet(closure_global_idx));
@@ -790,7 +1004,19 @@ fn emit_symbol_call(
         let Type::ClassRef { mangled: class, .. } = result_ty.lowered() else {
             return Err(crate::codegen::internal_failure("constructor class"));
         };
-        emit_args_into_slots(emitter, ctx, args, ctx.symbols.class_ctor_abi(class))?;
+        emit_args_into_slots_with_defaults(
+            emitter,
+            ctx,
+            args,
+            ctx.symbols.class_ctor_abi(class),
+            |i| {
+                target
+                    .params
+                    .get(i)
+                    .is_some_and(crate::codegen::closure_coercions::is_rest_function)
+            },
+            &[],
+        )?;
         crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty)?;
         emitter.instruction(Instruction::Call(target.wasm_idx));
     } else {
@@ -803,11 +1029,39 @@ fn emit_symbol_call(
             &target.ret,
             args,
         )?;
+        // A declaration may type the result by a bare reference to one of its
+        // aliases, which returns in the reference's slot, where the call's own
+        // type is the alias body. An overloaded function may also return a
+        // wider Wasm slot than the selected overload's return type.
+        cast::emit_alias_reference_to(emitter, ctx, &target.ret, result_ty)?;
+        if !result_ty.is_void()
+            && !target.ret.is_void()
+            && cast::alias_reference_body(ctx, &target.ret)?.is_none()
+        {
+            cast::emit_coerce_to_slot(emitter, ctx, &target.ret, result_ty)?;
+        }
     }
     if result_ty.is_void() {
         cast::emit_box(emitter, ctx, &target.ret)?;
     }
 
+    Ok(())
+}
+
+/// Evaluates and drops authored arguments of a zero-parameter call, such as an
+/// empty-tuple spread `zero(...mkEmpty())` whose expanded ABI slot list is empty.
+fn emit_discarded_call_arguments(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    span: crate::Span,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let Some(elements) = ctx.ta.authored_call_arguments(span) else {
+        return Ok(());
+    };
+    for element in elements {
+        emit_expr(emitter, ctx, element.expr_id())?;
+        emitter.instruction(Instruction::Drop);
+    }
     Ok(())
 }
 
@@ -817,59 +1071,96 @@ fn emit_interface_property(
     receiver: &ExprId,
     iface: &crate::MangledName,
     name: &Ident,
+    result_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     // property dispatch. The typechecker resolved this
     // to an interface property at infer time and stamped the
     // interface's mangled name on the node, so codegen looks
-    // up the getter under `<iface>#<name>` directly — no
-    // receiver-type inspection needed.
-    let key = crate::mangle::extend(iface, &name.name);
+    // up the getter under `<iface>#<name>` directly. The exception is
+    // a wrapper interface (`Number`, `String`, …) read through a value
+    // that may hold a structural object, which resolves the member live.
     // Static-interface properties (`Number.EPSILON`) import as
-    // constant globals — no receiver, no getter call.
+    // constant globals, with no getter call. A computed receiver
+    // (`nums().EPSILON`) still runs, for its effects, and is dropped.
     if ctx.symbols.iface_dispatch(iface) == Some(crate::Dispatch::Static) {
-        let global_idx = ctx.symbols.global_idx(&key).ok_or_else(|| {
-            crate::codegen::internal_failure(
-                "static interface property recorded as a global import",
-            )
-        })?;
-        emitter.instruction(Instruction::GlobalGet(global_idx));
-        return Ok(());
+        if !is_static_binding_read(ctx, *receiver)? {
+            emit_receiver(emitter, ctx, *receiver)?;
+            emitter.instruction(Instruction::Drop);
+        }
+        return emit_static_property_global(emitter, ctx, iface, &name.name);
+    }
+    let recv_ty = ctx
+        .ta
+        .source_type(*receiver)
+        .map_err(crate::codegen::arena_failure)?;
+    if crate::codegen::runtime_values::is_wrapper_interface_receiver(recv_ty, iface) {
+        emit_receiver(emitter, ctx, *receiver)?;
+        cast::emit_box(emitter, ctx, recv_ty)?;
+        emit_live_property(emitter, ctx, iface, &name.name)?;
+        return cast::emit_cast_to(emitter, ctx, result_ty);
     }
     if let Some(struct_idx) = inline_length_struct_idx(ctx, iface, &name.name)? {
         emit_receiver(emitter, ctx, *receiver)?;
         emit_inline_length(emitter, ctx, struct_idx);
         return Ok(());
     }
+    let key = crate::mangle::extend(iface, &name.name);
     let func_idx = ctx.symbols.func_idx(&key).ok_or_else(|| {
         crate::codegen::internal_failure(
             "interface property getter recorded during the dependency-import pass",
         )
     })?;
     emit_receiver(emitter, ctx, *receiver)?;
-    // InterfaceRef-typed receivers (`Map<K, V>`,
-    // `Set<T>` — Direct dispatch) lower to
-    // `(ref null $Object)`, but the property getter wrapper
-    // takes `(ref $Object)` non-null. Coerce the same way
-    // `emit_method_call` does for the method path. Primitive
-    // Direct receivers (Array, Uint8Array, etc.) already have
-    // non-null Wasm types so no coercion needed.
-    //
-    // `peel` so an aliased InterfaceRef
-    // (`type Query = Map<string, string>` etc.) still hits
-    // this branch — `matches!` on the raw type would miss
-    // the wrapper.
-    if matches!(
-        ctx.ta
-            .source_type(*receiver)
-            .map_err(crate::codegen::arena_failure)?
-            .lowered(),
-        Type::InterfaceRef { .. }
-    ) {
+    // Primitive Direct receivers (Array, Uint8Array, etc.) already have
+    // non-null Wasm types; the rest are coerced for the getter.
+    if receiver_needs_non_null(recv_ty) {
         emitter.instruction(Instruction::RefAsNonNull);
     }
     emitter.instruction(Instruction::Call(func_idx));
 
     Ok(())
+}
+
+/// A static-interface property (`Number.EPSILON`), which imports as a constant
+/// global.
+fn emit_static_property_global(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    iface: &crate::MangledName,
+    name: &str,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let key = crate::mangle::extend(iface, name);
+    let global_idx = ctx.symbols.global_idx(&key).ok_or_else(|| {
+        crate::codegen::internal_failure("static interface property recorded as a global import")
+    })?;
+    emitter.instruction(Instruction::GlobalGet(global_idx));
+    Ok(())
+}
+
+/// Whether `receiver` reads a built-in static binding (`Number`, `console`),
+/// which has no effect to evaluate.
+fn is_static_binding_read(
+    ctx: &CodegenCtx,
+    receiver: ExprId,
+) -> Result<bool, crate::compiler_error::CompilerFailure> {
+    let expr = ctx
+        .ta
+        .try_expr(receiver)
+        .map_err(crate::codegen::arena_failure)?;
+    Ok(
+        matches!(&expr.kind, TypedExprKind::GlobalRef { mangled, .. }
+        if ctx.symbols.static_binding_tag(mangled).is_some()),
+    )
+}
+
+/// Whether a receiver lowers to `(ref null $Object)` — an interface, or an
+/// erased type parameter bounded by one — so it needs `ref.as_non_null` before
+/// a direct getter or method wrapper, which takes `(ref $Object)`.
+fn receiver_needs_non_null(recv_ty: &Type) -> bool {
+    matches!(
+        recv_ty.lowered(),
+        Type::InterfaceRef { .. } | Type::GenericParam { .. } | Type::TypeVar(_)
+    )
 }
 
 fn emit_index_access(
@@ -884,12 +1175,39 @@ fn emit_index_access(
     // Array (packed i8 vs boxed anyref slots), so the index
     // recipe forks on the static receiver type. Tuples lower
     // to `$Array` and fall through to the default arm.
+    //
+    // Only an array or record read sets a present flag (see
+    // `emit_value_with_present_flag`); a string or `Uint8Array` element is
+    // never `undefined`, so its value tells. Taken before anything nested is
+    // emitted, so no nested read can take it.
+    let mut present_flag = take_present_flag(emitter, id);
+    let missing_reads_undefined = ctx.ta.missing_reads_undefined.contains(&id);
+    // Such a read always finds a value (see `checked_ty` below): a local
+    // holding it is present.
+    if missing_reads_undefined && let Some(flag) = present_flag.take() {
+        set_present_flag(emitter, flag, true);
+    }
     let recv_ty = ctx
         .ta
         .source_type(*receiver)
         .map_err(crate::codegen::arena_failure)?
         .clone();
-    if recv_ty.is_structural_object() {
+    // The typechecker's type for the read, which a wide slot may have
+    // erased from `result_ty`: a read typed with room for `undefined` gives
+    // it for a missing element, and any other throws. A generic read whose
+    // missing key reads `undefined` is checked as one typed `T[K] |
+    // undefined`.
+    let source_ty = ctx
+        .ta
+        .source_type(id)
+        .map_err(crate::codegen::arena_failure)?;
+    let checked_ty = if missing_reads_undefined {
+        Type::union(vec![source_ty.clone(), Type::Undefined])
+    } else {
+        source_ty.clone()
+    };
+    let missing_gives_undefined = checked_ty.holds_undefined();
+    if recv_ty.indexes_by_name() {
         emit_expr(emitter, ctx, *receiver)?;
         cast::emit_box(
             emitter,
@@ -899,6 +1217,7 @@ fn emit_index_access(
                 .map_err(crate::codegen::arena_failure)?
                 .ty,
         )?;
+        let probe = stash_probed_record(emitter, ctx, &checked_ty, present_flag)?;
         emit_expr(emitter, ctx, *index)?;
         crate::codegen::cast_check::emit_operation_cast_on_stack(
             emitter,
@@ -909,6 +1228,8 @@ fn emit_index_access(
                 .ty,
             &Type::String,
         )?;
+        let key = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::String)?)?;
+        emitter.instruction(Instruction::LocalTee(key));
         let Some(symbol) = ctx.require(
             ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
             "dynamic read imported",
@@ -916,23 +1237,39 @@ fn emit_index_access(
             return Ok(());
         };
         emitter.instruction(Instruction::Call(symbol));
-        let checked_ty = ctx
-            .ta
-            .source_type(id)
-            .map_err(crate::codegen::arena_failure)?;
-        crate::codegen::cast_check::emit_checked_cast_on_stack(
+        emit_checked_record_read(
             emitter,
             ctx,
-            &Type::Unknown,
-            checked_ty,
+            &checked_ty,
+            KeyOperand::Local(key),
+            probe,
+            &receiver_name(ctx.ta, *receiver)?,
         )?;
-        cast::emit_coerce_to_slot(emitter, ctx, checked_ty, result_ty)?;
+        cast::emit_coerce_to_slot(emitter, ctx, &checked_ty, result_ty)?;
     } else if recv_ty.lowered() == &Type::Uint8Array {
         emit_expr(emitter, ctx, *receiver)?;
-        emit_uint8_index_with_receiver_on_stack(emitter, ctx, *index)?;
+        emit_uint8_index_with_receiver_on_stack(
+            emitter,
+            ctx,
+            *index,
+            missing_gives_undefined.then_some(result_ty),
+            &receiver_name(ctx.ta, *receiver)?,
+        )?;
+        if let Some(flag) = present_flag {
+            set_present_flag_from_value(emitter, ctx, flag, result_ty)?;
+        }
     } else if recv_ty.is_string_shaped() {
         emit_expr(emitter, ctx, *receiver)?;
-        emit_string_index_with_receiver_on_stack(emitter, ctx, *index)?;
+        emit_string_index_with_receiver_on_stack(
+            emitter,
+            ctx,
+            *index,
+            missing_gives_undefined.then_some(result_ty),
+            &receiver_name(ctx.ta, *receiver)?,
+        )?;
+        if let Some(flag) = present_flag {
+            set_present_flag_from_value(emitter, ctx, flag, result_ty)?;
+        }
     } else {
         emit_expr(emitter, ctx, *receiver)?;
         emit_bounds_checked_index_with_receiver_on_stack(
@@ -940,7 +1277,14 @@ fn emit_index_access(
             ctx,
             *index,
             result_ty,
-            is_optional_tuple_position(ctx, &recv_ty, *index)?,
+            MissingElement {
+                gives_undefined: ctx.ta.call_spread_index_reads.contains(&id)
+                    || missing_gives_undefined
+                    || is_optional_tuple_position(ctx, &recv_ty, *index)?,
+                throws_on_absent_group: recv_ty.is_regexp_match_array() && !missing_gives_undefined,
+                present_flag,
+            },
+            &receiver_name(ctx.ta, *receiver)?,
         )?;
     }
 
@@ -948,12 +1292,19 @@ fn emit_index_access(
 }
 
 /// `s[index]`, with `s` on the stack: the host helper reads the code unit,
-/// throwing `RangeError` out of range as an array read does.
+/// throwing `MissingValueError` out of range as an array read does. With
+/// `undefined_into`, the read was typed with room for `undefined`, and an
+/// index out of range gives it in that slot instead.
 fn emit_string_index_with_receiver_on_stack(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     index: ExprId,
+    undefined_into: Option<&Type>,
+    receiver_name: &str,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if let Some(result_ty) = undefined_into {
+        return emit_string_index_or_undefined(emitter, ctx, index, result_ty, receiver_name);
+    }
     let Some(helper) = ctx.require(
         ctx.symbols.prelude_func_idx("string_index"),
         "string index helper imported",
@@ -962,6 +1313,54 @@ fn emit_string_index_with_receiver_on_stack(
     };
     // A chain step's receiver may sit on the stack in a wider slot, such as
     // `string | undefined`'s, so it is cast to `$string` after the index runs.
+    let receiver = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
+    emitter.instruction(Instruction::LocalSet(receiver));
+    // Put the label and index below the receiver argument. This keeps the
+    // receiver cast after index evaluation without an index temporary, so the
+    // pooled label adds no work to an in-range read.
+    let label = ctx
+        .symbols
+        .field_name_string_global_idx(receiver_name)
+        .ok_or_else(|| crate::codegen::internal_failure("string index label global collected"))?;
+    emitter.instruction(Instruction::GlobalGet(label));
+    emit_expr(emitter, ctx, index)?;
+    emit_index_number(
+        emitter,
+        ctx,
+        &ctx.ta
+            .try_expr(index)
+            .map_err(crate::codegen::arena_failure)?
+            .ty,
+    )?;
+    emitter.instruction(Instruction::LocalGet(receiver));
+    crate::codegen::cast_check::emit_operation_cast_on_stack(
+        emitter,
+        ctx,
+        &Type::Unknown,
+        &Type::String,
+    )?;
+    emitter.instruction(Instruction::Call(helper));
+    Ok(())
+}
+
+/// [`emit_string_index_with_receiver_on_stack`] for a read whose index may be
+/// out of range, which gives `undefined`.
+fn emit_string_index_or_undefined(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    index: ExprId,
+    result_ty: &Type,
+    receiver_name: &str,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let Some(helper) = ctx.require(
+        ctx.symbols.prelude_func_idx("string_index"),
+        "string index helper imported",
+    ) else {
+        return Ok(());
+    };
+    let string_idx = ctx.symbols.string_type_idx().ok_or_else(|| {
+        crate::codegen::internal_failure("the $string intrinsic is not registered")
+    })?;
     let receiver = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
     emitter.instruction(Instruction::LocalSet(receiver));
     emit_expr(emitter, ctx, index)?;
@@ -973,8 +1372,7 @@ fn emit_string_index_with_receiver_on_stack(
             .map_err(crate::codegen::arena_failure)?
             .ty,
     )?;
-    let index_local = emitter.add_anonymous_local(ValType::F64)?;
-    emitter.instruction(Instruction::LocalSet(index_local));
+    let idx_f64_local = stash_index_operand(emitter)?;
     emitter.instruction(Instruction::LocalGet(receiver));
     crate::codegen::cast_check::emit_operation_cast_on_stack(
         emitter,
@@ -982,9 +1380,214 @@ fn emit_string_index_with_receiver_on_stack(
         &Type::Unknown,
         &Type::String,
     )?;
-    emitter.instruction(Instruction::LocalGet(index_local));
+    let string = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::String)?)?;
+    emitter.instruction(Instruction::LocalTee(string));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(string_idx)));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: string_idx,
+        field_index: 1,
+    });
+    emitter.instruction(Instruction::ArrayLen);
+    let length = emitter.add_anonymous_local(ValType::I32)?;
+    emitter.instruction(Instruction::LocalSet(length));
+    crate::codegen::bounds::emit_index_in_range(emitter, length, idx_f64_local);
+    emitter.emit_if(BlockType::Result(ctx.symbols.value_type(result_ty)?));
+    let label = ctx
+        .symbols
+        .field_name_string_global_idx(receiver_name)
+        .ok_or_else(|| crate::codegen::internal_failure("string index label global collected"))?;
+    emitter.instruction(Instruction::GlobalGet(label));
+    emitter.instruction(Instruction::LocalGet(idx_f64_local));
+    emitter.instruction(Instruction::LocalGet(string));
     emitter.instruction(Instruction::Call(helper));
+    cast::emit_coerce_to_slot(emitter, ctx, &Type::String, result_ty)?;
+    emitter.emit_else();
+    emit_undefined(emitter, ctx)?;
+    cast::emit_coerce_to_slot(emitter, ctx, &Type::Undefined, result_ty)?;
+    emitter.emit_end();
     Ok(())
+}
+
+/// Where a record read pushes its key again for a missing-key message.
+#[derive(Clone, Copy)]
+enum KeyOperand {
+    Local(u32),
+    Global(u32),
+}
+
+/// With a record read's `getField` result (`unknown`) on the stack, leaves it
+/// checked against `read_ty`, the type the read was given.
+///
+/// `getField` answers `undefined` for a key the record does not have. Where
+/// `read_ty` has no room for `undefined`, that throws `MissingValueError`
+/// naming the key. Where the typechecker gave the read room for it (a check,
+/// or a place that holds `undefined`), `undefined` passes, and only a
+/// present value is checked, against `read_ty` without `undefined`: a
+/// representation test alone would let any object through a
+/// `number | undefined` slot. With `record`, the record kept by
+/// `stash_probed_record`, an `undefined` answer is a missing key only if
+/// `hasField` says the record has no such key.
+fn emit_checked_record_read(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    read_ty: &Type,
+    key: KeyOperand,
+    probe: RecordProbe,
+    receiver_label: &str,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let present_ty = crate::typechecker::infer::narrowing::strip_undefined(read_ty);
+    let value = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
+    emitter.instruction(Instruction::LocalTee(value));
+    emit_is_undefined(emitter, ctx)?;
+    if read_ty.holds_undefined() && !present_ty.holds_undefined() {
+        emitter.emit_if(BlockType::Result(ctx.symbols.value_type(read_ty)?));
+        // A present flag says whether the key exists, which `undefined`
+        // alone doesn't for a type parameter's value.
+        if let Some(flag) = probe.present_flag {
+            match probe.record {
+                Some(record) => {
+                    let Some(has_field) = ctx.require(
+                        ctx.symbols.prelude_func_idx("ObjectConstructor##hasField"),
+                        "record key probe imported",
+                    ) else {
+                        return Ok(());
+                    };
+                    emitter.instruction(Instruction::LocalGet(record));
+                    push_record_key(emitter, key);
+                    emitter.instruction(Instruction::Call(has_field));
+                    emitter.instruction(Instruction::LocalSet(flag));
+                }
+                None => set_present_flag(emitter, flag, false),
+            }
+        }
+        emit_undefined(emitter, ctx)?;
+        cast::emit_coerce_to_slot(emitter, ctx, &Type::Undefined, read_ty)?;
+        emitter.emit_else();
+        if let Some(flag) = probe.present_flag {
+            set_present_flag(emitter, flag, true);
+        }
+        emitter.instruction(Instruction::LocalGet(value));
+        crate::codegen::cast_check::emit_checked_cast_on_stack(
+            emitter,
+            ctx,
+            &Type::Unknown,
+            &present_ty,
+        )?;
+        cast::emit_coerce_to_slot(emitter, ctx, &present_ty, read_ty)?;
+        emitter.emit_end();
+        return Ok(());
+    }
+    // Only a read typed with room for `undefined` is absorbed, so here the
+    // value, when there is one, is present.
+    if let Some(flag) = probe.present_flag {
+        set_present_flag(emitter, flag, true);
+    }
+    emitter.emit_if(BlockType::Empty);
+    if !read_ty.holds_undefined() && !matches!(read_ty.peel(), Type::Error | Type::Never) {
+        let Some(helper) = ctx.require(
+            ctx.symbols.prelude_func_idx("missing_key_error"),
+            "missing key helper imported",
+        ) else {
+            return Ok(());
+        };
+        // A type parameter's instantiation may hold `undefined`: only a key
+        // the record doesn't have is missing there.
+        if let Some(record) = probe.record {
+            let Some(has_field) = ctx.require(
+                ctx.symbols.prelude_func_idx("ObjectConstructor##hasField"),
+                "record key probe imported",
+            ) else {
+                return Ok(());
+            };
+            emitter.instruction(Instruction::LocalGet(record));
+            push_record_key(emitter, key);
+            emitter.instruction(Instruction::Call(has_field));
+            emitter.instruction(Instruction::I32Eqz);
+            emitter.emit_if(BlockType::Empty);
+        }
+        push_record_key(emitter, key);
+        // A label the analysis didn't pool falls back to the unnamed message.
+        let label = if ctx.strings.lookup_text(receiver_label).is_some() {
+            receiver_label
+        } else {
+            ""
+        };
+        crate::codegen::function_emitter::emit_const_string_by_text(emitter, ctx, label)?;
+        emitter.instruction(Instruction::Call(helper));
+        emitter.instruction(Instruction::Unreachable);
+        if probe.record.is_some() {
+            emitter.emit_end();
+        }
+    }
+    emitter.emit_end();
+    if matches!(read_ty.peel(), Type::Never) {
+        // A missing key of a `never` record (`Record<string, never>`, an
+        // empty object) reads `undefined`, as in JavaScript; only a value the
+        // record holds is checked, and no value is a `never`.
+        emitter.instruction(Instruction::LocalGet(value));
+        emit_is_undefined(emitter, ctx)?;
+        emitter.emit_if(BlockType::Result(ctx.symbols.value_type(read_ty)?));
+        emitter.instruction(Instruction::LocalGet(value));
+        cast::emit_cast_to(emitter, ctx, read_ty)?;
+        emitter.emit_else();
+        emitter.instruction(Instruction::LocalGet(value));
+        crate::codegen::cast_check::emit_checked_cast_on_stack(
+            emitter,
+            ctx,
+            &Type::Unknown,
+            read_ty,
+        )?;
+        emitter.emit_end();
+        return Ok(());
+    }
+    emitter.instruction(Instruction::LocalGet(value));
+    crate::codegen::cast_check::emit_checked_cast_on_stack(emitter, ctx, &Type::Unknown, read_ty)?;
+    Ok(())
+}
+
+/// Pushes a record read's key again.
+fn push_record_key(emitter: &mut FunctionEmitter, key: KeyOperand) {
+    match key {
+        KeyOperand::Local(local) => emitter.instruction(Instruction::LocalGet(local)),
+        KeyOperand::Global(global) => emitter.instruction(Instruction::GlobalGet(global)),
+    }
+}
+
+/// How a record read at a type parameter tells a missing key from a present
+/// `undefined` value (see `emit_checked_record_read`).
+#[derive(Clone, Copy)]
+struct RecordProbe {
+    /// The record, kept so a `getField` answer of `undefined` can be probed
+    /// with `hasField`.
+    record: Option<u32>,
+    /// The present flag the read sets, for a local holding it.
+    present_flag: Option<u32>,
+}
+
+/// With a record on the stack about to be read at `read_ty`: keeps the
+/// record in a local when that type is a type parameter with no room for
+/// `undefined` of its own, or when the read sets `present_flag`.
+fn stash_probed_record(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    read_ty: &Type,
+    present_flag: Option<u32>,
+) -> Result<RecordProbe, crate::compiler_error::CompilerFailure> {
+    // A read that sets a present flag probes its key even where its type has
+    // room for `undefined`.
+    if !read_ty.has_type_parameter_member() || (read_ty.holds_undefined() && present_flag.is_none())
+    {
+        return Ok(RecordProbe {
+            record: None,
+            present_flag,
+        });
+    }
+    let record = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
+    emitter.instruction(Instruction::LocalTee(record));
+    Ok(RecordProbe {
+        record: Some(record),
+        present_flag,
+    })
 }
 
 fn emit_nullish_coalesce(
@@ -1129,6 +1732,7 @@ fn emit_generic_call(
         crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty)?;
     }
     if ctx.symbols.runtime_generic_functions.contains(mangled) {
+        crate::codegen::runtime_descriptors::require_direct_schema(ctx, mangled, type_args)?;
         crate::codegen::runtime_descriptors::environment(emitter, ctx, type_args)?;
     }
     emitter.instruction(Instruction::Call(wasm_idx));
@@ -1200,6 +1804,7 @@ fn emit_object_literal(
             name: name.clone(),
             optional: field.optional,
             is_accessor: false,
+            is_method: false,
             is_private: false,
         })
         .collect();
@@ -1269,6 +1874,8 @@ fn emit_field_access(
         .map_err(crate::codegen::arena_failure)?
         .clone();
     if ctx.ta.has_string_index(&receiver_ty) {
+        // See `emit_index_access`.
+        let present_flag = take_present_flag(emitter, id);
         emit_expr(emitter, ctx, *receiver)?;
         cast::emit_box(
             emitter,
@@ -1278,6 +1885,11 @@ fn emit_field_access(
                 .map_err(crate::codegen::arena_failure)?
                 .ty,
         )?;
+        let checked_ty = ctx
+            .ta
+            .source_type(id)
+            .map_err(crate::codegen::arena_failure)?;
+        let probe = stash_probed_record(emitter, ctx, checked_ty, present_flag)?;
         let Some(symbol) = ctx.require(
             ctx.symbols.field_name_string_global_idx(&name.name),
             "property name collected",
@@ -1285,6 +1897,7 @@ fn emit_field_access(
             return Ok(());
         };
         emitter.instruction(Instruction::GlobalGet(symbol));
+        let key = KeyOperand::Global(symbol);
         let Some(symbol) = ctx.require(
             ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
             "record read imported",
@@ -1292,63 +1905,49 @@ fn emit_field_access(
             return Ok(());
         };
         emitter.instruction(Instruction::Call(symbol));
-        let checked_ty = ctx
-            .ta
-            .source_type(id)
-            .map_err(crate::codegen::arena_failure)?;
-        crate::codegen::cast_check::emit_checked_cast_on_stack(
+        emit_checked_record_read(
             emitter,
             ctx,
-            &Type::Unknown,
             checked_ty,
+            key,
+            probe,
+            &receiver_name(ctx.ta, *receiver)?,
         )?;
         cast::emit_coerce_to_slot(emitter, ctx, checked_ty, result_ty)?;
         return Ok(());
     }
+    let physical_receiver = &ctx
+        .ta
+        .try_expr(*receiver)
+        .map_err(crate::codegen::arena_failure)?
+        .ty;
+    if physical_receiver == &Type::Unknown
+        && !matches!(receiver_ty.lowered(), Type::ClassRef { .. })
+        && !interface_property_may_be_absent_on_closure(ctx.ta, &receiver_ty, &name.name)
+    {
+        emit_expr(emitter, ctx, *receiver)?;
+        return emit_dynamic_property_read(emitter, ctx, &name.name, result_ty);
+    }
     // Class instance: nominal receiver, array-backed object payload.
     if let Type::ClassRef { mangled, .. } = receiver_ty.lowered() {
-        if ctx.symbols.is_class_payload_method(mangled, &name.name) {
+        let field_ty = ctx
+            .ta
+            .try_expr(id)
+            .map_err(crate::codegen::arena_failure)?
+            .ty
+            .clone();
+        let check_ty = ctx
+            .ta
+            .source_type(id)
+            .map_err(crate::codegen::arena_failure)?;
+        let Some(slot) = direct_class_field_slot(ctx, mangled, &name.name) else {
             emit_receiver(emitter, ctx, *receiver)?;
-            emit_class_method_value(
-                emitter,
-                ctx,
-                &receiver_ty,
-                &name.name,
-                result_ty,
-                ctx.ta
-                    .source_type(id)
-                    .map_err(crate::codegen::arena_failure)?,
-            )?;
+            emit_class_property_read(emitter, ctx, &receiver_ty, &name.name, &field_ty, check_ty)?;
             return Ok(());
-        }
-        // Accessor property (no data slot): dispatch the synthetic getter.
-        if ctx.symbols.class_field_slot(mangled, &name.name).is_none() {
-            let getter = crate::codegen::classes::accessor_getter_name(&name.name);
-            emit_method_call(
-                emitter,
-                ctx,
-                *receiver,
-                mangled,
-                &getter,
-                &[],
-                None,
-                None,
-                &ctx.ta
-                    .try_expr(id)
-                    .map_err(crate::codegen::arena_failure)?
-                    .ty,
-            )?;
-            return Ok(());
-        }
+        };
         let struct_idx = ctx.symbols.class_struct_type_idx(mangled).ok_or_else(|| {
             crate::codegen::internal_failure("class struct type recorded in classes::emit")
         })?;
-        let slot = ctx
-            .symbols
-            .class_field_slot(mangled, &name.name)
-            .ok_or_else(|| {
-                crate::codegen::internal_failure("class field slot recorded in classes::emit")
-            })?;
         let intrinsics = ctx.symbols.intrinsic_type_indices().ok_or_else(|| {
             crate::codegen::internal_failure("intrinsics declared by codegen entry")
         })?;
@@ -1361,32 +1960,11 @@ fn emit_field_access(
         });
         emitter.instruction(Instruction::I32Const(slot as i32));
         emitter.instruction(Instruction::ArrayGet(intrinsics.object_fields));
-        if ctx
-            .symbols
-            .class_field_narrowing_check(mangled, &name.name)
-            .is_some()
-        {
-            crate::codegen::field_guards::check(emitter, ctx, object, mangled, &name.name)?;
-        }
-        emit_class_field_slot_cast_as(
-            emitter,
-            ctx,
-            mangled,
-            &name.name,
-            &ctx.ta
-                .try_expr(id)
-                .map_err(crate::codegen::arena_failure)?
-                .ty,
-            ctx.ta
-                .source_type(id)
-                .map_err(crate::codegen::arena_failure)?,
+        emit_nominal_property_slot_cast_as(
+            emitter, ctx, object, mangled, &name.name, &field_ty, check_ty,
         )?;
         return Ok(());
     }
-    let intrinsics = ctx
-        .symbols
-        .intrinsic_type_indices()
-        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
     // Use the expression's physical type so a field read preserves
     // unexpected values after its source refinement becomes stale.
     let field_ty = ctx
@@ -1398,11 +1976,10 @@ fn emit_field_access(
     // Stashed so we can re-push it (as the call's self argument) and
     // then read its slot 2 to get the getter funcref.
     emit_receiver(emitter, ctx, *receiver)?;
-    let rcv_local = stash_receiver_as_object_shape(emitter, &receiver_ty, intrinsics.object_shape)?;
-    emit_object_property_read_as(
+    emit_receiver_property_read_as(
         emitter,
         ctx,
-        rcv_local,
+        &receiver_ty,
         &name.name,
         &field_ty,
         ctx.ta
@@ -1413,6 +1990,7 @@ fn emit_field_access(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_closure_value(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -1421,6 +1999,7 @@ fn emit_closure_value(
     params: &[crate::TypedParam],
     captured: &[crate::CapturedVar],
     runtime_generics: &[String],
+    generic: bool,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     // emit the closure value at the creation site.
     // `$closure_<sig>` is `(sub $Object (struct (ref $VTable)
@@ -1495,7 +2074,19 @@ fn emit_closure_value(
     if let Some(local) = self_environment {
         emitter.instruction(Instruction::LocalTee(local));
     }
-    if let Some(metadata) = crate::codegen::call_arguments::typed_metadata(params) {
+    if generic {
+        crate::codegen::generic_binding::emit_creation_wrapper(emitter, ctx)?;
+    }
+    let closure_sig = ctx
+        .ta
+        .source_type(id)
+        .map_err(crate::codegen::arena_failure)?;
+    if let Some(metadata) = crate::codegen::call_arguments::closure_metadata(
+        params,
+        closure_sig,
+        ctx.symbols.authored_closure_param_types(id),
+        Some(ctx.validator_bodies),
+    )? {
         crate::codegen::call_arguments::wrap(emitter, ctx, &metadata)?;
     }
 
@@ -1504,7 +2095,8 @@ fn emit_closure_value(
     }
     // Stack: vtable, funcref, env — `(ref $env_N)` subtypes
     // `(ref any)` so the env flows into field 2 implicitly.
-    // Closure struct allocation consumes all four fields.
+    // Closure struct allocation consumes the callable, property state and identity fields.
+    crate::codegen::closures::emit_property_state(emitter, ctx)?;
     emitter.instruction(Instruction::I64Const(0));
     emitter.instruction(Instruction::StructNew(closure_struct_idx));
     if let Some(environment) = self_environment {
@@ -1542,6 +2134,165 @@ fn inferred_never(
     Ok(matches!(ty, Type::Never))
 }
 
+/// Emits `value`, stored next in a local holding a maybe-missing read, and
+/// with `present_flag`, that local's present flag, sets the flag. A value the
+/// typechecker let hold a missing read (`widened_missing_reads`) sets it as
+/// that read finds: an array or record read reports it, another local's flag
+/// is copied, and anything else is present unless it is `undefined`. Any
+/// other value is present, even an `undefined` one.
+pub(super) fn emit_value_with_present_flag(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value: ExprId,
+    present_flag: Option<u32>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let Some(flag) = present_flag else {
+        return emit_expr(emitter, ctx, value);
+    };
+    let expr = ctx
+        .ta
+        .try_expr(value)
+        .map_err(crate::codegen::arena_failure)?;
+    if !ctx.ta.widened_missing_reads.contains_key(&value) {
+        emit_expr(emitter, ctx, value)?;
+        set_present_flag(emitter, flag, true);
+        return Ok(());
+    }
+    match &expr.kind {
+        TypedExprKind::LocalRef { ident, .. } => {
+            let source = emitter
+                .local_slot(&ident.name)
+                .and_then(|slot| emitter.present_flag(slot));
+            emit_expr(emitter, ctx, value)?;
+            match source {
+                Some(source) => {
+                    emitter.instruction(Instruction::LocalGet(source));
+                    emitter.instruction(Instruction::LocalSet(flag));
+                }
+                // A local without a flag has a type with no room for a
+                // present `undefined`.
+                None => set_present_flag_from_value(emitter, ctx, flag, &expr.ty)?,
+            }
+        }
+        TypedExprKind::IndexAccess { .. }
+        | TypedExprKind::FieldAccess { .. }
+        | TypedExprKind::OptionalChain { .. } => {
+            emitter.present_flag_request = Some((value, flag));
+            emit_expr(emitter, ctx, value)?;
+            // No read known to reach here leaves the request (string and
+            // `Uint8Array` reads take it); if one did, its value would tell,
+            // as for a local without a flag.
+            if emitter.present_flag_request.take().is_some() {
+                set_present_flag_from_value(emitter, ctx, flag, &expr.ty)?;
+            }
+        }
+        _ => {
+            emit_expr(emitter, ctx, value)?;
+            set_present_flag_from_value(emitter, ctx, flag, &expr.ty)?;
+        }
+    }
+    Ok(())
+}
+
+/// The present flag `emit_value_with_present_flag` asked the read `id` to
+/// set, taken so no read nested inside it sets it.
+fn take_present_flag(emitter: &mut FunctionEmitter, id: ExprId) -> Option<u32> {
+    match emitter.present_flag_request {
+        Some((owner, flag)) if owner == id => {
+            emitter.present_flag_request = None;
+            Some(flag)
+        }
+        _ => None,
+    }
+}
+
+fn set_present_flag(emitter: &mut FunctionEmitter, flag: u32, found: bool) {
+    emitter.instruction(Instruction::I32Const(i32::from(found)));
+    emitter.instruction(Instruction::LocalSet(flag));
+}
+
+/// With a value of type `ty` on the stack, whose type has no room for a
+/// present `undefined`: sets `flag` to whether the value isn't `undefined`.
+fn set_present_flag_from_value(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    flag: u32,
+    ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let value_ty = ctx.symbols.value_type(ty)?;
+    if !matches!(value_ty, ValType::Ref(_)) {
+        set_present_flag(emitter, flag, true);
+        return Ok(());
+    }
+    let value = emitter.add_anonymous_local(value_ty)?;
+    emitter.instruction(Instruction::LocalTee(value));
+    emit_is_undefined(emitter, ctx)?;
+    emitter.instruction(Instruction::I32Eqz);
+    emitter.instruction(Instruction::LocalSet(flag));
+    emitter.instruction(Instruction::LocalGet(value));
+    Ok(())
+}
+
+/// Whether a narrowing's `source` reads a local that may hold a missing read.
+/// Such a narrowing takes no shadow: a narrowing never proves the value
+/// present, so the typechecker reads the local itself at the narrowed type,
+/// checking it, and a narrowed read with no shadow falls back to the local
+/// (`emit_local_narrow_ref`).
+pub(super) fn reads_maybe_missing_local(
+    emitter: &FunctionEmitter,
+    ctx: &CodegenCtx,
+    source: ExprId,
+) -> Result<bool, crate::compiler_error::CompilerFailure> {
+    let expr = ctx
+        .ta
+        .try_expr(source)
+        .map_err(crate::codegen::arena_failure)?;
+    let TypedExprKind::LocalRef { ident, .. } = &expr.kind else {
+        return Ok(false);
+    };
+    Ok(emitter
+        .local_slot(&ident.name)
+        .is_some_and(|slot| emitter.maybe_missing_slots.contains_key(&slot)))
+}
+
+/// With the value of the local in `slot` on the stack as a `stack`: when the
+/// local holds a read that may have found no value, throws
+/// `MissingValueError` with its message if it found none, by the local's
+/// present flag when it has one, else by the value being `undefined`. Leaves
+/// the value on the stack, and emits nothing for any other local.
+fn emit_missing_local_check(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    slot: u32,
+    stack: ValType,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let Some((message, present_flag)) = emitter
+        .maybe_missing_slots
+        .get(&slot)
+        .map(|local| (local.message.clone(), local.present_flag))
+    else {
+        return Ok(());
+    };
+    // A local typed with a type parameter keeps a present flag: its value
+    // may be a present `undefined`.
+    if let Some(flag) = present_flag {
+        emitter.instruction(Instruction::LocalGet(flag));
+        emitter.instruction(Instruction::I32Eqz);
+        emitter.emit_if(BlockType::Empty);
+        crate::codegen::throw::emit_missing_value_error_throw(emitter, ctx, &message);
+        emitter.emit_end();
+        return Ok(());
+    }
+    let value = emitter.add_anonymous_local(stack)?;
+    emitter.instruction(Instruction::LocalTee(value));
+    emit_is_undefined(emitter, ctx)?;
+    emitter.emit_if(BlockType::Empty);
+    crate::codegen::throw::emit_missing_value_error_throw(emitter, ctx, &message);
+    emitter.emit_end();
+    emitter.instruction(Instruction::LocalGet(value));
+    Ok(())
+}
+
 fn emit_local_narrow_ref(
     emitter: &mut FunctionEmitter<'_>,
     ctx: &CodegenCtx<'_>,
@@ -1576,6 +2327,9 @@ fn emit_local_narrow_ref(
         {
             emitter.instruction(Instruction::LocalGet(slot));
             let stack_ty = unbox_if_boxed(emitter, ctx, slot_ty)?;
+            // The binding may hold a read that found no value; a narrowing
+            // never proves one present (see `missing_reads`).
+            emit_missing_local_check(emitter, ctx, slot, stack_ty)?;
             if stack_ty != ctx.symbols.value_type(narrowed_ty)? {
                 cast::emit_cast_to(emitter, ctx, narrowed_ty)?;
             }
@@ -1854,6 +2608,8 @@ fn emit_literal_chunk(
     // A source `runtime_values` widened may no longer hold the array its
     // narrowed type said; `emit_receiver` checks it as a field read's receiver.
     emit_receiver(emitter, ctx, element.expr_id())?;
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(array)));
+
     let raw_type = ValType::Ref(RefType {
         nullable: false,
         heap_type: HeapType::Concrete(raw),
@@ -1890,6 +2646,7 @@ fn emit_postfix_unary(
     op: crate::PostfixOp,
     target: &crate::PostfixTarget,
     result_ty: &Type,
+    check_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let _: () = match target {
         crate::PostfixTarget::Local {
@@ -1912,6 +2669,9 @@ fn emit_postfix_unary(
             } else {
                 emitter.instruction(Instruction::LocalGet(slot));
             }
+            // `v++` reads `v`: a missing value throws.
+            let stack = ctx.symbols.value_type(target_ty)?;
+            emit_missing_local_check(emitter, ctx, slot, stack)?;
             let cast_info = cast_info_for(target_ty.clone(), result_ty.clone());
             cast::emit_narrowing_cast(emitter, ctx, &cast_info)?;
             emit_postfix_numeric(emitter, ctx, result_ty);
@@ -1972,9 +2732,11 @@ fn emit_postfix_unary(
                 .source_type(*receiver)
                 .map_err(crate::codegen::arena_failure)?
                 .clone();
-            if let Type::ClassRef { mangled, .. } = receiver_ty.lowered() {
+            if let Type::ClassRef { mangled, .. } = receiver_ty.lowered()
+                && direct_class_field_slot(ctx, mangled, &name.name).is_some()
+            {
                 emit_class_field_postfix(
-                    emitter, ctx, *receiver, mangled, &name.name, op, target_ty,
+                    emitter, ctx, *receiver, mangled, &name.name, op, target_ty, check_ty,
                 )?;
                 return Ok(());
             }
@@ -1990,6 +2752,19 @@ fn emit_postfix_unary(
                 )?;
                 return Ok(());
             }
+            if ctx.ta.has_string_index(&receiver_ty)
+                || crate::codegen::may_hold_builtin_value(&receiver_ty)
+            {
+                emit_expr(emitter, ctx, *receiver)?;
+                cast::emit_box(emitter, ctx, &receiver_ty)?;
+                let object =
+                    emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
+                emitter.instruction(Instruction::LocalSet(object));
+                super::emit_const_string_by_text(emitter, ctx, &name.name)?;
+                emit_record_postfix_on_stack(emitter, ctx, *receiver, object, op, target_ty)?;
+                cast::emit_cast_to(emitter, ctx, result_ty)?;
+                return Ok(());
+            }
             // Mirror AssignField + FieldAccess's vtable-dispatched calls.
             let intrinsics = ctx.symbols.intrinsic_type_indices().ok_or_else(|| {
                 crate::codegen::internal_failure("intrinsics declared by codegen entry")
@@ -1998,7 +2773,15 @@ fn emit_postfix_unary(
             emit_receiver(emitter, ctx, *receiver)?;
             let rcv_local =
                 stash_receiver_as_object_shape(emitter, &receiver_ty, intrinsics.object_shape)?;
-            emit_object_property_read(emitter, ctx, rcv_local, &name.name, target_ty)?;
+            emit_object_property_read_as(
+                emitter,
+                ctx,
+                rcv_local,
+                &name.name,
+                target_ty,
+                check_ty,
+                nominal_class(&receiver_ty),
+            )?;
             emit_postfix_numeric(emitter, ctx, target_ty);
             emitter.instruction(Instruction::LocalSet(tmp));
             emitter.instruction(Instruction::LocalGet(tmp));
@@ -2145,6 +2928,8 @@ fn emit_index_postfix(
             .map_err(crate::codegen::arena_failure)?
             .ty,
         is_uint8,
+        &receiver_name(ctx.ta, receiver)?,
+        IndexAccess::Read,
     )?;
     emitter.instruction(Instruction::LocalGet(backing));
     emitter.instruction(Instruction::LocalGet(position));
@@ -2160,6 +2945,9 @@ fn emit_index_postfix(
     emit_postfix_delta(emitter, ctx, op, &result_ty);
     let updated = emitter.add_anonymous_local(ctx.symbols.value_type(&result_ty)?)?;
     emitter.instruction(Instruction::LocalSet(updated));
+    if !is_uint8 {
+        crate::codegen::template_objects::emit_write_guard(emitter, ctx, receiver_local)?;
+    }
     // GetValue and PutValue each convert the original property key. Conversion
     // can mutate the array, so reload the backing storage for the write.
     let (backing, position, _) = emit_index_location(
@@ -2172,6 +2960,12 @@ fn emit_index_postfix(
             .map_err(crate::codegen::arena_failure)?
             .ty,
         is_uint8,
+        &receiver_name(ctx.ta, receiver)?,
+        if is_uint8 {
+            IndexAccess::FixedWrite
+        } else {
+            IndexAccess::Write
+        },
     )?;
     emitter.instruction(Instruction::LocalGet(backing));
     emitter.instruction(Instruction::LocalGet(position));
@@ -2184,6 +2978,7 @@ fn emit_index_postfix(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_index_location(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -2191,6 +2986,8 @@ fn emit_index_location(
     key: u32,
     key_ty: &Type,
     is_uint8: bool,
+    receiver_name: &str,
+    access: IndexAccess,
 ) -> Result<(u32, u32, u32), crate::compiler_error::CompilerFailure> {
     let (container, raw, ty) = if is_uint8 {
         (
@@ -2231,8 +3028,10 @@ fn emit_index_location(
     }))?;
     emitter.instruction(Instruction::LocalSet(backing));
     let position = match length {
-        Some(length) => emit_checked_index_with_length(emitter, ctx, length, operand)?,
-        None => emit_checked_index(emitter, ctx, backing, operand)?,
+        Some(length) => {
+            emit_checked_index_with_length(emitter, ctx, length, operand, receiver_name, access)?
+        }
+        None => emit_checked_index(emitter, ctx, backing, operand, receiver_name, access)?,
     };
     Ok((backing, position, raw))
 }
@@ -2316,6 +3115,7 @@ fn emit_class_field_postfix(
     field: &str,
     op: crate::PostfixOp,
     target_ty: &Type,
+    check_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let intrinsics = ctx
         .symbols
@@ -2356,14 +3156,7 @@ fn emit_class_field_postfix(
     emitter.instruction(Instruction::LocalGet(fields_local));
     emitter.instruction(Instruction::I32Const(slot as i32));
     emitter.instruction(Instruction::ArrayGet(intrinsics.object_fields));
-    if ctx
-        .symbols
-        .class_field_narrowing_check(mangled, field)
-        .is_some()
-    {
-        crate::codegen::field_guards::check(emitter, ctx, object, mangled, field)?;
-    }
-    emit_class_field_slot_cast(emitter, ctx, mangled, field, target_ty)?;
+    emit_nominal_property_slot_cast_as(emitter, ctx, object, mangled, field, target_ty, check_ty)?;
     emit_postfix_numeric(emitter, ctx, target_ty);
     emitter.instruction(Instruction::LocalSet(old));
     emitter.instruction(Instruction::LocalGet(fields_local));
@@ -2372,6 +3165,10 @@ fn emit_class_field_postfix(
     emit_postfix_delta(emitter, ctx, op, target_ty);
     crate::codegen::function_emitter::cast::emit_box(emitter, ctx, target_ty)?;
     emitter.instruction(Instruction::ArraySet(intrinsics.object_fields));
+    let index = emitter.add_anonymous_local(ValType::I32)?;
+    emitter.instruction(Instruction::I32Const(slot as i32));
+    emitter.instruction(Instruction::LocalSet(index));
+    crate::codegen::field_names::emit_mark_present(emitter, ctx, object, index)?;
     emitter.instruction(Instruction::LocalGet(old));
     Ok(())
 }
@@ -2383,14 +3180,17 @@ fn emit_class_field_postfix(
 /// branch and recurses on the non-null branch. The final receiver is
 /// cast to `result_ty` so the chain's result Wasm type lines up at
 /// the outer expression's slot.
+#[allow(clippy::too_many_arguments)]
 fn emit_chain_parts(
     emitter: &mut FunctionEmitter<'_>,
     ctx: &CodegenCtx<'_>,
+    base: ExprId,
     parts: &[crate::TypedChainPart],
     idx: usize,
     receiver_ty: &Type,
     result_ty: &Type,
     source_types: Option<&[Type]>,
+    present_flag: Option<u32>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     if source_types.is_some_and(|types| parts.len().checked_add(1) != Some(types.len())) {
         return Err(crate::codegen::internal_failure(
@@ -2413,6 +3213,11 @@ fn emit_chain_parts(
     let part = parts.get(idx).ok_or_else(|| {
         crate::codegen::internal_failure("optional-chain part index is out of bounds")
     })?;
+    let receiver_name = if matches!(part, crate::TypedChainPart::Index { .. }) {
+        crate::codegen::bounds::chain_receiver_name(ctx.ta, base, &parts[..idx])?
+    } else {
+        String::new()
+    };
     let next = idx
         .checked_add(1)
         .ok_or_else(|| crate::codegen::internal_failure("optional-chain index overflow"))?;
@@ -2427,7 +3232,10 @@ fn emit_chain_parts(
         let slot = emitter.add_anonymous_local(ctx.symbols.value_type(receiver_ty)?)?;
         emitter.instruction(Instruction::LocalTee(slot));
         Some(slot)
-    } else if matches!(part, crate::TypedChainPart::NonNull { .. }) {
+    } else if matches!(
+        part,
+        crate::TypedChainPart::NonNull { .. } | crate::TypedChainPart::Constraint { .. }
+    ) {
         emitter.call_receiver
     } else {
         None
@@ -2435,8 +3243,20 @@ fn emit_chain_parts(
     let part_result_ty = part.result_ty().clone();
     // Only an optional step needs the receiver's slot, so don't ask for a
     // lowering a straight-line step never uses.
-    let recv_val = part
-        .is_optional()
+    //
+    // A `?.` that checks a base which may be missing (SUB-2148) and that no
+    // check around the chain reached has a receiver that can't be nullish:
+    // the base throws when missing, so this step is straight-line too.
+    // A method's `?.()` keeps its test: the typechecker keeps it only where
+    // the method may be absent although its type isn't nullish.
+    let receiver_may_be_nullish = {
+        let ty = source_ty.unwrap_or(receiver_ty);
+        receiver_ty == &Type::Unknown
+            || crate::codegen::symbol_table::may_hold_null(ty)
+            || ty.holds_undefined()
+            || matches!(part, crate::TypedChainPart::Call { .. })
+    };
+    let recv_val = (part.is_optional() && receiver_may_be_nullish)
         .then(|| ctx.symbols.value_type(receiver_ty))
         .transpose()?;
     // A receiver in a primitive slot cannot hold null, and `ref.is_null` does
@@ -2450,38 +3270,64 @@ fn emit_chain_parts(
         emitter.instruction(Instruction::LocalTee(tmp));
         emit_is_nullish(emitter, ctx)?;
         emitter.emit_if(block_ty);
+        if let Some(flag) = present_flag {
+            set_present_flag(emitter, flag, false);
+        }
         emit_undefined_for_chain_result(emitter, ctx, result_ty)?;
         emitter.emit_else();
         emitter.instruction(Instruction::LocalGet(tmp));
         emitter.instruction(Instruction::RefAsNonNull);
-        emit_chain_operation(emitter, ctx, part, receiver_ty, source_ty, check_ty)?;
+        emit_chain_operation(
+            emitter,
+            ctx,
+            part,
+            receiver_ty,
+            source_ty,
+            check_ty,
+            &receiver_name,
+            present_flag.filter(|_| next == parts.len()),
+        )?;
         emitter.call_receiver = saved_receiver;
         emit_chain_parts(
             emitter,
             ctx,
+            base,
             parts,
             next,
             &part_result_ty,
             result_ty,
             source_types,
+            present_flag,
         )?;
         emitter.emit_end();
     } else {
-        emit_chain_operation(emitter, ctx, part, receiver_ty, source_ty, check_ty)?;
+        emit_chain_operation(
+            emitter,
+            ctx,
+            part,
+            receiver_ty,
+            source_ty,
+            check_ty,
+            &receiver_name,
+            present_flag.filter(|_| next == parts.len()),
+        )?;
         emitter.call_receiver = saved_receiver;
         emit_chain_parts(
             emitter,
             ctx,
+            base,
             parts,
             next,
             &part_result_ty,
             result_ty,
             source_types,
+            present_flag,
         )?;
     };
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_chain_operation(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -2489,10 +3335,16 @@ fn emit_chain_operation(
     receiver_ty: &Type,
     source_ty: Option<&Type>,
     check_ty: Option<&Type>,
+    receiver_name: &str,
+    present_flag: Option<u32>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if let crate::TypedChainPart::Constraint { result_ty, .. } = part {
+        return cast::emit_coerce_to_slot(emitter, ctx, receiver_ty, result_ty);
+    }
     if let crate::TypedChainPart::MethodCall {
         iface,
-        name,
+        member: crate::Member::Named(name),
+        type_args,
         result_ty,
         span,
         ..
@@ -2501,29 +3353,54 @@ fn emit_chain_operation(
         && let Some(args) = ctx.ta.authored_call_arguments(*span)
     {
         cast::emit_box(emitter, ctx, receiver_ty)?;
-        emit_live_member_on_stack(emitter, ctx, iface, &name.name, Some(args))?;
-        cast::emit_cast_to(emitter, ctx, result_ty)?;
+        emit_live_method_call(
+            emitter,
+            ctx,
+            iface,
+            &name.name,
+            CallArguments::Authored(args),
+            type_args,
+        )?;
+        emit_live_member_return_cast(emitter, ctx, result_ty)?;
         return Ok(());
     }
     if receiver_ty == &Type::Unknown {
         match part {
             crate::TypedChainPart::MethodCall {
                 iface,
-                name,
+                member: crate::Member::Named(name),
+                type_args,
                 args,
                 result_ty,
                 span,
                 ..
             } if crate::codegen::runtime_values::dynamic_member_interface(iface) => {
-                let args = ctx.ta.authored_call_arguments(*span).unwrap_or(args);
-                emit_live_member_on_stack(emitter, ctx, iface, &name.name, Some(args))?;
+                let args = ctx
+                    .ta
+                    .authored_call_arguments(*span)
+                    .map_or(CallArguments::Typed(args), CallArguments::Authored);
+                emit_live_method_call(emitter, ctx, iface, &name.name, args, type_args)?;
+                emit_live_member_return_cast(emitter, ctx, result_ty)?;
                 return Ok(());
             }
-            crate::TypedChainPart::InterfaceProperty { iface, name, .. }
-                if crate::codegen::runtime_values::dynamic_member_interface(iface) =>
+            crate::TypedChainPart::Field {
+                name, result_ty, ..
+            } if source_ty.is_none_or(|ty| !matches!(ty.lowered(), Type::ClassRef { .. }))
+                && !source_ty.is_some_and(|ty| ctx.ta.has_string_index(ty))
+                && !source_ty.is_some_and(|ty| {
+                    interface_property_may_be_absent_on_closure(ctx.ta, ty, &name.name)
+                }) =>
             {
-                emit_live_member_on_stack(emitter, ctx, iface, &name.name, None)?;
-                return Ok(());
+                return emit_dynamic_property_read(emitter, ctx, &name.name, result_ty);
+            }
+            crate::TypedChainPart::InterfaceProperty {
+                iface,
+                name,
+                result_ty,
+                ..
+            } if crate::codegen::runtime_values::dynamic_member_interface(iface) => {
+                emit_live_property(emitter, ctx, iface, &name.name)?;
+                return cast::emit_cast_to(emitter, ctx, result_ty);
             }
             _ => {}
         }
@@ -2537,7 +3414,10 @@ fn emit_chain_operation(
             | crate::TypedChainPart::NonNull { .. }
     ) {
         let receiver_slot = ctx.symbols.value_type(receiver_ty)?;
-        if receiver_slot == ctx.symbols.value_type(&operation_ty)? {
+        let stripped_receiver = crate::typechecker::infer::narrowing::strip_nullish(receiver_ty);
+        if stripped_receiver == operation_ty
+            && receiver_slot == ctx.symbols.value_type(&operation_ty)?
+        {
             if matches!(receiver_slot, ValType::Ref(_)) {
                 cast::emit_cast_to(emitter, ctx, &operation_ty)?;
             }
@@ -2556,66 +3436,216 @@ fn emit_chain_operation(
         part,
         &operation_ty,
         check_ty.unwrap_or(part.result_ty()),
+        receiver_name,
+        present_flag,
     )?;
     Ok(())
 }
 
-fn emit_live_member_on_stack(
+#[derive(Clone, Copy)]
+enum CallArguments<'a> {
+    Authored(&'a [crate::TypedArrayElement]),
+    Typed(&'a [ExprId]),
+}
+
+impl<'a> CallArguments<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Authored(elements) => elements.len(),
+            Self::Typed(exprs) => exprs.len(),
+        }
+    }
+
+    fn try_for_each_expr(
+        self,
+        mut f: impl FnMut(ExprId) -> Result<(), crate::compiler_error::CompilerFailure>,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        match self {
+            Self::Authored(elements) => elements.iter().try_for_each(|e| f(e.expr_id())),
+            Self::Typed(exprs) => exprs.iter().copied().try_for_each(f),
+        }
+    }
+}
+
+fn emit_call_signature_on_stack(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    receiver_ty: &Type,
+    iface: &crate::MangledName,
+    args: CallArguments<'_>,
+    call_receiver: Option<u32>,
+    result_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    cast::emit_box(emitter, ctx, receiver_ty)?;
+    emit_live_call_signature(emitter, ctx, iface, args, call_receiver)?;
+    emit_live_member_return_cast(emitter, ctx, result_ty)
+}
+
+fn emit_live_member_return_cast(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    result_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if result_ty.is_void() || matches!(result_ty.lowered(), Type::Unknown) {
+        return Ok(());
+    }
+    crate::codegen::cast_check::emit_checked_cast_on_stack(emitter, ctx, &Type::Unknown, result_ty)
+}
+
+/// Reads the property `name` of the live value on the stack, as the host
+/// resolves it on the value (`__value_property`).
+fn emit_live_property(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     iface: &crate::MangledName,
     name: &str,
-    args: Option<&[ExprId]>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     super::emit_const_string_by_text(emitter, ctx, name)?;
     super::emit_const_string_by_text(emitter, ctx, iface.as_str())?;
-    let helper = if args.is_some() {
-        "__value_member"
+    emit_live_helper_call(emitter, ctx, "__value_property")
+}
+
+/// Calls the live value on the stack through `member`: a named method or a
+/// signature.
+fn emit_live_member_call(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    iface: &crate::MangledName,
+    member: crate::MemberKey<'_>,
+    args: CallArguments<'_>,
+    type_args: &[Type],
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    match member {
+        crate::MemberKey::Named(name) => {
+            emit_live_method_call(emitter, ctx, iface, name, args, type_args)
+        }
+        crate::MemberKey::Call => emit_live_call_signature(emitter, ctx, iface, args, None),
+        crate::MemberKey::Construct => emit_live_construct_signature(emitter, ctx, iface, args),
+    }
+}
+
+/// Calls the method `name` of the live value on the stack, as the host
+/// resolves it on the value (`__value_member`).
+fn emit_live_method_call(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    iface: &crate::MangledName,
+    name: &str,
+    args: CallArguments<'_>,
+    type_args: &[Type],
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    super::emit_const_string_by_text(emitter, ctx, name)?;
+    super::emit_const_string_by_text(emitter, ctx, iface.as_str())?;
+    emit_live_helper_call(emitter, ctx, "__value_member")?;
+    if !type_args.is_empty() {
+        crate::codegen::generic_binding::emit_rebind_member_token(emitter, ctx, type_args)?;
+    }
+    emit_live_invoke(emitter, ctx, args)
+}
+
+/// Calls the live value on the stack through its call signature
+/// (`__value_call`), passing `call_receiver`, the `this` a closure runs with.
+fn emit_live_call_signature(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    iface: &crate::MangledName,
+    args: CallArguments<'_>,
+    call_receiver: Option<u32>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    super::emit_const_string_by_text(emitter, ctx, iface.as_str())?;
+    if let Some(slot) = call_receiver {
+        emitter.instruction(Instruction::LocalGet(slot));
+        match emitter.local_type(slot)? {
+            ValType::F64 => cast::emit_box(emitter, ctx, &Type::Number)?,
+            ValType::I32 => cast::emit_box(emitter, ctx, &Type::Boolean)?,
+            ValType::Ref(_) => {}
+            other => {
+                return Err(crate::codegen::internal_failure(format!(
+                    "unexpected call receiver local type {other:?}"
+                )));
+            }
+        }
     } else {
-        "__value_property"
-    };
+        let intr = ctx
+            .symbols
+            .intrinsic_type_indices()
+            .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+        emitter.instruction(Instruction::RefNull(HeapType::Concrete(intr.object)));
+    }
+    emit_live_helper_call(emitter, ctx, "__value_call")?;
+    emit_live_invoke(emitter, ctx, args)
+}
+
+/// Constructs through the construct signature of the live value on the stack
+/// (`__value_construct`).
+fn emit_live_construct_signature(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    iface: &crate::MangledName,
+    args: CallArguments<'_>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    super::emit_const_string_by_text(emitter, ctx, iface.as_str())?;
+    emit_live_helper_call(emitter, ctx, "__value_construct")?;
+    emit_live_invoke(emitter, ctx, args)
+}
+
+fn emit_live_helper_call(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    helper: &str,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     emitter.instruction(Instruction::Call(
         ctx.symbols
             .prelude_func_idx(helper)
             .ok_or_else(|| crate::codegen::internal_failure("live member helper collected"))?,
     ));
-    let Some(args) = args else {
-        return Ok(());
-    };
+    Ok(())
+}
+
+/// Invokes the call token on the stack with `args`, packed into an array.
+fn emit_live_invoke(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    args: CallArguments<'_>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let intr = ctx
         .symbols
         .intrinsic_type_indices()
         .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-    emitter.instruction(Instruction::GlobalGet(
-        ctx.symbols
-            .prelude_global_idx("array_vtable")
-            .ok_or_else(|| crate::codegen::internal_failure("array vtable"))?,
-    ));
-    for &arg in args {
-        emit_expr(emitter, ctx, arg)?;
-        cast::emit_box(
-            emitter,
-            ctx,
-            &ctx.ta
-                .try_expr(arg)
-                .map_err(crate::codegen::arena_failure)?
-                .ty,
-        )?;
+    if let CallArguments::Authored(elements) = args
+        && elements
+            .iter()
+            .any(|element| matches!(element, crate::TypedArrayElement::Spread(_)))
+    {
+        emit_spread_array_literal(emitter, ctx, elements)?;
+    } else {
+        emitter.instruction(Instruction::GlobalGet(
+            ctx.symbols
+                .prelude_global_idx("array_vtable")
+                .ok_or_else(|| crate::codegen::internal_failure("array vtable"))?,
+        ));
+        let len = args.len();
+        args.try_for_each_expr(|arg| {
+            emit_expr(emitter, ctx, arg)?;
+            cast::emit_box(
+                emitter,
+                ctx,
+                &ctx.ta
+                    .try_expr(arg)
+                    .map_err(crate::codegen::arena_failure)?
+                    .ty,
+            )
+        })?;
+        emitter.instruction(Instruction::ArrayNewFixed {
+            array_type_index: intr.raw_array,
+            array_size: crate::codegen::wasm_u32(len)?,
+        });
+        emitter.instruction(Instruction::I32Const(i32::try_from(len).map_err(|_| {
+            crate::codegen::internal_failure("argument array too large")
+        })?));
+        emitter.instruction(Instruction::StructNew(intr.array));
     }
-    emitter.instruction(Instruction::ArrayNewFixed {
-        array_type_index: intr.raw_array,
-        array_size: crate::codegen::wasm_u32(args.len())?,
-    });
-    emitter.instruction(Instruction::I32Const(i32::try_from(args.len()).map_err(
-        |_| crate::codegen::internal_failure("argument array too large"),
-    )?));
-    emitter.instruction(Instruction::StructNew(intr.array));
-    emitter.instruction(Instruction::Call(
-        ctx.symbols
-            .prelude_func_idx("__value_invoke")
-            .ok_or_else(|| crate::codegen::internal_failure("live invocation collected"))?,
-    ));
-    Ok(())
+    emit_live_helper_call(emitter, ctx, "__value_invoke")
 }
 
 /// Intrinsic length properties have no host getter. Arrays store their logical
@@ -2647,6 +3677,7 @@ fn inline_length_struct_idx(
 /// Receiver (concrete `$string`/`$Array`) on stack → its element count as f64.
 fn emit_inline_length(emitter: &mut FunctionEmitter<'_>, ctx: &CodegenCtx<'_>, struct_idx: u32) {
     let is_array = ctx.symbols.array_type_idx() == Some(struct_idx);
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(struct_idx)));
     emitter.instruction(Instruction::StructGet {
         struct_type_index: struct_idx,
         field_index: if is_array { 2 } else { 1 },
@@ -2665,39 +3696,6 @@ fn emit_undefined_for_chain_result(
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     emit_undefined(emitter, ctx)?;
     cast::emit_coerce_to_slot(emitter, ctx, &Type::Undefined, result_ty)
-}
-
-/// Narrows a class field's raw payload slot value, on the stack, to the type the
-/// read is typed at. Ordinarily that is the plain representation cast; a field
-/// carrying a [`crate::FieldNarrowingCheck`] is read through its guard instead.
-fn emit_class_field_slot_cast(
-    emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-    class: &crate::MangledName,
-    field: &str,
-    result_ty: &Type,
-) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_class_field_slot_cast_as(emitter, ctx, class, field, result_ty, result_ty)?;
-    Ok(())
-}
-
-fn emit_class_field_slot_cast_as(
-    emitter: &mut FunctionEmitter<'_>,
-    ctx: &CodegenCtx<'_>,
-    class: &crate::MangledName,
-    field: &str,
-    result_ty: &Type,
-    check_ty: &Type,
-) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let _: () = match ctx.symbols.class_field_narrowing_check(class, field) {
-        Some(check) => {
-            crate::codegen::cast_check::emit_narrowed_field_read_as(
-                emitter, ctx, check, result_ty, check_ty,
-            )?;
-        }
-        None => crate::codegen::function_emitter::cast::emit_cast_to(emitter, ctx, result_ty)?,
-    };
-    Ok(())
 }
 
 fn emit_object_spread(
@@ -2726,11 +3724,11 @@ fn emit_object_spread(
             .ta
             .source_type(source.expr_id())
             .map_err(crate::codegen::arena_failure)?;
-        // A source that may hold something other than an object branches on
-        // it: `null` or a primitive copies nothing, while a string or array
-        // held in `{}` copies its indices. Either way the merge still applies
-        // the final shape.
-        let non_object_source = if may_hold_non_object(narrowed_ty) {
+        // A source that may hold something other than an object shape branches
+        // on its backing: nullish and non-string primitive values copy nothing,
+        // while an array or string held in an opaque type copies its indices. Either way the
+        // merge still applies the final shape.
+        let non_shape_source = if may_hold_non_shape(narrowed_ty) {
             Some(emit_object_source_test(
                 emitter,
                 ctx,
@@ -2751,22 +3749,29 @@ fn emit_object_spread(
             emitter.instruction(null_object.clone());
         }
         emitter.instruction(Instruction::Call(merge));
-        if let Some(NonObjectSource {
+        // The spread helper always constructs an object shape, even though its
+        // public structural result now occupies a universal object slot.
+        emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
+            intrinsics.object_shape,
+        )));
+        if let Some(NonShapeSource {
             accumulator,
-            opaque,
-        }) = non_object_source
+            source,
+        }) = non_shape_source
         {
             emitter.emit_else();
             emitter.instruction(Instruction::LocalGet(accumulator));
-            // A string or an array held in `{}` copies its indices, which the
-            // merge reads from it; a nullish or other primitive copies nothing.
-            match opaque {
-                Some(source) => emitter.instruction(Instruction::LocalGet(source)),
-                None => emitter.instruction(null_object.clone()),
-            }
+            // Strings and arrays copy their indices; other built-ins copy any
+            // enumerable fields they expose. Nullish values copy nothing.
+            emitter.instruction(Instruction::LocalGet(source));
             emit_spread_shape_argument(emitter, ctx, final_shape, &null_object);
             emitter.instruction(null_object.clone());
             emitter.instruction(Instruction::Call(merge));
+            // The spread helper always constructs an object shape, even though its
+            // public structural result now occupies a universal object slot.
+            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
+                intrinsics.object_shape,
+            )));
             emitter.emit_end();
         }
     }
@@ -2787,13 +3792,13 @@ fn emit_spread_shape_argument(
     }
 }
 
-/// Whether a spread source of type `ty` may hold a value with no fields to
-/// copy: `null`, `undefined`, or a falsy primitive such as the `false` of
-/// `c && { … }`.
-fn may_hold_non_object(ty: &Type) -> bool {
+/// Whether a spread source of type `ty` may hold a value without an object
+/// shape: nullish or primitive values, or a built-in behind an interface.
+fn may_hold_non_shape(ty: &Type) -> bool {
     match ty.lowered() {
-        Type::Union(members) => members.iter().any(may_hold_non_object),
-        Type::Null
+        Type::Union(members) => members.iter().any(may_hold_non_shape),
+        Type::Object { .. }
+        | Type::Null
         | Type::Undefined
         | Type::Boolean
         | Type::BooleanLiteral(_)
@@ -2801,22 +3806,37 @@ fn may_hold_non_object(ty: &Type) -> bool {
         | Type::NumberLiteral(_)
         | Type::String
         | Type::StringLiteral(_)
+        | Type::InterfaceRef { .. }
         // `{}`, which holds primitives too.
-        | Type::Unknown => true,
+        | Type::Unknown
+        | Type::TypeVar(_)
+        | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        | Type::Intersection(_)
+        | Type::AliasRef { .. }
+        | Type::Function { .. }
+        | Type::Array(_)
+        | Type::Tuple(_)
+        | Type::Uint8Array
+        | Type::BigInt
+        | Type::BigIntLiteral(_) => true,
         _ => false,
     }
 }
 
 /// The locals the `else` arm of [`emit_object_source_test`] reads.
-struct NonObjectSource {
+struct NonShapeSource {
     accumulator: u32,
-    /// The source, when it is held as an opaque `$Object` (as `{}` is), which
-    /// may be a string or an array.
-    opaque: Option<u32>,
+    /// Boxed source, preserving indexed fields of strings and arrays as well
+    /// as fields exposed by other built-in backings.
+    source: u32,
 }
 
 /// With the accumulator and then the source on the stack, opens an `if` on
-/// whether the source is an object, whose result is the merged object. Inside
+/// whether the source has an object shape, whose result is the merged object. Inside
 /// it, the accumulator and the source, as an `$ObjectShape`, are on the stack.
 /// Returns the locals the `else` arm reads.
 fn emit_object_source_test(
@@ -2825,16 +3845,9 @@ fn emit_object_source_test(
     source_ty: &Type,
     object: u32,
     object_shape: u32,
-) -> Result<NonObjectSource, crate::compiler_error::CompilerFailure> {
-    let source_type = match ctx.symbols.value_type(source_ty)? {
-        ValType::Ref(reference) => ValType::Ref(RefType {
-            nullable: true,
-            ..reference
-        }),
-        other => other,
-    };
-    let opaque = source_type == object_ref(object);
-    let source = emitter.add_anonymous_local(source_type)?;
+) -> Result<NonShapeSource, crate::compiler_error::CompilerFailure> {
+    cast::emit_box(emitter, ctx, source_ty)?;
+    let source = emitter.add_anonymous_local(object_ref(object))?;
     emitter.instruction(Instruction::LocalSet(source));
     let accumulator = emitter.add_anonymous_local(object_ref(object))?;
     emitter.instruction(Instruction::LocalSet(accumulator));
@@ -2851,9 +3864,9 @@ fn emit_object_source_test(
     emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
         object_shape,
     )));
-    Ok(NonObjectSource {
+    Ok(NonShapeSource {
         accumulator,
-        opaque: opaque.then_some(source),
+        source,
     })
 }
 
@@ -2961,6 +3974,7 @@ fn emit_spread_shape_checked(
             name: name.clone(),
             optional: field.optional,
             is_accessor: false,
+            is_method: false,
             is_private: false,
         })
         .collect();
@@ -2984,21 +3998,10 @@ fn emit_spread_shape_checked(
     Ok(())
 }
 
-/// Coerces a field-read receiver already on the stack to `(ref $ObjectShape)`,
-/// which is what the field-name scan takes. Only receivers that lower to the
-/// universal `$Object` slot need it: an `InterfaceRef`, and any union carrying a
-/// nominal member (`value_type`'s mixed-union arm). A union of object shapes
-/// already lowers to an `$ObjectShape` subtype, and so does a class instance —
-/// its struct's header slots 0-2 are the `$ObjectShape` prefix.
-/// Coerce the receiver on the stack into an anonymous non-null
-/// `(ref $ObjectShape)` local, and return the slot.
-///
-/// Every property path — read, write, and read-modify-write — needs the
-/// receiver in a local it can push more than once, and every one of them needs
-/// the same coercion first: the helpers take `(ref $ObjectShape)` non-null,
-/// while an interface-typed receiver (or a union with a non-object member)
-/// lowers to `(ref null $Object)`. A receiver that is already a narrower
-/// `$ObjectShape` subtype needs nothing — Wasm subtyping accepts it.
+/// Store a receiver whose object-shape carrier has been established by dispatch.
+/// Structural object and interface slots use the universal object representation;
+/// class slots already carry an object-shape subtype. The name-scan helpers require
+/// a concrete, non-null shape and reuse this local across reads and writes.
 pub(super) fn stash_receiver_as_object_shape(
     emitter: &mut FunctionEmitter<'_>,
     receiver_ty: &Type,
@@ -3037,12 +4040,18 @@ fn emit_chain_access(
     part: &crate::TypedChainPart,
     receiver_ty: &Type,
     check_ty: &Type,
+    receiver_name: &str,
+    present_flag: Option<u32>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let _: () = match part {
+        crate::TypedChainPart::Constraint { result_ty, .. } => {
+            cast::emit_coerce_to_slot(emitter, ctx, receiver_ty, result_ty)?;
+        }
         crate::TypedChainPart::Field {
             name, result_ty, ..
         } => {
             if ctx.ta.has_string_index(receiver_ty) {
+                let probe = stash_probed_record(emitter, ctx, check_ty, present_flag)?;
                 let Some(symbol) = ctx.require(
                     ctx.symbols.field_name_string_global_idx(&name.name),
                     "property name collected",
@@ -3050,6 +4059,7 @@ fn emit_chain_access(
                     return Ok(());
                 };
                 emitter.instruction(Instruction::GlobalGet(symbol));
+                let key = KeyOperand::Global(symbol);
                 let Some(symbol) = ctx.require(
                     ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
                     "record read imported",
@@ -3057,24 +4067,19 @@ fn emit_chain_access(
                     return Ok(());
                 };
                 emitter.instruction(Instruction::Call(symbol));
-                crate::codegen::cast_check::emit_checked_cast_on_stack(
-                    emitter,
-                    ctx,
-                    &Type::Unknown,
-                    check_ty,
-                )?;
+                emit_checked_record_read(emitter, ctx, check_ty, key, probe, receiver_name)?;
                 cast::emit_coerce_to_slot(emitter, ctx, check_ty, result_ty)?;
                 return Ok(());
             }
             let intrinsics = ctx.symbols.intrinsic_type_indices().ok_or_else(|| {
                 crate::codegen::internal_failure("intrinsics declared by codegen entry")
             })?;
-            // Class receiver: resolve the slot statically, mirroring the
-            // non-optional `FieldAccess` path. The name scan below would read a
-            // null for an accessor property, which backs no payload slot.
+            // Class receiver: direct concrete slots bypass the name scan;
+            // accessors, methods, `over_prototype` fields, and unimplemented
+            // abstract properties dispatch via `emit_class_property_read`.
             if let Type::ClassRef { mangled, .. } = receiver_ty.lowered() {
-                if ctx.symbols.is_class_payload_method(mangled, &name.name) {
-                    emit_class_method_value(
+                let Some(slot) = direct_class_field_slot(ctx, mangled, &name.name) else {
+                    emit_class_property_read(
                         emitter,
                         ctx,
                         receiver_ty,
@@ -3082,11 +4087,6 @@ fn emit_chain_access(
                         result_ty,
                         check_ty,
                     )?;
-                    return Ok(());
-                }
-                let Some(slot) = ctx.symbols.class_field_slot(mangled, &name.name) else {
-                    let getter = crate::codegen::classes::accessor_getter_name(&name.name);
-                    emit_class_vtable_dispatch(emitter, ctx, mangled, &getter, &[], result_ty)?;
                     return Ok(());
                 };
                 let struct_idx = ctx.symbols.class_struct_type_idx(mangled).ok_or_else(|| {
@@ -3103,24 +4103,23 @@ fn emit_chain_access(
                 });
                 emitter.instruction(Instruction::I32Const(slot as i32));
                 emitter.instruction(Instruction::ArrayGet(intrinsics.object_fields));
-                if ctx
-                    .symbols
-                    .class_field_narrowing_check(mangled, &name.name)
-                    .is_some()
-                {
-                    crate::codegen::field_guards::check(emitter, ctx, object, mangled, &name.name)?;
-                }
-                emit_class_field_slot_cast_as(
-                    emitter, ctx, mangled, &name.name, result_ty, check_ty,
+                emit_nominal_property_slot_cast_as(
+                    emitter, ctx, object, mangled, &name.name, result_ty, check_ty,
                 )?;
                 return Ok(());
             }
-            let rcv_local =
-                stash_receiver_as_object_shape(emitter, receiver_ty, intrinsics.object_shape)?;
-            emit_object_property_read_as(emitter, ctx, rcv_local, &name.name, result_ty, check_ty)?;
+            emit_receiver_property_read_as(
+                emitter,
+                ctx,
+                receiver_ty,
+                &name.name,
+                result_ty,
+                check_ty,
+            )?;
         }
         crate::TypedChainPart::Index { idx, result_ty, .. } => {
-            if receiver_ty.is_structural_object() {
+            if receiver_ty.indexes_by_name() {
+                let probe = stash_probed_record(emitter, ctx, check_ty, present_flag)?;
                 emit_expr(emitter, ctx, *idx)?;
                 crate::codegen::cast_check::emit_operation_cast_on_stack(
                     emitter,
@@ -3131,6 +4130,8 @@ fn emit_chain_access(
                         .ty,
                     &Type::String,
                 )?;
+                let key = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::String)?)?;
+                emitter.instruction(Instruction::LocalTee(key));
                 let Some(symbol) = ctx.require(
                     ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
                     "record read imported",
@@ -3138,17 +4139,37 @@ fn emit_chain_access(
                     return Ok(());
                 };
                 emitter.instruction(Instruction::Call(symbol));
-                crate::codegen::cast_check::emit_checked_cast_on_stack(
+                emit_checked_record_read(
                     emitter,
                     ctx,
-                    &Type::Unknown,
                     check_ty,
+                    KeyOperand::Local(key),
+                    probe,
+                    receiver_name,
                 )?;
                 cast::emit_coerce_to_slot(emitter, ctx, check_ty, result_ty)?;
             } else if receiver_ty.lowered() == &Type::Uint8Array {
-                emit_uint8_index_with_receiver_on_stack(emitter, ctx, *idx)?;
+                emit_uint8_index_with_receiver_on_stack(
+                    emitter,
+                    ctx,
+                    *idx,
+                    check_ty.holds_undefined().then_some(result_ty),
+                    receiver_name,
+                )?;
+                if let Some(flag) = present_flag {
+                    set_present_flag_from_value(emitter, ctx, flag, result_ty)?;
+                }
             } else if receiver_ty.is_string_shaped() {
-                emit_string_index_with_receiver_on_stack(emitter, ctx, *idx)?;
+                emit_string_index_with_receiver_on_stack(
+                    emitter,
+                    ctx,
+                    *idx,
+                    check_ty.holds_undefined().then_some(result_ty),
+                    receiver_name,
+                )?;
+                if let Some(flag) = present_flag {
+                    set_present_flag_from_value(emitter, ctx, flag, result_ty)?;
+                }
             } else {
                 let source_ty = match receiver_ty.lowered() {
                     Type::Array(element) => element.as_ref(),
@@ -3158,19 +4179,43 @@ fn emit_chain_access(
                         .map_err(crate::codegen::arena_failure)?
                         .kind
                     {
-                        TypedExprKind::Number(index) => {
-                            elements.get(*index as usize).unwrap_or(result_ty)
+                        TypedExprKind::Number(index)
+                            if index.is_finite() && index.fract() == 0.0 && *index >= 0.0 =>
+                        {
+                            elements.fixed_element(*index as usize).unwrap_or(check_ty)
                         }
-                        _ => result_ty,
+                        _ => check_ty,
                     },
-                    _ => result_ty,
+                    _ => check_ty,
+                };
+                // A step the typechecker gave room for `undefined` reads a
+                // missing element as `undefined`; `check_ty` is its type
+                // before any wide slot erased it.
+                let missing_gives_undefined =
+                    check_ty.holds_undefined() && !source_ty.holds_undefined();
+                let source_ty = if missing_gives_undefined {
+                    result_ty
+                } else {
+                    source_ty
                 };
                 emit_bounds_checked_index_with_receiver_on_stack(
                     emitter,
                     ctx,
                     *idx,
                     source_ty,
-                    is_optional_tuple_position(ctx, receiver_ty, *idx)?,
+                    MissingElement {
+                        gives_undefined: missing_gives_undefined
+                            || source_ty.holds_undefined()
+                            || is_optional_tuple_position(ctx, receiver_ty, *idx)?,
+                        // The receiver of a `?.` step may still be typed nullable.
+                        throws_on_absent_group: crate::typechecker::infer::narrowing::strip_nullish(
+                            receiver_ty,
+                        )
+                        .is_regexp_match_array()
+                            && !check_ty.holds_undefined(),
+                        present_flag,
+                    },
+                    receiver_name,
                 )?;
                 if source_ty != result_ty {
                     crate::codegen::cast_check::emit_checked_cast_on_stack(
@@ -3179,7 +4224,18 @@ fn emit_chain_access(
                 }
             }
         }
-        crate::TypedChainPart::InterfaceProperty { iface, name, .. } => {
+        crate::TypedChainPart::InterfaceProperty {
+            iface,
+            name,
+            result_ty,
+            ..
+        } => {
+            // A static property (`Number.EPSILON`) ignores the receiver the
+            // chain already evaluated.
+            if ctx.symbols.iface_dispatch(iface) == Some(crate::Dispatch::Static) {
+                emitter.instruction(Instruction::Drop);
+                return emit_static_property_global(emitter, ctx, iface, &name.name);
+            }
             // same lookup the non-chain
             // `InterfacePropertyAccess` arm uses. The chain has the
             // receiver on stack already; the wrapper takes
@@ -3190,6 +4246,13 @@ fn emit_chain_access(
             // exactly this part's `result_ty` — `?.` adds `| null` once,
             // to the whole chain, never to a step's own result. So the
             // value already sits in the slot the next step expects.
+            if crate::codegen::runtime_values::is_wrapper_interface_receiver(receiver_ty, iface)
+                || crate::codegen::runtime_values::deletable_match_metadata(iface, &name.name)
+            {
+                cast::emit_box(emitter, ctx, receiver_ty)?;
+                emit_live_property(emitter, ctx, iface, &name.name)?;
+                return cast::emit_cast_to(emitter, ctx, result_ty);
+            }
             if let Some(struct_idx) = inline_length_struct_idx(ctx, iface, &name.name)? {
                 emit_inline_length(emitter, ctx, struct_idx);
                 return Ok(());
@@ -3200,7 +4263,7 @@ fn emit_chain_access(
                     "interface property getter recorded during the dependency-import pass",
                 )
             })?;
-            if matches!(receiver_ty.lowered(), Type::InterfaceRef { .. }) {
+            if receiver_needs_non_null(receiver_ty) {
                 emitter.instruction(Instruction::RefAsNonNull);
             }
             emitter.instruction(Instruction::Call(func_idx));
@@ -3208,6 +4271,7 @@ fn emit_chain_access(
         crate::TypedChainPart::Call {
             args,
             union_signature,
+            span,
             ..
         } => {
             // receiver on stack is the closure value
@@ -3226,16 +4290,36 @@ fn emit_chain_access(
                 ctx,
                 union_signature.as_ref().unwrap_or(receiver_ty),
                 args,
+                &[],
                 part.result_ty(),
+                Some(*span),
             )?;
         }
         crate::TypedChainPart::MethodCall {
             iface,
-            name,
+            member,
             args,
+            type_args,
             result_ty,
+            span,
             ..
         } => {
+            if member.is_call_signature() {
+                let call_receiver = emitter.call_receiver.take();
+                let args = ctx
+                    .ta
+                    .authored_call_arguments(*span)
+                    .map_or(CallArguments::Typed(args), CallArguments::Authored);
+                return emit_call_signature_on_stack(
+                    emitter,
+                    ctx,
+                    receiver_ty,
+                    iface,
+                    args,
+                    call_receiver,
+                    result_ty,
+                );
+            }
             // dispatch through the same three paths the
             // non-chain `emit_method_call` uses (Direct/Static wrapper,
             // built-in vtable slot, shape-based fallback) — the helper
@@ -3250,11 +4334,13 @@ fn emit_chain_access(
                 ctx,
                 receiver_ty,
                 iface,
-                &name.name,
+                member.key(),
                 args,
                 None,
-                None,
+                type_args,
+                (!type_args.is_empty()).then_some(result_ty),
                 result_ty,
+                Some(*span),
             )?;
         }
         crate::TypedChainPart::NonNull { result_ty, .. } => {
@@ -3332,18 +4418,17 @@ fn emit_binary(
                 let name = op.bitwise_name().ok_or_else(|| {
                     crate::codegen::internal_failure("missing bitwise host operation")
                 })?;
-                emit_bitwise_host(emitter, ctx, name, &[lhs, rhs], result_ty)?;
+                emit_value_operator_host(emitter, ctx, name, &[lhs, rhs], result_ty)?;
             }
         }
-        // A template of constants has a string literal type: concatenate it as
-        // a `string`.
+        // Template literal types use the same string representation as `string`.
         BinOp::Add => match &result_ty.widen_literal() {
             Type::Number => {
                 emit_primitive_operand(emitter, ctx, lhs)?;
                 emit_primitive_operand(emitter, ctx, rhs)?;
                 emitter.instruction(Instruction::F64Add);
             }
-            Type::String => {
+            ty if ty.is_string_shaped() => {
                 emit_primitive_operand(emitter, ctx, lhs)?;
                 emit_primitive_operand(emitter, ctx, rhs)?;
                 let idx = ctx
@@ -3425,35 +4510,17 @@ fn emit_binary(
                 emit_bigint_binop_inline(emitter, ctx, lhs, rhs, "mod")?;
                 return Ok(());
             }
-            // Wasm has no `f64.rem`; lower to JS-truncation modulo using
-            // `a - trunc(a / b) * b`. Two scratch f64 locals so each operand
-            // is evaluated exactly once (preserves side-effect order).
-            let a = emitter.add_anonymous_local(ValType::F64)?;
-            let b = emitter.add_anonymous_local(ValType::F64)?;
             emit_primitive_operand(emitter, ctx, lhs)?;
-            emitter.instruction(Instruction::LocalSet(a));
             emit_primitive_operand(emitter, ctx, rhs)?;
-            emitter.instruction(Instruction::LocalSet(b));
-            // Build `a - trunc(a/b)*b` on the stack.
-            emitter.instruction(Instruction::LocalGet(a));
-            emitter.instruction(Instruction::LocalGet(a));
-            emitter.instruction(Instruction::LocalGet(b));
-            emitter.instruction(Instruction::F64Div);
-            emitter.instruction(Instruction::F64Trunc);
-            emitter.instruction(Instruction::LocalGet(b));
-            emitter.instruction(Instruction::F64Mul);
-            emitter.instruction(Instruction::F64Sub);
+            let remainder = ctx.symbols.number_remainder_function.ok_or_else(|| {
+                crate::codegen::internal_failure("numeric remainder helper registered")
+            })?;
+            emitter.instruction(Instruction::Call(remainder));
         }
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
             // bigint → inline `bigint.cmp` host call; number → f64 ops;
             // string → `string_cmp` (signed lexicographic diff) vs 0.
-            let operand_ty = ctx
-                .ta
-                .try_expr(lhs)
-                .map_err(crate::codegen::arena_failure)?
-                .ty
-                .primitive_behavior()
-                .clone();
+            let operand_ty = operand_type(ctx, lhs)?.primitive_behavior().clone();
             if operand_ty.is_bigint() {
                 emit_bigint_cmp_inline(emitter, ctx, lhs, rhs, op)?;
                 return Ok(());
@@ -3789,12 +4856,28 @@ fn emit_primitive_operand(
         .try_expr(expr)
         .map_err(crate::codegen::arena_failure)?
         .ty;
+    let ty = &super::cast::emit_alias_reference_as_body(emitter, ctx, ty)?;
     let _: () = if matches!(ty.primitive_behavior(), Type::Number)
         && ctx.symbols.value_type(ty)? != ValType::F64
     {
         super::cast::emit_cast_to(emitter, ctx, &Type::Number)?;
     };
     Ok(())
+}
+
+/// An operand's type as its operator reads it: a value kept as a bare alias
+/// reference reads as its alias body, which [`emit_primitive_operand`]
+/// converts it to.
+fn operand_type(
+    ctx: &CodegenCtx,
+    expr: ExprId,
+) -> Result<Type, crate::compiler_error::CompilerFailure> {
+    let ty = &ctx
+        .ta
+        .try_expr(expr)
+        .map_err(crate::codegen::arena_failure)?
+        .ty;
+    Ok(super::cast::alias_reference_body(ctx, ty)?.unwrap_or_else(|| ty.clone()))
 }
 
 /// `"field" in obj` codegen. Walks the receiver's
@@ -4034,7 +5117,13 @@ pub(crate) fn emit_object_field_write_by_name(
     }))?;
     let index_local = emitter.add_anonymous_local(ValType::I32)?;
     emitter.instruction(Instruction::LocalSet(value_local));
-    emit_object_field_index_by_name(emitter, ctx, object_local, name_global);
+    emit_field_lookup(
+        emitter,
+        ctx,
+        object_local,
+        name_global,
+        crate::codegen::field_lookup::LOOKUP_WRITABLE_DATA,
+    );
     emitter.instruction(Instruction::LocalTee(index_local));
     emitter.instruction(Instruction::I32Const(0));
     emitter.instruction(Instruction::I32GeS);
@@ -4117,7 +5206,13 @@ pub(crate) fn emit_is_accessor_backed(
             )
         })?;
     let index_local = emitter.add_anonymous_local(ValType::I32)?;
-    emit_field_index_by_name(emitter, ctx, object_local, accessor_global, true);
+    emit_field_lookup(
+        emitter,
+        ctx,
+        object_local,
+        accessor_global,
+        crate::codegen::field_lookup::LOOKUP_ACCESSOR,
+    );
     emitter.instruction(Instruction::LocalTee(index_local));
     emitter.instruction(Instruction::I32Const(0));
     emitter.instruction(Instruction::I32GeS);
@@ -4150,26 +5245,178 @@ pub(crate) fn emit_is_accessor_backed(
     Ok(index_local)
 }
 
-/// Read property `prop_name` from an `$ObjectShape`-typed receiver, accessor-aware:
-/// a data field reads its payload slot; an accessor property invokes its
-/// `get <prop>` method closure; a property with neither slot is absent and reads
-/// `null`. The choice is made at runtime, since an interface property may be
-/// backed by a field on one impl, an accessor on another, and nothing at all on a
-/// third that reached the interface type through an optional member. Deciding it
-/// on the data-slot miss alone cannot separate the last two, and traps on
-/// whichever it does not pick. Leaves the value on the stack at `field_ty`'s
-/// value type.
-pub(crate) fn emit_object_property_read(
+/// Read a property from the live carrier. Constructor closures expose their
+/// static members; callable shapes read their stored properties.
+fn emit_receiver_property_read_as(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    object_local: u32,
+    receiver_ty: &Type,
     prop_name: &str,
     field_ty: &Type,
+    check_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_object_property_read_as(emitter, ctx, object_local, prop_name, field_ty, field_ty)?;
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
+    let allows_builtin = crate::codegen::may_hold_builtin_value(receiver_ty);
+    if allows_builtin {
+        let receiver = emitter.add_anonymous_local(ctx.symbols.value_type(receiver_ty)?)?;
+        emitter.instruction(Instruction::LocalTee(receiver));
+        emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+            intrinsics.object_shape,
+        )));
+        emitter.instruction(Instruction::I32Eqz);
+        emitter.emit_if(BlockType::Result(ctx.symbols.value_type(field_ty)?));
+        emitter.instruction(Instruction::LocalGet(receiver));
+        emit_dynamic_property_read(emitter, ctx, prop_name, field_ty)?;
+        emitter.emit_else();
+        emitter.instruction(Instruction::LocalGet(receiver));
+    }
+    let allows_closure =
+        interface_property_may_be_absent_on_closure(ctx.ta, receiver_ty, prop_name);
+    if allows_closure {
+        let receiver = emitter.add_anonymous_local(ctx.symbols.value_type(receiver_ty)?)?;
+        emitter.instruction(Instruction::LocalTee(receiver));
+        emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+            intrinsics.closure,
+        )));
+        if prop_name == "length" {
+            emit_hybrid_has_no_length(emitter, ctx, receiver)?;
+            emitter.instruction(Instruction::I32Or);
+        }
+        emitter.emit_if(BlockType::Result(ctx.symbols.value_type(field_ty)?));
+        if prop_name == "length" {
+            let getter = ctx
+                .symbols
+                .func_idx(&crate::mangle::extend(
+                    &crate::mangle::prelude("Function"),
+                    "length",
+                ))
+                .ok_or_else(|| {
+                    crate::codegen::internal_failure("function length getter collected")
+                })?;
+            emitter.instruction(Instruction::LocalGet(receiver));
+            emitter.instruction(Instruction::Call(getter));
+            cast::emit_coerce_to_slot(emitter, ctx, &Type::Number, field_ty)?;
+        } else {
+            emit_undefined(emitter, ctx)?;
+            cast::emit_cast_to(emitter, ctx, field_ty)?;
+        }
+        emitter.emit_else();
+        emitter.instruction(Instruction::LocalGet(receiver));
+    }
+    let receiver = stash_receiver_as_object_shape(emitter, receiver_ty, intrinsics.object_shape)?;
+    emit_object_property_read_as(
+        emitter,
+        ctx,
+        receiver,
+        prop_name,
+        field_ty,
+        check_ty,
+        nominal_class(receiver_ty),
+    )?;
+    if allows_closure {
+        emitter.emit_end();
+    }
+    if allows_builtin {
+        emitter.emit_end();
+    }
     Ok(())
 }
 
+/// Callable shapes copy ordinary properties in Object.assign. Without an own
+/// length slot, they retain the arity of the function stored in their header.
+fn emit_hybrid_has_no_length(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    receiver: u32,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
+    emitter.instruction(Instruction::LocalGet(receiver));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intrinsics.callable_shape,
+    )));
+    emitter.emit_if(BlockType::Result(ValType::I32));
+    emitter.instruction(Instruction::LocalGet(receiver));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
+        intrinsics.object_shape,
+    )));
+    let shape = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(intrinsics.object_shape),
+    }))?;
+    emitter.instruction(Instruction::LocalSet(shape));
+    let name = ctx
+        .symbols
+        .field_name_string_global_idx("length")
+        .ok_or_else(|| crate::codegen::internal_failure("length property name collected"))?;
+    emit_object_field_index_by_name(emitter, ctx, shape, name);
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.instruction(Instruction::I32LtS);
+    emitter.emit_else();
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.emit_end();
+    Ok(())
+}
+
+/// Read the live receiver without requiring the shape its static type names.
+/// The host keeps accessor and class-field guards and rejects nullish values.
+fn emit_dynamic_property_read(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    name: &str,
+    result_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let name = ctx
+        .symbols
+        .field_name_string_global_idx(name)
+        .ok_or_else(|| crate::codegen::internal_failure("property name collected"))?;
+    let getter = ctx
+        .symbols
+        .prelude_func_idx("ObjectConstructor##getField")
+        .ok_or_else(|| crate::codegen::internal_failure("dynamic property getter collected"))?;
+    emitter.instruction(Instruction::GlobalGet(name));
+    emitter.instruction(Instruction::Call(getter));
+    cast::emit_cast_to(emitter, ctx, result_ty)
+}
+
+fn interface_property_may_be_absent_on_closure(
+    ast: &crate::TypedAst,
+    ty: &Type,
+    property: &str,
+) -> bool {
+    if let Type::Union(members) = ty.peel() {
+        return members
+            .iter()
+            .any(|member| interface_property_may_be_absent_on_closure(ast, member, property));
+    }
+    let Some(crate::FieldNarrowingTest::Interface(test)) = ast.runtime_type_tests.get(ty.peel())
+    else {
+        return false;
+    };
+    test.members
+        .get(property)
+        .is_some_and(|field| field.optional)
+        && test.non_shape_carriers.iter().any(|carrier| {
+            matches!(
+                carrier,
+                crate::InterfaceCarrier::Function(_) | crate::InterfaceCarrier::FunctionAny
+            )
+        })
+}
+
+/// Read property `prop_name` from an `$ObjectShape`-typed receiver, accessor-aware:
+/// a data field reads its payload slot; an accessor property invokes its
+/// `get <prop>` method closure; a property with neither slot is absent and reads
+/// `undefined`. The choice is made at runtime, since an interface or abstract
+/// class property may be backed by a field on one impl, an accessor on another,
+/// and nothing at all on a third that reached the type through an optional or
+/// uninitialized abstract member. Leaves the value on the stack at `field_ty`'s
+/// value type.
 fn emit_object_property_read_as(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -4177,6 +5424,7 @@ fn emit_object_property_read_as(
     prop_name: &str,
     field_ty: &Type,
     check_ty: &Type,
+    nominal_class: Option<&crate::MangledName>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let getter = crate::codegen::classes::accessor_getter_name(prop_name);
     let name_global = ctx
@@ -4187,15 +5435,23 @@ fn emit_object_property_read_as(
                 "per-name string global recorded during field-name-strings emission",
             )
         })?;
-    if !accessor_branch_emittable(ctx, &getter) {
+    let accessor_emittable = accessor_branch_emittable(ctx, &getter);
+    let has_structural_narrowing = nominal_class.is_none()
+        && ctx
+            .symbols
+            .class_field_narrowing_checks(prop_name)
+            .next()
+            .is_some();
+    if !accessor_emittable && !has_structural_narrowing {
         emit_object_field_read_by_name(emitter, ctx, object_local, name_global);
-        emit_dynamic_narrowed_property_read(
+        emit_property_slot_cast_as(
             emitter,
             ctx,
             object_local,
             prop_name,
             field_ty,
             check_ty,
+            nominal_class,
         )?;
         return Ok(());
     }
@@ -4211,39 +5467,158 @@ fn emit_object_property_read_as(
     emitter.instruction(Instruction::I32Const(0));
     emitter.instruction(Instruction::I32GeS);
     emitter.emit_if(BlockType::Result(result_vt));
-    // data slot
+    // data or prototype-method slot (`LOOKUP_DATA_OR_METHOD` already returns -1
+    // for absent slots, so every non-negative index is present).
     emit_field_slot_get(emitter, intrinsics, object_local, index_local);
-    emit_dynamic_narrowed_property_read(emitter, ctx, object_local, prop_name, field_ty, check_ty)?;
-    emitter.emit_else();
-    let getter_slot_local = emit_is_accessor_backed(
+    emit_property_slot_cast_as(
         emitter,
         ctx,
         object_local,
-        &getter,
-        crate::AccessorKind::Get,
-    )?;
-    emitter.emit_if(BlockType::Result(result_vt));
-    // accessor slot
-    emitter.instruction(Instruction::LocalGet(object_local));
-    emit_interface_method_via_shape_with_receiver_on_stack(
-        emitter,
-        ctx,
-        &getter,
-        &[],
+        prop_name,
         field_ty,
-        Some(getter_slot_local),
+        check_ty,
+        nominal_class,
     )?;
     emitter.emit_else();
-    // neither: absent — an optional member the value never materialised, so
-    // `field_ty` admits null and the cast is a widen. An accessor-backed value
-    // does not reach here even when the accessor is declared in another module:
-    // the `get <prop>` name is interned off the *access*, not off any accessor
-    // declaration this module can see (`analysis::note_shaped_property_access`).
-    emit_undefined(emitter, ctx)?;
-    cast::emit_cast_to(emitter, ctx, field_ty)?;
-    emitter.emit_end();
+    if accessor_emittable {
+        let getter_slot_local = emit_is_accessor_backed(
+            emitter,
+            ctx,
+            object_local,
+            &getter,
+            crate::AccessorKind::Get,
+        )?;
+        emitter.emit_if(BlockType::Result(result_vt));
+        // accessor slot
+        emitter.instruction(Instruction::LocalGet(object_local));
+        emit_interface_method_via_shape_with_receiver_on_stack(
+            emitter,
+            ctx,
+            &getter,
+            &[],
+            field_ty,
+            Some(getter_slot_local),
+        )?;
+        emitter.emit_else();
+        emit_absent_property_read(
+            emitter,
+            ctx,
+            object_local,
+            prop_name,
+            field_ty,
+            check_ty,
+            nominal_class,
+        )?;
+        emitter.emit_end();
+    } else {
+        emit_absent_property_read(
+            emitter,
+            ctx,
+            object_local,
+            prop_name,
+            field_ty,
+            check_ty,
+            nominal_class,
+        )?;
+    }
     emitter.emit_end();
     Ok(())
+}
+
+/// Emit an absent property read (`undefined`): nominal class receivers go
+/// through `emit_nominal_property_slot_cast_as` (enforcing any narrowing check
+/// or non-widened carrier check, matching the fast path); structural receivers
+/// skip descendant narrowing checks on absent optional properties and enforce
+/// only any non-widened carrier check.
+fn emit_absent_property_read(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    object_local: u32,
+    prop_name: &str,
+    field_ty: &Type,
+    check_ty: &Type,
+    nominal_class: Option<&crate::MangledName>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_undefined(emitter, ctx)?;
+    if let Some(class) = nominal_class {
+        emit_nominal_property_slot_cast_as(
+            emitter,
+            ctx,
+            object_local,
+            class,
+            prop_name,
+            field_ty,
+            check_ty,
+        )?;
+    } else {
+        emit_unknown_slot_carrier_cast(emitter, ctx, field_ty)?;
+    }
+    Ok(())
+}
+
+/// Cast a raw property value (from a data slot or absent `undefined`): a
+/// nominal class receiver (e.g. an abstract or `over_prototype` property read)
+/// enforces only that class's own instance guard and narrowing check, while a
+/// structural receiver checks every narrowed subclass by vtable.
+fn emit_property_slot_cast_as(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    object_local: u32,
+    prop_name: &str,
+    field_ty: &Type,
+    check_ty: &Type,
+    nominal_class: Option<&crate::MangledName>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    match nominal_class {
+        Some(class) => emit_nominal_property_slot_cast_as(
+            emitter,
+            ctx,
+            object_local,
+            class,
+            prop_name,
+            field_ty,
+            check_ty,
+        ),
+        None => emit_dynamic_narrowed_property_read(
+            emitter,
+            ctx,
+            object_local,
+            prop_name,
+            field_ty,
+            check_ty,
+        ),
+    }
+}
+
+/// Cast a raw class field payload value (already on the stack) for a nominal
+/// receiver: fields carrying a [`crate::FieldNarrowingCheck`] run their
+/// instance guard and narrowing check; unnarrowed fields validate non-widened
+/// carrier slots via `emit_operation_cast_on_stack`.
+fn emit_nominal_property_slot_cast_as(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    object_local: u32,
+    class: &crate::MangledName,
+    prop_name: &str,
+    field_ty: &Type,
+    check_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    match ctx.symbols.class_field_narrowing_check(class, prop_name) {
+        Some(check) => {
+            crate::codegen::field_guards::check(emitter, ctx, object_local, class, prop_name)?;
+            crate::codegen::cast_check::emit_narrowed_field_read_as(
+                emitter, ctx, check, field_ty, check_ty,
+            )
+        }
+        None => emit_unknown_slot_carrier_cast(emitter, ctx, field_ty),
+    }
+}
+
+fn nominal_class(ty: &Type) -> Option<&crate::MangledName> {
+    match ty.lowered() {
+        Type::ClassRef { mangled, .. } => Some(mangled),
+        _ => None,
+    }
 }
 
 fn emit_dynamic_narrowed_property_read(
@@ -4264,8 +5639,7 @@ fn emit_dynamic_narrowed_property_read(
         })
         .collect();
     if checks.is_empty() {
-        cast::emit_cast_to(emitter, ctx, field_ty)?;
-        return Ok(());
+        return emit_unknown_slot_carrier_cast(emitter, ctx, field_ty);
     }
 
     let intrinsics = ctx
@@ -4303,8 +5677,7 @@ fn emit_dynamic_narrowing_check(
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let Some((vtable, check)) = checks.get(index) else {
         emitter.instruction(Instruction::LocalGet(raw));
-        cast::emit_cast_to(emitter, ctx, field_ty)?;
-        return Ok(());
+        return emit_unknown_slot_carrier_cast(emitter, ctx, field_ty);
     };
     emitter.instruction(Instruction::LocalGet(object_local));
     crate::codegen::function_emitter::cast::emit_nominal_instance_test(emitter, ctx, *vtable)?;
@@ -4325,6 +5698,24 @@ fn emit_dynamic_narrowing_check(
         index + 1,
     )?;
     emitter.emit_end();
+    Ok(())
+}
+
+/// Checked carrier cast from an erased (`unknown`) property slot into `target_ty`,
+/// skipped when `target_ty` is `void` or already widened to `unknown`.
+fn emit_unknown_slot_carrier_cast(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    target_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if !target_ty.is_void() && !matches!(target_ty.lowered(), Type::Unknown) {
+        crate::codegen::cast_check::emit_operation_cast_on_stack(
+            emitter,
+            ctx,
+            &Type::Unknown,
+            target_ty,
+        )?;
+    }
     Ok(())
 }
 
@@ -4381,7 +5772,16 @@ fn emit_object_property_write_value(
         return Ok(());
     }
     let index_local = emitter.add_anonymous_local(ValType::I32)?;
-    emit_object_field_index_by_name(emitter, ctx, object_local, name_global);
+    // Only a *present* own data property beats an inherited accessor. An absent
+    // slot (such as an uninitialized `over_prototype` field) or a prototype
+    // method falls through to the accessor check, then writes or inserts.
+    emit_field_lookup(
+        emitter,
+        ctx,
+        object_local,
+        name_global,
+        crate::codegen::field_lookup::LOOKUP_OWN_DATA,
+    );
     emitter.instruction(Instruction::LocalSet(index_local));
     emitter.instruction(Instruction::LocalGet(index_local));
     emitter.instruction(Instruction::I32Const(0));
@@ -4450,12 +5850,24 @@ fn emit_object_property_write_value(
     Ok(())
 }
 
+/// What an array read does when the element is missing.
+#[derive(Clone, Copy)]
+struct MissingElement {
+    /// It gives `undefined`, where the read was typed with room for it.
+    gives_undefined: bool,
+    /// The receiver is a regex match read at a type with no room for
+    /// `undefined`, so a group that did not take part throws too.
+    throws_on_absent_group: bool,
+    /// A present flag to set: 1 when the element is found.
+    present_flag: Option<u32>,
+}
+
 /// `<receiver>[idx]` with the `(ref $Array)` receiver already on the stack:
 ///
 /// ```text
 ///   struct.get $Array 1; local.set $raw
 ///   <idx>; i32.trunc_sat_f64_u; local.set $i
-///   bounds-check $i against len($raw)   ;; throws RangeError on a miss
+///   bounds-check $i against len($raw)   ;; throws MissingValueError on a miss
 ///   local.get $raw; local.get $i; array.get $rawArray
 ///   emit_cast_to(result_ty)             ;; unboxes if primitive
 /// ```
@@ -4468,8 +5880,14 @@ fn emit_bounds_checked_index_with_receiver_on_stack(
     ctx: &CodegenCtx,
     idx: ExprId,
     result_ty: &Type,
-    allow_missing: bool,
+    missing: MissingElement,
+    receiver_name: &str,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let MissingElement {
+        gives_undefined: allow_missing,
+        throws_on_absent_group: match_groups,
+        present_flag,
+    } = missing;
     let array_idx = ctx.symbols.array_type_idx().ok_or_else(|| {
         crate::codegen::internal_failure("Type::Array requires intrinsic types declared")
     })?;
@@ -4515,20 +5933,45 @@ fn emit_bounds_checked_index_with_receiver_on_stack(
         field_index: 1,
     });
     emitter.instruction(Instruction::LocalSet(raw_arr_local));
+    // A read whose type has room for `undefined` gives it for an index that
+    // finds no element: negative, fractional and `NaN` indices included, as
+    // in JavaScript.
     if allow_missing {
-        emitter.instruction(Instruction::LocalGet(idx_f64_local));
-        emitter.instruction(Instruction::LocalGet(length));
-        emitter.instruction(Instruction::F64ConvertI32U);
-        emitter.instruction(Instruction::F64Ge);
+        crate::codegen::bounds::emit_index_in_range(emitter, length, idx_f64_local);
+        emitter.instruction(Instruction::I32Eqz);
         emitter.emit_if(BlockType::Result(ctx.symbols.value_type(result_ty)?));
+        if let Some(flag) = present_flag {
+            set_present_flag(emitter, flag, false);
+        }
         emit_undefined(emitter, ctx)?;
         cast::emit_coerce_to_slot(emitter, ctx, &Type::Undefined, result_ty)?;
         emitter.emit_else();
     }
-    let idx_local = emit_checked_index_with_length(emitter, ctx, length, idx_f64_local)?;
+    if let Some(flag) = present_flag {
+        set_present_flag(emitter, flag, true);
+    }
+    let idx_local = emit_checked_index_with_length(
+        emitter,
+        ctx,
+        length,
+        idx_f64_local,
+        receiver_name,
+        IndexAccess::Read,
+    )?;
     emitter.instruction(Instruction::LocalGet(raw_arr_local));
     emitter.instruction(Instruction::LocalGet(idx_local));
     emitter.instruction(Instruction::ArrayGet(raw_array_idx));
+    // A regex group that did not take part holds `undefined`; a read typed
+    // without room for it finds no value there.
+    if match_groups {
+        crate::codegen::bounds::emit_group_participation_check(
+            emitter,
+            ctx,
+            length,
+            idx_f64_local,
+            receiver_name,
+        )?;
+    }
     cast::emit_cast_to(emitter, ctx, result_ty)?;
     if allow_missing {
         emitter.emit_end();
@@ -4556,7 +5999,13 @@ fn is_optional_tuple_position(
 /// Inference rejects any other read past a tuple's end.
 fn tuple_permits_missing_index(receiver: &Type, index: f64) -> bool {
     match receiver.lowered() {
-        Type::Tuple(elements) => index >= elements.required_len() as f64,
+        Type::Tuple(elements) => match &elements.variadic {
+            Some(_) => {
+                index >= elements.required_prefix_len() as f64
+                    && index < elements.fixed_prefix_len() as f64
+            }
+            None => index >= elements.required_len() as f64,
+        },
         Type::Union(members) => members
             .iter()
             .any(|member| tuple_permits_missing_index(member, index)),
@@ -4568,6 +6017,8 @@ fn emit_uint8_index_with_receiver_on_stack(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     index: ExprId,
+    undefined_into: Option<&Type>,
+    receiver_name: &str,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let uint8_idx = ctx.symbols.uint8_array_type_idx().ok_or_else(|| {
         crate::codegen::internal_failure("Type::Uint8Array requires intrinsic types declared")
@@ -4613,11 +6064,35 @@ fn emit_uint8_index_with_receiver_on_stack(
         field_index: 1,
     });
     emitter.instruction(Instruction::LocalSet(raw_local));
-    let idx_local = emit_checked_index(emitter, ctx, raw_local, idx_f64_local)?;
+    // A read typed with room for `undefined` gives it out of range.
+    if let Some(result_ty) = undefined_into {
+        let length = emitter.add_anonymous_local(ValType::I32)?;
+        emitter.instruction(Instruction::LocalGet(raw_local));
+        emitter.instruction(Instruction::ArrayLen);
+        emitter.instruction(Instruction::LocalSet(length));
+        crate::codegen::bounds::emit_index_in_range(emitter, length, idx_f64_local);
+        emitter.instruction(Instruction::I32Eqz);
+        emitter.emit_if(BlockType::Result(ctx.symbols.value_type(result_ty)?));
+        emit_undefined(emitter, ctx)?;
+        cast::emit_coerce_to_slot(emitter, ctx, &Type::Undefined, result_ty)?;
+        emitter.emit_else();
+    }
+    let idx_local = emit_checked_index(
+        emitter,
+        ctx,
+        raw_local,
+        idx_f64_local,
+        receiver_name,
+        IndexAccess::Read,
+    )?;
     emitter.instruction(Instruction::LocalGet(raw_local));
     emitter.instruction(Instruction::LocalGet(idx_local));
     emitter.instruction(Instruction::ArrayGetU(raw_uint8_idx));
     emitter.instruction(Instruction::F64ConvertI32U);
+    if let Some(result_ty) = undefined_into {
+        cast::emit_coerce_to_slot(emitter, ctx, &Type::Number, result_ty)?;
+        emitter.emit_end();
+    }
     Ok(())
 }
 
@@ -4645,35 +6120,41 @@ pub(crate) fn emit_object_field_index_by_name(
     object_local: u32,
     name_global: u32,
 ) {
-    emit_field_index_by_name(emitter, ctx, object_local, name_global, false);
-}
-
-fn emit_field_index_by_name(
-    emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-    object_local: u32,
-    name_global: u32,
-    accessor: bool,
-) {
-    ctx.latch(emit_field_index_by_name_checked(
+    emit_field_lookup(
         emitter,
         ctx,
         object_local,
         name_global,
-        accessor,
-    ));
+        crate::codegen::field_lookup::LOOKUP_DATA_OR_METHOD,
+    );
 }
 
-fn emit_field_index_by_name_checked(
+fn emit_field_lookup(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     object_local: u32,
     name_global: u32,
-    accessor: bool,
+    mode: i32,
+) {
+    ctx.latch(emit_field_lookup_checked(
+        emitter,
+        ctx,
+        object_local,
+        name_global,
+        mode,
+    ));
+}
+
+fn emit_field_lookup_checked(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    object_local: u32,
+    name_global: u32,
+    mode: i32,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     emitter.instruction(Instruction::LocalGet(object_local));
     emitter.instruction(Instruction::GlobalGet(name_global));
-    emitter.instruction(Instruction::I32Const(i32::from(accessor)));
+    emitter.instruction(Instruction::I32Const(mode));
     emitter.instruction(Instruction::Call(
         ctx.symbols
             .field_lookup_function
@@ -4746,6 +6227,7 @@ fn emit_direct_call(
                 ctx,
                 &arg_ty,
                 ctx.symbols.value_type(param_ty)?,
+                crate::codegen::closure_coercions::is_rest_function(param_ty),
                 default,
             )?;
         }
@@ -4788,32 +6270,6 @@ fn emit_direct_call(
     Ok(())
 }
 
-/// Emit an indirect call via `call_ref` through a closure value
-/// (`LocalRef` / `GlobalRef` to a function-typed binding, an inline
-/// `Closure`, etc.).
-///
-/// Under uniform closure ABI, every closure param and the
-/// return are erased to `(ref $Object)` at the Wasm boundary. This
-/// call site evaluates and boxes arguments before checking the callable. The
-/// result uses the physical type chosen by runtime-value propagation.
-fn emit_indirect_closure_call(
-    emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-    callee: ExprId,
-    args: &[ExprId],
-    result_ty: &Type,
-) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let callee_ty = ctx
-        .ta
-        .source_type(callee)
-        .map_err(crate::codegen::arena_failure)?
-        .clone();
-    let receiver = emit_callee(emitter, ctx, callee)?;
-    emitter.call_receiver = receiver;
-    emit_indirect_closure_call_with_receiver_on_stack(emitter, ctx, &callee_ty, args, result_ty)?;
-    Ok(())
-}
-
 /// Preserve a property reference until invocation without evaluating its object twice.
 fn emit_callee(
     emitter: &mut FunctionEmitter,
@@ -4821,12 +6277,12 @@ fn emit_callee(
     callee: ExprId,
 ) -> Result<Option<u32>, crate::compiler_error::CompilerFailure> {
     let reference = reference_expression(ctx.ta, callee)?;
-    let receiver = match &ctx
+    let ref_kind = &ctx
         .ta
         .try_expr(reference)
         .map_err(crate::codegen::arena_failure)?
-        .kind
-    {
+        .kind;
+    let receiver = match ref_kind {
         TypedExprKind::FieldAccess { receiver, .. }
         | TypedExprKind::IndexAccess { receiver, .. }
         | TypedExprKind::InterfacePropertyAccess { receiver, .. } => Some(*receiver),
@@ -4851,19 +6307,11 @@ fn emit_callee(
         .transpose()?;
     emit_expr(emitter, ctx, callee)?;
     emitter.end_single_evaluations(mark)?;
-    Ok(
-        if matches!(
-            ctx.ta
-                .try_expr(reference)
-                .map_err(crate::codegen::arena_failure)?
-                .kind,
-            TypedExprKind::OptionalChain { .. }
-        ) {
-            emitter.call_receiver.take()
-        } else {
-            slot
-        },
-    )
+    Ok(match ref_kind {
+        TypedExprKind::OptionalChain { .. } => emitter.call_receiver.take(),
+        TypedExprKind::SuperGet { .. } => emitter.this_local(),
+        _ => slot,
+    })
 }
 
 fn reference_expression(
@@ -4876,7 +6324,9 @@ fn reference_expression(
             .map_err(crate::codegen::arena_failure)?
             .kind
         {
-            TypedExprKind::Cast { value, .. } | TypedExprKind::NonNullAssert { value } => {
+            TypedExprKind::Cast { value, .. }
+            | TypedExprKind::NonNullAssert { value }
+            | TypedExprKind::InstantiateFunction { value, .. } => {
                 id = value;
             }
             _ => return Ok(id),
@@ -4884,35 +6334,44 @@ fn reference_expression(
     }
 }
 
-/// Same as [`emit_indirect_closure_call`], but assumes the closure
-/// value is already on the stack (cast to its per-signature struct
-/// type). Used optional-chain `Call` arm, where
-/// `emit_chain_parts` has already evaluated, null-checked, and
-/// ref-cast the receiver before dispatching.
+fn emit_boxed_local(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value: ExprId,
+) -> Result<u32, crate::compiler_error::CompilerFailure> {
+    emit_expr(emitter, ctx, value)?;
+    let ty = &ctx
+        .ta
+        .try_expr(value)
+        .map_err(crate::codegen::arena_failure)?
+        .ty;
+    cast::emit_box(emitter, ctx, ty)?;
+    let slot = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
+    emitter.instruction(Instruction::LocalSet(slot));
+    Ok(slot)
+}
+
+/// Save the closure from the stack and its receiver before evaluating the arguments.
 fn emit_indirect_closure_call_with_receiver_on_stack(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     callee_ty: &Type,
     args: &[ExprId],
+    type_args: &[Type],
     result_ty: &Type,
+    call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let receiver = emitter.call_receiver.take();
     let callee = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
     emitter.instruction(Instruction::LocalSet(callee));
+    if args.is_empty()
+        && let Some(span) = call_span
+    {
+        emit_discarded_call_arguments(emitter, ctx, span)?;
+    }
     let mut arguments = Vec::with_capacity(args.len());
     for &arg in args {
-        emit_expr(emitter, ctx, arg)?;
-        cast::emit_box(
-            emitter,
-            ctx,
-            &ctx.ta
-                .try_expr(arg)
-                .map_err(crate::codegen::arena_failure)?
-                .ty,
-        )?;
-        let slot = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
-        emitter.instruction(Instruction::LocalSet(slot));
-        arguments.push(slot);
+        arguments.push(emit_boxed_local(emitter, ctx, arg)?);
     }
     emitter.instruction(Instruction::LocalGet(callee));
     crate::codegen::cast_check::emit_operation_cast_on_stack(
@@ -4954,6 +6413,9 @@ fn emit_indirect_closure_call_with_receiver_on_stack(
     });
     if let Some(receiver) = receiver {
         crate::codegen::this_binding::bind(emitter, ctx, receiver)?;
+    }
+    if !type_args.is_empty() {
+        crate::codegen::generic_binding::emit_rebind(emitter, ctx, type_args)?;
     }
     // note: variadic closures arrive with their trailing args
     // already packed into a synthesized `ArrayLiteral` filling the
@@ -5077,9 +6539,10 @@ fn emit_typeof_tag(
             emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(boxed)));
         }
         crate::TypeofTagKind::Function => {
-            let closure_idx = ctx.symbols.closure_type_idx().ok_or_else(|| {
-                crate::codegen::internal_failure("$Closure intrinsic type registered")
+            let intrinsics = ctx.symbols.intrinsic_type_indices().ok_or_else(|| {
+                crate::codegen::internal_failure("intrinsics declared by codegen entry")
             })?;
+            let scratch = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
             emit_expr(emitter, ctx, value)?;
             cast::emit_box(
                 emitter,
@@ -5089,7 +6552,16 @@ fn emit_typeof_tag(
                     .map_err(crate::codegen::arena_failure)?
                     .ty,
             )?;
-            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(closure_idx)));
+            // A closure, or a hybrid that holds one.
+            emitter.instruction(Instruction::LocalTee(scratch));
+            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+                intrinsics.closure,
+            )));
+            emitter.instruction(Instruction::LocalGet(scratch));
+            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+                intrinsics.callable_shape,
+            )));
+            emitter.instruction(Instruction::I32Or);
         }
         crate::TypeofTagKind::Object => {
             let scratch_ty = ctx.symbols.value_type(&Type::Unknown)?;
@@ -5159,6 +6631,7 @@ pub(crate) fn emit_is_non_primitive(
     ];
     if closures == Closures::AreNotObjects {
         excluded.push(intrinsics.closure);
+        excluded.push(intrinsics.callable_shape);
     }
     for primitive in excluded {
         emitter.instruction(Instruction::LocalGet(local));
@@ -5180,11 +6653,7 @@ fn has_numeric_operands(
         return Ok(false);
     }
     for &operand in operands {
-        let ty = &ctx
-            .ta
-            .try_expr(operand)
-            .map_err(crate::codegen::arena_failure)?
-            .ty;
+        let ty = operand_type(ctx, operand)?;
         if !matches!(
             ty.primitive_behavior(),
             Type::Number | Type::NumberLiteral(_)
@@ -5263,7 +6732,7 @@ fn emit_to_int32(
     Ok(())
 }
 
-fn emit_bitwise_host(
+fn emit_value_operator_host(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     name: &str,
@@ -5281,7 +6750,7 @@ fn emit_bitwise_host(
     }
     let mangled = crate::mangle::prelude(&format!("__value_{name}"));
     let host = ctx.symbols.func_idx(&mangled).ok_or_else(|| {
-        crate::codegen::internal_failure(format!("missing bitwise host import: {name}"))
+        crate::codegen::internal_failure(format!("missing value operator host import: {name}"))
     })?;
     emitter.instruction(Instruction::Call(host));
     cast::emit_cast_to(emitter, ctx, result_ty)
@@ -5307,16 +6776,10 @@ fn emit_unary(
             emitter.instruction(Instruction::I32Xor);
             emitter.instruction(Instruction::F64ConvertI32S);
         }
-        UnOp::BitNot => emit_bitwise_host(emitter, ctx, "bitnot", &[operand], result_ty)?,
+        UnOp::BitNot => emit_value_operator_host(emitter, ctx, "bitnot", &[operand], result_ty)?,
         UnOp::Neg => {
             // bigint negation routes to inline host call.
-            if ctx
-                .ta
-                .try_expr(operand)
-                .map_err(crate::codegen::arena_failure)?
-                .ty
-                .is_bigint()
-            {
+            if operand_type(ctx, operand)?.is_bigint() {
                 emit_primitive_operand(emitter, ctx, operand)?;
                 emit_bigint_extract_to_stack(emitter, ctx);
                 let host_idx = ctx
@@ -5333,29 +6796,18 @@ fn emit_unary(
                 emit_bigint_wrap_host_result(emitter, ctx, host_idx);
                 return Ok(());
             }
-            emit_primitive_operand(emitter, ctx, operand)?;
-            emitter.instruction(Instruction::F64Neg);
+            if has_numeric_operands(ctx, &[operand], result_ty)? {
+                emit_primitive_operand(emitter, ctx, operand)?;
+                emitter.instruction(Instruction::F64Neg);
+            } else {
+                emit_value_operator_host(emitter, ctx, "neg", &[operand], result_ty)?;
+            }
         }
         UnOp::Pos => {
-            // On a string, `+` is the explicit numeric coercion and lowers to
-            // the same host parse `Number(s)` calls. On a number it is the
-            // identity, so the operand's value is already what we want. A
-            // `number | string` operand picks one of the two at run time.
-            let operand_ty = ctx
-                .ta
-                .try_expr(operand)
-                .map_err(crate::codegen::arena_failure)?
-                .ty
-                .clone();
-            if operand_ty.is_string_shaped() {
+            if has_numeric_operands(ctx, &[operand], result_ty)? {
                 emit_primitive_operand(emitter, ctx, operand)?;
-                emitter.instruction(Instruction::Call(to_number_host(ctx)?));
-            } else if matches!(operand_ty.primitive_behavior(), Type::Union(_)) {
-                emit_expr(emitter, ctx, operand)?;
-                cast::emit_box(emitter, ctx, &operand_ty)?;
-                emit_union_to_number(emitter, ctx)?;
             } else {
-                emit_primitive_operand(emitter, ctx, operand)?;
+                emit_value_operator_host(emitter, ctx, "pos", &[operand], result_ty)?;
             }
         }
         UnOp::Not => {
@@ -5382,76 +6834,84 @@ fn emit_unary(
     Ok(())
 }
 
-fn to_number_host(ctx: &CodegenCtx) -> Result<u32, crate::compiler_error::CompilerFailure> {
-    ctx.symbols
-        .func_idx(&crate::mangle::host(
-            crate::runtime::NUMBER_MODULE_NAME,
-            "toNumber",
-        ))
-        .ok_or_else(|| {
-            crate::codegen::internal_failure(
-                "submilli:number.toNumber import recorded by codegen analysis",
-            )
-        })
-}
-
-/// `+x` on a boxed `number | string`: parses a string member as `Number(s)`
-/// does and unboxes a number member.
-fn emit_union_to_number(
-    emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let string = ctx
-        .symbols
-        .string_type_idx()
-        .ok_or_else(|| crate::codegen::internal_failure("$string intrinsic type registered"))?;
-    let tmp = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
-    emitter.instruction(Instruction::LocalTee(tmp));
-    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(string)));
-    emitter.emit_if(BlockType::Result(ValType::F64));
-    emitter.instruction(Instruction::LocalGet(tmp));
-    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(string)));
-    emitter.instruction(Instruction::Call(to_number_host(ctx)?));
-    emitter.emit_else();
-    emitter.instruction(Instruction::LocalGet(tmp));
-    cast::emit_cast_to(emitter, ctx, &Type::Number)?;
-    emitter.emit_end();
-    Ok(())
-}
-
 /// Dispatch a method through its native wrapper, class or universal vtable,
 /// or structural interface closure. Missing dispatch metadata is a compiler
 /// failure, with the source span supplied by the enclosing expression emitter.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_method_call(
+fn emit_method_call_at(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     receiver: ExprId,
     iface: &crate::MangledName,
-    method: &str,
+    member: crate::MemberKey<'_>,
     args: &[ExprId],
     generic_args: Option<&[crate::GenericArgument]>,
+    type_args: &[Type],
     return_cast: Option<&Type>,
     call_ret_ty: &Type,
+    call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let recv_ty = ctx
+    if member == crate::MemberKey::Construct
+        && *iface == crate::mangle::prelude("Object")
+        && is_static_binding_read(ctx, receiver)?
+    {
+        return Err(crate::codegen::internal_failure(
+            "a static constructor binding requires its declared construct interface",
+        ));
+    }
+    let mut recv_ty = ctx
         .ta
         .source_type(receiver)
         .map_err(crate::codegen::arena_failure)?
         .clone();
-    if !emit_dropped_static_receiver(emitter, ctx, receiver, iface)? {
+    let static_receiver = ctx.symbols.iface_dispatch(iface) == Some(crate::Dispatch::Static)
+        && emit_dropped_static_receiver(emitter, ctx, receiver)?;
+    if !static_receiver {
+        if member == crate::MemberKey::Call {
+            let call_receiver = emit_callee(emitter, ctx, receiver)?;
+            let actual_recv_ty = &ctx
+                .ta
+                .try_expr(receiver)
+                .map_err(crate::codegen::arena_failure)?
+                .ty;
+            if actual_recv_ty != &recv_ty {
+                crate::codegen::cast_check::emit_operation_cast_on_stack(
+                    emitter,
+                    ctx,
+                    actual_recv_ty,
+                    &recv_ty,
+                )?;
+            }
+            let args = call_span
+                .and_then(|span| ctx.ta.authored_call_arguments(span))
+                .map_or(CallArguments::Typed(args), CallArguments::Authored);
+            return emit_call_signature_on_stack(
+                emitter,
+                ctx,
+                &recv_ty,
+                iface,
+                args,
+                call_receiver,
+                call_ret_ty,
+            );
+        }
         emit_receiver(emitter, ctx, receiver)?;
+        // A string's or a number's method takes the receiver in its own
+        // representation, not as the reference a bare alias reference keeps.
+        recv_ty = super::cast::emit_alias_reference_as_body(emitter, ctx, &recv_ty)?;
     }
     emit_method_call_with_receiver_on_stack(
         emitter,
         ctx,
         &recv_ty,
         iface,
-        method,
+        member,
         args,
         generic_args,
+        type_args,
         return_cast,
         call_ret_ty,
+        call_span,
     )?;
     Ok(())
 }
@@ -5463,17 +6923,14 @@ fn emit_dropped_static_receiver(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     receiver: ExprId,
-    iface: &crate::MangledName,
 ) -> Result<bool, crate::compiler_error::CompilerFailure> {
+    if !is_static_binding_read(ctx, receiver)? {
+        return Ok(false);
+    }
     let expr = ctx
         .ta
         .try_expr(receiver)
         .map_err(crate::codegen::arena_failure)?;
-    if !matches!(expr.kind, TypedExprKind::GlobalRef { .. })
-        || static_interface(ctx, &expr.ty) != Some(iface)
-    {
-        return Ok(false);
-    }
     match ctx.symbols.value_type(&expr.ty)? {
         ValType::Ref(RefType { heap_type, .. }) => {
             emitter.instruction(Instruction::RefNull(heap_type));
@@ -5499,16 +6956,39 @@ fn emit_method_call_with_receiver_on_stack(
     ctx: &CodegenCtx,
     recv_ty: &Type,
     iface: &crate::MangledName,
-    method: &str,
+    member: crate::MemberKey<'_>,
     args: &[ExprId],
     generic_args: Option<&[crate::GenericArgument]>,
+    type_args: &[Type],
     return_cast: Option<&Type>,
     call_ret_ty: &Type,
+    call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let concrete_receiver = crate::typechecker::infer::narrowing::strip_nullish(recv_ty);
+    if crate::codegen::runtime_values::method_dispatches_live(recv_ty, iface) {
+        // Authored arguments (spreads included) are evaluated once, by the
+        // live call itself, so they skip the discarded-argument pass below.
+        let live_args = call_span
+            .and_then(|span| ctx.ta.authored_call_arguments(span))
+            .map_or(CallArguments::Typed(args), CallArguments::Authored);
+        cast::emit_box(emitter, ctx, recv_ty)?;
+        emit_live_member_call(emitter, ctx, iface, member, live_args, type_args)?;
+        return cast::emit_cast_to(emitter, ctx, call_ret_ty);
+    }
+    let direct_key = member.symbol(iface);
+    let direct_function = ctx.symbols.func_idx(&direct_key);
+    // The live signature fallback evaluates the authored arguments itself.
+    if args.is_empty()
+        && (direct_function.is_some() || matches!(member, crate::MemberKey::Named(_)))
+        && let Some(span) = call_span
+    {
+        emit_discarded_call_arguments(emitter, ctx, span)?;
+    }
     crate::codegen::field_guards::attach(emitter, ctx, &concrete_receiver)?;
-    let direct_key = crate::mangle::extend(iface, method);
-    if let Some(func_idx) = ctx.symbols.func_idx(&direct_key) {
+    if recv_ty.is_regexp_match_array() && *iface == crate::mangle::prelude("Array") {
+        cast::emit_cast_to(emitter, ctx, &Type::Array(Box::new(Type::regexp_element())))?;
+    }
+    if let Some(func_idx) = direct_function {
         if matches!(recv_ty.primitive_behavior(), Type::Number)
             && ctx.symbols.value_type(recv_ty)? != ValType::F64
         {
@@ -5535,7 +7015,7 @@ fn emit_method_call_with_receiver_on_stack(
                 // peel so aliased InterfaceRef (e.g.
                 // `type Query = Map<string, string>`) still
                 // triggers the coercion.
-                if matches!(recv_ty.lowered(), Type::InterfaceRef { .. }) {
+                if receiver_needs_non_null(recv_ty) {
                     emitter.instruction(Instruction::RefAsNonNull);
                 }
             }
@@ -5566,33 +7046,70 @@ fn emit_method_call_with_receiver_on_stack(
             call_ret_ty,
         )?;
         let defaults = ctx.symbols.host_call_defaults(func_idx, args.len());
-        emit_args_into_slots_with_defaults(emitter, ctx, args, Some(&abi.params), defaults)?;
+        emit_args_into_slots_with_defaults(
+            emitter,
+            ctx,
+            args,
+            Some(&abi.params),
+            |i| abi.param_is_rest_function(i),
+            defaults,
+        )?;
+        // A runtime-generic host method (`Response#json<T>`) takes its type
+        // arguments' descriptors after the declared arguments, as a generic
+        // function does.
+        if ctx.symbols.runtime_generic_functions.contains(&direct_key) {
+            crate::codegen::runtime_descriptors::environment(emitter, ctx, type_args)?;
+        }
         emitter.instruction(Instruction::Call(func_idx));
         emit_slot_return_cast(emitter, ctx, call_ret_ty, Some(&abi))?;
         return Ok(());
     }
-    // Interface aliases write the same method payload a class-typed call reads.
-    // Generic methods and synthetic accessors retain their dedicated vtable ABI.
-    if ctx.symbols.is_rewritable_class_method(iface, method) {
-        emit_interface_method_via_shape_with_receiver_on_stack(
-            emitter,
-            ctx,
-            method,
-            args,
-            call_ret_ty,
-            None,
-        )?;
-        return Ok(());
-    }
-    // Class method (static path): the receiver is `(ref $Foo)` on the stack.
-    // Dispatch through the class's own vtable slot (4+); `class_method_slot` is
-    // only populated for classes, so a `Some` here means a genuine class method
-    // (a user method named `toString` etc. also resolves here, not slot 0–3).
+    let crate::MemberKey::Named(method) = member else {
+        // A signature without a host function of its own runs whatever the
+        // live value holds: a construct signature of a prelude constructor
+        // held in a user interface, for one.
+        let live_args = call_span
+            .and_then(|span| ctx.ta.authored_call_arguments(span))
+            .map_or(CallArguments::Typed(args), CallArguments::Authored);
+        cast::emit_box(emitter, ctx, recv_ty)?;
+        emit_live_member_call(emitter, ctx, iface, member, live_args, type_args)?;
+        return emit_live_member_return_cast(emitter, ctx, call_ret_ty);
+    };
+    // Class method: check for a shadowing own data property first (e.g. a
+    // subclass field `m = () => …` or an instance write `o.m = …`), falling
+    // back to the class's vtable slot when none is present.
     if ctx.symbols.class_method_slot(iface, method).is_some() {
-        emit_class_vtable_dispatch(emitter, ctx, iface, method, args, call_ret_ty)?;
+        if ctx.symbols.is_class_payload_method(iface, method)
+            && ctx.symbols.field_name_string_global_idx(method).is_some()
+        {
+            emit_class_method_dispatch(emitter, ctx, iface, method, args, type_args, call_ret_ty)?;
+        } else {
+            emit_class_vtable_dispatch(emitter, ctx, iface, method, args, type_args, call_ret_ty)?;
+        }
         return Ok(());
     }
     if let Some(slot) = vtable_slot_for_method(method) {
+        if matches!(recv_ty.lowered(), Type::ClassRef { .. })
+            && ctx.symbols.field_name_string_global_idx(method).is_some()
+            && ctx
+                .symbols
+                .closure_struct_type_idx(crate::codegen::closures::ClosureSig::of(
+                    args.len(),
+                    call_ret_ty,
+                )?)
+                .is_some()
+        {
+            emit_class_universal_method_dispatch(
+                emitter,
+                ctx,
+                method,
+                slot,
+                args,
+                type_args,
+                call_ret_ty,
+            )?;
+            return Ok(());
+        }
         emit_vtable_dispatch_on_object_stack(emitter, ctx, slot);
         return Ok(());
     }
@@ -5603,15 +7120,22 @@ fn emit_method_call_with_receiver_on_stack(
     // field-name scan → cast to closure → call_ref, exactly as if
     // the user had written `(recv.method)(args)` against a
     // function-typed field. Reuses the `$ObjectShape` field-name scan
-    // machinery and the closure ABI.
-    if matches!(recv_ty.lowered(), Type::InterfaceRef { .. }) {
-        emit_interface_method_via_shape_with_receiver_on_stack(
+    // machinery and the closure ABI. A union of the interface's instances
+    // (`Box<number> | Box<string>`) holds a value of the interface either way.
+    if matches!(recv_ty.lowered(), Type::InterfaceRef { .. })
+        || recv_ty.interface_instance_union_members().is_some()
+    {
+        emit_generic_interface_method_via_shape(
             emitter,
             ctx,
-            method,
             args,
-            call_ret_ty,
-            None,
+            ShapeMethodCall {
+                method,
+                type_args,
+                call_ret_ty,
+                slot_index_local: None,
+                unwrap_adapters: call_span.is_some_and(|span| ctx.ta.is_rest_packed_call(span)),
+            },
         )?;
         return Ok(());
     }
@@ -5620,11 +7144,51 @@ fn emit_method_call_with_receiver_on_stack(
     )))
 }
 
-fn emit_class_method_value(
+/// The prelude helper that resolves a call of `member` on a live value.
+pub(in crate::codegen) fn live_member_helper(member: crate::MemberKey<'_>) -> &'static str {
+    match member {
+        crate::MemberKey::Named(_) => "__value_member",
+        crate::MemberKey::Call => "__value_call",
+        crate::MemberKey::Construct => "__value_construct",
+    }
+}
+
+fn direct_class_field_slot(
+    ctx: &CodegenCtx,
+    mangled: &crate::MangledName,
+    name: &str,
+) -> Option<u32> {
+    ctx.symbols.class_field_slot(mangled, name).filter(|_| {
+        !ctx.symbols.is_class_payload_method(mangled, name)
+            && !class_has_accessor(ctx, mangled, name)
+    })
+}
+
+pub(super) fn class_has_accessor(
+    ctx: &CodegenCtx,
+    mangled: &crate::MangledName,
+    name: &str,
+) -> bool {
+    ctx.symbols
+        .class_method_slot(
+            mangled,
+            &crate::codegen::classes::accessor_getter_name(name),
+        )
+        .is_some()
+        || ctx
+            .symbols
+            .class_method_slot(
+                mangled,
+                &crate::codegen::classes::accessor_setter_name(name),
+            )
+            .is_some()
+}
+
+fn emit_class_property_read(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     receiver_ty: &Type,
-    method: &str,
+    property: &str,
     result_ty: &Type,
     check_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
@@ -5632,23 +7196,24 @@ fn emit_class_method_value(
         .symbols
         .intrinsic_type_indices()
         .ok_or_else(|| {
-            crate::codegen::internal_failure("class method value requires object shape intrinsic")
+            crate::codegen::internal_failure("class property read requires object shape intrinsic")
         })?
         .object_shape;
     let receiver = stash_receiver_as_object_shape(emitter, receiver_ty, object_shape)?;
-    emit_object_property_read_as(emitter, ctx, receiver, method, result_ty, check_ty)
+    emit_object_property_read_as(
+        emitter,
+        ctx,
+        receiver,
+        property,
+        result_ty,
+        check_ty,
+        nominal_class(receiver_ty),
+    )
 }
 
-/// shape-based interface method dispatch. The receiver —
-/// an `InterfaceRef`-typed value carrying its `$Object` shape — is
-/// already on the stack; the method's closure lives in a field slot
-/// named by `method`. Pull it via the `$ObjectShape` field-name scan
-/// (slot 2), cast to the matching closure struct, then invoke
-/// through the closure ABI (env + boxed args + funcref). The
-/// leading `RefAsNonNull` + `RefCastNonNull($ObjectShape)` is
-/// retained because the on-stack value's static type may be a wider
-/// `(ref $Object)` (or `(ref null $Object)`) — the cast pins it to
-/// the object shape the field scan expects.
+/// Interface method dispatch on the live receiver already on the stack.
+/// Resolve a constructor's static member or an object's field before evaluating
+/// arguments, then invoke the resulting closure with that receiver.
 ///
 /// `slot_index_local` names a local that already holds the method slot's index.
 /// The accessor paths resolve it to decide *whether* to dispatch, and the scan
@@ -5662,12 +7227,43 @@ pub(in crate::codegen) fn emit_interface_method_via_shape_with_receiver_on_stack
     call_ret_ty: &Type,
     slot_index_local: Option<u32>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_generic_interface_method_via_shape(
+        emitter,
+        ctx,
+        args,
+        ShapeMethodCall {
+            method,
+            type_args: &[],
+            call_ret_ty,
+            slot_index_local,
+            unwrap_adapters: false,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct ShapeMethodCall<'a> {
+    method: &'a str,
+    type_args: &'a [Type],
+    call_ret_ty: &'a Type,
+    slot_index_local: Option<u32>,
+    unwrap_adapters: bool,
+}
+
+/// [`emit_interface_method_via_shape_with_receiver_on_stack`] for a generic
+/// method, whose closure binds `type_args` for the call.
+fn emit_generic_interface_method_via_shape(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    args: &[ExprId],
+    call: ShapeMethodCall<'_>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let args: Vec<_> = args
         .iter()
         .copied()
         .map(ShapeArgument::Expression)
         .collect();
-    emit_shape_method_with_arguments(emitter, ctx, method, &args, call_ret_ty, slot_index_local)?;
+    emit_shape_method_with_type_arguments(emitter, ctx, &args, call)?;
     Ok(())
 }
 
@@ -5712,6 +7308,33 @@ fn emit_shape_method_with_arguments(
     call_ret_ty: &Type,
     slot_index_local: Option<u32>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_shape_method_with_type_arguments(
+        emitter,
+        ctx,
+        args,
+        ShapeMethodCall {
+            method,
+            type_args: &[],
+            call_ret_ty,
+            slot_index_local,
+            unwrap_adapters: false,
+        },
+    )
+}
+
+fn emit_shape_method_with_type_arguments(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    args: &[ShapeArgument],
+    call: ShapeMethodCall<'_>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let ShapeMethodCall {
+        method,
+        type_args,
+        call_ret_ty,
+        slot_index_local,
+        unwrap_adapters,
+    } = call;
     let intrinsics = ctx
         .symbols
         .intrinsic_type_indices()
@@ -5721,6 +7344,7 @@ fn emit_shape_method_with_arguments(
     // call's return type. `classify` reduces to (arity, is_void).
     let arg_tys: Vec<Type> = args.iter().map(|a| a.ty(ctx)).collect::<Result<_, _>>()?;
     let fn_ty = Type::Function {
+        generics: Default::default(),
         params: arg_tys,
         ret: Box::new(call_ret_ty.clone()),
         predicate: None,
@@ -5750,38 +7374,27 @@ fn emit_shape_method_with_arguments(
 
     let rcv_local = emitter.add_anonymous_local(ValType::Ref(RefType {
         nullable: false,
-        heap_type: HeapType::Concrete(intrinsics.object_shape),
+        heap_type: HeapType::Concrete(intrinsics.object),
     }))?;
     let closure_local = emitter.add_anonymous_local(ValType::Ref(RefType {
         nullable: false,
         heap_type: HeapType::Concrete(closure_struct_idx),
     }))?;
 
-    // 1. Receiver is on stack as `(ref [null] $Object)` (or a
-    //    narrower subtype). The field scan expects `(ref
-    //    $ObjectShape)` (non-null subtype). Strip null and downcast.
+    // Keep the live receiver: a constructor stored at an interface type is
+    // a closure, while a user implementation carries an object shape.
     emitter.instruction(Instruction::RefAsNonNull);
-    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
-        intrinsics.object_shape,
-    )));
     emitter.instruction(Instruction::LocalSet(rcv_local));
 
-    // 2. Read the method's slot: by index when the caller already scanned it,
-    //    else by the field-name scan.
+    // An accessor caller has already proved and scanned an object shape.
+    // Otherwise resolve by name on the live carrier before evaluating arguments.
+    emitter.instruction(Instruction::LocalGet(rcv_local));
     if let Some(index_local) = slot_index_local {
-        emit_field_slot_get(emitter, intrinsics, rcv_local, index_local);
+        let shape =
+            stash_receiver_as_object_shape(emitter, &Type::Unknown, intrinsics.object_shape)?;
+        emit_field_slot_get(emitter, intrinsics, shape, index_local);
     } else {
-        let name_global = ctx
-            .symbols
-            .field_name_string_global_idx(method)
-            .ok_or_else(|| {
-                crate::codegen::internal_failure(
-                    ("per-name string global recorded during field-name-strings emission \
-             for interface method names")
-                        .to_string(),
-                )
-            })?;
-        emit_object_field_read_by_name(emitter, ctx, rcv_local, name_global);
+        emit_dynamic_property_read(emitter, ctx, method, &Type::Unknown)?;
     }
 
     let method_value = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
@@ -5794,6 +7407,8 @@ fn emit_shape_method_with_arguments(
         emitter.instruction(Instruction::LocalSet(slot));
         evaluated_args.push(slot);
     }
+    // A hybrid calls as the closure it holds.
+    emit_unwrap_hybrid(emitter, intrinsics, method_value);
     emitter.instruction(Instruction::LocalGet(method_value));
     emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
         intrinsics.closure,
@@ -5802,15 +7417,16 @@ fn emit_shape_method_with_arguments(
     emitter.emit_if(BlockType::Empty);
     crate::codegen::throw::emit_type_error_throw(emitter, ctx, "Value is not callable");
     emitter.emit_end();
-    emitter.instruction(Instruction::LocalGet(method_value));
 
     // 3. Cast to the matching closure struct type. closure
     // ABI: every Function-typed value stored in an `$Object` slot is
     // a `(ref $closure_<sig>)`.
-    crate::codegen::closure_coercions::emit_erased_cast(
+    crate::codegen::closure_coercions::emit_erased_cast_of(
         emitter,
         ctx,
         crate::codegen::closures::ClosureSig::of(args.len(), call_ret_ty)?,
+        unwrap_adapters,
+        method_value,
     )?;
     emitter.instruction(Instruction::LocalTee(closure_local));
 
@@ -5821,6 +7437,9 @@ fn emit_shape_method_with_arguments(
     });
 
     crate::codegen::this_binding::bind(emitter, ctx, rcv_local)?;
+    if !type_args.is_empty() {
+        crate::codegen::generic_binding::emit_rebind(emitter, ctx, type_args)?;
+    }
     // 5. Emit each user arg, boxing to `(ref $Object)` per the
     // closure ABI's erasure.
     for slot in evaluated_args {
@@ -5846,6 +7465,30 @@ fn emit_shape_method_with_arguments(
         )?;
     };
     Ok(())
+}
+
+/// Replace a hybrid in `local`, a `(ref null $Object)`, with the closure it
+/// holds, so the closure call ABI applies to it as to any function.
+pub(in crate::codegen) fn emit_unwrap_hybrid(
+    emitter: &mut FunctionEmitter,
+    intrinsics: crate::codegen::intrinsics::IntrinsicTypeIndices,
+    local: u32,
+) {
+    emitter.instruction(Instruction::LocalGet(local));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intrinsics.callable_shape,
+    )));
+    emitter.emit_if(BlockType::Empty);
+    emitter.instruction(Instruction::LocalGet(local));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
+        intrinsics.callable_shape,
+    )));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: intrinsics.callable_shape,
+        field_index: crate::codegen::CALLABLE_SHAPE_CLOSURE,
+    });
+    emitter.instruction(Instruction::LocalSet(local));
+    emitter.emit_end();
 }
 
 /// Map a built-in method name to its slot index in the universal
@@ -5937,13 +7580,68 @@ pub(super) fn emit_vtable_dispatch_on_object_stack(
 /// Push each argument, coercing it into the callee's recorded slot type.
 /// `slots` is `None` when no ABI was recorded, in which case the arguments are
 /// already at their declared types.
-fn emit_args_into_slots(
+pub(super) fn emit_args_into_slots(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     args: &[ExprId],
     slots: Option<&[ValType]>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_args_into_slots_with_defaults(emitter, ctx, args, slots, &[])
+    emit_args_into_slots_with_defaults(emitter, ctx, args, slots, |_| false, &[])
+}
+
+/// Direct `super.toString()` targeting a global-scope built-in prototype whose
+/// `toString` is not declared as a class method (`submilli:prelude#Error`, its
+/// built-in subclasses, or `submilli:prelude#Object`).
+fn emit_super_prototype_to_string(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    this: u32,
+    owner: &crate::MangledName,
+    args: &[ExprId],
+    span: crate::Span,
+    call_ret_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
+    if args.is_empty() {
+        emit_discarded_call_arguments(emitter, ctx, span)?;
+    } else {
+        for &arg in args {
+            emit_expr(emitter, ctx, arg)?;
+            emitter.instruction(Instruction::Drop);
+        }
+    }
+    if owner.as_str().starts_with("submilli:prelude#")
+        && let Some(vtable) = ctx.symbols.class_vtable_global_idx(owner)
+    {
+        // Every prelude class is a built-in `Error` class whose vtable slot 0
+        // holds the non-virtual host `Error#toString` implementation.
+        emitter.instruction(Instruction::LocalGet(this));
+        emitter.instruction(Instruction::GlobalGet(vtable));
+        emitter.instruction(Instruction::StructGet {
+            struct_type_index: intrinsics.vtable,
+            field_index: 0,
+        });
+        emitter.instruction(Instruction::CallRef(intrinsics.to_string_fn));
+    } else if *owner == crate::mangle::prelude("Object") {
+        super::emit_inline_string_literal(emitter, ctx, "[object Object]")?;
+    } else {
+        return Err(crate::codegen::internal_failure(
+            "global-scope base class vtable allocated for super.toString()",
+        ));
+    }
+    let abi = MethodSlotAbi {
+        types: false,
+        has_rest: false,
+        params: Vec::new(),
+        rest_function_params: Vec::new(),
+        ret: Some(ctx.symbols.value_type(&Type::String)?),
+        ret_rest_function: false,
+    };
+    emit_slot_return_cast(emitter, ctx, call_ret_ty, Some(&abi))?;
+    Ok(())
 }
 
 fn emit_args_into_slots_with_defaults(
@@ -5951,6 +7649,7 @@ fn emit_args_into_slots_with_defaults(
     ctx: &CodegenCtx,
     args: &[ExprId],
     slots: Option<&[ValType]>,
+    param_is_rest_function: impl Fn(usize) -> bool,
     defaults: &[Option<crate::DefaultValue>],
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     if slots.is_some_and(|slots| slots.len() != args.len()) {
@@ -5985,6 +7684,7 @@ fn emit_args_into_slots_with_defaults(
                     .map_err(crate::codegen::arena_failure)?
                     .ty,
                 slot,
+                param_is_rest_function(i),
                 defaults.get(i).and_then(Option::as_ref),
             )?;
         }
@@ -6021,6 +7721,8 @@ fn wrapper_abi_for_call(
     let slot_is_erased =
         |i: usize| generic_args.is_some_and(|flags| flags.get(i).is_some_and(|g| g.is_generic));
     Ok(MethodSlotAbi {
+        types: false,
+        has_rest: false,
         params: args
             .iter()
             .enumerate()
@@ -6037,12 +7739,15 @@ fn wrapper_abi_for_call(
                 })
             })
             .collect::<Result<_, _>>()?,
+        rest_function_params: Vec::new(),
         ret: match return_cast {
             Some(_) => Some(erased),
             None => (!call_ret_ty.is_void())
                 .then(|| ctx.symbols.value_type(call_ret_ty))
                 .transpose()?,
         },
+        ret_rest_function: return_cast.is_none()
+            && crate::codegen::closure_coercions::is_rest_function(call_ret_ty),
     })
 }
 
@@ -6058,23 +7763,27 @@ fn emit_slot_return_cast(
         emitter.instruction(Instruction::Unreachable);
         return Ok(());
     }
+    let slot_ret = abi.and_then(|abi| abi.ret);
     // A resultless slot still produces `undefined`, including when a widened
     // call site reads it as `unknown`.
     if abi.is_some_and(|abi| abi.ret.is_none()) {
         emit_undefined(emitter, ctx)?;
     }
-    if call_ret_ty.is_void() {
-        return Ok(());
-    }
-    if matches!(call_ret_ty, Type::Unknown) {
-        match abi.and_then(|abi| abi.ret) {
+    let target_is_untyped = matches!(call_ret_ty.lowered(), Type::Void | Type::Unknown);
+    let call_ret_is_rest = crate::codegen::closure_coercions::is_rest_function(call_ret_ty);
+    let rest_convention_differs = abi.is_some_and(|abi| abi.ret_rest_function != call_ret_is_rest);
+    if target_is_untyped
+        || slot_ret != Some(ctx.symbols.value_type(call_ret_ty)?)
+        || rest_convention_differs
+    {
+        match slot_ret {
             Some(ValType::F64) => cast::emit_box(emitter, ctx, &Type::Number)?,
             Some(ValType::I32) => cast::emit_box(emitter, ctx, &Type::Boolean)?,
             _ => {}
         }
-        return Ok(());
-    }
-    if abi.and_then(|a| a.ret) != Some(ctx.symbols.value_type(call_ret_ty)?) {
+        if target_is_untyped {
+            return Ok(());
+        }
         crate::codegen::cast_check::emit_checked_cast_on_stack(
             emitter,
             ctx,
@@ -6083,6 +7792,357 @@ fn emit_slot_return_cast(
         )?;
     }
     crate::codegen::field_guards::attach(emitter, ctx, call_ret_ty)?;
+    Ok(())
+}
+
+/// Class method dispatch that gives an own data property precedence over the
+/// prototype vtable slot, evaluating every argument expression once in
+/// JavaScript order (receiver -> callee lookup -> arguments -> call).
+#[allow(clippy::too_many_arguments)]
+fn emit_class_method_dispatch(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    class: &crate::MangledName,
+    method: &str,
+    args: &[ExprId],
+    type_args: &[Type],
+    call_ret_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
+    let struct_idx = ctx
+        .symbols
+        .class_struct_type_idx(class)
+        .ok_or_else(|| crate::codegen::internal_failure("class struct type recorded"))?;
+    let vtable_idx = ctx
+        .symbols
+        .class_vtable_type_idx(class)
+        .ok_or_else(|| crate::codegen::internal_failure("class vtable type recorded"))?;
+    let slot = ctx
+        .symbols
+        .class_method_slot(class, method)
+        .ok_or_else(|| crate::codegen::internal_failure("class method slot recorded"))?;
+    let sig_idx = ctx
+        .symbols
+        .class_method_sig(class, method)
+        .ok_or_else(|| crate::codegen::internal_failure("class method sig recorded"))?;
+    let name_global = ctx
+        .symbols
+        .field_name_string_global_idx(method)
+        .ok_or_else(|| crate::codegen::internal_failure("class method name interned"))?;
+
+    let rcv_local = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(struct_idx),
+    }))?;
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(struct_idx)));
+    emitter.instruction(Instruction::LocalSet(rcv_local));
+
+    let rcv_shape = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(intrinsics.object_shape),
+    }))?;
+    emitter.instruction(Instruction::LocalGet(rcv_local));
+    emitter.instruction(Instruction::LocalSet(rcv_shape));
+
+    let (own_slot, own_val) = emit_own_data_callee_lookup(emitter, ctx, rcv_shape, name_global)?;
+
+    let nullable_fn = ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(sig_idx),
+    });
+    let fn_local = emitter.add_anonymous_local(nullable_fn)?;
+    emitter.instruction(Instruction::LocalGet(own_slot));
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.instruction(Instruction::I32LtS);
+    emitter.emit_if(BlockType::Result(nullable_fn));
+    emitter.instruction(Instruction::LocalGet(rcv_local));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: struct_idx,
+        field_index: 0,
+    });
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: vtable_idx,
+        field_index: slot,
+    });
+    emitter.emit_else();
+    emitter.instruction(Instruction::RefNull(HeapType::Concrete(sig_idx)));
+    emitter.emit_end();
+    emitter.instruction(Instruction::LocalSet(fn_local));
+
+    let evaluated = emit_evaluated_args(emitter, ctx, args)?;
+
+    let abi = ctx.symbols.class_method_abi(class, method).cloned();
+    let result_vt = ctx.symbols.value_type(call_ret_ty)?;
+    emitter.instruction(Instruction::LocalGet(own_slot));
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.instruction(Instruction::I32GeS);
+    emitter.emit_if(BlockType::Result(result_vt));
+    emit_invoke_own_method_value(
+        emitter,
+        ctx,
+        &evaluated,
+        OwnMethodCall {
+            rcv_shape,
+            own_val,
+            type_args,
+            call_ret_ty,
+            unwrap_adapters: abi.as_ref().is_some_and(|a| a.has_rest),
+        },
+    )?;
+    emitter.emit_else();
+    if let Some(abi) = &abi
+        && abi.params.len() != evaluated.len()
+    {
+        return Err(crate::codegen::internal_failure(
+            "call ABI argument count mismatch",
+        ));
+    }
+    emitter.instruction(Instruction::LocalGet(rcv_local));
+    for (i, (local, arg_ty)) in evaluated.iter().enumerate() {
+        emitter.instruction(Instruction::LocalGet(*local));
+        if let Some(slot_vt) = abi.as_ref().and_then(|a| a.params.get(i).copied()) {
+            cast::emit_coerce_to_wasm_slot(emitter, ctx, arg_ty, slot_vt)?;
+        }
+    }
+    if abi.as_ref().is_some_and(|abi| abi.types) {
+        if type_args.is_empty() {
+            crate::codegen::generic_binding::emit_no_types(emitter, ctx)?;
+        } else {
+            crate::codegen::runtime_descriptors::environment(emitter, ctx, type_args)?;
+        }
+    }
+    emitter.instruction(Instruction::LocalGet(fn_local));
+    emitter.instruction(Instruction::RefAsNonNull);
+    emitter.instruction(Instruction::CallRef(sig_idx));
+    emit_slot_return_cast(emitter, ctx, call_ret_ty, abi.as_ref())?;
+    emitter.emit_end();
+    Ok(())
+}
+
+/// Universal method (`toString` / `toJson`) on a class instance that has no
+/// declared method slot: check for an own data property first, falling back to
+/// the universal vtable slot.
+#[allow(clippy::too_many_arguments)]
+fn emit_class_universal_method_dispatch(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    method: &str,
+    vtable_slot: u32,
+    args: &[ExprId],
+    type_args: &[Type],
+    call_ret_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
+    let name_global = ctx
+        .symbols
+        .field_name_string_global_idx(method)
+        .ok_or_else(|| crate::codegen::internal_failure("universal method name interned"))?;
+
+    let rcv_shape = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(intrinsics.object_shape),
+    }))?;
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
+        intrinsics.object_shape,
+    )));
+    emitter.instruction(Instruction::LocalSet(rcv_shape));
+
+    let (own_slot, own_val) = emit_own_data_callee_lookup(emitter, ctx, rcv_shape, name_global)?;
+    let evaluated = emit_evaluated_args(emitter, ctx, args)?;
+
+    let result_vt = ctx.symbols.value_type(call_ret_ty)?;
+    emitter.instruction(Instruction::LocalGet(own_slot));
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.instruction(Instruction::I32GeS);
+    emitter.emit_if(BlockType::Result(result_vt));
+    emit_invoke_own_method_value(
+        emitter,
+        ctx,
+        &evaluated,
+        OwnMethodCall {
+            rcv_shape,
+            own_val,
+            type_args,
+            call_ret_ty,
+            unwrap_adapters: false,
+        },
+    )?;
+    emitter.emit_else();
+    emitter.instruction(Instruction::LocalGet(rcv_shape));
+    emit_vtable_dispatch_on_object_stack(emitter, ctx, vtable_slot);
+    if ctx.symbols.value_type(&Type::String)? != result_vt {
+        cast::emit_coerce_to_slot(emitter, ctx, &Type::String, call_ret_ty)?;
+    }
+    emitter.emit_end();
+    Ok(())
+}
+
+/// Look up a present own data property on `rcv_shape` and load its boxed value
+/// before evaluating call arguments so JS evaluation order is preserved.
+fn emit_own_data_callee_lookup(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    rcv_shape: u32,
+    name_global: u32,
+) -> Result<(u32, u32), crate::compiler_error::CompilerFailure> {
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
+    let own_slot = emitter.add_anonymous_local(ValType::I32)?;
+    emit_field_lookup(
+        emitter,
+        ctx,
+        rcv_shape,
+        name_global,
+        crate::codegen::field_lookup::LOOKUP_OWN_DATA,
+    );
+    emitter.instruction(Instruction::LocalSet(own_slot));
+
+    let nullable_object = ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(intrinsics.object),
+    });
+    let own_val = emitter.add_anonymous_local(nullable_object)?;
+    emitter.instruction(Instruction::LocalGet(own_slot));
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.instruction(Instruction::I32GeS);
+    emitter.emit_if(BlockType::Result(nullable_object));
+    emit_field_slot_get(emitter, intrinsics, rcv_shape, own_slot);
+    emitter.emit_else();
+    emitter.instruction(Instruction::RefNull(HeapType::Concrete(intrinsics.object)));
+    emitter.emit_end();
+    emitter.instruction(Instruction::LocalSet(own_val));
+    Ok((own_slot, own_val))
+}
+
+/// Evaluate each call argument once into an anonymous local.
+fn emit_evaluated_args(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    args: &[ExprId],
+) -> Result<Vec<(u32, Type)>, crate::compiler_error::CompilerFailure> {
+    let mut evaluated = Vec::with_capacity(args.len());
+    for &arg in args {
+        let arg_ty = ctx
+            .ta
+            .try_expr(arg)
+            .map_err(crate::codegen::arena_failure)?
+            .ty
+            .clone();
+        emit_expr(emitter, ctx, arg)?;
+        let local = emitter.add_anonymous_local(ctx.symbols.value_type(&arg_ty)?)?;
+        emitter.instruction(Instruction::LocalSet(local));
+        evaluated.push((local, arg_ty));
+    }
+    Ok(evaluated)
+}
+
+#[derive(Clone, Copy)]
+struct OwnMethodCall<'a> {
+    rcv_shape: u32,
+    own_val: u32,
+    type_args: &'a [Type],
+    call_ret_ty: &'a Type,
+    unwrap_adapters: bool,
+}
+
+/// Invoke an own-property value (`own_val`, already fetched from `rcv_shape`)
+/// with pre-evaluated arguments, binding `rcv_shape` as `this`.
+fn emit_invoke_own_method_value(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    evaluated: &[(u32, Type)],
+    call: OwnMethodCall<'_>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let OwnMethodCall {
+        rcv_shape,
+        own_val,
+        type_args,
+        call_ret_ty,
+        unwrap_adapters,
+    } = call;
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
+    let closure_sig = crate::codegen::closures::ClosureSig::of(evaluated.len(), call_ret_ty)?;
+    let closure_struct_idx = ctx
+        .symbols
+        .closure_struct_type_idx(closure_sig)
+        .ok_or_else(|| {
+            crate::codegen::internal_failure("closure struct registered for the method's signature")
+        })?;
+    let fn_type_idx = ctx
+        .symbols
+        .closure_func_type_idx(closure_sig)
+        .ok_or_else(|| {
+            crate::codegen::internal_failure(
+                "closure funcref type registered for the method's signature",
+            )
+        })?;
+    let closure_local = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(closure_struct_idx),
+    }))?;
+    let rcv_object = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(intrinsics.object),
+    }))?;
+    emitter.instruction(Instruction::LocalGet(rcv_shape));
+    emitter.instruction(Instruction::LocalSet(rcv_object));
+
+    emit_unwrap_hybrid(emitter, intrinsics, own_val);
+    emitter.instruction(Instruction::LocalGet(own_val));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intrinsics.closure,
+    )));
+    emitter.instruction(Instruction::I32Eqz);
+    emitter.emit_if(BlockType::Empty);
+    crate::codegen::throw::emit_type_error_throw(emitter, ctx, "Value is not callable");
+    emitter.emit_end();
+
+    crate::codegen::closure_coercions::emit_erased_cast_of(
+        emitter,
+        ctx,
+        closure_sig,
+        unwrap_adapters,
+        own_val,
+    )?;
+    emitter.instruction(Instruction::LocalTee(closure_local));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: closure_struct_idx,
+        field_index: 2,
+    });
+    crate::codegen::this_binding::bind(emitter, ctx, rcv_object)?;
+    if !type_args.is_empty() {
+        crate::codegen::generic_binding::emit_rebind(emitter, ctx, type_args)?;
+    }
+    for (local, arg_ty) in evaluated {
+        emitter.instruction(Instruction::LocalGet(*local));
+        cast::emit_box(emitter, ctx, arg_ty)?;
+    }
+    emitter.instruction(Instruction::LocalGet(closure_local));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: closure_struct_idx,
+        field_index: 1,
+    });
+    emitter.instruction(Instruction::CallRef(fn_type_idx));
+    if !call_ret_ty.is_void() && !matches!(call_ret_ty.lowered(), Type::Unknown) {
+        crate::codegen::cast_check::emit_checked_cast_on_stack(
+            emitter,
+            ctx,
+            &Type::Unknown,
+            call_ret_ty,
+        )?;
+        crate::codegen::field_guards::attach(emitter, ctx, call_ret_ty)?;
+    }
     Ok(())
 }
 
@@ -6104,6 +8164,7 @@ fn emit_class_vtable_dispatch(
     class: &crate::MangledName,
     method: &str,
     args: &[ExprId],
+    type_args: &[Type],
     call_ret_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let struct_idx = ctx
@@ -6157,6 +8218,16 @@ fn emit_class_vtable_dispatch(
         args,
         abi.as_ref().map(|a| a.params.as_slice()),
     )?;
+    // A generic slot takes the call's type arguments after its parameters;
+    // a call without any (an override without type parameters called
+    // directly) passes null, which a generic body would bind as poisoned.
+    if abi.as_ref().is_some_and(|abi| abi.types) {
+        if type_args.is_empty() {
+            crate::codegen::generic_binding::emit_no_types(emitter, ctx)?;
+        } else {
+            crate::codegen::runtime_descriptors::environment(emitter, ctx, type_args)?;
+        }
+    }
     emitter.instruction(Instruction::LocalGet(fn_local));
     emitter.instruction(Instruction::CallRef(sig_idx));
     emit_slot_return_cast(emitter, ctx, call_ret_ty, abi.as_ref())?;
@@ -6169,6 +8240,7 @@ fn emit_intrinsic_call(
     kind: Intrinsic,
     args: &[ExprId],
     result_ty: &Type,
+    source_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let _: () = match kind {
         Intrinsic::Assert => {
@@ -6214,7 +8286,7 @@ fn emit_intrinsic_call(
             emit_undefined(emitter, ctx)?;
         }
         Intrinsic::JsonStringify => {
-            super::json::emit_stringify(emitter, ctx, args, result_ty)?;
+            super::json::emit_stringify(emitter, ctx, args, result_ty, source_ty)?;
         }
         Intrinsic::JsonParse => {
             super::json::emit_parse(emitter, ctx, args)?;
@@ -6549,7 +8621,7 @@ fn emit_bigint_literal(
 /// regex-literal lowering. Each literal site allocates a
 /// fresh `$regex` (JS-faithful per-site `lastIndex` semantics; see
 /// `docs/regex.md`). Emit the source and flags as constant `$string`
-/// values, then call the prelude's `RegExpConstructor#new` wrapper —
+/// values, then call the prelude's `RegExp` construct signature —
 /// which invokes the `submilli:regex.compile` host fn and assembles
 /// the receiver struct.
 ///
@@ -6567,8 +8639,12 @@ fn emit_regex_literal(
     super::emit_const_string_by_text(emitter, ctx, flags)?;
     let ctor_idx = ctx
         .symbols
-        .func_idx(&crate::mangle::prelude("RegExpConstructor#new"))
-        .ok_or_else(|| crate::codegen::internal_failure("RegExpConstructor#new is not imported"))?;
+        .func_idx(&crate::mangle::construct_signature(
+            &crate::mangle::prelude("RegExpConstructor"),
+        ))
+        .ok_or_else(|| {
+            crate::codegen::internal_failure("the `RegExp` construct signature is not imported")
+        })?;
     emitter.instruction(Instruction::Call(ctor_idx));
     Ok(())
 }
@@ -6685,7 +8761,7 @@ fn emit_bigint_binop_inline(
     rhs: ExprId,
     op_name: &str,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_expr(emitter, ctx, lhs)?;
+    emit_primitive_operand(emitter, ctx, lhs)?;
     emit_bigint_extract_to_stack(emitter, ctx);
     let raw_bigint_idx = ctx
         .symbols
@@ -6701,7 +8777,7 @@ fn emit_bigint_binop_inline(
     emitter.instruction(Instruction::LocalSet(lhs_sign));
     emitter.instruction(Instruction::LocalGet(lhs_sign));
     emitter.instruction(Instruction::LocalGet(lhs_limbs));
-    emit_expr(emitter, ctx, rhs)?;
+    emit_primitive_operand(emitter, ctx, rhs)?;
     emit_bigint_extract_to_stack(emitter, ctx);
     let host_idx = ctx
         .symbols
@@ -6832,7 +8908,7 @@ fn emit_bigint_cmp_call(
     lhs: ExprId,
     rhs: ExprId,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_expr(emitter, ctx, lhs)?;
+    emit_primitive_operand(emitter, ctx, lhs)?;
     emit_bigint_extract_to_stack(emitter, ctx);
     let raw_bigint_idx = ctx
         .symbols
@@ -6848,7 +8924,7 @@ fn emit_bigint_cmp_call(
     emitter.instruction(Instruction::LocalSet(lhs_sign));
     emitter.instruction(Instruction::LocalGet(lhs_sign));
     emitter.instruction(Instruction::LocalGet(lhs_limbs));
-    emit_expr(emitter, ctx, rhs)?;
+    emit_primitive_operand(emitter, ctx, rhs)?;
     emit_bigint_extract_to_stack(emitter, ctx);
     let cmp_idx = ctx
         .symbols
@@ -6971,7 +9047,7 @@ fn emit_computed_object(
     };
     let object = emitter.add_anonymous_local(ValType::Ref(RefType {
         nullable: false,
-        heap_type: HeapType::Concrete(intr.object_shape),
+        heap_type: HeapType::Concrete(intr.object),
     }))?;
     for _ in 0..4 {
         emitter.instruction(Instruction::RefNull(HeapType::Concrete(intr.object)));
@@ -7056,6 +9132,18 @@ fn emit_object_index_postfix(
             .ty,
         &Type::String,
     )?;
+    emit_record_postfix_on_stack(emitter, ctx, receiver, object, op, read_ty)
+}
+
+/// The receiver and key have already been evaluated exactly once.
+fn emit_record_postfix_on_stack(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    receiver: ExprId,
+    object: u32,
+    op: crate::PostfixOp,
+    read_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let key = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::String)?)?;
     emitter.instruction(Instruction::LocalSet(key));
     emitter.instruction(Instruction::LocalGet(object));
@@ -7067,11 +9155,17 @@ fn emit_object_index_postfix(
         return Ok(());
     };
     emitter.instruction(Instruction::Call(symbol));
-    crate::codegen::cast_check::emit_operation_cast_on_stack(
+    let label = crate::codegen::bounds::receiver_name(ctx.ta, receiver)?;
+    emit_checked_record_read(
         emitter,
         ctx,
-        &Type::Unknown,
         read_ty,
+        KeyOperand::Local(key),
+        RecordProbe {
+            record: Some(object),
+            present_flag: None,
+        },
+        &label,
     )?;
     cast::emit_box(emitter, ctx, read_ty)?;
     emit_postfix_numeric(emitter, ctx, &Type::Unknown);
@@ -7112,11 +9206,13 @@ mod tests {
                     ctx,
                     &Type::Number,
                     &crate::mangle::prelude("MissingInterface"),
-                    "missingMethod",
+                    crate::MemberKey::Named("missingMethod"),
                     &[],
                     None,
+                    &[],
                     None,
                     &Type::Number,
+                    None,
                 )
                 .unwrap_err();
                 assert!(error.to_string().contains("MissingInterface.missingMethod"));
@@ -7133,8 +9229,15 @@ mod tests {
             |ctx| {
                 let mut emitter = FunctionEmitter::new(ctx, &[]).unwrap();
                 assert_internal(
-                    emit_intrinsic_call(&mut emitter, ctx, Intrinsic::Assert, &[], &Type::Void)
-                        .unwrap_err(),
+                    emit_intrinsic_call(
+                        &mut emitter,
+                        ctx,
+                        Intrinsic::Assert,
+                        &[],
+                        &Type::Void,
+                        &Type::Void,
+                    )
+                    .unwrap_err(),
                 );
                 assert_internal(
                     emit_intrinsic_call(
@@ -7142,6 +9245,7 @@ mod tests {
                         ctx,
                         Intrinsic::BigIntFromString,
                         &[],
+                        &Type::BigInt,
                         &Type::BigInt,
                     )
                     .unwrap_err(),
@@ -7166,10 +9270,12 @@ mod tests {
                     emit_chain_parts(
                         &mut emitter,
                         ctx,
+                        ExprId(0),
                         &[],
                         1,
                         &Type::Number,
                         &Type::Number,
+                        None,
                         None,
                     )
                     .unwrap_err(),
@@ -7178,11 +9284,13 @@ mod tests {
                     emit_chain_parts(
                         &mut emitter,
                         ctx,
+                        ExprId(0),
                         &[],
                         0,
                         &Type::Number,
                         &Type::Number,
                         Some(&[]),
+                        None,
                     )
                     .unwrap_err(),
                 );

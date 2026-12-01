@@ -2,10 +2,14 @@
 import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 
-export async function loadPackage(sourceUrl, host) {
-    const bindings = 'get, post, put, patch, delete: remove, download, read, readBytes, stat, write, encodeComponent, decodeComponent, encodeQuery, parse, secrets, check';
-    const source = (await readFile(sourceUrl, 'utf8'))
+// `modules` lists the package's other `src/` files. A generated module cannot resolve relative
+// imports, so they are merged in after the root, which uses them only from function bodies.
+export async function loadPackage(sourceUrl, host, modules = []) {
+    const bindings = 'get, post, put, patch, delete: remove, download, exists, read, readBytes, stat, write, encodeComponent, decodeComponent, encodeQuery, parse, secrets, check';
+    const files = await Promise.all([sourceUrl, ...modules].map((url) => readFile(url, 'utf8')));
+    const source = files.join('\n')
         .replace(/import\s+[\s\S]*?from "submilli:[^"]+";\n/g, '')
+        .replace(/^(import|export) [^;]*? from "\.\/[^"]+";\n/gm, '')
         .replace(/\bdelete\(/g, 'remove(');
     // Each module captures its own host so separate package tests cannot share state.
     const key = `__packageContractHost${loadPackage.count++}`;
@@ -29,14 +33,15 @@ export function contractHost() {
         const captured = { method, url, body: wire, headers };
         requests.push(captured);
         const result = respond(captured);
+        const text = result.body !== undefined ? result.body : JSON.stringify(result.data);
         return {
             status: result.status ?? 200,
             ok: (result.status ?? 200) < 400,
             statusText: result.statusText ?? '',
-            body: JSON.stringify(result.data),
+            body: text,
             headers: { get: (name) => result.headers?.[name] },
             json: () => result.data,
-            text: () => JSON.stringify(result.data),
+            text: () => text,
         };
     };
     return {
@@ -52,6 +57,7 @@ export function contractHost() {
             checks.push({ capability, context });
             if (deny(capability, context)) throw new Error('Capability denied');
         },
+        exists: () => true,
         stat: () => ({ kind: 'file', size: 0 }),
         parse: (url) => {
             const value = new URL(url);

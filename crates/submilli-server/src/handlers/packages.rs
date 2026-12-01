@@ -6,7 +6,7 @@
 //! * `GET /v1/blueprints/{blueprint}/packages/search?q=<query>` — matching
 //!   packages (empty query = all)
 //! * `GET /v1/blueprints/{blueprint}/packages/docs?name=<name>` — declarations
-//!   + description for one
+//!   + description for one; repeat `names[]` instead for an ordered batch
 //! * `GET /v1/blueprints/{blueprint}/builtins` — the built-in catalog
 //!   (`{ types, namespaces }`)
 //! * `GET /v1/blueprints/{blueprint}/builtins/docs?name=<name>[&name=<name>…]`
@@ -33,8 +33,8 @@ use submilli_shared::github::{
 };
 
 use crate::app::AppState;
-use crate::compiler_thread;
 use crate::packages::{self, DocLookup};
+use interpreter::compiler_thread;
 
 #[derive(Debug, Serialize)]
 pub struct InstalledPackage {
@@ -268,21 +268,75 @@ pub async fn blueprint_search(
     )))
 }
 
-#[derive(Debug, Deserialize)]
-pub struct BlueprintDocsParams {
-    name: String,
-}
-
-/// `GET /v1/blueprints/{blueprint}/packages/docs` — what the blueprint's MCP
-/// `packages__docs` tool answers.
+/// GET accepts either a legacy `name` or repeated `names[]` batch parameters.
 pub async fn blueprint_docs(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(params): Query<BlueprintDocsParams>,
+    RawQuery(query): RawQuery,
 ) -> Result<axum::response::Response, BlueprintMiss> {
+    let request = docs_query(query.as_deref())?;
+    let index = index_view(query.as_deref())?;
     let (catalog, scope) = registered_blueprint(&state, &name).await?;
-    let lookup = packages::lookup_with_blueprint(&params.name, &catalog, &scope);
-    Ok(docs_response(&params.name, lookup))
+    Ok(requested_docs_response(request, |name| {
+        if index {
+            packages::lookup_docs_view(name, &catalog, &scope, None, packages::DocsView::Index)
+        } else {
+            packages::lookup_with_blueprint(name, &catalog, &scope)
+        }
+    }))
+}
+
+enum DocsRequest {
+    Single(String),
+    Batch(Vec<String>),
+}
+
+fn docs_query(query: Option<&str>) -> Result<DocsRequest, BlueprintMiss> {
+    let invalid = || {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_query",
+                "message": "Use one name parameter or repeated names[] parameters, not both",
+            })),
+        )
+    };
+    let mut single = None;
+    let mut names = Vec::new();
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match key.as_ref() {
+            "name" => {
+                if single.is_some() {
+                    return Err(invalid());
+                }
+                single = Some(value.into_owned());
+            }
+            "names[]" => names.push(value.into_owned()),
+            "names" => return Err(invalid()),
+            _ => {}
+        }
+    }
+    match single {
+        Some(name) if names.is_empty() => Ok(DocsRequest::Single(name)),
+        Some(_) => Err(invalid()),
+        None => Ok(DocsRequest::Batch(names)),
+    }
+}
+
+fn requested_docs_response(
+    request: DocsRequest,
+    mut lookup: impl FnMut(&str) -> DocLookup,
+) -> axum::response::Response {
+    match request {
+        DocsRequest::Single(name) => docs_response(&name, lookup(&name)),
+        DocsRequest::Batch(names) => {
+            let results: Vec<_> = names
+                .iter()
+                .map(|name| packages::batch_docs_entry(name, lookup(name)))
+                .collect();
+            Json(serde_json::json!({"results": results})).into_response()
+        }
+    }
 }
 
 /// What a session's discovery routes answer from: its blueprint, the blueprint's
@@ -352,16 +406,29 @@ pub async fn session_search(
 pub async fn session_docs(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
-    Query(params): Query<BlueprintDocsParams>,
+    RawQuery(query): RawQuery,
 ) -> Result<axum::response::Response, BlueprintMiss> {
+    let request = docs_query(query.as_deref())?;
+    let index = index_view(query.as_deref())?;
     let session = registered_session(&state, &session_id).await?;
-    let lookup = packages::lookup_for_session(
-        &params.name,
-        &session.catalog,
-        &session.scope,
-        session.tools.as_ref(),
-    );
-    Ok(docs_response(&params.name, lookup))
+    Ok(requested_docs_response(request, |name| {
+        if index {
+            packages::lookup_docs_view(
+                name,
+                &session.catalog,
+                &session.scope,
+                session.tools.as_ref(),
+                packages::DocsView::Index,
+            )
+        } else {
+            packages::lookup_for_session(
+                name,
+                &session.catalog,
+                &session.scope,
+                session.tools.as_ref(),
+            )
+        }
+    }))
 }
 
 /// `GET /v1/blueprints/{blueprint}/builtins` — the built-in catalog. It is the
@@ -463,8 +530,9 @@ pub struct InstallResponse {
 
 /// `POST /v1/packages/install` — fetch a GitHub repo, compile it, and install
 /// into the server's package store. The fetch + compile blocks, so it runs
-/// off the async workers, on a compiler-sized thread because it compiles
-/// package sources.
+/// off the async workers. Compiling runs on its own stack, but the install
+/// also reads artifacts and derives schemas from their declarations, which
+/// recurse with type depth, so the whole install keeps the compiler's stack.
 pub async fn install(
     State(state): State<AppState>,
     Json(req): Json<InstallRequest>,
@@ -475,7 +543,7 @@ pub async fn install(
     let audit = crate::audit::mutation_owner();
     tokio::task::spawn_blocking(move || {
         let install = || install_with_server_token(&store, req, token_file);
-        let outcome = match compiler_thread::run(install) {
+        let outcome = match compiler_thread::on_compiler_stack(install) {
             Ok(outcome) => outcome,
             Err(error) => Err(internal_install_error(error)),
         };
@@ -1006,4 +1074,105 @@ mod configuration_tests {
             assert_eq!(error.error, "invalid_configuration");
         }
     }
+}
+
+fn invalid_functions_query(message: &str) -> BlueprintMiss {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({"error": "invalid_query", "message": message})),
+    )
+}
+
+fn index_view(query: Option<&str>) -> Result<bool, BlueprintMiss> {
+    let views: Vec<_> = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == "view")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    match views.as_slice() {
+        [] => Ok(false),
+        [view] if view == "full" => Ok(false),
+        [view] if view == "index" => Ok(true),
+        _ => Err(invalid_functions_query("Use view=full or view=index once")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FunctionRequest {
+    name: String,
+    functions: Vec<String>,
+}
+
+/// GET uses one JSON-encoded `requests` array to preserve package/function grouping.
+fn functions_query(query: Option<&str>) -> Result<Vec<FunctionRequest>, BlueprintMiss> {
+    let pairs: Vec<_> = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()).collect();
+    let [(key, value)] = pairs.as_slice() else {
+        return Err(invalid_functions_query(
+            "Use one requests parameter containing a JSON array",
+        ));
+    };
+    if key != "requests" {
+        return Err(invalid_functions_query("Expected requests"));
+    }
+    let requests: Vec<FunctionRequest> = serde_json::from_str(value)
+        .map_err(|_| invalid_functions_query("Invalid requests array"))?;
+    if requests.is_empty()
+        || requests.iter().any(|r| {
+            r.name.is_empty() || r.functions.is_empty() || r.functions.iter().any(String::is_empty)
+        })
+    {
+        return Err(invalid_functions_query(
+            "Request at least one package with nonempty function or type names",
+        ));
+    }
+    Ok(requests)
+}
+
+pub async fn blueprint_functions(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<serde_json::Value>, BlueprintMiss> {
+    let requests = functions_query(query.as_deref())?;
+    let (catalog, scope) = registered_blueprint(&state, &name).await?;
+    Ok(function_results(requests, &catalog, &scope, None))
+}
+
+pub async fn session_functions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<serde_json::Value>, BlueprintMiss> {
+    let requests = functions_query(query.as_deref())?;
+    let session = registered_session(&state, &id).await?;
+    Ok(function_results(
+        requests,
+        &session.catalog,
+        &session.scope,
+        session.tools.as_ref(),
+    ))
+}
+
+fn function_results(
+    requests: Vec<FunctionRequest>,
+    catalog: &crate::mcp::McpCatalog,
+    scope: &submilli_shared::docs_scope::DocsScope,
+    tools: Option<&interpreter::PackageDeclaration>,
+) -> Json<serde_json::Value> {
+    let results: Vec<_> = requests
+        .into_iter()
+        .map(|request| {
+            packages::batch_docs_entry(
+                &request.name,
+                packages::lookup_docs_view(
+                    &request.name,
+                    catalog,
+                    scope,
+                    tools,
+                    packages::DocsView::Functions(&request.functions),
+                ),
+            )
+        })
+        .collect();
+    Json(serde_json::json!({"results": results}))
 }

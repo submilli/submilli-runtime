@@ -163,12 +163,12 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
             },
         )?;
     }
-    // `MapConstructor#new(init?)` — Static dispatch (the constructor receiver is
+    // `new Map(init?)`, the `MapConstructor` construct signature — Static dispatch (the constructor receiver is
     // dropped at the call site), so the host fn sees only the `entries` arg.
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        ctor_key("new"),
+        crate::mangle::construct_signature(&crate::mangle::prelude("MapConstructor")),
         ft(vec![obj.clone()], vec![obj.clone()]),
         |caller, params, results| {
             Box::pin(async move {
@@ -244,8 +244,8 @@ pub fn declare(defs: &mut PackageDeclaration) {
     // site, so the host fn sees only `entries`.
     declare_method(
         defs,
-        "new",
-        ctor_key("new"),
+        "Map",
+        crate::mangle::construct_signature(&crate::mangle::prelude("MapConstructor")),
         vec![Param::new(
             "entries",
             Type::union(vec![
@@ -287,6 +287,7 @@ fn group_by_params() -> Vec<Param> {
         Param::new(
             "keySelector",
             Type::Function {
+                generics: Default::default(),
                 params: vec![element, Type::Number],
                 optional: 0,
                 ret: Box::new(Type::TypeVar("K".into())),
@@ -315,7 +316,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("ReadonlyMap"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Alias {
-                generics: vec!["K".to_string(), "V".to_string()],
+                generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "V".to_string()]),
                 ty: Type::Readonly(Box::new(Type::prelude_interface(
                     "Map".to_string(),
                     vec![Type::TypeVar("K".to_string()), Type::TypeVar("V".to_string())],
@@ -330,14 +331,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Map".to_string(),
             mangled_name: crate::mangle::prelude("Map"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: vec!["K".to_string(), "V".to_string()],
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "V".to_string()]),
                 methods: BTreeMap::from([
                     (
                         "get".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("key", Type::TypeVar("K".to_string()))],
                             ret: Type::Union(vec![
                                 Type::TypeVar("V".to_string()),
@@ -351,9 +352,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "set".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("key", Type::TypeVar("K".to_string())),
                                 Param::new("value", Type::TypeVar("V".to_string())),
@@ -370,9 +371,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "has".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("key", Type::TypeVar("K".to_string()))],
                             ret: Type::Boolean,
                             predicate: None,
@@ -383,9 +384,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "delete".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("key", Type::TypeVar("K".to_string()))],
                             ret: Type::Boolean,
                             predicate: None,
@@ -396,9 +397,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "keys".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::TypeVar("K".to_string())]),
                             predicate: None,
@@ -409,9 +410,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "values".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::TypeVar("V".to_string())]),
                             predicate: None,
@@ -422,9 +423,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "entries".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Tuple(vec![
                                 Type::TypeVar("K".to_string()),
@@ -438,12 +439,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "forEach".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "callback",
-                                Type::Function {
+                                Type::Function { generics: Default::default(),
                                     optional: 0,
                                     params: vec![
                                         Type::TypeVar("V".to_string()),
@@ -473,9 +474,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         // makes `Map<K, V>` structurally satisfy
                         // `Iterable<[K, V]>`.
                         "iterator".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Tuple(vec![
                                     Type::TypeVar("K".to_string()),
@@ -489,9 +490,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "clear".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::Void,
                             predicate: None,
@@ -509,6 +510,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc("/** The number of entries currently in the map. */"),
                     },
                 )]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc(
                     "/** A hash-backed key-value collection. Keys are compared by structural equality through each key's `equals` method; lookup buckets via `hash`. Iteration follows insertion order. */",
@@ -523,13 +526,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "MapConstructor".to_string(),
             mangled_name: crate::mangle::prelude("MapConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([(
                     "groupBy".to_string(),
-                    MethodSig {
+                    MethodSig { overloads: Vec::new(),
                         optional: false,
-                        generics: vec!["K".to_string(), "T".to_string()],
+                        generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "T".to_string()]),
                         params: group_by_params(),
                         ret: Type::prelude_interface("Map".to_string(), vec![
                             Type::TypeVar("K".to_string()),
@@ -540,11 +543,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/** Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. The callback receives the element and its index. */",
                         ),
                     },
-                ), (
-                    "new".to_string(),
-                    MethodSig {
+                )]),
+                properties: BTreeMap::new(),
+                call: None,
+                construct: Some(MethodSig { overloads: Vec::new(),
                         optional: false,
-                        generics: vec!["K".to_string(), "V".to_string()],
+                        generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "V".to_string()]),
                         params: vec![Param::with_default(
                             "entries",
                             Type::union(vec![
@@ -581,9 +585,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/** Construct a `Map<K, V>`, optionally from an iterable of `[K, V]` entries: `new Map([[\"a\", 1]])`. */",
                         ),
-                    },
-                )]),
-                properties: BTreeMap::new(),
+                    }),
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `Map`. Accessed via the global `Map` binding — call `new Map<K, V>()`. */",

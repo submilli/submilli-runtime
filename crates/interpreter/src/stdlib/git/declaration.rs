@@ -17,7 +17,7 @@ pub fn package_declaration() -> PackageDeclaration {
         "open",
         vec![string("path")],
         repository_type(),
-        "/** Open an ordinary repository under the VFS root. Gated operations check the current caller's grants. */",
+        "/** Open an ordinary repository under the VFS root. A denial does not reveal whether the repository exists. Later calls check the current caller again.\n * @capability git.open { path }\n */",
     );
     insert_static(
         &mut statics,
@@ -32,10 +32,15 @@ pub fn package_declaration() -> PackageDeclaration {
         vec![
             string("url"),
             string("path"),
-            options(&[("branch", Type::String)]),
+            options(&[
+                ("branch", Type::String),
+                ("depth", Type::Number),
+                ("full", Type::Boolean),
+                ("singleBranch", Type::Boolean),
+            ]),
         ],
         repository_type(),
-        "/** Clone HTTPS into an empty VFS directory, following remote HEAD unless branch is specified. Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.\n * @capability git.clone { path, remote: $url, remoteName: \"origin\", branch: string }\n */",
+        "/** Shallow single-branch clone of an HTTPS repository (default depth 50, singleBranch true) into an empty VFS directory, following remote HEAD unless branch is specified. Pass { depth } to change depth, { singleBranch: false } to fetch all remote branches, or { full: true } for full history of all branches (branch implies singleBranch true). Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.\n * @capability git.clone { path, remote: $url, remoteName: \"origin\", branch: string }\n */",
     );
     insert_repository_class(&mut defs, statics);
     defs
@@ -51,8 +56,9 @@ fn insert_static(
     statics.insert(
         name.into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params,
             ret,
             predicate: None,
@@ -84,8 +90,9 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
     methods.insert(
         "status".into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![],
             ret: with_optional(
                 object(
@@ -98,18 +105,20 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(
                 FileId::GIT,
-                "/** Inspect staged, unstaged and untracked paths. */",
+                "/** Inspect staged, unstaged and untracked paths.\n * @capability git.read { path: string }\n */",
             ),
         },
     );
     methods.insert(
         "log".into(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![options(&[
                 ("limit", Type::Number),
                 ("offset", Type::Number),
+                ("path", Type::String),
+                ("ref", Type::String),
             ])],
             ret: with_optional(
                 object(&[("commits", array(commit))], false),
@@ -117,14 +126,14 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 Type::Number,
             ),
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Read history, default 50 commits; limit 1..1000, nonnegative integer offset. Traversal is resource-bounded. */"),
+            doc: crate::doc(FileId::GIT, "/** Read history, default 50 commits from HEAD; limit 1..1000, nonnegative integer offset; path keeps commits that changed that file and ref starts at that commit. Traversal is resource-bounded.\n * @capability git.read { path: string }\n */"),
         },
     );
     methods.insert(
         "diff".into(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![options(&[
                 ("mode", Type::String),
                 ("from", Type::String),
@@ -138,25 +147,45 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 false,
             ),
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Compare working (default), staged, or refs (requires from and to). Bounded patches and binary path markers. */"),
+            doc: crate::doc(FileId::GIT, "/** Compare working (default), staged, or refs (requires from and to). Bounded patches and binary path markers.\n * @capability git.read { path: string }\n */"),
+        },
+    );
+    methods.insert(
+        "ls".into(),
+        MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: vec![string("ref"), default_string("path", "")],
+            ret: array(object(
+                &[("path", Type::String), ("kind", Type::String)],
+                false,
+            )),
+            predicate: None,
+            doc: crate::doc(FileId::GIT, "/** List files and directories in a repository-relative directory at a commit. Omit path for the root. kind is file or directory; a file path can be passed to show. Working-tree and staged changes are not included.\n * @capability git.read { path: string }\n */"),
         },
     );
     methods.insert(
         "show".into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![string("ref"), string("path")],
             ret: Type::Uint8Array,
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Read file bytes from a commit. */"),
+            doc: crate::doc(
+                FileId::GIT,
+                "/** Read file bytes from a commit.\n * @capability git.read { path: string }\n */",
+            ),
         },
     );
     methods.insert(
         "branches".into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![],
             ret: array(object(
                 &[
@@ -167,14 +196,18 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 false,
             )),
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** List local branches. */"),
+            doc: crate::doc(
+                FileId::GIT,
+                "/** List local branches.\n * @capability git.read { path: string }\n */",
+            ),
         },
     );
     methods.insert(
         "remotes".into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![],
             ret: array(object(
                 &[("name", Type::String), ("url", Type::String)],
@@ -183,114 +216,145 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(
                 FileId::GIT,
-                "/** List named remotes without credentials. */",
+                "/** List named remotes without credentials.\n * @capability git.read { path: string }\n */",
             ),
         },
     );
     methods.insert(
         "add".into(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![Param::new("paths", array(Type::String))],
             ret: Type::Void,
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Stage explicit files or directories, including deletions. Use . for the working tree. */"),
+            doc: crate::doc(FileId::GIT, "/** Stage explicit files or directories, including deletions. Use . for the working tree.\n * @capability git.write { path: string }\n */"),
         },
     );
     methods.insert(
         "commit".into(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: vec![],
-            params: vec![string("message")],
+            generics: Default::default(),
+            params: vec![string("message"), options(&[("allowEmpty", Type::Boolean)])],
             ret: Type::String,
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Commit staged changes with Blueprint identity and return the commit ID. Empty commits are refused.\n * @capability git.commit { path: string, branch: string }\n */"),
+            doc: crate::doc(FileId::GIT, "/** Commit staged changes with Blueprint identity and return the commit ID. With no staged changes it is refused unless allowEmpty is true.\n * @capability git.commit { path: string, branch: string }\n */"),
         },
     );
     methods.insert(
         "createBranch".into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![string("name"), default_string("start", "HEAD")],
             ret: Type::Void,
             predicate: None,
             doc: crate::doc(
                 FileId::GIT,
-                "/** Create a branch without overwriting an existing branch. */",
+                "/** Create a branch without overwriting an existing branch.\n * @capability git.write { path: string }\n */",
             ),
         },
     );
     methods.insert(
         "switchBranch".into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![string("name")],
             ret: Type::Void,
             predicate: None,
             doc: crate::doc(
                 FileId::GIT,
-                "/** Switch local branches; requires a completely clean working tree. */",
+                "/** Switch local branches; requires a completely clean working tree.\n * @capability git.write { path: string }\n */",
             ),
         },
     );
     methods.insert(
         "addRemote".into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![string("name"), string("url")],
             ret: Type::Void,
             predicate: None,
             doc: crate::doc(
                 FileId::GIT,
-                "/** Add a named HTTPS remote, for example origin or upstream. */",
+                "/** Add a named HTTPS remote, for example origin or upstream.\n * @capability git.write { path: string }\n */",
             ),
         },
     );
     methods.insert(
         "setRemoteUrl".into(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![string("name"), string("url")],
             ret: Type::Void,
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Update an existing remote's HTTPS URL. */"),
+            doc: crate::doc(FileId::GIT, "/** Update an existing remote's HTTPS URL.\n * @capability git.write { path: string }\n */"),
         },
     );
     methods.insert(
         "fetch".into(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![
                 default_string("remote", "origin"),
                 default_string("branch", ""),
+                options(&[("depth", Type::Number), ("full", Type::Boolean)]),
             ],
             ret: object(&[("branches", array(Type::String))], false),
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Fetch remote-tracking branches. Empty branch requests every remote branch; every selected branch must be authorized. GIT_TOKEN is optional for public repositories.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
+            doc: crate::doc(FileId::GIT, "/** Fetch remote-tracking branches, defaulting to shallow depth 50 in an empty repository and preserving existing shallow or full history otherwise; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. Empty branch requests every remote branch; every selected branch must be authorized. GIT_TOKEN is optional for public repositories.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
         },
     );
     methods.insert(
         "pull".into(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![
                 default_string("remote", "origin"),
                 default_string("branch", ""),
+                options(&[("depth", Type::Number), ("full", Type::Boolean)]),
             ],
             ret: object(
                 &[("previous", Type::String), ("current", Type::String)],
                 false,
             ),
             predicate: None,
-            doc: crate::doc(FileId::GIT, "/** Fetch and fast-forward the current branch under git.fetch. Divergence and dirty worktrees are refused.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
+            doc: crate::doc(FileId::GIT, "/** Fetch and fast-forward the current branch under git.fetch, preserving existing shallow or full history by default; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. Divergence and dirty worktrees are refused.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
+        },
+    );
+    methods.insert(
+        "push".into(),
+        MethodSig { overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: vec![
+                default_string("remote", "origin"),
+                default_string("branch", ""),
+            ],
+            ret: with_optional(
+                object(
+                    &[
+                        ("branch", Type::String),
+                        ("current", Type::String),
+                        ("upToDate", Type::Boolean),
+                    ],
+                    false,
+                ),
+                "previous",
+                Type::String,
+            ),
+            predicate: None,
+            doc: crate::doc(FileId::GIT, "/** Push a local branch to an HTTPS remote under git.push. Empty branch pushes the current branch; detached HEAD and non-fast-forward updates are refused. Authentication uses host-only GIT_TOKEN when needed.\n * @capability git.push { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
         },
     );
     defs.types.insert(
@@ -300,12 +364,14 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, "Repository"),
             declaration_span: Span::at(FileId::GIT),
             kind: TypeKind::Class {
-                generics: vec![],
+                generics: Default::default(),
                 methods,
                 fields: BTreeMap::from([("path".into(), FieldSig {
                     ty: Type::String, visibility: Visibility::Private, readonly: true,
                     optional: false, doc: None,
                     method: false,
+                    over_prototype: false,
+                    abstract_property: false,
                 })]),
                 narrowing_checks: BTreeMap::new(),
                 method_visibility: BTreeMap::new(),
@@ -319,7 +385,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 implements: vec![],
                 doc: crate::doc(
                     FileId::GIT,
-                    "/** A repository under the VFS root. Construct to open an existing repository, or use Repository.open, Repository.init or Repository.clone. */",
+                    "/** A repository under the VFS root. Construct or use Repository.open to open an existing repository; both check git.open for the current caller. Repository.init and Repository.clone create one. */",
                 ),
             },
         },
@@ -329,6 +395,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
 fn object(fields: &[(&str, Type)], optional: bool) -> Type {
     Type::Object {
         index: None,
+        more_indexes: Vec::new(),
         fields: fields
             .iter()
             .map(|(name, ty)| {

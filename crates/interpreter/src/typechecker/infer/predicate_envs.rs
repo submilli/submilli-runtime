@@ -1,7 +1,7 @@
 //! Predicate-environment extraction for the narrowing engine.
 
 use crate::compiler_error::CompilerFailure;
-use crate::{ExprId, Ident, Span, Type, TypedExpr};
+use crate::{ExprId, Ident, Span, Type, TypedExpr, TypedExprKind};
 
 use super::assignable::{literal_to_type, literal_value_of};
 use super::{Inferer, narrowing};
@@ -81,7 +81,8 @@ impl<'a> Inferer<'a> {
                 path: narrowing::ReferencePath::root(narrowing::BindingId::Global(mangled.clone())),
                 contains_getter: false,
             }),
-            TypedExprKind::FieldAccess { receiver, name } => {
+            TypedExprKind::FieldAccess { receiver, name }
+            | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
                 let receiver_expr = self
                     .typed_ast
                     .try_expr(*receiver)
@@ -442,57 +443,27 @@ impl<'a> Inferer<'a> {
                 // See through `Narrowed` wrappers that `wrap_narrow_exprs` installs on `&&`/`||` RHS.
                 self.predicate_envs_unfiltered(inner)?
             }
-            TypedExprKind::Call {
-                args,
-                type_predicate: Some(predicate),
+            TypedExprKind::Call { .. }
+            | TypedExprKind::CallClosure { .. }
+            | TypedExprKind::GenericCall { .. }
+            | TypedExprKind::MethodCall {
+                type_predicate: Some(_),
                 ..
-            } => self.guard_envs(&predicate, &args, cond_expr_id)?,
-            TypedExprKind::CallClosure { callee, args, .. } => {
-                let Type::Function {
-                    predicate: Some(predicate),
-                    ..
-                } = self
-                    .typed_ast
-                    .try_expr(callee)
-                    .map_err(crate::typechecker::arena_failure)?
-                    .ty
-                    .peel()
-                    .clone()
-                else {
-                    return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
-                };
-                self.guard_envs(&predicate, &args, cond_expr_id)?
             }
-            TypedExprKind::GenericCall {
-                args,
-                type_predicate: Some(predicate),
-                ..
-            } => {
-                // `asserted_type` already substituted with type-arg bindings during inference.
-                let exprs: Vec<ExprId> = args.iter().map(|a| a.expr).collect();
-                self.guard_envs(&predicate, &exprs, cond_expr_id)?
+            | TypedExprKind::GenericMethodCall { .. } => {
+                match self.called_predicate(cond_expr_id)? {
+                    Some((predicate, args)) => self.guard_envs(&predicate, &args, cond_expr_id)?,
+                    None => (narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()),
+                }
             }
-            TypedExprKind::MethodCall {
-                args,
-                type_predicate: Some(predicate),
-                ..
-            } => self.guard_envs(&predicate, &args, cond_expr_id)?,
             TypedExprKind::MethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 args,
                 type_predicate: None,
-            } if name.name == "every" && iface == crate::mangle::prelude("Array") => {
+            } if member.is_named("every") && iface == crate::mangle::prelude("Array") => {
                 self.every_guard_envs(receiver, &args, cond_expr_id)?
-            }
-            TypedExprKind::GenericMethodCall {
-                args,
-                type_predicate: Some(predicate),
-                ..
-            } => {
-                let exprs: Vec<ExprId> = args.iter().map(|a| a.expr).collect();
-                self.guard_envs(&predicate, &exprs, cond_expr_id)?
             }
             TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
@@ -510,8 +481,185 @@ impl<'a> Inferer<'a> {
         })
     }
 
+    /// The predicate a call's callee declares, with the call's arguments.
+    /// `asserted_type` is already substituted with a generic call's bindings.
+    fn called_predicate(
+        &self,
+        call: ExprId,
+    ) -> Result<Option<(crate::TypePredicate, Vec<ExprId>)>, crate::compiler_error::CompilerFailure>
+    {
+        use crate::TypedExprKind;
+        let kind = &self
+            .typed_ast
+            .try_expr(call)
+            .map_err(crate::typechecker::arena_failure)?
+            .kind;
+        Ok(match kind {
+            TypedExprKind::Call {
+                args,
+                type_predicate: Some(predicate),
+                ..
+            }
+            | TypedExprKind::MethodCall {
+                args,
+                type_predicate: Some(predicate),
+                ..
+            } => Some(((**predicate).clone(), args.clone())),
+            TypedExprKind::GenericCall {
+                args,
+                type_predicate: Some(predicate),
+                ..
+            }
+            | TypedExprKind::GenericMethodCall {
+                args,
+                type_predicate: Some(predicate),
+                ..
+            } => Some(((**predicate).clone(), args.iter().map(|a| a.expr).collect())),
+            TypedExprKind::CallClosure { callee, args, .. } => {
+                match self
+                    .typed_ast
+                    .try_expr(*callee)
+                    .map_err(crate::typechecker::arena_failure)?
+                    .ty
+                    .peel()
+                {
+                    Type::Function {
+                        predicate: Some(predicate),
+                        ..
+                    } => Some(((**predicate).clone(), args.clone())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
+    /// After a statement that calls an assertion function,
+    /// `assertIsString(v);`, the argument is narrowed for the statements that
+    /// follow: a call that returns proves the assertion. The narrowing is
+    /// installed the way `if (typeof v !== "string") throw …;` installs its
+    /// false side. As in tsc, a call target that is not declared with an
+    /// explicit type is an error (TS2775, TS2776) and narrows nothing.
+    pub(super) fn narrow_after_assertion(
+        &mut self,
+        call: ExprId,
+        span: crate::Span,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        let Some((predicate, args)) = self.called_predicate(call)? else {
+            return Ok(());
+        };
+        if predicate.kind.is_guard() {
+            return Ok(());
+        }
+        match self.assertion_target(call)? {
+            AssertionTarget::Declared => {}
+            AssertionTarget::Inferred => {
+                self.error(
+                    span,
+                    "assertions require every name in the call target to be declared with an explicit type annotation".to_string(),
+                );
+                return Ok(());
+            }
+            AssertionTarget::NotAName => {
+                self.error(
+                    span,
+                    "assertions require the call target to be an identifier or qualified name"
+                        .to_string(),
+                );
+                return Ok(());
+            }
+        }
+        let Some(&arg) = args.get(predicate.parameter_index as usize) else {
+            return Ok(());
+        };
+        if !self.reachable {
+            return Ok(());
+        }
+        // `asserts x is T` narrows `x` to `T`; `asserts x` narrows as the
+        // argument does when it is a condition, so `check(v !== null)` works.
+        let mut env = if predicate.kind == crate::PredicateKind::AssertsTruthy {
+            self.predicate_envs_unfiltered(arg)?.0
+        } else {
+            match self.predicate_envs_user_guard(&predicate, &args)? {
+                Some((true_env, _)) => true_env,
+                None => return Ok(()),
+            }
+        };
+        self.forget_later_writes(&mut env, arg, call)?;
+        self.retain_emittable_views(&mut env)?;
+        self.push_narrow_frame(env);
+        let narrowings = self.snapshot_active_narrowings(0).0;
+        self.pop_narrow_frame()?;
+        self.install_joined_narrowings(narrowings, span)
+    }
+
+    /// How an assertion call names its target, which tsc checks before it
+    /// narrows: every name in it must be declared with an explicit type.
+    fn assertion_target(
+        &self,
+        call: ExprId,
+    ) -> Result<AssertionTarget, crate::compiler_error::CompilerFailure> {
+        let TypedExprKind::CallClosure { callee, .. } = &self
+            .typed_ast
+            .try_expr(call)
+            .map_err(crate::typechecker::arena_failure)?
+            .kind
+        else {
+            // A function or method, called directly.
+            return Ok(AssertionTarget::Declared);
+        };
+        self.name_target(*callee)
+    }
+
+    /// A function, an import, a nested function declaration, or a variable
+    /// or parameter with a type annotation such as `typeof assertIsString` is
+    /// declared, and so is a member read off one or off `this`. A value whose
+    /// assertion was only inferred, `const check = (x: unknown): asserts x => …`,
+    /// is not.
+    fn name_target(
+        &self,
+        name: ExprId,
+    ) -> Result<AssertionTarget, crate::compiler_error::CompilerFailure> {
+        Ok(
+            match &self
+                .typed_ast
+                .try_expr(name)
+                .map_err(crate::typechecker::arena_failure)?
+                .kind
+            {
+                TypedExprKind::FunctionRef { .. } | TypedExprKind::This => {
+                    AssertionTarget::Declared
+                }
+                TypedExprKind::LocalRef { ident, .. } => {
+                    let nested_function = self
+                        .scopes
+                        .get(&ident.name)
+                        .is_some_and(|entry| entry.nested_function.is_some());
+                    if nested_function || self.is_local_annotated(&ident.name) {
+                        AssertionTarget::Declared
+                    } else {
+                        AssertionTarget::Inferred
+                    }
+                }
+                // A narrowed callee's type is not its declared type, so tsc
+                // reports it too.
+                TypedExprKind::LocalNarrowRef { .. } => AssertionTarget::Inferred,
+                TypedExprKind::GlobalRef { mangled, .. } if self.is_global_inferred(mangled) => {
+                    AssertionTarget::Inferred
+                }
+                TypedExprKind::GlobalRef { .. } => AssertionTarget::Declared,
+                TypedExprKind::FieldAccess { receiver, .. }
+                | TypedExprKind::InterfacePropertyAccess { receiver, .. } => {
+                    self.name_target(*receiver)?
+                }
+                _ => AssertionTarget::NotAName,
+            },
+        )
+    }
+
     /// A user-defined guard's narrowing of its argument, without what a later
-    /// argument writes.
+    /// argument writes. An assertion narrows nothing here: its call returns
+    /// `void`, which no condition accepts.
     fn guard_envs(
         &mut self,
         predicate: &crate::TypePredicate,
@@ -519,6 +667,9 @@ impl<'a> Inferer<'a> {
         call: ExprId,
     ) -> Result<(narrowing::NarrowEnv, narrowing::NarrowEnv), crate::compiler_error::CompilerFailure>
     {
+        if predicate.kind.is_assertion() {
+            return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
+        }
         let Some((mut true_env, mut false_env)) =
             self.predicate_envs_user_guard(predicate, args)?
         else {
@@ -557,7 +708,8 @@ impl<'a> Inferer<'a> {
         else {
             return Ok(empty());
         };
-        if predicate.parameter_index != 0 {
+        // An assertion is not a guard: tsc picks the plain overload for it.
+        if !predicate.kind.is_guard() || predicate.parameter_index != 0 {
             return Ok(empty());
         }
         let asserted = Type::Array(Box::new(predicate.asserted_type));
@@ -774,7 +926,7 @@ impl<'a> Inferer<'a> {
         if self.path_root_is_captured_mutator(&path) {
             return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
         }
-        let path_ty = self.narrowing_source_ty(path_expr)?;
+        let path_ty = self.narrowing_source_ty_at(chain_id, path_expr)?;
         // Never introduce a null alternative that the operand cannot hold.
         // Keep the non-null fact even when already proven: loop rechecking
         // needs it after invalidating the enclosing guard at a back edge.
@@ -813,6 +965,7 @@ impl<'a> Inferer<'a> {
             eq_env.insert(
                 path.clone(),
                 narrowing::NarrowedView {
+                    evolving: None,
                     narrowed_ty: if can_be_compared {
                         with_type_parameters_of(&path_ty, compared_ty.clone())
                     } else {
@@ -848,6 +1001,7 @@ impl<'a> Inferer<'a> {
         neq_env.insert(
             path,
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: unequal_ty,
                 facts: neq_fact,
                 excluded_literals: exclusions.clone(),
@@ -969,12 +1123,15 @@ impl<'a> Inferer<'a> {
             .as_ref()
             .and_then(|path| result_env.get_mut(path))
         {
-            let source_ty = &self
+            let source_ty = self
                 .typed_ast
                 .try_expr(view.source)
                 .map_err(crate::typechecker::arena_failure)?
-                .ty;
-            view.narrowed_ty = narrowing::intersect_with(source_ty, result_facts);
+                .ty
+                .clone();
+            let resolver = self.resolver();
+            view.narrowed_ty =
+                narrowing::intersect_with_types(&source_ty, result_facts, Some(resolver));
             view.facts = result_facts;
         }
         env.extend(result_env);
@@ -1070,7 +1227,8 @@ impl<'a> Inferer<'a> {
         let mut env = narrowing::NarrowEnv::new();
         let null = self.null_literal_at(chain_id)?;
         let mut receiver = base;
-        for part in parts {
+        let mut parts = parts.into_iter().peekable();
+        while let Some(part) = parts.next() {
             if part.is_optional() {
                 env.extend(self.receiver_present_env(receiver, null)?);
             }
@@ -1078,7 +1236,16 @@ impl<'a> Inferer<'a> {
                 .typed_ast
                 .try_expr(receiver)
                 .map_err(crate::typechecker::arena_failure)?;
-            let (span, ty) = (part.span(), part.result_ty().clone());
+            let (span, mut ty) = (part.span(), part.result_ty().clone());
+            // A constraint view of a receiver that may be missing keeps room
+            // for `undefined` (see `infer_chain_steps`). The `?.` after it
+            // proves the receiver present, so the view it narrows is the
+            // bound's alone.
+            if matches!(part, TypedChainPart::Constraint { .. })
+                && parts.peek().is_some_and(TypedChainPart::is_optional)
+            {
+                ty = narrowing::strip_undefined(&ty);
+            }
             let is_index = matches!(part, TypedChainPart::Index { .. });
             let kind = match part {
                 TypedChainPart::Field { name, .. } => {
@@ -1121,6 +1288,11 @@ impl<'a> Inferer<'a> {
                         null,
                     }));
                 }
+                TypedChainPart::Constraint { .. } => TypedExprKind::Cast {
+                    value: receiver,
+                    target_ty: ty.clone(),
+                    check: None,
+                },
             };
             let previous_receiver = receiver;
             receiver = self
@@ -1207,8 +1379,8 @@ impl<'a> Inferer<'a> {
             .typed_ast
             .try_expr(lhs_id)
             .map_err(crate::typechecker::arena_failure)?;
-        let field_name = match &lhs.kind {
-            TypedExprKind::String(s) => s.clone(),
+        let field_name = match (&lhs.kind, lhs.ty.peel()) {
+            (TypedExprKind::String(s), _) | (_, Type::StringLiteral(s)) => s.clone(),
             _ => return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new())),
         };
         let rhs = self
@@ -1221,13 +1393,13 @@ impl<'a> Inferer<'a> {
         if self.path_root_is_captured_mutator(&path) {
             return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
         }
-        let path_ty = self.narrowing_source_ty(rhs)?;
+        let path_ty = self.narrowing_source_ty_at(rhs_id, rhs)?;
         let path_span = rhs.span;
         let fallback_kind = rhs.kind.clone();
 
         let (true_ty, false_ty) =
             narrowing::narrow_field_presence(&path_ty, &field_name, &|member, field| {
-                self.member_shape(member)?.get(field).cloned()
+                self.presence_member_field(member, field)
             });
 
         let source_kind = self
@@ -1254,6 +1426,7 @@ impl<'a> Inferer<'a> {
         true_env.insert(
             path.clone(),
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: true_ty.clone(),
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: std::collections::BTreeSet::new(),
@@ -1265,6 +1438,7 @@ impl<'a> Inferer<'a> {
         false_env.insert(
             path,
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: false_ty,
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: std::collections::BTreeSet::new(),
@@ -1273,6 +1447,17 @@ impl<'a> Inferer<'a> {
             },
         );
         Ok((true_env, false_env))
+    }
+
+    fn presence_member_field(&self, member: &Type, field: &str) -> Option<crate::ObjectField> {
+        if !matches!(member.peel(), Type::Array(_) | Type::Tuple(_)) {
+            return self.member_shape(member)?.get(field).cloned();
+        }
+        if crate::property_keys::canonical_number(field) {
+            return Some(crate::ObjectField::optional(Type::Unknown));
+        }
+        (self.find_property(member, field).is_some() || self.find_method(member, field).is_some())
+            .then(|| crate::ObjectField::required(Type::Unknown))
     }
 
     fn narrow_present_field(
@@ -1327,6 +1512,7 @@ impl<'a> Inferer<'a> {
         env.insert(
             path,
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty,
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: std::collections::BTreeSet::new(),
@@ -1562,7 +1748,7 @@ impl<'a> Inferer<'a> {
         if self.path_root_is_captured_mutator(&path) {
             return Ok(None);
         }
-        let path_ty = self.narrowing_source_ty(path_expr)?;
+        let path_ty = self.narrowing_source_ty_at(path_id, path_expr)?;
         let path_span = path_expr.span;
         let fallback_kind = path_expr.kind.clone();
         let equal_ty = if matches!(path_ty.peel(), Type::Unknown) {
@@ -1588,6 +1774,7 @@ impl<'a> Inferer<'a> {
         env.insert(
             path,
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: narrowing::with_source_refinement(&path_ty, equal_ty),
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: std::collections::BTreeSet::new(),
@@ -1697,7 +1884,7 @@ impl<'a> Inferer<'a> {
         if self.path_root_is_captured_mutator(&path) {
             return Ok(None);
         }
-        let path_ty = self.narrowing_source_ty(path_expr)?;
+        let path_ty = self.narrowing_source_ty_at(path_id, path_expr)?;
         let path_span = path_expr.span;
         let path_kind = path_expr.kind.clone();
 
@@ -1981,6 +2168,7 @@ impl<'a> Inferer<'a> {
         true_env.insert(
             root_path.clone(),
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: true_root_ty,
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: std::collections::BTreeSet::new(),
@@ -1991,6 +2179,7 @@ impl<'a> Inferer<'a> {
         false_env.insert(
             root_path,
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: false_root_ty,
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: std::collections::BTreeSet::new(),
@@ -2249,6 +2438,7 @@ impl<'a> Inferer<'a> {
         true_env.insert(
             path.clone(),
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: true_ty,
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: true_excluded,
@@ -2259,6 +2449,7 @@ impl<'a> Inferer<'a> {
         false_env.insert(
             path,
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: false_ty,
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: false_excluded,
@@ -2448,25 +2639,26 @@ impl<'a> Inferer<'a> {
         if !members.iter().all(|m| matches!(m.peel(), Type::Tuple(_))) {
             return Ok(());
         }
+        let resolver = self.resolver();
         let mut matching: Vec<Type> = Vec::new();
         let mut non_matching: Vec<Type> = Vec::new();
         for m in members {
             let Type::Tuple(elems) = m.peel() else {
                 continue;
             };
-            let Some(elem) = elems.get(position) else {
+            let Some(elem) = elems.element_at(position) else {
                 continue;
             };
             let read_ty =
-                crate::ObjectField::widen_optional(position >= elems.required_len(), elem.clone());
+                crate::ObjectField::widen_optional(position >= elems.required_len(), elem);
             if !matches!(
-                narrowing::intersect_with(&read_ty, facts),
+                narrowing::intersect_with_types(&read_ty, facts, Some(resolver)),
                 Type::Error | Type::Never
             ) {
                 matching.push(m.clone());
             }
             if !matches!(
-                narrowing::subtract(&read_ty, facts),
+                narrowing::subtract_types(&read_ty, facts, Some(resolver)),
                 Type::Error | Type::Never
             ) {
                 non_matching.push(m.clone());
@@ -2500,6 +2692,7 @@ impl<'a> Inferer<'a> {
         true_env.insert(
             root_path.clone(),
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: true_root_ty,
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: std::collections::BTreeSet::new(),
@@ -2510,6 +2703,7 @@ impl<'a> Inferer<'a> {
         false_env.insert(
             root_path,
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: false_root_ty,
                 facts: narrowing::TypeFacts::EMPTY,
                 excluded_literals: std::collections::BTreeSet::new(),
@@ -2537,12 +2731,13 @@ impl<'a> Inferer<'a> {
         if self.path_root_is_captured_mutator(&path) {
             return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
         }
-        let from_ty = self.narrowing_source_ty(value_expr)?;
+        let from_ty = self.narrowing_source_ty_at(value_id, value_expr)?;
         let value_span = value_expr.span;
         let fallback_kind = value_expr.kind.clone();
 
-        let true_ty = narrowing::intersect_with(&from_ty, facts);
-        let false_ty = narrowing::subtract(&from_ty, facts);
+        let resolver = self.resolver();
+        let true_ty = narrowing::intersect_with_types(&from_ty, facts, Some(resolver));
+        let false_ty = narrowing::subtract_types(&from_ty, facts, Some(resolver));
 
         let true_facts = facts;
         // False-branch facts left EMPTY — `narrowed_ty` is load-bearing; `facts` only
@@ -2573,6 +2768,7 @@ impl<'a> Inferer<'a> {
         true_env.insert(
             path.clone(),
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: true_ty,
                 facts: true_facts,
                 excluded_literals: exclusions.clone(),
@@ -2583,6 +2779,7 @@ impl<'a> Inferer<'a> {
         false_env.insert(
             path,
             narrowing::NarrowedView {
+                evolving: None,
                 narrowed_ty: false_ty,
                 facts: false_facts,
                 excluded_literals: exclusions.clone(),
@@ -2709,7 +2906,7 @@ impl<'a> Inferer<'a> {
         if self.path_root_is_captured_mutator(&path) {
             return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
         }
-        let from_ty = self.narrowing_source_ty(path_expr)?;
+        let from_ty = self.narrowing_source_ty_at(path_expr_id, path_expr)?;
         let span = path_expr.span;
         let fallback_kind = path_expr.kind.clone();
 
@@ -2732,8 +2929,11 @@ impl<'a> Inferer<'a> {
 
         let root_envs = self.truthiness_discriminant_envs(&path, &fallback_kind, span)?;
 
-        let true_ty = narrowing::intersect_with(&from_ty, narrowing::TypeFacts::TRUTHY);
-        let false_ty = narrowing::intersect_with(&from_ty, narrowing::TypeFacts::FALSY);
+        let resolver = self.resolver();
+        let true_ty =
+            narrowing::intersect_with_types(&from_ty, narrowing::TypeFacts::TRUTHY, Some(resolver));
+        let false_ty =
+            narrowing::intersect_with_types(&from_ty, narrowing::TypeFacts::FALSY, Some(resolver));
         // An outcome a local's type can't take makes it `never` there (a
         // ruled-out view), when every member of the type is always truthy or
         // always falsy: an object is never falsy, as `null` is never truthy.
@@ -2790,6 +2990,7 @@ impl<'a> Inferer<'a> {
             env.insert(
                 path.clone(),
                 narrowing::NarrowedView {
+                    evolving: None,
                     narrowed_ty: ty,
                     facts,
                     excluded_literals: self.known_exclusions(&path),
@@ -2827,9 +3028,10 @@ impl<'a> Inferer<'a> {
                 return Ok(None);
             };
             is_discriminant |= narrowing::has_unit_member(&field_ty);
+            let resolver = self.resolver();
             let can_be = |facts| {
                 !matches!(
-                    narrowing::intersect_with(&field_ty, facts).peel(),
+                    narrowing::intersect_with_types(&field_ty, facts, Some(resolver)).peel(),
                     Type::Error | Type::Never
                 )
             };
@@ -2937,35 +3139,28 @@ impl<'a> Inferer<'a> {
         let Some(receiver_ty) = self.derive_type_for_reference_path(&receiver_path) else {
             return Ok(None);
         };
-        // Bail when the field can't be resolved on the receiver's shape: without
-        // a source we can reconstruct from declared types, the view would fall
-        // back to an already-narrowed expression whose shadow is scoped to an
-        // inner region.
-        match self.narrow_source_field_ty(&receiver_ty, &field_name) {
-            Some(value) => value,
-            None => return Ok(None),
-        };
         let receiver_id = self
             .typed_ast
             .try_push_expr(TypedExpr {
                 kind: receiver_kind,
                 span: path_span,
-                ty: receiver_ty,
+                ty: receiver_ty.clone(),
             })
             .map_err(crate::typechecker::arena_failure)?;
-        Ok(Some(crate::TypedExprKind::FieldAccess {
-            receiver: receiver_id,
-            name: Ident {
-                name: field_name,
-                span: path_span,
-            },
-        }))
+        Ok(self
+            .synthesize_path_step(
+                receiver_id,
+                &receiver_ty,
+                &narrowing::PathElem::Field(field_name),
+                path_span,
+            )?
+            .map(|(kind, _)| kind))
     }
 
     /// Receiver type for a synthesized narrow source, rebuilt from declared
     /// types. Each hop drops `null`: the guard has already proved every prefix
-    /// non-null wherever this source runs, and the type is stamped onto a
-    /// `FieldAccess` that codegen lowers by receiver shape.
+    /// non-null wherever this source runs. Rebuilt reads retain the receiver's
+    /// structural field access or direct host-property dispatch.
     fn derive_type_for_reference_path(&self, path: &narrowing::ReferencePath) -> Option<Type> {
         let root_ty = match &path.root {
             narrowing::BindingId::Local { name, .. } => self.scopes.get(name)?.ty.clone(),
@@ -3109,8 +3304,17 @@ impl<'a> Inferer<'a> {
     /// `never`. A type parameter or `unknown` hides values a guard can't see
     /// ruled out, so `typeof x === "object"` on a `T` is not a contradiction.
     fn reads_as_never(&self, path: &narrowing::ReferencePath) -> bool {
+        let declared = if self.is_evolving_path(path) {
+            // Auto bindings erase storage, not the type the guard actually tested.
+            // Every view's source was inserted into this typed arena at construction.
+            self.innermost_narrowing(path)
+                .and_then(|view| self.typed_ast.try_expr(view.source).ok())
+                .map(|source| source.ty.clone())
+        } else {
+            self.declared_root_ty(path)
+        };
         self.rules_out_to_never(path)
-            && self.declared_root_ty(path).is_some_and(|declared| {
+            && declared.is_some_and(|declared| {
                 !narrowing::has_erased_member(&declared)
                     && !matches!(declared.peel(), Type::Unknown)
             })
@@ -3463,7 +3667,20 @@ fn tuple_element_read_ty(member: &Type, position: usize) -> Option<Type> {
     let Type::Tuple(elements) = member.peel() else {
         return None;
     };
-    Some(elements.get(position).map_or(Type::Undefined, |element| {
-        crate::ObjectField::widen_optional(position >= elements.required_len(), element.clone())
-    }))
+    Some(
+        elements
+            .element_at(position)
+            .map_or(Type::Undefined, |element| {
+                crate::ObjectField::widen_optional(position >= elements.required_len(), element)
+            }),
+    )
+}
+
+/// How an assertion call names its target.
+enum AssertionTarget {
+    Declared,
+    /// A name whose type at the call is not one it was declared with.
+    Inferred,
+    /// Not a name or a member of one: `checks[0](v)`.
+    NotAName,
 }

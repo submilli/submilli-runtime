@@ -52,6 +52,8 @@ fn services() -> HostServices {
         http_client: defaults.http_client,
         mcp_transport: Arc::new(UnusedMcp),
         tool_provider: None,
+        approval_provider: None,
+        ask_provider: None,
         session_kv: Arc::new(interpreter::runtime::InMemorySessionKv::default()),
         session_finalizers: None,
         resource_use: None,
@@ -60,6 +62,7 @@ fn services() -> HostServices {
         llm_budget: None,
         embedding_provider: None,
         embedding_budget: None,
+        cost_blueprint: None,
         cancel_requested: None,
     }
 }
@@ -80,6 +83,7 @@ async fn execute(
     });
     let mcps = Arc::new(McpCatalog::empty());
     super::durable::run(
+        &interpreter::EngineFrontEnd,
         run,
         program,
         history,
@@ -157,10 +161,13 @@ async fn recorded_run_reopens(threshold: Option<usize>) {
     drop(sessions);
     let source = r#"
         import { v4 } from "submilli:uuid";
-        import { writeText, readText } from "submilli:fs";
+        import { writeText, readText, stat } from "submilli:fs";
         const value = v4();
         function main(): string {
             writeText("/result", value);
+            const metadata = stat("/result")!;
+            const fields = metadata as Record<string, unknown>;
+            assert(fields === metadata && fields["size"] === value.length, "replayed metadata shape");
             console.log(value);
             return readText("/result") ?? "missing";
         }
@@ -289,8 +296,8 @@ async fn recorded_run_reopens(threshold: Option<usize>) {
             .unwrap(),
         Some(program.clone())
     );
-    // UUID, write and read are recorded; console writes again without a history row.
-    assert_eq!(resumed.history_position(), 3);
+    // UUID, write, stat and read are recorded; console writes again without a history row.
+    assert_eq!(resumed.history_position(), 4);
     assert_eq!(resumed.attempt(), first.attempt() + 1);
     let objects = if let Some(inline_threshold) = threshold {
         Some(
@@ -336,7 +343,7 @@ async fn recorded_run_reopens(threshold: Option<usize>) {
             units.clone(),
             &first,
             &replay,
-            &RunResolution::Completed(response.clone()),
+            &RunResolution::Completed(Box::new(response.clone())),
             Some(&last)
         )
         .await
@@ -346,7 +353,7 @@ async fn recorded_run_reopens(threshold: Option<usize>) {
         units.clone(),
         &resumed,
         &replay,
-        &RunResolution::Completed(response.clone()),
+        &RunResolution::Completed(Box::new(response.clone())),
         Some(&last),
     )
     .await
@@ -382,4 +389,40 @@ async fn recorded_run_reopens(threshold: Option<usize>) {
         .await
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn restore_limits_preserves_accepted_http_size_caps_across_config_changes() {
+    let admitted = RuntimeConfig {
+        http_max_response_size: 16 * 1024 * 1024,
+        http_max_download_size: 256 * 1024 * 1024,
+        ..RuntimeConfig::default()
+    };
+    let mut svc = services();
+    let blueprint = submilli_blueprint::parse("name: durable\ndefault: deny\n").unwrap();
+    let program = capture_program("function main() {}".into(), blueprint, &svc, &admitted);
+    assert_eq!(program.limits.http_max_response_size, 16 * 1024 * 1024);
+    assert_eq!(program.limits.http_max_download_size, 256 * 1024 * 1024);
+
+    let updated = RuntimeConfig {
+        http_max_response_size: 128 * 1024 * 1024,
+        http_max_download_size: 1024 * 1024 * 1024,
+        ..RuntimeConfig::default()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::AppState::new(crate::ServerConfig {
+        volume_root: Some(root.path().to_path_buf()),
+        package_store_root: Some(root.path().join("packages")),
+        ..crate::ServerConfig::default()
+    })
+    .await
+    .unwrap();
+    let restored = super::durable::restore_limits(
+        &updated,
+        &program.limits,
+        state.session_manager(),
+        &mut svc,
+    );
+    assert_eq!(restored.http_max_response_size, 16 * 1024 * 1024);
+    assert_eq!(restored.http_max_download_size, 256 * 1024 * 1024);
 }

@@ -58,6 +58,21 @@ impl Inferer<'_> {
         Ok((TypedExprKind::Sequence { stmts, result }, ty))
     }
 
+    /// [`Self::narrowing_source_ty`] of the expression `id`, `expr`. A read
+    /// widened with `undefined` where it may find no value narrows from its
+    /// written type, as in tsc: the check that widened it already handles a
+    /// missing value, so `undefined` doesn't reach the narrowed branches.
+    pub(super) fn narrowing_source_ty_at(
+        &self,
+        id: crate::ExprId,
+        expr: &TypedExpr,
+    ) -> Result<Type, crate::compiler_error::CompilerFailure> {
+        match self.typed_ast.widened_missing_reads.get(&id) {
+            Some(written) => Ok(written.clone()),
+            None => self.narrowing_source_ty(expr),
+        }
+    }
+
     /// The type a condition narrows from when it tests `expr`. An assignment
     /// used as a value has the value's type, as TypeScript gives it, but the
     /// narrowing lands on the binding, which a `readonly` declaration keeps
@@ -78,7 +93,7 @@ impl Inferer<'_> {
             .try_stmt(last)
             .map_err(crate::typechecker::arena_failure)?
             .kind;
-        let (declared, value, annotated) = match statement {
+        let (declared, value, annotated, evolving) = match statement {
             TypedStmtKind::AssignLocal {
                 ident,
                 target_ty,
@@ -90,16 +105,27 @@ impl Inferer<'_> {
                     .map_or(target_ty, |entry| &entry.ty),
                 value,
                 self.is_local_annotated(&ident.name),
+                self.evolving_binding_path(ident).is_some(),
             ),
             TypedStmtKind::AssignGlobal {
                 mangled,
                 target_ty,
                 value,
                 ..
-            } => (target_ty, value, self.is_global_annotated(mangled)),
+            } => (
+                target_ty,
+                value,
+                self.is_global_annotated(mangled),
+                self.is_evolving_path(&narrowing::ReferencePath::root(
+                    narrowing::BindingId::Global(mangled.clone()),
+                )),
+            ),
             _ => return Ok(value_ty),
         };
         let flow_ty = self.assigned_flow_type(declared, annotated, *value, value_ty)?;
+        if evolving {
+            return Ok(flow_ty);
+        }
         Ok(self.assignment_narrowed_ty(declared, flow_ty))
     }
 
@@ -221,7 +247,7 @@ impl Inferer<'_> {
         Ok(held_value)
     }
 
-    fn push_typed_stmt(
+    pub(super) fn push_typed_stmt(
         &mut self,
         kind: TypedStmtKind,
         span: Span,
@@ -263,6 +289,20 @@ impl Inferer<'_> {
             span,
         };
         self.record_held_value(name.name.clone(), expr);
+        // A missing read the assignment took passes through as it is: the
+        // temporary's reads are checks, and one typed with a type parameter
+        // keeps a present flag for the target to copy.
+        let widened = self.typed_ast.widened_missing_reads.get(&expr).cloned();
+        if widened.is_some() && ty.has_type_parameter_member() {
+            // No read of the temporary throws, so it needs no message.
+            self.typed_ast
+                .maybe_missing_locals
+                .entry(name.span)
+                .or_insert(crate::MaybeMissingLocal {
+                    message: String::new(),
+                    has_present_flag: true,
+                });
+        }
         stmts.push(self.push_typed_stmt(
             TypedStmtKind::Const {
                 name: name.clone(),
@@ -272,7 +312,8 @@ impl Inferer<'_> {
             },
             span,
         )?);
-        self.typed_ast
+        let read = self
+            .typed_ast
             .try_push_expr(TypedExpr {
                 kind: TypedExprKind::LocalRef {
                     ident: name,
@@ -281,7 +322,11 @@ impl Inferer<'_> {
                 span,
                 ty,
             })
-            .map_err(crate::typechecker::arena_failure)
+            .map_err(crate::typechecker::arena_failure)?;
+        if let Some(written) = widened {
+            self.typed_ast.widened_missing_reads.insert(read, written);
+        }
+        Ok(read)
     }
 
     pub(super) fn reread_temp(
@@ -293,9 +338,14 @@ impl Inferer<'_> {
             .try_expr(held)
             .map_err(crate::typechecker::arena_failure)?
             .clone();
-        self.typed_ast
+        let reread = self
+            .typed_ast
             .try_push_expr(read)
-            .map_err(crate::typechecker::arena_failure)
+            .map_err(crate::typechecker::arena_failure)?;
+        if let Some(written) = self.typed_ast.widened_missing_reads.get(&held).cloned() {
+            self.typed_ast.widened_missing_reads.insert(reread, written);
+        }
+        Ok(reread)
     }
 
     /// A compound assignment's value reads the target through the same
@@ -396,26 +446,123 @@ impl Inferer<'_> {
         Ok(())
     }
 
-    /// The paths the assignments among the typed expressions after `read` and
-    /// up to `end` write.
+    /// Writes evaluated after `read` on the way to `end`. Deferred function
+    /// bodies are opaque; a directly invoked closure contributes its body's effects.
     pub(super) fn writes_between(
         &self,
         read: ExprId,
         end: ExprId,
     ) -> Result<Vec<narrowing::ReferencePath>, crate::compiler_error::CompilerFailure> {
+        use crate::tree_height::{Node, typed_children};
         let mut written = Vec::new();
-        for id in read.0.saturating_add(1)..=end.0 {
-            let TypedExprKind::Sequence { stmts, .. } = &self
-                .typed_ast
-                .try_expr(ExprId(id))
-                .map_err(crate::typechecker::arena_failure)?
-                .kind
-            else {
+        let mut pending = vec![(Node::Expr(end), false)];
+        let mut seen = std::collections::HashSet::new();
+        let mut may_write_globals = false;
+        while let Some((node, invoked_body)) = pending.pop() {
+            if seen.contains(&(node, invoked_body)) {
                 continue;
-            };
-            written.extend(self.sequence_written_path(stmts)?);
+            }
+            seen.try_reserve(1)
+                .map_err(|_| super::inference_failure("cannot allocate effect traversal"))?;
+            seen.insert((node, invoked_body));
+            match node {
+                Node::Expr(id) => {
+                    if !invoked_body && id.0 <= read.0 {
+                        continue;
+                    }
+                    let kind = &self
+                        .typed_ast
+                        .try_expr(id)
+                        .map_err(super::arena_failure)?
+                        .kind;
+                    // Defining a function does not run it. A direct invocation
+                    // adds its body explicitly below, retaining precise IIFE effects.
+                    if matches!(kind, TypedExprKind::Closure { .. }) {
+                        continue;
+                    }
+                    if let TypedExprKind::CallClosure { callee, .. } = kind
+                        && let Some(body) = self.directly_invoked_body(*callee)?
+                    {
+                        pending.try_reserve(1).map_err(|_| {
+                            super::inference_failure("cannot allocate effect traversal")
+                        })?;
+                        // The body is allocated before the arguments, but runs
+                        // after them. Its IDs cannot define the read boundary.
+                        pending.push((
+                            match body {
+                                crate::ClosureBody::Expr(id) => Node::Expr(id),
+                                crate::ClosureBody::Block(id) => Node::Stmt(id),
+                            },
+                            true,
+                        ));
+                    }
+                    may_write_globals |= self.expression_may_write_globals(kind)?;
+                    if let TypedExprKind::Sequence { stmts, .. } = kind
+                        && let Some(path) = self.sequence_written_path(stmts)?
+                    {
+                        written.try_reserve(1).map_err(|_| {
+                            super::inference_failure("cannot allocate effect paths")
+                        })?;
+                        written.push(path);
+                    }
+                    if let TypedExprKind::PostfixUnary {
+                        target: crate::PostfixTarget::Global { mangled, .. },
+                        ..
+                    } = kind
+                    {
+                        written.try_reserve(1).map_err(|_| {
+                            super::inference_failure("cannot allocate effect paths")
+                        })?;
+                        written.push(narrowing::ReferencePath {
+                            root: narrowing::BindingId::Global(mangled.clone()),
+                            chain: Vec::new(),
+                        });
+                    }
+                }
+                Node::Stmt(id) => {
+                    let kind = &self
+                        .typed_ast
+                        .try_stmt(id)
+                        .map_err(super::arena_failure)?
+                        .kind;
+                    may_write_globals |= self.statement_may_write_globals(kind)?;
+                    if let TypedStmtKind::AssignGlobal { mangled, .. } = kind {
+                        written.try_reserve(1).map_err(|_| {
+                            super::inference_failure("cannot allocate effect paths")
+                        })?;
+                        written.push(narrowing::ReferencePath {
+                            root: narrowing::BindingId::Global(mangled.clone()),
+                            chain: Vec::new(),
+                        });
+                    }
+                }
+            }
+            for child in typed_children(&self.typed_ast, node)? {
+                pending
+                    .try_reserve(1)
+                    .map_err(|_| super::inference_failure("cannot allocate effect traversal"))?;
+                pending.push((child, invoked_body));
+            }
+        }
+        if may_write_globals {
+            written.extend(self.function_written_global_paths());
         }
         Ok(written)
+    }
+
+    pub(super) fn directly_invoked_body(
+        &self,
+        callee: ExprId,
+    ) -> Result<Option<crate::ClosureBody>, CompilerFailure> {
+        let kind = &self
+            .typed_ast
+            .try_expr(callee)
+            .map_err(super::arena_failure)?
+            .kind;
+        Ok(match kind {
+            TypedExprKind::Closure { body, .. } => Some(body.clone()),
+            _ => None,
+        })
     }
 
     /// The path an assignment sequence writes, or the root it writes under

@@ -69,9 +69,10 @@
 //!    expression's, a Temporal value's, a `TextEncoder`'s or a
 //!    `TextDecoder`'s methods never do; any other method may. A new value
 //!    (a literal, `new` of a builtin such as `new Map()` or
-//!    `new Uint8Array(n)`, `Array.from`, `Object.keys`, `JSON.parse`, or a
-//!    copy such as `slice`, `map` or `split`) is the body's own; `new` of a
-//!    package class is a call of its constructor, whose result is not new.
+//!    `new Uint8Array(n)`, `Array.from`, `Object.keys`, `JSON.parse`,
+//!    `r.json()`, or a copy such as `slice`, `map` or `split`) is the body's
+//!    own; `new` of a package class is a call of its constructor, whose
+//!    result is not new.
 //!    The change may be read back where the walk cannot see it. Assigning a
 //!    module `let` or a static field counts too;
 //! 5. the body calls itself, so a write after its `check()` runs before the
@@ -159,15 +160,7 @@ const COLLECTION_MUTATORS: &[&str] = &["set", "add", "delete", "clear"];
 const BYTES_MUTATORS: &[&str] = &["set", "fill", "copyWithin", "sort", "reverse"];
 
 /// The static methods of a builtin constructor that return a new value.
-const CONSTRUCTORS: &[&str] = &[
-    "new",
-    "from",
-    "of",
-    "keys",
-    "values",
-    "entries",
-    "fromEntries",
-];
+const CONSTRUCTORS: &[&str] = &["from", "of", "keys", "values", "entries", "fromEntries"];
 
 /// The array methods that return a new array.
 const ARRAY_COPIES: &[&str] = &[
@@ -707,6 +700,9 @@ impl<'a> Walker<'a, '_> {
                 let stores_foreign = self.passes_foreign_object(*value)?;
                 let value = self.eval(*value)?;
                 self.write_into(&receiver, value, stores_foreign, stmt.span)?;
+            }
+            TypedStmtKind::SuperSet { name, value, .. } => {
+                self.method_call(self.this(), None, false, &[*value], &name.name, stmt.span)?;
             }
             TypedStmtKind::AssignIndex {
                 receiver,
@@ -1324,37 +1320,48 @@ impl Walker<'_, '_> {
         match &expr.kind {
             TypedExprKind::Cast { value, .. }
             | TypedExprKind::NonNullAssert { value }
+            | TypedExprKind::InstantiateFunction { value, .. }
             | TypedExprKind::Narrowed { inner: value, .. } => {
                 return self.made_from_foreign_object(*value);
             }
             TypedExprKind::Call { args, .. }
             | TypedExprKind::VirtualCall { args, .. }
             | TypedExprKind::IntrinsicCall { args, .. } => {
-                for arg in self.package.authored(expr.span, args) {
+                for arg in self.package.authored(expr.span, args).iter() {
                     self.parts_of(*arg, &mut parts)?;
                 }
             }
             TypedExprKind::GenericCall { args, .. } => {
-                for arg in args {
-                    self.parts_of(arg.expr, &mut parts)?;
+                let plain: Vec<ExprId> = args.iter().map(|arg| arg.expr).collect();
+                for arg in self.package.authored(expr.span, &plain).iter() {
+                    self.parts_of(*arg, &mut parts)?;
                 }
             }
-            TypedExprKind::CallClosure { callee, args } => {
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
                 self.parts_of(*callee, &mut parts)?;
-                for arg in self.package.authored(expr.span, args) {
+                if let Some(receiver) = receiver {
+                    self.parts_of(*receiver, &mut parts)?;
+                }
+                for arg in self.package.authored(expr.span, args).iter() {
                     self.parts_of(*arg, &mut parts)?;
                 }
             }
             TypedExprKind::MethodCall { receiver, args, .. } => {
                 self.parts_of(*receiver, &mut parts)?;
-                for arg in self.package.authored(expr.span, args) {
+                for arg in self.package.authored(expr.span, args).iter() {
                     self.parts_of(*arg, &mut parts)?;
                 }
             }
             TypedExprKind::GenericMethodCall { receiver, args, .. } => {
                 self.parts_of(*receiver, &mut parts)?;
-                for arg in args {
-                    self.parts_of(arg.expr, &mut parts)?;
+                let plain: Vec<ExprId> = args.iter().map(|arg| arg.expr).collect();
+                for arg in self.package.authored(expr.span, &plain).iter() {
+                    self.parts_of(*arg, &mut parts)?;
                 }
             }
             _ => self.parts_of(value, &mut parts)?,
@@ -1415,6 +1422,7 @@ impl<'a> Walker<'a, '_> {
             | TypedExprKind::Null
             | TypedExprKind::Undefined
             | TypedExprKind::Regex { .. }
+            | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::FunctionRef { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => Flow::new(),
@@ -1428,42 +1436,56 @@ impl<'a> Walker<'a, '_> {
                 self.call(mangled, span, &args)?
             }
             TypedExprKind::VirtualCall { tool, args, .. } => {
-                self.call_with(None, self.package.authored(span, args), tool, span)?
+                let args = self.package.authored(span, args);
+                self.call_with(None, &args, tool, span)?
             }
             TypedExprKind::SuperCtorCall { args, .. } => {
-                self.call_with(None, self.package.authored(span, args), "super", span)?
+                let args = self.package.authored(span, args);
+                self.call_with(None, &args, "super", span)?
             }
             TypedExprKind::IntrinsicCall { kind, args } => {
-                self.call_with(None, self.package.authored(span, args), kind.name(), span)?
+                let args = self.package.authored(span, args);
+                self.call_with(None, &args, kind.name(), span)?
             }
             TypedExprKind::SuperMethodCall { name, args, .. } => {
                 let args = self.package.authored(span, args);
-                self.method_call(self.this(), None, false, args, &name.name, span)?
+                self.method_call(self.this(), None, false, &args, &name.name, span)?
             }
-            TypedExprKind::CallClosure { callee, args } => {
+            TypedExprKind::SuperGet { name, .. } => {
+                self.method_call(self.this(), None, false, &[], &name.name, span)?
+            }
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
                 let (name, calls_itself) = self.function_value_name(*callee)?;
                 let callee = self.eval(*callee)?;
-                let args = self.package.authored(span, args);
-                self.call_function_value(callee, name, calls_itself, args, span)?
+                let mut args = self.package.authored(span, args);
+                if let Some(receiver) = receiver {
+                    args.to_mut().insert(0, *receiver);
+                }
+                self.call_function_value(callee, name, calls_itself, &args, span)?
             }
             TypedExprKind::MethodCall {
                 receiver,
-                name,
+                member,
                 args,
                 ..
             } => {
                 let args = self.package.authored(span, args);
-                self.method_call_on(*receiver, args, &name.name, span)?
+                self.method_call_on(*receiver, &args, member, span)?
             }
             TypedExprKind::GenericMethodCall {
                 receiver,
-                name,
+                member,
                 args,
                 ..
             } => {
                 let args: Vec<ExprId> = args.iter().map(|arg| arg.expr).collect();
                 let args = self.package.authored(span, &args);
-                self.method_call_on(*receiver, args, &name.name, span)?
+                self.method_call_on(*receiver, &args, member, span)?
             }
             TypedExprKind::Binary { op, lhs, rhs } => self.binary(*op, *lhs, *rhs, span)?,
             TypedExprKind::NullishCoalesce { lhs, rhs } => self.either(*lhs, *rhs, span)?,
@@ -1504,11 +1526,17 @@ impl<'a> Walker<'a, '_> {
             // `source` is not walked: see `NarrowRegion`.
             TypedExprKind::Narrowed { inner: value, .. }
             | TypedExprKind::NonNullAssert { value }
+            | TypedExprKind::InstantiateFunction { value, .. }
             | TypedExprKind::Cast { value, .. } => self.eval(*value)?,
             TypedExprKind::FieldAccess { receiver, name }
             | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
                 let receiver = self.eval(*receiver)?;
                 read(&receiver, &ReadKey::Property(name.name.clone()))
+            }
+            TypedExprKind::DeleteField { receiver, .. } => {
+                let receiver = self.eval(*receiver)?;
+                self.write_into(&receiver, Flow::new(), false, span)?;
+                Flow::new()
             }
             TypedExprKind::IndexAccess { receiver, index } => self.index(*receiver, *index)?,
             TypedExprKind::OptionalChain { base, parts } => self.optional_chain(*base, parts)?,
@@ -1681,7 +1709,8 @@ impl<'a> Walker<'a, '_> {
             let receiver_fresh = fresh;
             fresh = matches!(
                 part,
-                TypedChainPart::MethodCall { name, .. } if copies(receiver_ty, &name.name)
+                TypedChainPart::MethodCall { member, .. }
+                    if member.as_named().is_some_and(|name| copies(receiver_ty, &name.name))
             );
             flow = match part {
                 TypedChainPart::Field { name, .. }
@@ -1700,16 +1729,32 @@ impl<'a> Walker<'a, '_> {
                         _ => ("a function value".to_string(), false),
                     };
                     let args = self.package.authored(*span, args);
-                    self.call_function_value(flow, name, calls_itself, args, *span)?
+                    self.call_function_value(flow, name, calls_itself, &args, *span)?
                 }
                 TypedChainPart::MethodCall {
-                    name, args, span, ..
+                    member, args, span, ..
                 } => {
                     let args = self.package.authored(*span, args);
-                    let changeable = (!is_primitive(receiver_ty)).then_some(receiver_ty);
-                    self.method_call(flow, changeable, receiver_fresh, args, &name.name, *span)?
+                    let label = match member {
+                        crate::Member::Named(name) => name.name.clone(),
+                        crate::Member::CallSignature(_) | crate::Member::ConstructSignature(_) => {
+                            "a function value".to_string()
+                        }
+                    };
+                    if matches!(member, crate::Member::CallSignature(_))
+                        && !(position == 0 && is_runtime_global(self.package.expr_at(base)?))
+                    {
+                        let (callee_name, calls_itself) = match position {
+                            0 => self.function_value_name(base)?,
+                            _ => ("a function value".to_string(), false),
+                        };
+                        self.call_function_value(flow, callee_name, calls_itself, &args, *span)?
+                    } else {
+                        let changeable = (!is_primitive(receiver_ty)).then_some(receiver_ty);
+                        self.method_call(flow, changeable, receiver_fresh, &args, &label, *span)?
+                    }
                 }
-                TypedChainPart::NonNull { .. } => flow,
+                TypedChainPart::NonNull { .. } | TypedChainPart::Constraint { .. } => flow,
             };
             current_ty = part.result_ty();
         }
@@ -1800,10 +1845,10 @@ impl Walker<'_, '_> {
             if self.body.mangled.as_ref() == Some(mangled) {
                 self.events.push(Event::Recursion { span });
             }
-            return self.call_with(None, args, source_name(mangled), span);
+            return self.call_with(None, &args, source_name(mangled), span);
         }
         self.checks_met = self.checks_met.saturating_add(1);
-        for arg in args {
+        for arg in args.iter() {
             let flow = self.eval(*arg)?;
             let span = self.package.expr_at(*arg)?.span;
             self.sinks.push(Sink {
@@ -1819,13 +1864,27 @@ impl Walker<'_, '_> {
         &mut self,
         receiver: ExprId,
         args: &[ExprId],
-        method: &str,
+        member: &crate::Member,
         span: Span,
     ) -> Result<Flow, CompilerFailure> {
         let receiver_expr = self.package.expr_at(receiver)?;
         let flow = self.eval(receiver)?;
+        let method = match member {
+            crate::Member::Named(name) => name.name.clone(),
+            crate::Member::CallSignature(_) => {
+                let (callee_name, calls_itself) = self.function_value_name(receiver)?;
+                if !is_runtime_global(receiver_expr) {
+                    return self.call_function_value(flow, callee_name, calls_itself, args, span);
+                }
+                callee_name
+            }
+            crate::Member::ConstructSignature(_) => {
+                format!("new {}", self.function_value_name(receiver)?.0)
+            }
+        };
+        let method = method.as_str();
         let on_this = matches!(receiver_expr.kind, TypedExprKind::This);
-        if on_this && self.member_name.as_deref() == Some(method) {
+        if on_this && member.as_named().is_some() && self.member_name.as_deref() == Some(method) {
             self.events.push(Event::Recursion { span });
         }
         let holds_nothing = is_primitive(&receiver_expr.ty) || is_runtime_global(receiver_expr);
@@ -2040,10 +2099,11 @@ fn may_change(ty: &Type, method: &str) -> bool {
 
 /// Whether `expr` makes a new value, which no one else holds: a literal, a
 /// builtin constructor (`new` of a builtin such as `new Map()` or
-/// `new Uint8Array(n)`, `Array.from`, `Object.keys` and the like), or a
-/// builtin method that returns a copy (`slice`, `map`, `split` and the
-/// like), or `JSON.parse`. `Object.assign` returns its first argument, so it
-/// is not one, and `new` of a package class is a call of its constructor.
+/// `new Uint8Array(n)`, `Array.from`, `Object.keys` and the like), a builtin
+/// method that returns a copy (`slice`, `map`, `split` and the like),
+/// `JSON.parse`, or `r.json()`. `Object.assign` returns its first argument,
+/// so it is not one, and `new` of a package class is a call of its
+/// constructor.
 fn is_fresh(ta: &crate::TypedAst, expr: &TypedExpr) -> Result<bool, CompilerFailure> {
     Ok(match &expr.kind {
         TypedExprKind::ArrayLiteral { .. }
@@ -2063,21 +2123,30 @@ fn is_fresh(ta: &crate::TypedAst, expr: &TypedExpr) -> Result<bool, CompilerFail
         TypedExprKind::MethodCall {
             receiver,
             iface,
-            name,
+            member,
             ..
         }
         | TypedExprKind::GenericMethodCall {
             receiver,
             iface,
-            name,
+            member,
             ..
         } => {
             let receiver = ta
                 .try_expr(*receiver)
                 .map_err(crate::typechecker::arena_failure)?;
+            let Some(name) = member.as_named() else {
+                // A construct signature builds a new value; a call signature
+                // returns whatever the function does.
+                return Ok(matches!(member, crate::Member::ConstructSignature(_)));
+            };
             let constructs = iface.as_str().ends_with("Constructor")
                 && CONSTRUCTORS.contains(&name.name.as_str());
-            constructs || copies(&receiver.ty, &name.name)
+            // `r.json()` parses the body into a new value, as `JSON.parse` does.
+            let parses = crate::stdlib::http::declaration::is_response_json(
+                &crate::mangle::extend(iface, &name.name),
+            );
+            constructs || parses || copies(&receiver.ty, &name.name)
         }
         _ => false,
     })

@@ -58,6 +58,8 @@ impl<'a> Inferer<'a> {
                     let hint = ty.as_ref().map(|a| self.resolve_type(a)).transpose()?;
                     let (typed_value, value_ty) =
                         self.infer_expr_keeping_literals(value, hint.as_ref(), true)?;
+                    let value_ty =
+                        self.absorb_into_declared(hint.as_ref(), typed_value, value_ty)?;
                     // Reassignable, so a fresh literal widens, except for an
                     // annotated pattern's default; see the block-scoped `Let`
                     // arm in `stmt.rs`.
@@ -68,6 +70,7 @@ impl<'a> Inferer<'a> {
                         (None, Some(component)) => component,
                         (None, None) => self.widen_fresh_literals(typed_value, &value_ty)?,
                     };
+                    let bound = self.evolving_storage_type(&name, bound);
                     let bound = self.pattern_binding_storage_type(value, bound)?;
                     let bound = self.global_storage_ty(&name.name, bound);
                     self.finish_later_global(&name, &bound)?;
@@ -118,10 +121,13 @@ impl<'a> Inferer<'a> {
                     let hint = ty.as_ref().map(|a| self.resolve_type(a)).transpose()?;
                     let (typed_value, value_ty) =
                         self.infer_expr_keeping_literals(value, hint.as_ref(), hint.is_none())?;
+                    let value_ty =
+                        self.absorb_into_declared(hint.as_ref(), typed_value, value_ty)?;
                     let origin =
                         self.initializer_literal_origin(ty.is_some(), typed_value, &value_ty)?;
                     let annotated = hint.is_some();
                     let bound = hint.unwrap_or_else(|| value_ty.clone());
+                    let bound = self.evolving_storage_type(&name, bound);
                     let bound = self.pattern_binding_storage_type(value, bound)?;
                     self.finish_later_global(&name, &bound)?;
                     self.bind_top(
@@ -271,11 +277,14 @@ impl<'a> Inferer<'a> {
             Some(flow_ty) => flow_ty,
             None => self.assigned_flow_type(declared, annotated, typed_value, value_ty)?,
         };
+        if self.evolving_bindings.contains(&name.span) {
+            return self.narrow_evolving_binding(name, flow_ty);
+        }
         if !super::stmt::initializer_may_narrow(declared, &flow_ty) {
             return Ok(());
         }
         let narrowed = self.initializer_narrowed_ty(declared, flow_ty);
-        self.renarrow_global_after_write(name, mangled, declared, narrowed)
+        self.renarrow_global_after_write(name, mangled, declared, narrowed, None)
     }
 
     /// Top-level statements are not wrapped in narrowing regions, so only a
@@ -409,6 +418,7 @@ impl<'a> Inferer<'a> {
                 .current_static
                 .replace((class_name.name.clone(), name.name.clone()));
             let (typed_value, value_ty) = self.infer_expr(*init, Some(&sig.ty))?;
+            let value_ty = self.absorb_into_declared(Some(&sig.ty), typed_value, value_ty)?;
             self.current_static = prev_static;
             if !super::assignable(&value_ty, &sig.ty, self.resolver())
                 && !matches!(value_ty, crate::Type::Error)

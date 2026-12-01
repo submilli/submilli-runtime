@@ -480,6 +480,14 @@ pub(crate) fn show_text(result: &ShowResult) -> String {
         "outcome: {}",
         result.outcome.text_with_denials(&result.denied)
     );
+    // Labels and usage units come from package code: cleaned like any name.
+    for line in result
+        .cost
+        .iter()
+        .flat_map(submilli_shared::cost::RunCost::lines)
+    {
+        let _ = writeln!(out, "{}", clean(&line));
+    }
     if let Some(error) = &result.untrusted.error {
         fence.text("error", error, 6);
     }
@@ -1031,6 +1039,18 @@ pub(crate) fn chat_text(result: &ChatResult) -> String {
             let _ = writeln!(
                 out,
                 "stopped at the model's output limit; its answer may be cut short"
+            );
+        }
+        Stopped::SpendingLimit => {
+            let _ = writeln!(out, "stopped at the message's spending limit");
+        }
+        Stopped::CallLimit => {
+            let _ = writeln!(out, "stopped at the message's tool-call limit");
+        }
+        Stopped::UsageLimit => {
+            let _ = writeln!(
+                out,
+                "stopped: the Claude subscription has no usage left for now"
             );
         }
         Stopped::Provider => {

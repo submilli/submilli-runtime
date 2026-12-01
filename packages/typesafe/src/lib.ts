@@ -1,3 +1,4 @@
+import { report } from "submilli:cost";
 import { post } from "submilli:http";
 import secrets from "submilli:secrets";
 import { check } from "submilli:security";
@@ -236,10 +237,12 @@ export function isScoreAnswer(answer: Answer | null | undefined): answer is Scor
     return answer !== null && answer !== undefined && answer.type === "score";
 }
 
+const DEFAULT_MODEL = "jev-latest";
+
 function evaluateSingle(state: unknown, question: Question, requestedModel: string | undefined): Answer {
     const questions = new Map<string, Question>();
     questions.set("answer", question);
-    const model = requestedModel ?? "jev-latest";
+    const model = requestedModel ?? DEFAULT_MODEL;
     const result = evaluate({ state: state, questions: questions, model: model });
     const answer = result.answers.get("answer");
     if (answer === undefined) throw invalidResponse();
@@ -247,20 +250,54 @@ function evaluateSingle(state: unknown, question: Question, requestedModel: stri
 }
 
 function evaluate(request: BatchRequest): BatchResponse {
-    const body = buildRequestBody(request);
+    const body = encodeBatchRequest(request, DEFAULT_MODEL);
     const response = post("https://api.typesafe.ai/v1/systemone", body, authHeaders());
     if (!response.ok) throw typesafeHttpError(response.status, response.headers.get("retry-after") ?? null);
-    return decodeResponse(response.body, request.questions);
+    const decoded = decodeBatchResult(parseBody(response.body), request.questions);
+    reportCost(decoded);
+    return decoded;
 }
 
 /**
- * Build and validate the payload without credentials or HTTP.
+ * Dollars per million input tokens, by the versioned model id a response names
+ * (https://docs.typesafe.ai/models). Output tokens are free.
+ */
+const INPUT_PRICE_PER_MILLION = new Map<string, number>([
+    ["jev-1.14.0", 0.042],
+    ["jev-1.13.0", 0.042],
+]);
+
+/**
+ * Report the request's cost, so the run's cost includes it. A model version
+ * missing from the price list is reported with its usage and no amount.
+ * Reporting is best effort: the request is already paid, so a refused report
+ * (no `cost.report` grant) must not lose its answer.
+ * @param response The decoded response, naming the version that answered.
+ */
+function reportCost(response: BatchResponse): void {
+    const price = INPUT_PRICE_PER_MILLION.get(response.model);
+    const usd = price === undefined ? undefined : response.usage.input_tokens * price / 1000000;
+    try {
+        report({
+            usd: usd,
+            usage: { input_tokens: response.usage.input_tokens, output_tokens: response.usage.output_tokens },
+            label: response.model,
+        });
+    } catch (error: unknown) {
+        // The answer stands; the run's cost misses this request.
+    }
+}
+
+/**
+ * Validate a batch and encode it as a System One request body, without credentials or HTTP.
+ * Programs call `batch`; this is for Packages that call another host of the same API.
  * @param request The batch request to serialize.
+ * @param defaultModel The model to send when the request names none.
  * @returns The JSON request body.
  */
-function buildRequestBody(request: BatchRequest): string {
+export function encodeBatchRequest(request: BatchRequest, defaultModel: string): string {
     requireDescription(request.state, "state");
-    const model = request.model ?? "jev-latest";
+    const model = request.model ?? defaultModel;
     if (model.trim().length === 0) throw invalidArgument("model cannot be blank");
     if (request.questions.size === 0) throw invalidArgument("questions cannot be empty");
     for (const [id, question] of request.questions) {
@@ -274,14 +311,15 @@ function buildRequestBody(request: BatchRequest): string {
 }
 
 /**
- * Parse typed answers and verify they match the requested IDs and criteria.
- * @param body The raw JSON response body.
+ * Decode a parsed System One result and verify it answers exactly the questions sent.
+ * Programs call `batch`; this is for Packages that call another host of the same API.
+ * @param result The parsed JSON result, with `model`, `answers`, and `usage`.
  * @param questions The questions that were sent, used to verify the answers.
  * @returns The decoded batch response.
  */
-function decodeResponse(body: string, questions: Map<string, Question>): BatchResponse {
+export function decodeBatchResult(result: unknown, questions: Map<string, Question>): BatchResponse {
     try {
-        const wire = JSON.parse(body) as { model: string; answers: unknown; usage: Usage };
+        const wire = result as { model: string; answers: unknown; usage: Usage };
         const answers = new Map<string, Answer>();
         requireObject(wire.answers);
         for (const [id, value] of Object.entries(wire.answers)) answers.set(id, decodeAnswer(value));
@@ -314,6 +352,14 @@ function typesafeHttpError(status: number, retryAfter: string | null): TypeSafeE
     else if (status === 429) code = "rate_limited";
     else if (status === 529) code = "overloaded";
     return new TypeSafeError(code, "TypeSafe request failed with HTTP " + status.toString(), status, retryAfter);
+}
+
+function parseBody(body: string): unknown {
+    try {
+        return JSON.parse(body);
+    } catch (cause) {
+        throw invalidResponse();
+    }
 }
 
 function questionJson(question: Question): string {

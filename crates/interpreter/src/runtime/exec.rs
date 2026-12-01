@@ -49,7 +49,7 @@ pub async fn dispatch_main_async(
         if matches!(super::host::abi_arg(&out, 0)?, Val::AnyRef(None)) {
             return Ok(None);
         }
-        Ok(Some(read_main_string(&mut *store, &out)?))
+        Ok(Some(read_output_string(&mut *store, &out, "main")?))
     } else {
         let r = main.call_async(&mut *store, &[], &mut []).await;
         r.map_err(|err| uncaught_error(store, err))?;
@@ -66,9 +66,12 @@ pub(crate) fn uncaught_error(
     store: &mut Store<StoreData>,
     err: wasmtime::Error,
 ) -> wasmtime::Error {
-    if err.is::<super::host::FatalHostError>() || super::limits::is_memory_exhausted(&err) {
+    if err.is::<super::host::FatalHostError>()
+        || err.is::<crate::stdlib::functions::Escalated>()
+        || super::limits::is_memory_exhausted(&err)
+    {
         // A pending guest exception must not replace the actual fatal cause.
-        // Memory exhaustion is named; a fatal host error passes unchanged.
+        // Memory exhaustion is named; fatal and escalated host errors pass unchanged.
         store.take_pending_exception();
         return super::limits::name_memory_exhaustion(err);
     }
@@ -109,24 +112,11 @@ fn thrown_denial(store: &mut Store<StoreData>, exn: Rooted<ExnRef>) -> Option<su
 /// match (e.g. a future non-Error throw), leaving the caller to fall back to
 /// the original error.
 fn read_thrown_error_text(store: &mut Store<StoreData>, exn: Rooted<ExnRef>) -> Option<String> {
-    // The error tag carries a single param: (ref $Error).
-    let Val::AnyRef(Some(error_ref)) = exn.field(&mut *store, 0).ok()? else {
-        return None;
-    };
-    let error = error_ref.unwrap_struct(&mut *store).ok()?;
-    // $Error is class-shaped: field 2 is the object-fields payload array.
-    let Val::AnyRef(Some(payload_ref)) = error.field(&mut *store, 2).ok()? else {
-        return None;
-    };
-    let payload = payload_ref.unwrap_array(&mut *store).ok()?;
-    let message_field = payload
-        .get(&mut *store, super::prelude::error::MESSAGE_SLOT)
-        .ok()?;
-    let name_field = payload
-        .get(&mut *store, super::prelude::error::NAME_SLOT)
-        .ok()?;
-    let name = read_string_value(store, name_field)?;
-    let message = read_string_value(store, message_field)?;
+    let super::host::ThrownErrorParts {
+        error,
+        name,
+        message,
+    } = super::host::thrown_error_parts(&mut *store, exn)?;
     let header = if name.is_empty() {
         message
     } else {
@@ -182,7 +172,7 @@ fn read_error_fields_line(
             break;
         }
         let name_val = names.get(&mut *store, i).ok()?;
-        let Some(field_name) = read_string_value(store, name_val) else {
+        let Some(field_name) = super::host::read_string_value(&mut *store, name_val) else {
             continue;
         };
         let value = payload.get(&mut *store, i).ok()?;
@@ -258,32 +248,19 @@ fn quoted_truncated(text: &str) -> String {
     format!("{:?}", format!("{cut}…"))
 }
 
-/// Decodes a `$string` GC ref (as a [`Val`]) into a Rust `String`.
-fn read_string_value(store: &mut Store<StoreData>, value: Val) -> Option<String> {
-    let Val::AnyRef(Some(s_ref)) = value else {
-        return None;
-    };
-    let s_struct = s_ref.unwrap_struct(&mut *store).ok()?;
-    // Field 1 of `$string` is the packed-UTF-16 `(ref $rawString)` array.
-    let Val::AnyRef(Some(raw_ref)) = s_struct.field(&mut *store, 1).ok()? else {
-        return None;
-    };
-    let arr = raw_ref.unwrap_array(&mut *store).ok()?;
-    read_submilli_string(&mut *store, arr).ok()
-}
-
-/// Reads the `$string` produced by the `__main_output` shim (in `out[0]`) into a
-/// Rust `String`, returned verbatim. Errors with a `main`-specific message if the
-/// ref slot isn't the expected non-null `$string`.
-fn read_main_string(store: &mut Store<StoreData>, out: &[Val]) -> wasmtime::Result<String> {
+/// Reads a `$string` produced by an output shim (`__main_output` or
+/// `#function:invoke`, in `out[0]`) into a Rust `String`, returned verbatim.
+pub(crate) fn read_output_string(
+    store: &mut Store<StoreData>,
+    out: &[Val],
+    source_label: &str,
+) -> wasmtime::Result<String> {
     let s_struct = match super::host::abi_arg(out, 0)? {
         Val::AnyRef(Some(any)) => any.unwrap_struct(&mut *store)?,
         Val::AnyRef(None) => {
-            return Err(wasmtime::Error::msg(
-                "main returned null where the wasm signature is non-nullable",
-            ));
+            wasmtime::bail!("{source_label} returned null where the wasm signature is non-nullable")
         }
-        other => wasmtime::bail!("unexpected ref-slot value: {other:?}"),
+        other => wasmtime::bail!("unexpected {source_label} ref-slot value: {other:?}"),
     };
     // Field 1 of `$string` is `(ref $rawString)` — the raw
     // packed-UTF-16 array. Field 0 is the vtable (skipped).
@@ -291,11 +268,9 @@ fn read_main_string(store: &mut Store<StoreData>, out: &[Val]) -> wasmtime::Resu
     let arr = match raw_field {
         Val::AnyRef(Some(any)) => any.unwrap_array(&mut *store)?,
         Val::AnyRef(None) => {
-            return Err(wasmtime::Error::msg(
-                "main's $string had null raw-array field",
-            ));
+            wasmtime::bail!("{source_label}'s $string had null raw-array field")
         }
-        other => wasmtime::bail!("$string field 1 not an arrayref: {other:?}"),
+        other => wasmtime::bail!("{source_label} $string field 1 not an arrayref: {other:?}"),
     };
     read_submilli_string(&mut *store, arr)
 }
@@ -374,6 +349,44 @@ mod tests {
             .await
             .expect("runs");
         assert_eq!(result.value.as_deref(), Some("hello"));
+    }
+
+    // A primitive result is written by its value, whatever type `main`
+    // declares: a string as is, a number or boolean by its `toString`.
+    #[tokio::test]
+    async fn primitive_results_are_written_by_value() {
+        for (source, expected) in [
+            (
+                "function main(): `id-${number}` { return \"id-1\"; }",
+                "id-1",
+            ),
+            (
+                "function main(): Iterable<string> { return \"abc\"; }",
+                "abc",
+            ),
+            (
+                "interface Sized { length: number } function main(): Sized { return \"xy\"; }",
+                "xy",
+            ),
+            (
+                "enum Dir { Up = \"U\", Down = \"D\" } function main(): Dir { return Dir.Down; }",
+                "D",
+            ),
+            ("function main(): unknown { return \"a\"; }", "a"),
+            ("function main(): unknown { return 0 / 0; }", "NaN"),
+            ("function main(): unknown { return true; }", "true"),
+            ("function main(): unknown { return null; }", "null"),
+            (
+                "function main(): unknown { return [1, \"a\"]; }",
+                "[1,\"a\"]",
+            ),
+        ] {
+            let result = RuntimeConfig::default()
+                .run(&compile(source))
+                .await
+                .expect("runs");
+            assert_eq!(result.value.as_deref(), Some(expected), "{source}");
+        }
     }
 
     #[tokio::test]

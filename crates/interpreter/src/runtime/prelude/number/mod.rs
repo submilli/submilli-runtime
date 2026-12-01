@@ -3,8 +3,6 @@
 //! The compute lives in [`crate::runtime::number`] (Ryū-backed formatting,
 //! Eisel-Lemire parsing); this module is the wasmtime boundary that marshals
 //! `f64` ↔ `$string` across it and registers each method under its dispatch key.
-//! It also hosts `toNumber` — the string→number coercion `Number(x)` calls — the
-//! former `submilli:number` module, folded into the prelude-host surface.
 
 use crate::runtime::host::{abi_arg, abi_result};
 use wasmtime::{
@@ -46,9 +44,11 @@ const NUMBER_CONSTANTS: [(&str, f64); 8] = [
 /// prelude name (not the `NumberConstructor#` prefix the statics use).
 const GLOBAL_CONSTANTS: [(&str, f64); 2] = [("NaN", f64::NAN), ("Infinity", f64::INFINITY)];
 
-/// `Number(value)`: a `$string` parses with JS `Number(...)` semantics; a
-/// `$bigint` converts to f64 (∞ on overflow); `undefined` is `NaN`. Anything
-/// else mirrors the Wasm wrapper's failed cast as a catchable error.
+/// `Number(value)`: a boxed `number` is returned as it is; a `$string` parses
+/// with JS `Number(...)` semantics; a `$bigint` converts to f64 (∞ on
+/// overflow); a boxed boolean is 1 or 0; `undefined` is `NaN`. A string may be
+/// a `$string` subtype, such as a key `Object.keys` returns. Anything else mirrors the Wasm wrapper's
+/// failed cast as a catchable error.
 fn number_ctor_call(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<f64> {
     if super::undefined::is_undefined(caller, value)? {
         return Ok(f64::NAN);
@@ -64,7 +64,23 @@ fn number_ctor_call(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime
             "Number(value): not a struct value",
         ));
     };
-    if wasmtime::StructType::eq(&st.ty(&*caller)?, &intr.string) {
+    if wasmtime::StructType::eq(&st.ty(&*caller)?, &intr.boxed_number) {
+        let Val::F64(bits) = st.field(&mut *caller, 1)? else {
+            return Err(crate::runtime::host::fatal_host_error(
+                "Number(value): boxed number payload is not an f64",
+            ));
+        };
+        return Ok(f64::from_bits(bits));
+    }
+    if wasmtime::StructType::eq(&st.ty(&*caller)?, &intr.boxed_boolean) {
+        let Val::I32(value) = st.field(&mut *caller, 1)? else {
+            return Err(crate::runtime::host::fatal_host_error(
+                "Number(value): boxed boolean payload is not an i32",
+            ));
+        };
+        return Ok(f64::from(value != 0));
+    }
+    if st.matches_ty(&*caller, &intr.string)? {
         let s = read_string_arg(caller, value, "Number(string)")?;
         return Ok(crate::runtime::number::string_to_number_js(&s));
     }
@@ -82,8 +98,29 @@ fn number_ctor_call(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime
         );
     }
     Err(crate::runtime::host::type_error(
-        "Number(value): expected a string, bigint, or undefined",
+        "Number(value): expected a number, boolean, string, bigint, or undefined",
     ))
+}
+
+/// `Number(value)`'s parameter. `null` and objects stay out: their
+/// JavaScript conversions surprise (`Number(null)` and `Number([])` are 0).
+/// An omitted argument is 0 and an explicit `undefined` is `NaN`, as in
+/// JavaScript.
+fn call_value() -> Param {
+    Param::with_default(
+        "value",
+        Type::Union(vec![
+            Type::Number,
+            Type::Boolean,
+            Type::String,
+            Type::BigInt,
+            Type::Undefined,
+        ]),
+        crate::DefaultValue::OmittedNumber {
+            omitted: 0.0,
+            undefined: f64::NAN,
+        },
+    )
 }
 
 fn constant_key(name: &str) -> MangledName {
@@ -195,10 +232,9 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         },
     )?;
 
-    // `Number(value: string | bigint | undefined)` — the conversion call-signature
-    // (`Dispatch::Static`, only the boxed value arrives). Strings parse with JS
-    // `Number(...)` semantics; bigints convert to f64 (∞ on overflow);
-    // `undefined` is `NaN`.
+    // `Number(value)` — the conversion call-signature (`Dispatch::Static`, only
+    // the boxed value arrives); see `number_ctor_call`. An omitted argument
+    // arrives as `0` (see `call_value`).
     // Undefined-containing unions use the nullable erased object ABI.
     let obj_param = ValType::Ref(RefType::new(
         true,
@@ -209,7 +245,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn(
         linker,
         MODULE_NAME,
-        ctor_key("@call"),
+        crate::mangle::call_signature(&crate::mangle::prelude("NumberConstructor")),
         FuncType::new(&engine, [obj_param], [ValType::F64]),
         |caller, params, results| {
             *abi_result(results, 0)? =
@@ -237,12 +273,9 @@ pub fn declare(defs: &mut PackageDeclaration) {
 
     declare_method(
         defs,
-        "@call",
-        ctor_key("@call"),
-        vec![Param::new(
-            "value",
-            Type::Union(vec![Type::String, Type::BigInt, Type::Undefined]),
-        )],
+        "Number",
+        crate::mangle::call_signature(&crate::mangle::prelude("NumberConstructor")),
+        vec![call_value()],
         Type::Number,
     );
 
@@ -478,14 +511,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Number".to_string(),
             mangled_name: crate::mangle::prelude("Number"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
+                    ("valueOf".to_string(), crate::runtime::prelude::value_of::signature(Type::Number)),
                     (
                         "toString".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "radix",
                                 Type::Number,
@@ -500,9 +534,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toFixed".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "digits",
                                 Type::Number,
@@ -517,9 +551,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toPrecision".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "precision",
                                 Type::Number,
@@ -534,9 +568,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toExponential".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "fractionDigits",
                                 Type::Number,
@@ -551,9 +585,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toJson".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -564,6 +598,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                 ]),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc("/** The IEEE-754 double-precision number type. */"),
             },
@@ -575,30 +611,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "NumberConstructor".to_string(),
             mangled_name: crate::mangle::prelude("NumberConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
-                        "@call".to_string(),
-                        MethodSig {
-                            optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new(
-                                "value",
-                                Type::Union(vec![Type::String, Type::BigInt, Type::Undefined]),
-                            )],
-                            ret: Type::Number,
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Convert a `string`, `bigint`, or `undefined` to a `number`.\n * - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN.\n * - BigInt input is converted lossily to the nearest representable f64.\n */",
-                            ),
-                        },
-                    ),
-                    (
                         "isNaN".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("value", Type::Unknown)],
                             ret: Type::Boolean,
                             predicate: None,
@@ -609,9 +629,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "isFinite".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("value", Type::Unknown)],
                             ret: Type::Boolean,
                             predicate: None,
@@ -622,9 +642,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "isInteger".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("value", Type::Unknown)],
                             ret: Type::Boolean,
                             predicate: None,
@@ -635,9 +655,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "isSafeInteger".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("value", Type::Unknown)],
                             ret: Type::Boolean,
                             predicate: None,
@@ -648,9 +668,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "parseInt".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("s", Type::String),
                                 crate::runtime::host::parse_int_radix_param(),
@@ -664,9 +684,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "parseFloat".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("s", Type::String)],
                             ret: Type::Number,
                             predicate: None,
@@ -760,6 +780,17 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         },
                     ),
                 ]),
+                call: Some(MethodSig { overloads: Vec::new(),
+                            optional: false,
+                            generics: Default::default(),
+                            params: vec![call_value()],
+                            ret: Type::Number,
+                            predicate: None,
+                            doc: doc(
+                                "/**\n * Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`.\n * - A number is returned as it is; called with no argument, the result is 0.\n * - A boolean becomes 1 for true or 0 for false.\n * - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN.\n * - BigInt input is converted lossily to the nearest representable f64.\n */",
+                            ),
+                        }),
+                construct: None,
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `number`. Accessed via the global `Number` binding. */",
@@ -776,7 +807,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             kind: ValueKind::Const {
                 ty: Type::prelude_interface("NumberConstructor".to_string(), Vec::new()),
                 doc: doc(
-                    "/** The `Number` constructor — call `Number(x)` to convert a `string` or `bigint` to a number. */",
+                    "/** The `Number` constructor — call `Number(x)` to convert a `number`, `string` or `bigint` to a number. */",
                 ),
             },
         },
@@ -814,7 +845,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("isNaN"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::new("value", Type::Number)],
                 ret: Type::Boolean,
                 type_predicate: None,
@@ -829,7 +861,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("isFinite"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::new("value", Type::Number)],
                 ret: Type::Boolean,
                 type_predicate: None,

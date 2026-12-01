@@ -22,6 +22,7 @@ pub(super) struct ShapeCollector<'a> {
     /// (`type G<T> = { v: T; next: G<G<T>> }`), where every expansion is a
     /// strictly larger type and so always looks new.
     open_aliases: BTreeSet<MangledName>,
+    walked_exprs: BTreeSet<crate::ExprId>,
     types: TypeResolver<'a>,
 }
 
@@ -32,6 +33,7 @@ impl<'a> ShapeCollector<'a> {
             emitted_shapes: BTreeSet::new(),
             walked_types: BTreeSet::new(),
             open_aliases: BTreeSet::new(),
+            walked_exprs: BTreeSet::new(),
             types,
         }
     }
@@ -73,8 +75,17 @@ impl<'a> ShapeCollector<'a> {
 
     fn walk(&mut self, ty: &Type) {
         match ty {
-            Type::Object { fields, index } => {
-                if let Some(i) = index {
+            Type::TemplateLiteral { substitutions, .. } => {
+                for inner in substitutions {
+                    self.collect(inner);
+                }
+            }
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                for i in crate::stored_index_signatures(index, more_indexes) {
                     self.collect(&i.value);
                 }
                 if let Some(shape) = Shape::from_type(ty)
@@ -100,7 +111,7 @@ impl<'a> ShapeCollector<'a> {
                 {
                     self.shapes.push(shape);
                 }
-                for inner in elements {
+                for inner in elements.all_types() {
                     self.collect(inner);
                 }
             }
@@ -131,6 +142,16 @@ impl<'a> ShapeCollector<'a> {
                 for a in args {
                     self.collect(a);
                 }
+            }
+            // A symbolic `keyof T` or `T[K]` lowers like a type parameter,
+            // as do mapped, conditional and intersection types.
+            Type::KeyOf(inner) => self.collect(inner),
+            Type::IndexedAccess { object, index } => {
+                self.collect(object);
+                self.collect(index);
+            }
+            Type::Mapped { .. } | Type::Conditional { .. } | Type::Intersection(_) => {
+                crate::type_size::for_each_child(ty, |child| self.collect(child));
             }
             // aliases have no shape of their own — recurse into the body
             Type::Alias { ty: inner, .. }
@@ -225,7 +246,7 @@ pub(super) fn collect_from_stmt(
                     let mut fields = std::collections::BTreeMap::new();
                     fields.insert(
                         "done".to_string(),
-                        crate::ObjectField::required(Type::Boolean),
+                        crate::ObjectField::optional(Type::Boolean),
                     );
                     fields.insert(
                         "value".to_string(),
@@ -233,6 +254,7 @@ pub(super) fn collect_from_stmt(
                     );
                     Type::Object {
                         index: None,
+                        more_indexes: Vec::new(),
                         fields,
                     }
                 };
@@ -244,6 +266,7 @@ pub(super) fn collect_from_stmt(
                     );
                     Type::Object {
                         index: None,
+                        more_indexes: Vec::new(),
                         fields,
                     }
                 };
@@ -263,6 +286,7 @@ pub(super) fn collect_from_stmt(
             discriminant_ty,
             cases,
             default,
+            ..
         } => {
             c.collect(discriminant_ty);
             collect_from_expr(ast, *discriminant, c)?;
@@ -295,6 +319,9 @@ pub(super) fn collect_from_stmt(
             receiver, value, ..
         } => {
             collect_from_expr(ast, *receiver, c)?;
+            collect_from_expr(ast, *value, c)?;
+        }
+        TypedStmtKind::SuperSet { value, .. } => {
             collect_from_expr(ast, *value, c)?;
         }
         TypedStmtKind::AssignIndex {
@@ -342,6 +369,9 @@ pub(super) fn collect_from_expr(
     expr_id: crate::ExprId,
     c: &mut ShapeCollector<'_>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if !c.walked_exprs.insert(expr_id) {
+        return Ok(());
+    }
     let expr = ast
         .try_expr(expr_id)
         .map_err(crate::typechecker::arena_failure)?;
@@ -354,7 +384,9 @@ pub(super) fn collect_from_expr(
         | TypedExprKind::Undefined
         | TypedExprKind::Null
         | TypedExprKind::This
+        | TypedExprKind::SuperGet { .. }
         | TypedExprKind::Regex { .. }
+        | TypedExprKind::TemplateObject { .. }
         | TypedExprKind::LocalRef { .. }
         | TypedExprKind::LocalNarrowRef { .. }
         | TypedExprKind::GlobalRef { .. }
@@ -382,38 +414,47 @@ pub(super) fn collect_from_expr(
         TypedExprKind::Call { args, .. }
         | TypedExprKind::VirtualCall { args, .. }
         | TypedExprKind::SuperCtorCall { args, .. }
-        | TypedExprKind::SuperMethodCall { args, .. } => {
+        | TypedExprKind::SuperMethodCall { args, .. }
+        | TypedExprKind::IntrinsicCall { args, .. } => {
             for a in args {
                 collect_from_expr(ast, *a, c)?;
             }
+            collect_from_authored_arguments(ast, expr.span, c)?;
         }
-        TypedExprKind::CallClosure { callee, args } => {
+        TypedExprKind::CallClosure {
+            receiver,
+            type_args: _,
+            callee,
+            args,
+        } => {
             collect_from_expr(ast, *callee, c)?;
+            if let Some(receiver) = receiver {
+                collect_from_expr(ast, *receiver, c)?;
+            }
             for a in args {
                 collect_from_expr(ast, *a, c)?;
             }
+            collect_from_authored_arguments(ast, expr.span, c)?;
         }
         TypedExprKind::GenericCall { args, .. } => {
             for a in args {
                 collect_from_expr(ast, a.expr, c)?;
             }
+            collect_from_authored_arguments(ast, expr.span, c)?;
         }
         TypedExprKind::MethodCall { receiver, args, .. } => {
             collect_from_expr(ast, *receiver, c)?;
             for a in args {
                 collect_from_expr(ast, *a, c)?;
             }
+            collect_from_authored_arguments(ast, expr.span, c)?;
         }
         TypedExprKind::GenericMethodCall { receiver, args, .. } => {
             collect_from_expr(ast, *receiver, c)?;
             for a in args {
                 collect_from_expr(ast, a.expr, c)?;
             }
-        }
-        TypedExprKind::IntrinsicCall { args, .. } => {
-            for a in args {
-                collect_from_expr(ast, *a, c)?;
-            }
+            collect_from_authored_arguments(ast, expr.span, c)?;
         }
         TypedExprKind::ObjectLiteral { members, fields } => {
             // The literal is built with its layout, which its type (an interface,
@@ -450,6 +491,7 @@ pub(super) fn collect_from_expr(
             }
         }
         TypedExprKind::FieldAccess { receiver, .. }
+        | TypedExprKind::DeleteField { receiver, .. }
         | TypedExprKind::InterfacePropertyAccess { receiver, .. } => {
             collect_from_expr(ast, *receiver, c)?;
         }
@@ -500,7 +542,8 @@ pub(super) fn collect_from_expr(
                         c.collect(result_ty);
                     }
                     crate::TypedChainPart::InterfaceProperty { result_ty, .. }
-                    | crate::TypedChainPart::NonNull { result_ty, .. } => {
+                    | crate::TypedChainPart::NonNull { result_ty, .. }
+                    | crate::TypedChainPart::Constraint { result_ty, .. } => {
                         c.collect(result_ty);
                     }
                     crate::TypedChainPart::Index { idx, result_ty, .. } => {
@@ -511,6 +554,7 @@ pub(super) fn collect_from_expr(
                         args,
                         result_ty,
                         union_signature,
+                        span,
                         ..
                     } => {
                         c.collect(result_ty);
@@ -520,14 +564,19 @@ pub(super) fn collect_from_expr(
                         for a in args {
                             collect_from_expr(ast, *a, c)?;
                         }
+                        collect_from_authored_arguments(ast, *span, c)?;
                     }
                     crate::TypedChainPart::MethodCall {
-                        args, result_ty, ..
+                        args,
+                        result_ty,
+                        span,
+                        ..
                     } => {
                         c.collect(result_ty);
                         for a in args {
                             collect_from_expr(ast, *a, c)?;
                         }
+                        collect_from_authored_arguments(ast, *span, c)?;
                     }
                 }
             }
@@ -555,7 +604,8 @@ pub(super) fn collect_from_expr(
                 c.collect(elem_ty);
             }
         },
-        TypedExprKind::NonNullAssert { value } => {
+        TypedExprKind::NonNullAssert { value }
+        | TypedExprKind::InstantiateFunction { value, .. } => {
             collect_from_expr(ast, *value, c)?;
             c.collect(&expr.ty);
         }
@@ -573,6 +623,20 @@ pub(super) fn collect_from_expr(
             collect_from_expr(ast, *value, c)?;
         }
     };
+    Ok(())
+}
+
+fn collect_from_authored_arguments(
+    ast: &TypedAst,
+    span: crate::Span,
+    c: &mut ShapeCollector<'_>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let Some(elements) = ast.authored_call_arguments(span) else {
+        return Ok(());
+    };
+    for element in elements {
+        collect_from_expr(ast, element.expr_id(), c)?;
+    }
     Ok(())
 }
 

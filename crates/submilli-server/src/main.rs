@@ -217,6 +217,22 @@ pub struct Cli {
     #[arg(long, value_name = "KIBIBYTES")]
     max_execution_stack: Option<u64>,
 
+    /// Maximum buffered HTTP response body size for `submilli:http` requests
+    /// (every verb except `download`), in megabytes. Note that response strings
+    /// are UTF-16 (~2x ASCII bytes in the Wasm heap), so raising this may also
+    /// require raising `--max-execution-memory`. [default: 50]
+    /// Env: `$SUBMILLI_HTTP_MAX_RESPONSE_SIZE`, which outranks the config file.
+    #[arg(long, value_name = "MEGABYTES")]
+    http_max_response_size: Option<u64>,
+
+    /// Default and maximum streaming download size for `submilli:http.download`
+    /// transfers into the VFS, in megabytes. Calls that omit `maxBytes` use
+    /// this value as both the limit and the `max_bytes` context checked by
+    /// Blueprint rules. [default: 500]
+    /// Env: `$SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE`, which outranks the config file.
+    #[arg(long, value_name = "MEGABYTES")]
+    http_max_download_size: Option<u64>,
+
     /// Tokens every live execution's `submilli:llm` calls may spend *in total*.
     /// This is the ceiling on what the server can spend against the operator's
     /// provider credential: reservations cover the prompt plus the reserved
@@ -235,7 +251,7 @@ pub struct Cli {
     #[arg(long, value_name = "TOKENS", value_parser = count::parse_count)]
     max_execution_llm_tokens: Option<u64>,
 
-    /// Prompts one `llm.batch` dispatches at once. Bounded deliberately:
+    /// Prompts one `llm.batch` or `llm.texts` dispatches at once. Bounded deliberately:
     /// unbounded fan-out manufactures the rate-limit errors it then cannot honor
     /// a `retry-after` against. [default: 4]
     /// Env: `$SUBMILLI_MAX_LLM_CONCURRENCY`, which outranks the config file.
@@ -270,6 +286,13 @@ pub struct Cli {
     /// Env: `$SUBMILLI_IDEMPOTENCY_KEEP_LAST`, which outranks the config file.
     #[arg(long, value_name = "RESPONSES")]
     idempotency_keep_last: Option<usize>,
+
+    /// Seconds a call an `ask-human` or `ask-admin` rule matches waits for a
+    /// decision before it is denied, under a Blueprint that sets no
+    /// `approval_timeout`. [default: 86400]
+    /// Env: `$SUBMILLI_APPROVAL_TIMEOUT`, which outranks the config file.
+    #[arg(long, value_name = "SECONDS")]
+    approval_timeout: Option<u64>,
 
     /// Tokens every live execution's `submilli:embedding` calls may spend *in
     /// total*. Separate from `--max-llm-tokens`: embedding and `llm.call` spend

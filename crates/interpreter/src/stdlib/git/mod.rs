@@ -23,9 +23,10 @@ mod work;
 mod worker;
 
 use crate::runtime::Vfs;
-use crate::runtime::decision::{CallOrigin, CallSite, EntryPath};
+use crate::runtime::call_log::{Payload, Side, mask_url, record_payload};
+use crate::runtime::decision::{CallOrigin, CallSite, CallTicket, EntryPath};
 use crate::runtime::fuel;
-use crate::runtime::{HttpClient, SecretProvider, SecurityCheck, StoreData};
+use crate::runtime::{HttpClient, MetricsSink, SecretProvider, SecurityCheck, StoreData};
 use crate::stdlib::shared::running_package;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -56,11 +57,10 @@ struct Job {
     caller: String,
     config: GitConfig,
     security: Arc<dyn SecurityCheck>,
+    metrics: Arc<dyn MetricsSink>,
     secrets: Arc<dyn SecretProvider>,
     http: Arc<dyn HttpClient>,
     runtime: tokio::runtime::Handle,
-    /// When the operation times out, waits included.
-    deadline: tokio::time::Instant,
     cancelled: Arc<AtomicBool>,
     max_bytes: u64,
     transferred: Arc<AtomicU64>,
@@ -69,9 +69,8 @@ struct Job {
     algorithm_fuel: Arc<work::AlgorithmWork>,
     denial: Arc<Mutex<Option<(String, String)>>>,
     history_cache: Option<Arc<log_cache::Cache>>,
-    /// Where in the program, and in a package, the operation started; captured only
-    /// while recording.
-    origin: CallOrigin,
+    /// The `git.<op>` call record opened on the host side, when one is active.
+    call_ticket: Option<CallTicket>,
 }
 impl Job {
     fn remote_capability(&self) -> &'static str {
@@ -82,18 +81,30 @@ impl Job {
         }
     }
 
+    /// Check `capability` for this caller and the already-normalized repository path.
+    /// Call it before any repository metadata is read, so a denial is the same for a
+    /// missing path and an existing repository.
+    fn authorize(&self, capability: &str) -> Result<()> {
+        self.check(capability, serde_json::json!({"path": self.path}))
+    }
+
     fn check(&self, capability: &str, context: Value) -> Result<()> {
         self.check_cancelled()?;
         // Git's decisions are made on a worker thread, after the program's stack is gone;
-        // they reuse the origin the host call captured on entry.
+        // they attach to the call `GitCall::execute` opened, or open their own in direct
+        // worker tests.
         let site = CallSite::new(
             self.security
                 .recorder()
-                .map(|recorder| recorder.begin_call(&self.caller, capability, self.origin.clone())),
+                .map(|recorder| match self.call_ticket {
+                    Some(ticket) => recorder.decision_in_call(ticket, &self.caller, capability),
+                    None => recorder.begin_call(&self.caller, capability, CallOrigin::default()),
+                }),
             EntryPath::Git,
         );
         crate::stdlib::shared::check_and_audit(
             self.security.as_ref(),
+            self.metrics.as_ref(),
             &self.caller,
             capability,
             &context,
@@ -111,7 +122,7 @@ impl Job {
     }
 
     /// One of the workers Git shares across the process, waited for until
-    /// the operation's deadline or its cancellation.
+    /// cancelled.
     fn worker_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
         let workers = WORKERS
             .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
@@ -128,9 +139,6 @@ impl Job {
                 Err(tokio::sync::TryAcquireError::NoPermits) => {}
             }
             self.check_cancelled()?;
-            if tokio::time::Instant::now() >= self.deadline {
-                bail!("git: operation timed out");
-            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -150,40 +158,53 @@ impl Drop for CancelOnDrop {
 }
 
 fn open(vfs: &Vfs, job: &Job, (): ()) -> Result<()> {
+    job.authorize("git.open")?;
     let (_permit, _snapshot) = worker::open_repository(vfs, job)?;
     Ok(())
 }
 
 fn status(vfs: &Vfs, job: &Job, (): ()) -> Result<Value> {
+    job.authorize("git.read")?;
     let (_permit, snapshot) = worker::open_repository(vfs, job)?;
     operations::status(&snapshot)
 }
 
 fn branches(vfs: &Vfs, job: &Job, (): ()) -> Result<Value> {
+    job.authorize("git.read")?;
     let (_permit, snapshot) = worker::open_repository(vfs, job)?;
     operations::branches(&snapshot)
 }
 
 fn remotes(vfs: &Vfs, job: &Job, (): ()) -> Result<Value> {
+    job.authorize("git.read")?;
     let (_permit, snapshot) = worker::open_repository(vfs, job)?;
     operations::remotes(&snapshot)
 }
 
 fn log(vfs: &Vfs, job: &Job, arguments: Value) -> Result<Value> {
+    job.authorize("git.read")?;
     worker::validate_branch_options(&arguments)?;
     let (_permit, snapshot) = worker::open_repository(vfs, job)?;
     operations::log(&snapshot, &arguments)
 }
 
 fn diff(vfs: &Vfs, job: &Job, arguments: Value) -> Result<Value> {
+    job.authorize("git.read")?;
     worker::validate_branch_options(&arguments)?;
     let (_permit, snapshot) = worker::open_repository(vfs, job)?;
     diff::read(&snapshot, &arguments)
 }
 
 fn show(vfs: &Vfs, job: &Job, arguments: ShowArguments) -> Result<effects::OutcomeBytes> {
+    job.authorize("git.read")?;
     let (_permit, snapshot) = worker::open_repository(vfs, job)?;
     operations::show(&snapshot, &arguments.revision, &arguments.path).map(effects::OutcomeBytes)
+}
+
+fn ls(vfs: &Vfs, job: &Job, arguments: ListArguments) -> Result<Value> {
+    job.authorize("git.read")?;
+    let (_permit, snapshot) = worker::open_repository(vfs, job)?;
+    operations::ls(&snapshot, &arguments.revision, &arguments.path)
 }
 
 fn init(vfs: &Vfs, job: &Job, arguments: Value) -> Result<()> {
@@ -198,20 +219,47 @@ fn init(vfs: &Vfs, job: &Job, arguments: Value) -> Result<()> {
 
 fn clone_repository(vfs: &Vfs, job: &Job, arguments: CloneArguments) -> Result<()> {
     let branch = worker::requested_branch(&arguments.options, "")?;
+    let depth = fetch_depth("clone", &arguments.options)?;
+    let single_branch = clone_single_branch(&arguments.options, branch, depth)?;
     let url = transport::canonical_url(&arguments.url)?;
     job.check(
         "git.clone",
         serde_json::json!({"path":job.path,"remote":url,"remoteName":"origin","branch":branch}),
     )?;
     let (_permit, mut snapshot) = worker::create_clone_repository(vfs, job, branch)?;
-    worker::clone_repository(&mut snapshot, job, &arguments.url, branch)?;
+    worker::clone_repository(
+        &mut snapshot,
+        job,
+        &arguments.url,
+        branch,
+        depth,
+        single_branch,
+    )?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
     Ok(())
 }
 
+/// Parses `singleBranch` from `Repository.clone`'s options.
+/// Defaults to `true` when `branch` is specified or the clone is shallow,
+/// and `false` for `{ full: true }` without an explicit branch.
+fn clone_single_branch(options: &Value, branch: &str, depth: FetchDepth) -> Result<bool> {
+    let default = !branch.is_empty() || !matches!(depth, FetchDepth::Full);
+    let map = match options {
+        Value::Null => return Ok(default),
+        Value::Object(map) => map,
+        _ => bail!("git.clone: options must be an object"),
+    };
+    match map.get("singleBranch") {
+        None => Ok(default),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => bail!("git.clone: options.singleBranch must be a boolean"),
+    }
+}
+
 fn add(vfs: &Vfs, job: &Job, arguments: Vec<String>) -> Result<()> {
+    job.authorize("git.write")?;
     let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
     operations::add(&snapshot, &arguments)?;
     job.check_cancelled()?;
@@ -220,20 +268,35 @@ fn add(vfs: &Vfs, job: &Job, arguments: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn commit(vfs: &Vfs, job: &Job, arguments: String) -> Result<String> {
+fn commit(vfs: &Vfs, job: &Job, arguments: CommitArguments) -> Result<String> {
     let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
     job.check(
         "git.commit",
         serde_json::json!({"path":job.path,"branch":operations::current_branch(&snapshot)?}),
     )?;
-    let id = operations::commit(&snapshot, &arguments, &job.config)?;
+    let id = operations::commit(
+        &snapshot,
+        &arguments.message,
+        arguments.allow_empty,
+        &job.config,
+    )?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
     Ok(id)
 }
 
+/// Reads `allowEmpty` from `Repository.commit`'s options; missing, undefined or null is false.
+fn allow_empty(options: &Value) -> Result<bool> {
+    match options.get("allowEmpty") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(allow)) => Ok(*allow),
+        Some(_) => bail!("git.commit: options.allowEmpty must be a boolean"),
+    }
+}
+
 fn create_branch(vfs: &Vfs, job: &Job, arguments: BranchArguments) -> Result<()> {
+    job.authorize("git.write")?;
     let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
     operations::create_branch(&snapshot, &arguments.name, &arguments.start)?;
     job.check_cancelled()?;
@@ -243,6 +306,7 @@ fn create_branch(vfs: &Vfs, job: &Job, arguments: BranchArguments) -> Result<()>
 }
 
 fn switch_branch(vfs: &Vfs, job: &Job, arguments: String) -> Result<()> {
+    job.authorize("git.write")?;
     let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
     operations::checkout(&snapshot, &arguments)?;
     job.check_cancelled()?;
@@ -252,6 +316,7 @@ fn switch_branch(vfs: &Vfs, job: &Job, arguments: String) -> Result<()> {
 }
 
 fn add_remote(vfs: &Vfs, job: &Job, arguments: RemoteArguments) -> Result<()> {
+    job.authorize("git.write")?;
     let (_permit, mut snapshot) = worker::open_repository_for_write(vfs, job)?;
     operations::add_remote(&mut snapshot, &arguments.name, &arguments.url)?;
     job.check_cancelled()?;
@@ -261,6 +326,7 @@ fn add_remote(vfs: &Vfs, job: &Job, arguments: RemoteArguments) -> Result<()> {
 }
 
 fn set_remote_url(vfs: &Vfs, job: &Job, arguments: RemoteArguments) -> Result<()> {
+    job.authorize("git.write")?;
     let (_permit, mut snapshot) = worker::open_repository_for_write(vfs, job)?;
     operations::set_remote_url(&mut snapshot, &arguments.name, &arguments.url)?;
     job.check_cancelled()?;
@@ -269,9 +335,93 @@ fn set_remote_url(vfs: &Vfs, job: &Job, arguments: RemoteArguments) -> Result<()
     Ok(())
 }
 
+/// Default commit depth for shallow `clone` and initial `fetch`.
+const DEFAULT_SHALLOW_DEPTH: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(50).expect("50 is non-zero");
+
+/// Maximum accepted explicit shallow depth. Kept below `i32::MAX` because Git
+/// treats `i32::MAX` (`INFINITE_DEPTH`) as unshallowing.
+const MAX_SHALLOW_DEPTH: u32 = i32::MAX as u32 - 1;
+
+/// Shallow-history setting for `clone`, `fetch`, and `pull`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+enum FetchDepth {
+    /// Neither `depth` nor `full` was specified: `clone` and fetches into an
+    /// empty repository use [`DEFAULT_SHALLOW_DEPTH`]; fetches into an existing
+    /// repository preserve its current shallow or full history.
+    #[default]
+    Default,
+    /// Explicitly keep at most this many commits from each fetched remote tip.
+    Shallow(std::num::NonZeroU32),
+    /// Fetch full history (and unshallow an already-shallow repository).
+    Full,
+}
+
+impl FetchDepth {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::Default)
+    }
+}
+
+/// Parses `full` and `depth` from `clone`, `fetch`, or `pull` options.
+fn fetch_depth(op: &str, options: &Value) -> Result<FetchDepth> {
+    let map = match options {
+        Value::Null => return Ok(FetchDepth::Default),
+        Value::Object(map) => map,
+        _ => bail!("git.{op}: options must be an object"),
+    };
+    let full = match map.get("full") {
+        None => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => bail!("git.{op}: options.full must be a boolean"),
+    };
+    let depth = match map.get("depth") {
+        None => None,
+        Some(value) => {
+            let parsed = value
+                .as_u64()
+                .or_else(|| {
+                    value
+                        .as_f64()
+                        .filter(|f| {
+                            f.is_finite()
+                                && f.fract() == 0.0
+                                && *f >= 1.0
+                                && *f <= f64::from(MAX_SHALLOW_DEPTH)
+                        })
+                        .map(|f| f as u64)
+                })
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n <= MAX_SHALLOW_DEPTH)
+                .and_then(std::num::NonZeroU32::new)
+                .ok_or_else(|| {
+                    wasmtime::Error::msg(format!(
+                        "git.{op}: options.depth must be an integer between 1 and {MAX_SHALLOW_DEPTH} (pass {{ full: true }} for full history)"
+                    ))
+                })?;
+            Some(parsed)
+        }
+    };
+    match (full, depth) {
+        (Some(true), Some(_)) => {
+            bail!("git.{op}: options.depth cannot be combined with full: true")
+        }
+        (Some(true), None) => Ok(FetchDepth::Full),
+        (None | Some(false), Some(depth)) => Ok(FetchDepth::Shallow(depth)),
+        (Some(false), None) => Ok(FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)),
+        (None, None) => Ok(FetchDepth::Default),
+    }
+}
+
 fn fetch(vfs: &Vfs, job: &Job, arguments: FetchArguments) -> Result<Value> {
     let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    let branches = transport::fetch(&snapshot, job, &arguments.remote, &arguments.branch)?;
+    let branches = transport::fetch(
+        &snapshot,
+        job,
+        &arguments.remote,
+        &arguments.branch,
+        arguments.depth,
+    )?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
@@ -280,7 +430,22 @@ fn fetch(vfs: &Vfs, job: &Job, arguments: FetchArguments) -> Result<Value> {
 
 fn pull(vfs: &Vfs, job: &Job, arguments: FetchArguments) -> Result<Value> {
     let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
-    let result = transport::pull(&snapshot, job, &arguments.remote, &arguments.branch)?;
+    let result = transport::pull(
+        &snapshot,
+        job,
+        &arguments.remote,
+        &arguments.branch,
+        arguments.depth,
+    )?;
+    job.check_cancelled()?;
+    job.algorithm_fuel.before_effect();
+    snapshot.publish()?;
+    Ok(result)
+}
+
+fn push(vfs: &Vfs, job: &Job, arguments: PushArguments) -> Result<Value> {
+    let (_permit, snapshot) = worker::open_repository_for_write(vfs, job)?;
+    let result = transport::push(&snapshot, job, &arguments.remote, &arguments.branch)?;
     job.check_cancelled()?;
     job.algorithm_fuel.before_effect();
     snapshot.publish()?;
@@ -293,9 +458,19 @@ struct ShowArguments {
     path: String,
 }
 #[derive(Serialize)]
+struct ListArguments {
+    revision: String,
+    path: String,
+}
+#[derive(Serialize)]
 struct CloneArguments {
     url: String,
     options: Value,
+}
+#[derive(Serialize)]
+struct CommitArguments {
+    message: String,
+    allow_empty: bool,
 }
 #[derive(Serialize)]
 struct BranchArguments {
@@ -311,6 +486,13 @@ struct RemoteArguments {
 struct FetchArguments {
     remote: String,
     branch: String,
+    #[serde(skip_serializing_if = "FetchDepth::is_default")]
+    depth: FetchDepth,
+}
+#[derive(Serialize)]
+struct PushArguments {
+    remote: String,
+    branch: String,
 }
 
 #[derive(Serialize)]
@@ -320,22 +502,122 @@ struct GitRequest<A> {
     arguments: A,
 }
 
-/// A single call's deadline and native-memory reservation. The blocking worker
-/// retains the reservation if the awaiting guest is cancelled.
-struct GitCall {
+fn path_meta(path: &str, (): &()) -> Value {
+    serde_json::json!({ "path": path })
+}
+
+fn init_meta(path: &str, options: &Value) -> Value {
+    serde_json::json!({ "path": path, "options": pick_fields(options, &["branch"]) })
+}
+
+fn log_meta(path: &str, options: &Value) -> Value {
+    serde_json::json!({
+        "path": path,
+        "options": pick_fields(options, &["limit", "offset", "path", "ref"]),
+    })
+}
+
+fn diff_meta(path: &str, options: &Value) -> Value {
+    serde_json::json!({
+        "path": path,
+        "options": pick_fields(options, &["mode", "from", "to"]),
+    })
+}
+
+fn show_meta(path: &str, args: &ShowArguments) -> Value {
+    serde_json::json!({ "path": path, "ref": args.revision, "file": args.path })
+}
+
+fn ls_meta(path: &str, args: &ListArguments) -> Value {
+    serde_json::json!({ "path": path, "ref": args.revision, "dir": args.path })
+}
+
+fn clone_meta(path: &str, args: &CloneArguments) -> Value {
+    serde_json::json!({
+        "path": path,
+        "url": mask_url(&args.url),
+        "options": pick_fields(&args.options, &["branch", "depth", "full", "singleBranch"]),
+    })
+}
+
+fn add_meta(path: &str, paths: &Vec<String>) -> Value {
+    serde_json::json!({ "path": path, "paths": paths })
+}
+
+fn commit_meta(path: &str, args: &CommitArguments) -> Value {
+    serde_json::json!({
+        "path": path,
+        "message": args.message,
+        "allowEmpty": args.allow_empty,
+    })
+}
+
+fn branch_meta(path: &str, args: &BranchArguments) -> Value {
+    serde_json::json!({ "path": path, "name": args.name, "start": args.start })
+}
+
+fn switch_branch_meta(path: &str, name: &String) -> Value {
+    serde_json::json!({ "path": path, "name": name })
+}
+
+fn remote_meta(path: &str, args: &RemoteArguments) -> Value {
+    serde_json::json!({
+        "path": path,
+        "name": args.name,
+        "url": mask_url(&args.url),
+    })
+}
+
+fn fetch_meta(path: &str, args: &FetchArguments) -> Value {
+    match args.depth {
+        FetchDepth::Default => serde_json::json!({
+            "path": path,
+            "remote": args.remote,
+            "branch": args.branch,
+        }),
+        FetchDepth::Shallow(commits) => serde_json::json!({
+            "path": path,
+            "remote": args.remote,
+            "branch": args.branch,
+            "depth": commits.get(),
+        }),
+        FetchDepth::Full => serde_json::json!({
+            "path": path,
+            "remote": args.remote,
+            "branch": args.branch,
+            "full": true,
+        }),
+    }
+}
+
+fn push_meta(path: &str, args: &PushArguments) -> Value {
+    serde_json::json!({ "path": path, "remote": args.remote, "branch": args.branch })
+}
+
+fn pick_fields(options: &Value, keys: &[&str]) -> Value {
+    let Some(source) = options.as_object() else {
+        return serde_json::json!({});
+    };
+    let mut picked = serde_json::Map::new();
+    for &key in keys {
+        if let Some(value) = source.get(key).filter(|value| !value.is_null()) {
+            picked.insert(key.to_owned(), value.clone());
+        }
+    }
+    Value::Object(picked)
+}
+
+/// A single call's native-memory reservation. The blocking worker retains the
+/// reservation if the awaiting guest is cancelled.
+pub(super) struct GitCall {
     operation: &'static str,
     config: GitConfig,
-    deadline: tokio::time::Instant,
     budget: Arc<WorkingBudget>,
     max_bytes: u64,
+    ticket: Option<CallTicket>,
 }
 impl GitCall {
     fn new(caller: &Caller<'_, StoreData>, operation: &'static str) -> Result<Self> {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(std::time::Duration::from_secs(60))
-            .ok_or_else(|| {
-                crate::runtime::host::fatal_host_error("git deadline is out of range")
-            })?;
         let config = caller.data().git.clone().ok_or_else(|| {
             wasmtime::Error::msg("submilli:git is disabled; configure the blueprint git block")
         })?;
@@ -347,27 +629,58 @@ impl GitCall {
         Ok(Self {
             operation,
             config,
-            deadline,
             budget,
             max_bytes,
+            ticket: None,
         })
     }
 
-    async fn execute<A, T, F>(
-        &self,
+    fn record_response(&self, caller: &Caller<'_, StoreData>, body: &[u8]) {
+        record_payload(caller, self.ticket, Side::Response, || {
+            Payload::meta(Value::Null).with_body(body)
+        });
+    }
+
+    pub(super) fn record_path_response(&self, caller: &Caller<'_, StoreData>, path: &str) {
+        record_payload(caller, self.ticket, Side::Response, || {
+            Payload::meta(Value::Null).with_owned_body(
+                serde_json::to_vec(&serde_json::json!({ "path": path })).unwrap_or_default(),
+            )
+        });
+    }
+
+    async fn execute<A, T, M, F>(
+        &mut self,
         caller: &mut Caller<'_, StoreData>,
         path: String,
         arguments: A,
+        request_meta: M,
         operation: F,
     ) -> Result<T>
     where
         A: Serialize + Send + 'static,
         T: Serialize + DeserializeOwned + Send + 'static,
+        M: FnOnce(&str, &A) -> Value,
         F: FnOnce(&Vfs, &Job, A) -> Result<T> + Send + 'static,
     {
         let op = self.operation;
+        let principal = running_package(&*caller)
+            .map_err(|_| crate::runtime::host::fatal_host_error("git: cannot identify caller"))?;
+        let mut origin_captured = false;
+        let call_ticket = caller.data().security_check.recorder().map(|recorder| {
+            let origin = if recorder.wants_operation_line() {
+                origin_captured = true;
+                crate::stdlib::shared::capture_origin(&*caller, recorder)
+            } else {
+                CallOrigin::default()
+            };
+            recorder.begin_operation(&principal, &format!("git.{op}"), origin)
+        });
+        self.ticket = call_ticket;
+        record_payload(&*caller, call_ticket, Side::Request, || {
+            Payload::meta(request_meta(&path, &arguments))
+        });
         let config = self.config.clone();
-        let deadline = self.deadline;
         let max_bytes = self.max_bytes;
         let worker_budget = Arc::clone(&self.budget);
         let request = GitRequest {
@@ -377,12 +690,24 @@ impl GitCall {
         };
         effects::execute(caller, "git", request, move |caller, _, request| {
             Box::pin(async move {
+                // When the call cap stopped `wants_operation_line` up front, a live worker
+                // run may still keep `DecisionRecord`s that want the caller's line; a
+                // durable replay never reaches this closure and pays no backtrace.
+                let call_ticket = match call_ticket {
+                    Some(mut ticket) if !origin_captured => {
+                        if let Some(recorder) = caller.data().security_check.recorder()
+                            && recorder.wants_line()
+                        {
+                            ticket.line =
+                                crate::stdlib::shared::capture_origin(&*caller, recorder).line;
+                        }
+                        Some(ticket)
+                    }
+                    other => other,
+                };
                 let path = request.path;
                 let args = request.arguments;
                 let budget = worker_budget;
-                let principal = running_package(&*caller).map_err(|_| {
-                    crate::runtime::host::fatal_host_error("git: cannot identify caller")
-                })?;
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let cancel_guard = CancelOnDrop(cancelled.clone());
                 // The worker stops itself once its work passes what the run has left.
@@ -396,6 +721,7 @@ impl GitCall {
                     caller: principal,
                     config,
                     security: caller.data().security_check.clone(),
+                    metrics: caller.data().metrics.clone(),
                     secrets: caller.data().secret_provider.clone(),
                     http: caller.data().http_client.clone(),
                     runtime: tokio::runtime::Handle::try_current().map_err(|_| {
@@ -403,7 +729,6 @@ impl GitCall {
                             "git worker requires a Tokio runtime",
                         )
                     })?,
-                    deadline,
                     cancelled,
                     max_bytes,
                     transferred: Arc::new(AtomicU64::new(0)),
@@ -411,24 +736,22 @@ impl GitCall {
                     algorithm_fuel: Arc::new(work::AlgorithmWork::with_meter(Arc::clone(&meter))),
                     denial: Arc::new(Mutex::new(None)),
                     history_cache: caller.data().git_history.clone(),
-                    origin: crate::stdlib::shared::call_origin(&*caller),
+                    call_ticket,
                 };
                 let vfs = caller.data().vfs.clone();
                 let denial = job.denial.clone();
                 let principal = job.caller.clone();
-                let worker = async {
-                    caller
-                        .data_mut()
-                        .blocking_work
-                        .spawn(move || {
-                            job.check_cancelled()?;
-                            let _budget = budget;
-                            operation(&vfs, &job, args)
-                        })
-                        .await
-                        .map_err(blocking_worker_failure)?
-                };
-                let outcome = finish_worker(worker, &cancel_guard.0, deadline).await;
+                let outcome = caller
+                    .data_mut()
+                    .blocking_work
+                    .spawn(move || {
+                        job.check_cancelled()?;
+                        let _budget = budget;
+                        operation(&vfs, &job, args)
+                    })
+                    .await
+                    .map_err(blocking_worker_failure)
+                    .and_then(|result| result);
                 // The work is done, and may be published, whether or not it succeeded:
                 // it is settled, not refused.
                 meter.settle(&mut *caller)?;
@@ -467,42 +790,6 @@ impl GitCall {
             })
         })
         .await
-    }
-}
-async fn before_deadline<T>(
-    deadline: tokio::time::Instant,
-    future: impl std::future::Future<Output = T>,
-) -> Result<T> {
-    if tokio::time::Instant::now() >= deadline {
-        bail!("git: operation timed out");
-    }
-    tokio::time::timeout_at(deadline, future)
-        .await
-        .map_err(|_| wasmtime::Error::msg("git: operation timed out"))
-}
-
-async fn finish_worker<T>(
-    worker: impl std::future::Future<Output = Result<T>>,
-    cancelled: &AtomicBool,
-    deadline: tokio::time::Instant,
-) -> Result<T> {
-    tokio::pin!(worker);
-    match before_deadline(deadline, &mut worker).await {
-        Ok(result) => result,
-        Err(error) => {
-            cancelled.store(true, Ordering::Relaxed);
-            // A catchable timeout must not let guest code resume while the
-            // worker is still publishing or rolling back repository changes.
-            match worker.await {
-                Err(worker_error)
-                    if crate::runtime::host::ends_the_run(&worker_error)
-                        || worker_error.is::<stage::NeedsHostRecovery>() =>
-                {
-                    Err(worker_error)
-                }
-                _ => Err(error),
-            }
-        }
     }
 }
 
@@ -553,10 +840,12 @@ impl WorkingBudget {
 
     /// What `op` may count while it works: the reservation divided by what
     /// it was measured to hold per byte counted. A diff holds its patch two
-    /// or three times over as it is built and encoded; everything else
-    /// holds at most about three times what it counts.
+    /// or three times over as it is built and encoded; a push holds the
+    /// generated pack, the buffered HTTP request body, and the client's copy
+    /// simultaneously; everything else holds at most about three times what it
+    /// counts.
     fn max_bytes(&self, op: &str) -> u64 {
-        let ratio = if op == "diff" { 8 } else { 4 };
+        let ratio = if matches!(op, "diff" | "push") { 8 } else { 4 };
         (self.bytes.saturating_sub(MIN_WORKING_BYTES / 4) / ratio).min(storage::MAX_WORKING_BYTES)
     }
 }

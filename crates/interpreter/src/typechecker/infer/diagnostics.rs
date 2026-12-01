@@ -5,6 +5,8 @@
 //! delegate to [`crate::did_you_mean`] but need access to `self.types`
 //! and `self.scopes`, so the helper sits here on the `Inferer`.
 
+use crate::import_suggestions::{named_import_help, namespace_import_help};
+use crate::lower_local_types::{display_type_name, is_local_type_name};
 use crate::{Diagnostic, ExprId, MethodSig, Severity, Span, Type, TypeKind, ValueKind};
 
 use super::format_signature::SignatureKind;
@@ -347,6 +349,32 @@ impl<'a> Inferer<'a> {
         culprit: Option<ExprId>,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
         let mut notes = Vec::new();
+        if let Some(id) = culprit {
+            let expr = self
+                .typed_ast
+                .try_expr(id)
+                .map_err(crate::typechecker::arena_failure)?;
+            let source = self.rewritable_snippet(expr.span);
+            if matches!(&expr.kind, crate::TypedExprKind::MethodCall { iface, member, .. }
+                | crate::TypedExprKind::GenericMethodCall { iface, member, .. }
+                if *iface == crate::mangle::prelude("Map") && member.is_named("get"))
+            {
+                help.push("`Map.get` returns undefined for a missing key".to_string());
+            }
+            let non_null = super::narrow_scopes::non_null_form(expr.ty.clone());
+            if matches!(
+                non_null.as_ref().map(Type::peel),
+                Some(Type::Number | Type::NumberLiteral(_))
+            ) {
+                help.push(format!(
+                    "may be undefined: use `({source} ?? 0)` or check it first"
+                ));
+            } else {
+                help.push(format!(
+                    "may be null or undefined: check `{source}` before using it"
+                ));
+            }
+        }
         if let Some((extra_help, extra_notes)) = culprit
             .map(|e| self.narrowing_invalidation_hint(e))
             .transpose()?
@@ -548,6 +576,14 @@ impl<'a> Inferer<'a> {
                 ),
                 format!("this reassignment invalidates the narrowing on `{rendered}`"),
             ),
+            narrowing::InvalidationReason::Call { .. } => (
+                format!(
+                    "narrowing on `{rendered}` was dropped because a call may run a function \
+                     that reassigns it — stability rule 5. Read it into a `const` before \
+                     the guard, or re-narrow it after the call."
+                ),
+                format!("this call invalidates the narrowing on `{rendered}`"),
+            ),
             narrowing::InvalidationReason::CapturedMutator { .. } => {
                 // Should not be reachable via lookup_tombstone — the
                 // captured-mutator case is detected via
@@ -702,12 +738,14 @@ impl<'a> Inferer<'a> {
         }
         let substitution = match &kind {
             SignatureKind::Method {
-                receiver_ty, name, ..
+                receiver_ty,
+                member,
+                ..
             } => match format_definition::method_bindings(
                 &self.types,
                 &self.type_registry,
                 receiver_ty,
-                name,
+                *member,
             ) {
                 Ok(bindings) => bindings,
                 Err(error) => return self.render_help(Err(error)),
@@ -755,7 +793,8 @@ impl<'a> Inferer<'a> {
             );
             return;
         }
-        let message = format!("unresolved identifier `{name}`");
+        // An assignment to a local enum names it by its key.
+        let message = format!("unresolved identifier `{}`", display_type_name(name));
         if name == "await" {
             self.error_with_help(
                 span,
@@ -773,37 +812,57 @@ impl<'a> Inferer<'a> {
             let rest = rest.trim_start();
             rest.starts_with('.') || rest.starts_with("?.")
         });
-        if used_as_namespace && let Some(import) = self.missing_import(name) {
-            let help = format!("`{name}` is a module; import it first:\n  {import}");
+        let imports = self.package_namespace_import_help(name);
+        if used_as_namespace && !imports.is_empty() {
             // One import fixes every use in the file, so later uses would only
             // repeat it.
-            let already_named = self.diagnostics.iter().any(|d| {
-                d.span.file == span.file && d.message == message && d.help.contains(&help)
-            });
+            let already_named = self
+                .diagnostics
+                .iter()
+                .any(|d| d.span.file == span.file && d.message == message && d.help == imports);
             if !already_named {
-                self.error_with_help(span, message, vec![help]);
+                self.error_with_help(span, message, imports);
             }
             return;
         }
-        let help: Vec<String> = self
+        let mut help: Vec<String> = self
             .closest_local_or_global(name)
             .map(|s| vec![format!("did you mean `{}`?", s)])
             .unwrap_or_default();
+        help.extend(self.package_value_import_help(name));
         self.error_with_help(span, message, help);
     }
 
-    /// The import that would bind `name` to a loaded module, when one is named
-    /// after it: `fs` for `submilli:fs`, `gmail` for `@submilli/gmail`. Models
-    /// write `fs.read(…)` as if the module were a global.
-    fn missing_import(&self, name: &str) -> Option<String> {
-        let stdlib = format!("submilli:{name}");
-        if self.packages_by_name.contains_key(stdlib.as_str()) {
-            return Some(format!("import * as {name} from \"{stdlib}\";"));
-        }
-        let package = format!("@submilli/{name}");
-        self.packages_by_name
-            .contains_key(package.as_str())
-            .then(|| format!("import {name} from \"{package}\";"))
+    fn import_suggestion_packages(&self) -> impl Iterator<Item = &crate::PackageDeclaration> {
+        self.packages_by_name.values().copied().filter(|pkg| {
+            !matches!(
+                pkg.package_name.as_str(),
+                crate::mangle::PRELUDE_PACKAGE
+                    | crate::runtime::NUMBER_MODULE_NAME
+                    | crate::runtime::TEMPORAL_MODULE_NAME
+            )
+        })
+    }
+
+    fn package_value_import_help(&self, name: &str) -> Vec<String> {
+        self.import_suggestion_packages()
+            .filter(|pkg| pkg.values.contains_key(name))
+            .map(|pkg| named_import_help(name, &pkg.package_name))
+            .collect()
+    }
+
+    pub(super) fn package_type_import_help(&self, name: &str) -> Vec<String> {
+        self.import_suggestion_packages()
+            .filter(|pkg| pkg.types.contains_key(name))
+            .map(|pkg| named_import_help(name, &pkg.package_name))
+            .collect()
+    }
+
+    fn package_namespace_import_help(&self, name: &str) -> Vec<String> {
+        self.import_suggestion_packages()
+            .filter(|pkg| pkg.package_name.rsplit(['/', ':']).next() == Some(name))
+            .map(|pkg| namespace_import_help(name, &pkg.package_name))
+            .collect()
     }
 
     /// Help for `name` missing from `package`: the `submilli:fs` spelling of a
@@ -814,20 +873,60 @@ impl<'a> Inferer<'a> {
         name: &str,
         exports_help: Vec<String>,
     ) -> Vec<String> {
-        node_fs_equivalent(package, name)
-            .map(|equivalent| format!("did you mean `{equivalent}`?"))
+        let namespace_hint = package
+            .strip_prefix("submilli:")
+            .filter(|module| *module == name)
+            .map(|_| {
+                format!("import the module namespace with `import {name} from \"{package}\";`")
+            });
+        namespace_hint
             .into_iter()
+            .chain(
+                node_fs_equivalent(package, name)
+                    .map(|equivalent| format!("did you mean `{equivalent}`?")),
+            )
             .chain(exports_help)
             .collect()
     }
 
-    /// Suggest the closest type name to `query` from the four
-    /// primitive keywords + every name in `self.types`. Used by B3's
-    /// "unknown type" diagnostic.
-    pub(super) fn closest_type_name(&self, query: &str) -> Option<String> {
+    /// The key of the innermost type declared in a block under the source
+    /// name `name` whose scope encloses `name`.
+    pub(super) fn local_type_in_scope(&self, name: &crate::Ident) -> Option<&'a str> {
+        let lowered = self.ast.lowered_local_types.as_ref()?;
+        lowered
+            .scopes
+            .iter()
+            .filter(|(key, scope)| display_type_name(key) == name.name && scope.encloses(name.span))
+            .max_by_key(|(_, scope)| scope.start)
+            .map(|(key, _)| key.as_str())
+    }
+
+    /// The type to suggest for the unknown type `name`: the closest of the
+    /// primitive keywords and the types in scope where `name` is written. A
+    /// type declared in a block is in scope only in that block, and goes by
+    /// its source name.
+    pub(super) fn closest_type_name(&self, name: &crate::Ident) -> Option<String> {
         const BUILTINS: [&str; 5] = ["number", "string", "boolean", "void", "never"];
-        let user_types: Vec<&str> = self.types.iter_names().collect();
-        did_you_mean::closest_match(query, BUILTINS.into_iter().chain(user_types)).map(String::from)
+        let scopes = self
+            .ast
+            .lowered_local_types
+            .as_ref()
+            .map(|lowered| &lowered.scopes);
+        let user_types: Vec<&str> = self
+            .types
+            .iter_names()
+            .filter_map(|type_name| {
+                if !is_local_type_name(type_name) {
+                    return Some(type_name);
+                }
+                let scope = scopes?.get(type_name)?;
+                scope
+                    .encloses(name.span)
+                    .then(|| display_type_name(type_name))
+            })
+            .collect();
+        did_you_mean::closest_match(&name.name, BUILTINS.into_iter().chain(user_types))
+            .map(String::from)
     }
 
     /// Report a field that does not exist on `receiver_ty` — the single place
@@ -881,7 +980,7 @@ impl<'a> Inferer<'a> {
         // parameters shown are the ones the caller actually has to pass.
         let help = self.format_signature(SignatureKind::Method {
             receiver_ty,
-            name,
+            member: crate::MemberKey::Named(name),
             sig,
         });
         self.error_with_help(
@@ -921,7 +1020,7 @@ impl<'a> Inferer<'a> {
         };
         let help = self.format_signature(SignatureKind::Method {
             receiver_ty,
-            name,
+            member: crate::MemberKey::Named(name),
             sig: &sig,
         });
         self.error_with_help(
@@ -1018,6 +1117,35 @@ impl<'a> Inferer<'a> {
         );
     }
 
+    pub(super) fn report_unassigned_local_read(&mut self, name: &crate::Ident, span: Span) -> bool {
+        let Some(entry) = self.visible_local(&name.name) else {
+            return false;
+        };
+        if !entry.requires_assignment || !self.reachable {
+            return false;
+        }
+        let path = narrowing::ReferencePath::root(narrowing::BindingId::Local {
+            name: name.name.clone(),
+            decl_scope: entry.decl_scope,
+        });
+        if self
+            .narrow_scopes
+            .iter()
+            .any(|env| env.definitely_assigned.contains(&path))
+        {
+            return false;
+        }
+        self.error_with_help(
+            span,
+            format!("variable `{}` is used before being assigned", name.name),
+            vec![format!(
+                "assign `{}` on every path before reading it, or declare it with `| undefined`",
+                name.name
+            )],
+        );
+        true
+    }
+
     /// A field read on a receiver that carries no fields at all. Attaches the
     /// type's definition plus, when the receiver lost a narrowing, the hint
     /// naming what killed it. A nullable receiver gets the guard rewrite *instead
@@ -1103,9 +1231,6 @@ impl<'a> Inferer<'a> {
                     "`{name}` is a method on `{missing}`, and a union receiver reads only fields"
                 )
             }
-            MemberFieldMiss::HostDispatched => format!(
-                "`{name}` on `{missing}` is a built-in property, which a union receiver cannot reach"
-            ),
         };
         let mut help = vec![
             self.format_definition(missing),
@@ -1142,8 +1267,8 @@ impl<'a> Inferer<'a> {
         rw_op: Option<RwOp>,
     ) {
         use super::lookup::MemberFieldMiss;
-        // The same gate the read side applies before it treats a receiver as a
-        // union of shapes. A union carrying `null` or a primitive fails for a
+        // Writes still require structural field carriers, even though reads
+        // also accept built-in properties. A union carrying `null` or a primitive fails for a
         // different reason — that member has no fields at all — and the
         // narrow-to-one-member advice below would name `instanceof` at a
         // receiver whose fix is a null check.
@@ -1176,13 +1301,6 @@ impl<'a> Inferer<'a> {
             Some((missing, MemberFieldMiss::Method)) => (
                 format!(
                     "`{field}` is a method on `{missing}`; methods are fixed at their declaration"
-                ),
-                Some(missing),
-            ),
-            Some((missing, MemberFieldMiss::HostDispatched)) => (
-                format!(
-                    "`{field}` on `{missing}` is a built-in property, which a union receiver \
-                     cannot assign through"
                 ),
                 Some(missing),
             ),
@@ -1602,7 +1720,7 @@ impl<'a> Inferer<'a> {
     /// Remove the generic "expected `T`, got `U`" an expression reported under
     /// its contextual type, when the caller reports the same mismatch better.
     pub(super) fn drop_contextual_mismatch(&mut self, span: Span, expected: &Type, got: &Type) {
-        let message = mismatch_message(&expected, &got);
+        let message = self.mismatch_message(expected, got);
         if let Some(index) = self
             .diagnostics
             .iter()
@@ -1667,6 +1785,103 @@ impl<'a> Inferer<'a> {
         } else if !super::narrowing::condition_compatible(ty) {
             self.error_non_condition_type(span, ty);
         }
+    }
+}
+
+#[cfg(test)]
+mod missing_import_tests {
+    use super::super::test_support::run_with_packages;
+    use crate::{PackageDeclaration, Type, TypeKind, TypeSymbol};
+
+    fn package(name: &str) -> PackageDeclaration {
+        let mut package = crate::stdlib::uuid::package_declaration();
+        package.package_name = name.into();
+        package.types.insert(
+            "Contact".into(),
+            TypeSymbol {
+                name: "Contact".into(),
+                mangled_name: crate::mangle::package_symbol(name, "Contact"),
+                declaration_span: crate::Span::at(crate::FileId(0)),
+                kind: TypeKind::Alias {
+                    generics: Default::default(),
+                    ty: Type::String,
+                    doc: None,
+                },
+            },
+        );
+        package
+    }
+
+    #[test]
+    fn named_export_imports_are_sorted_and_include_scoped_packages() {
+        let z = package("@appworld/z");
+        let a = package("@appworld/a");
+        let (_, diagnostics) = run_with_packages("function main(): void { v4(); }", &[&z, &a]);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let help = &diagnostics[0].help;
+        assert_eq!(help.len(), 2, "{help:?}");
+        assert!(help[0].contains("import { v4 } from \"@appworld/a\";"));
+        assert!(help[1].contains("import { v4 } from \"@appworld/z\";"));
+    }
+
+    #[test]
+    fn type_exports_suggest_imports_and_the_suggested_import_resolves() {
+        let package = package("@appworld/phone");
+        let (_, diagnostics) =
+            run_with_packages("function main(value: Contact): void {}", &[&package]);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].message, "unknown type `Contact`");
+        assert!(
+            diagnostics[0]
+                .help
+                .iter()
+                .any(|h| h.contains("import { Contact } from \"@appworld/phone\";"))
+        );
+        let (_, diagnostics) = run_with_packages(
+            "import { Contact } from \"@appworld/phone\"; function main(value: Contact): void {}",
+            &[&package],
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn namespace_imports_match_any_scope_in_sorted_order() {
+        let z = package("@z/phone");
+        let a = package("@appworld/phone");
+        let (_, diagnostics) = run_with_packages(
+            "function main(): void { phone.v4(); phone.v4(); }",
+            &[&z, &a],
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let help = &diagnostics[0].help;
+        assert_eq!(help.len(), 2, "{help:?}");
+        assert!(help[0].contains("import phone from \"@appworld/phone\";"));
+        assert!(help[1].contains("import phone from \"@z/phone\";"));
+    }
+
+    #[test]
+    fn value_and_type_spaces_do_not_suggest_each_others_exports() {
+        let package = package("@appworld/phone");
+        let (_, diagnostics) =
+            run_with_packages("function main(value: v4): void { Contact(); }", &[&package]);
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.help.iter().all(|h| !h.contains("@appworld/phone")))
+        );
+    }
+
+    #[test]
+    fn existing_typo_help_precedes_an_exact_export_match() {
+        let package = package("@appworld/phone");
+        let (_, diagnostics) = run_with_packages(
+            "function main(): void { const v44 = 1; v4(); }",
+            &[&package],
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].help[0], "did you mean `v44`?");
+        assert!(diagnostics[0].help[1].contains("import { v4 }"));
     }
 }
 

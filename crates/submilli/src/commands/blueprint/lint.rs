@@ -32,7 +32,7 @@ use submilli_build::{CapabilitySchema, PackageStore};
 use super::capability::action_label;
 use super::capability_names::{UnlistedName, did_you_mean, unlisted_name};
 use super::declared_packages::{self, DeclaredPackages};
-use super::file::{has_capability_rule, has_matching_rule};
+use super::file::{has_capability_rule, rules_allow_requirement};
 use super::package_configuration::missing_package_configuration_warnings;
 use submilli_shared::blueprint_validation::unreported_field_errors;
 
@@ -126,6 +126,8 @@ fn inspect_blueprint(blueprint: &Blueprint) -> LintFindings {
     errors.extend(duplicate_rule_name_errors(blueprint));
 
     let mut warnings = Vec::from_iter(default_allow_warning(blueprint));
+    warnings.extend(deprecated_default_warning(blueprint));
+    warnings.extend(ask_rule_warnings(blueprint));
     warnings.extend(unreachable_main_rule_warnings(blueprint));
     warnings.extend(shadowed_rule_warnings(blueprint));
     warnings.extend(uppercase_field_warnings(blueprint));
@@ -202,7 +204,7 @@ fn collect_requires_findings(
     fixes: &mut Vec<MissingRequiresRule>,
 ) {
     for required in &capabilities.requires {
-        if has_matching_rule(
+        if rules_allow_requirement(
             blueprint,
             package,
             &required.capability,
@@ -214,12 +216,13 @@ fn collect_requires_findings(
             .filter
             .as_deref()
             .map_or(String::new(), |filter| format!(" with filter `{filter}`"));
-        // A different rule for the same capability is the operator narrowing or
-        // denying the package on purpose; `--fix` must not append the broad rule
-        // behind it, which would match whatever the narrowed rule leaves out.
+        // A different rule for the same capability, or one that denies or asks,
+        // is the operator narrowing or refusing the package on purpose; `--fix`
+        // must not append the broad rule behind it, which would match whatever
+        // the earlier rule leaves out.
         if has_capability_rule(blueprint, package, &required.capability) {
             warnings.push(format!(
-                "package `{package}` requires `{}`{filter}; `permissions.{package}` grants it differently, so the package's calls outside those rules are denied",
+                "package `{package}` requires `{}`{filter}; `permissions.{package}` grants it differently or doesn't allow it, so some of those calls are denied or wait for approval",
                 required.capability
             ));
             continue;
@@ -239,7 +242,7 @@ fn collect_requires_findings(
 
 fn apply_fixes(blueprint: &mut Blueprint, fixes: Vec<MissingRequiresRule>) -> anyhow::Result<()> {
     for fix in fixes {
-        if has_matching_rule(
+        if rules_allow_requirement(
             blueprint,
             &fix.caller,
             &fix.capability,
@@ -281,10 +284,52 @@ fn parse_filter(filter: &str) -> Result<FilterExpr, serde_yml::Error> {
 fn default_allow_warning(blueprint: &Blueprint) -> Option<String> {
     (blueprint.default_action == Some(DefaultAction::Allow)).then(|| {
         "`default: allow` makes every capability allowed unless explicitly denied; \
-         prefer `default: deny` (or `ask-human`) with explicit `allow` rules for the \
-         capabilities the script actually needs"
+         prefer `default: deny` with explicit `allow` rules for the capabilities the \
+         script actually needs"
             .to_string()
     })
+}
+
+/// `default: ask-human` once meant deny and still does; asking on every call no
+/// rule matches is never what a blueprint wants.
+fn deprecated_default_warning(blueprint: &Blueprint) -> Option<String> {
+    (blueprint.default_action == Some(DefaultAction::AskHuman)).then(|| {
+        "`default: ask-human` is deprecated and denies every call no rule matches; write \
+         `default: deny`, with an `ask-human` rule for each capability that needs approval"
+            .to_string()
+    })
+}
+
+/// Ask rules where a call cannot wait for its approver, so a matching call is
+/// denied instead.
+fn ask_rule_warnings(blueprint: &Blueprint) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (caller, rules) in &blueprint.permissions {
+        for (position, rule) in (1..).zip(rules) {
+            if !rule.action.asks() {
+                continue;
+            }
+            let action = action_label(rule.action);
+            let label = format!(
+                "rule {position} under `{caller}` (`{}`, `{action}`)",
+                rule.capability
+            );
+            let entry = interpreter::stdlib::capabilities::find(&rule.capability);
+            if entry.is_some_and(|entry| !entry.can_ask()) {
+                warnings.push(format!(
+                    "{label} can never ask: a `{}` call cannot wait for approval, so a call it \
+                     matches is denied",
+                    rule.capability
+                ));
+            } else if rule.capability.starts_with("fs.") {
+                warnings.push(format!(
+                    "{label}: the `submilli:code` library reads and writes files without \
+                     waiting for approval, so its calls this rule matches are denied"
+                ));
+            }
+        }
+    }
+    warnings
 }
 
 /// Rules under `main:` for a capability the runtime refuses to `main` outright.
@@ -446,6 +491,10 @@ fn unlisted_capability_warnings(blueprint: &Blueprint, packages: &DeclaredPackag
                         .map(|dependent| format!("`permissions.{dependent}`"))
                         .collect::<Vec<_>>()
                         .join(" or ")
+                ),
+                UnlistedName::Unreachable { provider } => format!(
+                    "{rule_label} never matches: `{provider}` provides it, but `{caller}` \
+                     neither provides it nor directly depends on its provider"
                 ),
                 UnlistedName::Unknown { near } => format!(
                     "{rule_label} never matches: no standard-library operation, declared \

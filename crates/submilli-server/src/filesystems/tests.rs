@@ -552,14 +552,24 @@ async fn code_tools_use_durable_updates_and_transient_observations() {
 }
 
 #[tokio::test]
-async fn durable_backend_refuses_unprepared_recursive_mutations() {
+async fn durable_backend_creates_recursive_directories() {
     let fixture = Fixture::new().await;
+    let root = fixture.filesystem.vfs().root();
+    std::fs::write(root.join("file"), b"keep").unwrap();
     let source = r#"import { mkdir } from "submilli:fs";
-        function main(): void { mkdir("/unprepared/child", true); }"#;
-    assert!(run_backend(&fixture, source).await.is_err());
-    assert!(std::fs::read(fixture.filesystem.vfs().root().join("unprepared/child")).is_err());
+        function main(): void {
+            mkdir("/memory/subject/notes", { recursive: true });
+            mkdir("/memory/subject/notes", { recursive: true });
+            let refused = false;
+            try { mkdir("/file/notes", { recursive: true }); } catch (error: Error) { refused = true; }
+            assert(refused);
+        }"#;
+    run_backend(&fixture, source).await.unwrap();
+    assert!(root.join("memory/subject/notes").is_dir());
+    assert_eq!(std::fs::read(root.join("file")).unwrap(), b"keep");
     let mut unit = fixture.units()().await.unwrap();
-    assert_eq!(unit.journal_entry_count(&fixture.run).await.unwrap(), 0);
+    // Placement rejects the file parent before a mutation enters the journal.
+    assert_eq!(unit.journal_entry_count(&fixture.run).await.unwrap(), 2);
 }
 
 async fn sole_operation_id(fixture: &Fixture) -> EffectId {
@@ -625,7 +635,7 @@ async fn durable_refusals_remain_catchable_in_guest_code() {
     let source = r#"import { mkdir } from "submilli:fs";
         function main(): void {
             let caught = false;
-            try { mkdir("/existing", false); } catch (error: Error) { caught = true; }
+            try { mkdir("/existing", { recursive: false }); } catch (error: Error) { caught = true; }
             assert(caught, "a recorded preflight refusal is catchable");
         }"#;
     run_backend(&fixture, source).await.unwrap();
@@ -643,7 +653,7 @@ async fn durable_listing_keeps_native_sizes_and_consecutive_subtrees() {
     let source = r#"import { list } from "submilli:fs";
         function main(): void {
             let sequence = "";
-            for (const entry of list("/", true)) {
+            for (const entry of list("/", { recursive: true })) {
                 if (entry.kind !== "file") { assert(entry.size === 0, "non-file size"); }
                 sequence += entry.name + ",";
             }
@@ -692,7 +702,7 @@ async fn durable_append_and_eager_listing_admit_their_own_fuel() {
         std::fs::write(root.join(format!("entry-{index}")), "").unwrap();
     }
     let listing = r#"import { list } from "submilli:fs";
-        function main(): void { list("/", false); }"#;
+        function main(): void { list("/", { recursive: false }); }"#;
     let error = run_backend_fueled(&fixture, listing, Some(10_000))
         .await
         .unwrap_err();
@@ -707,7 +717,7 @@ async fn durable_mutations_do_not_scan_unrelated_files_for_quota() {
         std::fs::write(root.join(format!("entry-{index}")), "").unwrap();
     }
     let source = r#"import { mkdir } from "submilli:fs";
-        function main(): void { mkdir("/created", false); }"#;
+        function main(): void { mkdir("/created", { recursive: false }); }"#;
     run_backend_fueled(&fixture, source, Some(10_000))
         .await
         .unwrap();

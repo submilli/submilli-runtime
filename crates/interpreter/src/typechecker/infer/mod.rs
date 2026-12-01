@@ -6,11 +6,13 @@ pub(crate) mod assignable;
 mod best_common_type;
 mod binding_analysis;
 mod classes;
-mod closure_arity;
 mod comparable;
 mod comparison_operand;
+mod constraint_literals;
+mod constraints;
 mod diagnostics;
 mod enums;
+mod evolving;
 mod exports;
 pub mod expr;
 mod format_definition;
@@ -22,12 +24,16 @@ mod globals;
 mod iife;
 mod import_graph;
 mod imports;
+pub(in crate::typechecker) use imports::checker_view;
 mod inference_sources;
 mod instantiated_literals;
 mod likely_mistakes;
 mod literal_freshness;
 mod literal_prebinding;
 mod lookup;
+mod method_relations;
+mod mismatch;
+mod missing_reads;
 pub(in crate::typechecker) mod module_symbols;
 mod namespace_symbol;
 mod narrow_scopes;
@@ -35,9 +41,11 @@ pub mod narrowing;
 mod nested_functions;
 mod object_normalization;
 mod object_statics;
+mod overloads;
 mod param_defaults;
 mod predicate_envs;
 mod records;
+pub(in crate::typechecker) use records::prelude_index_is_descriptive;
 mod reserved;
 mod resolve_type;
 mod scopes;
@@ -47,12 +55,14 @@ pub mod stmt;
 mod switch_stmt;
 pub(crate) mod type_aliases;
 mod type_diff;
-mod type_namespace;
+pub(in crate::typechecker) mod type_namespace;
 mod type_predicate;
-mod type_registry;
+pub(in crate::typechecker) mod type_registry;
 mod union_call;
+pub(crate) mod utility_types;
 mod value_operand;
 pub(crate) mod variance;
+mod virtual_values;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -133,6 +143,7 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
     crate::tree_height::check_syntax(ast)
         .map_err(|failure| failure.with_stage(CompilerStage::Infer))?;
     validate_lowered_patterns(ast)?;
+    validate_lowered_local_types(ast)?;
     check_declaration_types(packages.iter().chain(transitive).copied())?;
     let visible: Vec<_> = packages
         .iter()
@@ -154,10 +165,13 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
     let bindings = binding_analysis::analyze(ast)?;
     let mut tc = Inferer {
         source,
+        diagnostic_sources: None,
         package_name,
         ast,
         typed_ast: TypedAst::with_package(package_name),
-        diagnostics: bindings.diagnostics,
+        diagnostics: local_type_diagnostics(ast)
+            .chain(bindings.diagnostics)
+            .collect(),
         top_symbols: BTreeMap::new(),
         imported_values: std::collections::HashSet::new(),
         types: TypeNamespace::new(),
@@ -191,11 +205,16 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
         invoked_body_exit: None,
         prebinding_parameter_types: false,
         captured_mutators: bindings.mutators,
+        captured_locals: bindings.captured_locals,
+        pending_read: None,
+        missable_reads: Default::default(),
+        maybe_missing_uses: Default::default(),
+        missable_chains: Default::default(),
         function_written_globals: bindings.function_written_globals,
         arithmetic_targets: bindings.arithmetic_targets,
         arithmetic_written_globals: bindings.arithmetic_written_globals,
         last_assignments: bindings.last_assignments,
-        grown_bindings: bindings.grown_bindings,
+        evolving_bindings: bindings.evolving_bindings,
         nested_function_creation_points: bindings.nested_function_creation_points,
         nested_functions: Vec::new(),
         nested_function_bodies: Vec::new(),
@@ -236,9 +255,13 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
         held_arguments: BTreeMap::new(),
         pending_static_receiver: None,
         values_widening_candidates: BTreeSet::new(),
+        array_elements_typed_alone: false,
         literal_argument_inference: None,
         generics_in_scope: Vec::new(),
         body_instantiations: Vec::new(),
+        generic_constraints: BTreeMap::new(),
+        constraint_literal_scopes: Vec::new(),
+        pending_constraint_checks: None,
         next_generic_param_id: 0,
         packages_by_name,
         type_only_packages: transitive
@@ -261,13 +284,21 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
         namespace_bindings: BTreeMap::new(),
         namespace_symbols: BTreeMap::new(),
         loop_depth: 0,
-        loop_invalidations: Default::default(),
+        loop_entry_adjustments: Default::default(),
+        loop_direct_evolving_reads: Vec::new(),
         switch_depth: 0,
         pending_joins: Vec::new(),
         pending_aliases: BTreeMap::new(),
         pending_index_checks: None,
         field_narrowing_checks: BTreeMap::new(),
+        complete_runtime_type_tests: BTreeSet::new(),
+        partial_runtime_type_tests: BTreeMap::new(),
+        recorded_generic_validator_keys: BTreeSet::new(),
         alias_resolution_stack: Vec::new(),
+        unbound_types: BTreeSet::new(),
+        binding_types: Vec::new(),
+        resolving_method_signature: false,
+        forward_forms: Vec::new(),
         type_resolution_depth: 0,
         type_limits: Default::default(),
         diagnostic_failure: Default::default(),
@@ -355,6 +386,15 @@ pub fn infer_package<'a>(
     }
 }
 
+/// The rule pass package inference ends with: the tree, the package and the
+/// declarations it was inferred against.
+type PackageRules = fn(
+    &TypedAst,
+    &PackageDeclaration,
+    &[&PackageDeclaration],
+) -> Result<Vec<Diagnostic>, CompileError>;
+
+/// Infers a package and runs every rule, TypeScript's and Submilli's.
 pub fn infer_package_checked<'a>(
     package_name: &'a str,
     root_module: ModulePath,
@@ -363,6 +403,59 @@ pub fn infer_package_checked<'a>(
     external_packages: BTreeMap<String, PackageDeclaration>,
     transitive_packages: BTreeMap<String, PackageDeclaration>,
 ) -> Result<(TypedAst, PackageDeclaration, Vec<Diagnostic>), CompileError> {
+    infer_package_with_rules(
+        package_name,
+        root_module,
+        modules,
+        sources,
+        external_packages,
+        transitive_packages,
+        crate::typechecker::rules::check_package,
+    )
+    .map(|(typed_ast, declaration, diagnostics, _)| (typed_ast, declaration, diagnostics))
+}
+
+/// Infers a package and runs only TypeScript's rules: the engine front end's
+/// share. The engine runs Submilli's rules on the result.
+pub(crate) fn infer_package_typescript<'a>(
+    package_name: &'a str,
+    root_module: ModulePath,
+    modules: Vec<(ModulePath, crate::FileId, &'a Ast)>,
+    sources: &'a crate::Sources,
+    external_packages: BTreeMap<String, PackageDeclaration>,
+    transitive_packages: BTreeMap<String, PackageDeclaration>,
+) -> Result<(TypedAst, PackageDeclaration, Vec<Diagnostic>, Inferred), CompileError> {
+    infer_package_with_rules(
+        package_name,
+        root_module,
+        modules,
+        sources,
+        external_packages,
+        transitive_packages,
+        crate::typechecker::rules::check_package_typescript,
+    )
+}
+
+/// How far package inference got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inferred {
+    /// Every module was inferred and the rule pass ran.
+    Complete,
+    /// Inference stopped at an error before building the whole tree (a
+    /// missing root module, a failed import graph, an interface inheritance
+    /// error), and no rule ran. The tree is not fit for any later pass.
+    Stopped,
+}
+
+fn infer_package_with_rules<'a>(
+    package_name: &'a str,
+    root_module: ModulePath,
+    modules: Vec<(ModulePath, crate::FileId, &'a Ast)>,
+    sources: &'a crate::Sources,
+    external_packages: BTreeMap<String, PackageDeclaration>,
+    transitive_packages: BTreeMap<String, PackageDeclaration>,
+    rules: PackageRules,
+) -> Result<(TypedAst, PackageDeclaration, Vec<Diagnostic>, Inferred), CompileError> {
     check_declaration_types(
         external_packages
             .values()
@@ -389,6 +482,7 @@ pub fn infer_package_checked<'a>(
             TypedAst::with_package(package_name),
             PackageDeclaration::with_package(package_name),
             diagnostics,
+            Inferred::Stopped,
         ));
     }
 
@@ -420,11 +514,11 @@ pub fn infer_package_checked<'a>(
             TypedAst::with_package(package_name),
             PackageDeclaration::with_package(package_name),
             diagnostics,
+            Inferred::Stopped,
         ));
     };
 
     let mut inferred_modules: BTreeMap<ModulePath, ModuleSymbols> = BTreeMap::new();
-    let mut module_exports: BTreeMap<ModulePath, Vec<crate::ExportEntry>> = BTreeMap::new();
     let mut root_public_exports = Vec::new();
     let mut package_declaration = PackageDeclaration::with_package(package_name);
     let first_module = order.first().ok_or_else(|| {
@@ -456,6 +550,7 @@ pub fn infer_package_checked<'a>(
         .collect();
     let mut tc = Inferer {
         source: first_source,
+        diagnostic_sources: Some(sources),
         package_name,
         ast: first_ast,
         typed_ast: TypedAst::with_package(package_name),
@@ -493,11 +588,16 @@ pub fn infer_package_checked<'a>(
         invoked_body_exit: None,
         prebinding_parameter_types: false,
         captured_mutators: Default::default(),
+        captured_locals: Default::default(),
+        pending_read: None,
+        missable_reads: Default::default(),
+        maybe_missing_uses: Default::default(),
+        missable_chains: Default::default(),
         function_written_globals: Default::default(),
         arithmetic_targets: Default::default(),
         arithmetic_written_globals: Default::default(),
         last_assignments: Default::default(),
-        grown_bindings: Default::default(),
+        evolving_bindings: Default::default(),
         nested_function_creation_points: Default::default(),
         nested_functions: Vec::new(),
         nested_function_bodies: Vec::new(),
@@ -538,9 +638,13 @@ pub fn infer_package_checked<'a>(
         held_arguments: BTreeMap::new(),
         pending_static_receiver: None,
         values_widening_candidates: BTreeSet::new(),
+        array_elements_typed_alone: false,
         literal_argument_inference: None,
         generics_in_scope: Vec::new(),
         body_instantiations: Vec::new(),
+        generic_constraints: BTreeMap::new(),
+        constraint_literal_scopes: Vec::new(),
+        pending_constraint_checks: None,
         next_generic_param_id: 0,
         packages_by_name,
         type_only_packages,
@@ -555,18 +659,27 @@ pub fn infer_package_checked<'a>(
         namespace_bindings: BTreeMap::new(),
         namespace_symbols: BTreeMap::new(),
         loop_depth: 0,
-        loop_invalidations: Default::default(),
+        loop_entry_adjustments: Default::default(),
+        loop_direct_evolving_reads: Vec::new(),
         switch_depth: 0,
         pending_joins: Vec::new(),
         pending_aliases: BTreeMap::new(),
         pending_index_checks: None,
         field_narrowing_checks: BTreeMap::new(),
+        complete_runtime_type_tests: BTreeSet::new(),
+        partial_runtime_type_tests: BTreeMap::new(),
+        recorded_generic_validator_keys: BTreeSet::new(),
         alias_resolution_stack: Vec::new(),
+        unbound_types: BTreeSet::new(),
+        binding_types: Vec::new(),
+        resolving_method_signature: false,
+        forward_forms: Vec::new(),
         type_resolution_depth: 0,
         type_limits: Default::default(),
         diagnostic_failure: Default::default(),
     };
 
+    tc.typed_ast.package_root_module = Some(root_module.clone());
     for module in order {
         let (file, ast) = module_map.get(&module).copied().ok_or_else(|| {
             CompileError::from(inference_failure("module absent from inference map"))
@@ -586,7 +699,6 @@ pub fn infer_package_checked<'a>(
                 .with_prior_diagnostics(&tc.diagnostics)
                 .with_prior_diagnostics(&diagnostics)
         })?;
-        let starts = ModuleTypedAstStarts::new(&tc.typed_ast);
         tc.reset_for_package_module(source, ast, module.clone(), &inferred_modules)
             .map_err(|error| {
                 error
@@ -622,7 +734,12 @@ pub fn infer_package_checked<'a>(
                 .with_prior_diagnostics(&diagnostics)
             })?;
             diagnostics.extend(tc.diagnostics);
-            return Ok((tc.typed_ast, package_declaration, diagnostics));
+            return Ok((
+                tc.typed_ast,
+                package_declaration,
+                diagnostics,
+                Inferred::Stopped,
+            ));
         }
         tc.infer_global_variables().map_err(|fatal| {
             CompileError {
@@ -652,7 +769,6 @@ pub fn infer_package_checked<'a>(
                     .insert(f.mangled_name.clone());
             }
         }
-        diagnose_package_main_since(&tc.typed_ast, starts.functions, &mut tc.diagnostics);
         // A limit recorded in this module must not be reported against the next.
         tc.resolve_package_export_statements()
             .and_then(|()| tc.type_size_checkpoint(None))
@@ -693,12 +809,19 @@ pub fn infer_package_checked<'a>(
                     }
                     .with_prior_diagnostics(&diagnostics)
                 })?;
+            tc.record_function_invoke(&package_declaration)
+                .map_err(|fatal| {
+                    CompileError {
+                        diagnostics: tc.diagnostics.clone(),
+                        fatal: Some(fatal),
+                    }
+                    .with_prior_diagnostics(&diagnostics)
+                })?;
         } else {
             tc.typed_ast
                 .internal_modules
                 .insert(module.clone(), module_symbols.internal_exports());
         }
-        module_exports.insert(module.clone(), exports);
         inferred_modules.insert(module, module_symbols);
     }
 
@@ -737,33 +860,26 @@ pub fn infer_package_checked<'a>(
     }
     tc.typed_ast.exports = root_public_exports;
     package_declaration.refresh_shapes();
-    let module_surfaces = module_exports.iter().filter_map(|(module, exports)| {
-        inferred_modules
-            .get(module)
-            .map(|symbols| crate::typechecker::rules::PackageModuleSurface { symbols, exports })
-    });
     let dependencies: Vec<&PackageDeclaration> = tc
         .packages_by_name
         .values()
         .chain(tc.type_only_packages.values())
         .copied()
         .collect();
-    let rule_diagnostics = crate::typechecker::rules::check_package(
-        package_name,
-        &tc.typed_ast,
-        &package_declaration,
-        tc.resolver(),
-        module_surfaces,
-        &dependencies,
-    )
-    .map_err(|error| {
-        error
-            .with_prior_diagnostics(&tc.diagnostics)
-            .with_prior_diagnostics(&diagnostics)
-    })?;
+    let rule_diagnostics =
+        rules(&tc.typed_ast, &package_declaration, &dependencies).map_err(|error| {
+            error
+                .with_prior_diagnostics(&tc.diagnostics)
+                .with_prior_diagnostics(&diagnostics)
+        })?;
     tc.diagnostics.extend(rule_diagnostics);
     diagnostics.extend(tc.diagnostics);
-    Ok((tc.typed_ast, package_declaration, diagnostics))
+    Ok((
+        tc.typed_ast,
+        package_declaration,
+        diagnostics,
+        Inferred::Complete,
+    ))
 }
 
 /// The non-entry modules of the package a test file belongs to, which the test
@@ -783,40 +899,6 @@ pub(crate) struct TestModules<'a> {
 pub(crate) struct TestModule {
     pub(crate) declaration: PackageDeclaration,
     pub(crate) unexported: BTreeSet<String>,
-}
-
-#[derive(Clone, Copy)]
-struct ModuleTypedAstStarts {
-    functions: usize,
-}
-
-impl ModuleTypedAstStarts {
-    fn new(ast: &TypedAst) -> Self {
-        Self {
-            functions: ast.functions.len(),
-        }
-    }
-}
-
-fn diagnose_package_main_since(
-    ast: &TypedAst,
-    functions_start: usize,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    for function in ast.functions.iter().skip(functions_start) {
-        if function.name.name == "main" {
-            diagnostics.push(Diagnostic {
-                severity: crate::Severity::Error,
-                span: function.name.span,
-                message: "packages cannot declare main".to_string(),
-                help: vec![
-                    "remove `main`; packages are libraries and export named declarations instead"
-                        .to_string(),
-                ],
-                notes: Vec::new(),
-            });
-        }
-    }
 }
 
 pub(super) struct ValueEntry {
@@ -912,6 +994,7 @@ pub(super) struct Inferer<'a> {
     /// A preliminary initializer pass does not recursively start more trials.
     prebinding_parameter_types: bool,
     pub(super) source: &'a str,
+    diagnostic_sources: Option<&'a crate::Sources>,
     pub(super) package_name: &'a str,
     pub(super) ast: &'a Ast,
     pub(super) typed_ast: TypedAst,
@@ -928,6 +1011,21 @@ pub(super) struct Inferer<'a> {
     pub(super) narrow_scopes: Vec<narrowing::NarrowEnv>,
     /// Bindings reassigned inside closures; narrowings on these paths are dropped (a closure could invalidate the narrowing between check and use).
     pub(super) captured_mutators: std::collections::HashSet<(String, Span)>,
+    /// Declarations, by name span, of the locals a nested function reads or
+    /// writes; see [`binding_analysis::Analysis::captured_locals`].
+    pub(super) captured_locals: std::collections::HashSet<Span>,
+    /// What the expression being inferred reads, for `infer_expr` to record
+    /// against the node it pushes; see [`missing_reads`].
+    pub(super) pending_read: Option<missing_reads::PendingRead>,
+    /// Index reads, and reads through an index signature, that may find no
+    /// value; see [`missing_reads`].
+    pub(super) missable_reads: std::collections::BTreeSet<crate::ExprId>,
+    /// Reads of a local that may hold a missing read; see [`missing_reads`].
+    pub(super) maybe_missing_uses: std::collections::BTreeSet<crate::ExprId>,
+    /// Optional chains among `missable_reads`, and where each may find no
+    /// value; see [`missing_reads::MissableChain`].
+    pub(super) missable_chains:
+        std::collections::BTreeMap<crate::ExprId, missing_reads::MissableChain>,
     /// Module-level names some function body writes; top-level code may call
     /// that function between a guard on the name and its use.
     pub(super) function_written_globals: std::collections::HashSet<String>,
@@ -936,8 +1034,7 @@ pub(super) struct Inferer<'a> {
     pub(super) arithmetic_targets: std::collections::HashSet<(String, Span)>,
     pub(super) arithmetic_written_globals: std::collections::HashSet<String>,
     pub(super) last_assignments: std::collections::HashMap<Span, u32>,
-    /// See `binding_analysis::Analysis::grown_bindings`.
-    pub(super) grown_bindings: std::collections::HashSet<Span>,
+    pub(super) evolving_bindings: std::collections::HashSet<Span>,
     /// From the binding analysis: nested functions that capture a local of
     /// their block, by name span, with the last declared of those locals. See
     /// [`nested_functions`].
@@ -955,7 +1052,7 @@ pub(super) struct Inferer<'a> {
     /// a `!` narrowed to `null`, which TypeScript types by its declaration.
     pub(super) declared_read: Option<narrowing::ReferencePath>,
     /// All clause writes, including terminating branches, for exceptional entry.
-    pub(super) clause_write_scopes: Vec<std::collections::BTreeSet<narrowing::ReferencePath>>,
+    pub(super) clause_write_scopes: Vec<narrowing::ClauseWrites>,
     /// Writes carried by normal flow and used when joining branch exits.
     pub(super) assigned_scopes: Vec<std::collections::BTreeSet<narrowing::ReferencePath>>,
     pub(super) tombstone_scopes:
@@ -1051,7 +1148,9 @@ pub(super) struct Inferer<'a> {
     pub(super) rejected_class_names: BTreeSet<String>,
     /// Source-declared cycles already diagnosed during signature validation.
     pub(super) invalid_class_hierarchies: std::collections::BTreeSet<crate::MangledName>,
-    pub(super) current_type_predicate: Option<(crate::TypePredicate, String)>,
+    /// The enclosing type guard's predicate and its parameter's declaring
+    /// ident, whose span identifies that binding at each `return`.
+    pub(super) current_type_predicate: Option<(crate::TypePredicate, crate::Ident)>,
     pub(super) inferred_returns: Option<Vec<ReturnedValue>>,
     /// Object literals inferred for their own type rather than checked against
     /// a declared one; see [`inference_sources`].
@@ -1089,10 +1188,19 @@ pub(super) struct Inferer<'a> {
     /// value bound to a candidate: one the candidate fits widens it rather
     /// than mismatching it (`{ v: new Dog(), w: new Animal() }`).
     pub(super) values_widening_candidates: BTreeSet<crate::ExprId>,
+    /// Whether array literal elements are inferred without the type of the
+    /// elements before them as a hint, as tsc infers them: set while an element
+    /// whose inference with that type reported an error is inferred again
+    /// alone (see `Inferer::infer_with_sibling_hint`), so the literals inside it
+    /// are inferred once each.
+    pub(super) array_elements_typed_alone: bool,
     /// The object or tuple literal argument whose slots a generic call is
     /// inferring one at a time; see [`generic::LiteralArgumentInference`].
     pub(super) literal_argument_inference: Option<generic::LiteralArgumentInference>,
-    pub(super) generics_in_scope: Vec<Vec<String>>,
+    pub(super) generics_in_scope: Vec<crate::GenericParameters>,
+    pub(super) generic_constraints: BTreeMap<u32, Type>,
+    constraint_literal_scopes: Vec<constraint_literals::ConstraintLiteralScope>,
+    pub(super) pending_constraint_checks: Option<Vec<constraints::PendingConstraintCheck>>,
     /// Empty during the signature pass; populated with fresh `GenericParam` ids at body entry.
     pub(super) body_instantiations: Vec<BTreeMap<String, Type>>,
     pub(super) packages_by_name: BTreeMap<&'a str, &'a PackageDeclaration>,
@@ -1104,7 +1212,8 @@ pub(super) struct Inferer<'a> {
     pub(super) namespace_bindings: BTreeMap<String, NamespaceBinding<'a>>,
     pub(super) namespace_symbols: BTreeMap<String, NamespaceSymbolSet<'a>>,
     pub(super) loop_depth: u32,
-    loop_invalidations: BTreeMap<crate::StmtId, Vec<stmt::LoopInvalidation>>,
+    loop_entry_adjustments: BTreeMap<crate::StmtId, Vec<stmt::LoopEntryAdjustment>>,
+    loop_direct_evolving_reads: Vec<BTreeSet<narrowing::ReferencePath>>,
     /// `break` accepted when `loop_depth + switch_depth > 0`; `continue` still requires `loop_depth > 0` (switch is transparent to continue).
     pub(super) switch_depth: u32,
     pub(super) pending_joins: Vec<narrowing::PendingJoinFrame>,
@@ -1133,11 +1242,35 @@ pub(super) struct Inferer<'a> {
     /// [`crate::FieldNarrowingCheck`].
     pub(super) field_narrowing_checks:
         BTreeMap<(crate::MangledName, String), crate::FieldNarrowingCheck>,
+    /// Keys in `typed_ast.runtime_type_tests` whose transitive dependency walk
+    /// finished without hitting an enclosing declaration in `active`.
+    pub(super) complete_runtime_type_tests: BTreeSet<Type>,
+    /// Bounded per-type subsumption cache for runtime-test walks whose subtrees
+    /// stopped at one or more enclosing declarations in `active`.
+    pub(super) partial_runtime_type_tests: BTreeMap<Type, Vec<classes::PartialRuntimeTestOutcome>>,
+    /// Canonical `TypeVar`-parameterized validator keys whose standalone root
+    /// runtime-test walk has already started or completed.
+    pub(super) recorded_generic_validator_keys: BTreeSet<Type>,
     /// Names of aliases currently mid-resolution. A reference to a name
     /// already on this stack is a recursion **back-edge** — it resolves
     /// to a lazy [`Type::AliasRef`] instead of inlining the (not-yet-
     /// finished, and for a true cycle infinite) body.
     pub(super) alias_resolution_stack: Vec<String>,
+    /// Interfaces and classes of this module whose members the signature
+    /// pass has not bound yet. A utility, `keyof` or `T[K]` over one stays
+    /// lazy until it is used.
+    pub(super) unbound_types: BTreeSet<String>,
+    /// The interfaces and classes the signature pass is binding now. A
+    /// utility, `keyof` or `T[K]` over one is a cycle (SUB-2154).
+    pub(super) binding_types: Vec<String>,
+    /// Set while a method's or constructor's signature resolves. A reference
+    /// to the type being bound there (`patch(changes: Partial<User>)`) is no
+    /// cycle: run-time checks never expand method types, so it stays lazy.
+    pub(super) resolving_method_signature: bool,
+    /// Forms kept lazy over a declaration bound later, with where each was
+    /// written: checked once every declaration is bound, so a missing member
+    /// or a cycle through them is reported there.
+    pub(super) forward_forms: Vec<(Type, Span)>,
     /// Nested annotation and alias-body resolutions in progress. Alias chains
     /// resolve recursively, so their length is bounded before the stack is.
     pub(super) type_resolution_depth: u32,
@@ -1206,6 +1339,7 @@ impl<'a> Inferer<'a> {
         crate::tree_height::check_syntax(ast)
             .map_err(|failure| failure.with_stage(CompilerStage::Infer))?;
         validate_lowered_patterns(ast)?;
+        validate_lowered_local_types(ast)?;
         self.source = source;
         self.ast = ast;
         self.module = module;
@@ -1220,7 +1354,8 @@ impl<'a> Inferer<'a> {
         self.type_registry = TypeRegistry::new();
         self.scopes = Scopes::default();
         self.narrow_scopes.clear();
-        self.loop_invalidations.clear();
+        self.loop_entry_adjustments.clear();
+        self.loop_direct_evolving_reads.clear();
         self.assigned_scopes.clear();
         self.clause_write_scopes.clear();
         self.tombstone_scopes.clear();
@@ -1233,13 +1368,15 @@ impl<'a> Inferer<'a> {
         }
         let bindings = binding_analysis::analyze(ast)?;
         self.captured_mutators = bindings.mutators;
+        self.captured_locals = bindings.captured_locals;
         self.function_written_globals = bindings.function_written_globals;
         self.arithmetic_targets = bindings.arithmetic_targets;
         self.arithmetic_written_globals = bindings.arithmetic_written_globals;
         self.last_assignments = bindings.last_assignments;
-        self.grown_bindings = bindings.grown_bindings;
+        self.evolving_bindings = bindings.evolving_bindings;
         self.nested_function_creation_points = bindings.nested_function_creation_points;
         self.nested_functions.clear();
+        self.diagnostics.extend(local_type_diagnostics(ast));
         self.diagnostics.extend(bindings.diagnostics);
         self.reachable = true;
         self.unreachable_by_exhaustive_switch = false;
@@ -1253,6 +1390,8 @@ impl<'a> Inferer<'a> {
         self.inferred_returns = None;
         self.generics_in_scope.clear();
         self.body_instantiations.clear();
+        self.generic_constraints.clear();
+        self.pending_constraint_checks = None;
         self.next_generic_param_id = 0;
         self.namespace_bindings.clear();
         self.namespace_symbols.clear();
@@ -1341,6 +1480,7 @@ impl<'a> Inferer<'a> {
                 mangled_name: function.mangled_name.clone(),
                 declaration_span: function.name.span,
                 kind: ValueKind::Function {
+                    overloads: Vec::new(),
                     generics: function.generics.clone(),
                     params: function
                         .params
@@ -1357,6 +1497,14 @@ impl<'a> Inferer<'a> {
                 .entry(symbol.name.clone())
                 .or_insert((false, symbol));
             self.mark_direct_package_export(&function.name.name, exports::ExportNamespace::Value)?;
+        }
+        // The entry call passes a generic `main` these type arguments, as a
+        // generic call passes its own: their runtime tests are recorded alike.
+        // A package's `main` is no entry point (and is an error of its own).
+        if function.name.name == "main" && !self.package_inference {
+            for ty in crate::codegen::entry_type_arguments(&function) {
+                self.record_runtime_type_test(&ty)?;
+            }
         }
         self.typed_ast.functions.push(function);
 
@@ -1387,7 +1535,7 @@ impl<'a> Inferer<'a> {
 /// [`Inferer::resolve_alias_body`] needs to resolve it in isolation.
 pub(super) struct PendingAlias {
     pub(super) name: crate::Ident,
-    pub(super) generics: Vec<String>,
+    pub(super) generics: Vec<crate::TypeParameterAnnotation>,
     pub(super) annotation: crate::TypeAnnotation,
     pub(super) doc: Option<crate::DocComment>,
 }
@@ -1401,6 +1549,33 @@ fn inference_failure(message: &str) -> CompilerFailure {
         span: None,
         message: message.into(),
     }
+}
+
+/// Inference registers named types from the module's top level only, so a
+/// type declared in a block must have been lifted there first.
+fn validate_lowered_local_types(ast: &Ast) -> Result<(), CompileError> {
+    // Once lowered, a type declaration left outside the top level is one no
+    // statement reaches, such as a nested `export` the parser reported and
+    // dropped.
+    if ast.lowered_local_types.is_some() {
+        return Ok(());
+    }
+    match crate::lower_local_types::first_unlifted_type_decl(ast)? {
+        None => Ok(()),
+        Some(span) => Err(CompilerFailure::Internal {
+            stage: CompilerStage::Infer,
+            span: Some(span),
+            message: "a type declared in a block was not lifted to module scope".into(),
+        }
+        .into()),
+    }
+}
+
+/// The diagnostics lifting the module's local types reported.
+fn local_type_diagnostics(ast: &Ast) -> impl Iterator<Item = Diagnostic> + '_ {
+    ast.lowered_local_types
+        .iter()
+        .flat_map(|lowered| lowered.diagnostics.iter().cloned())
 }
 
 fn validate_lowered_patterns(ast: &Ast) -> Result<(), CompileError> {
@@ -1563,24 +1738,10 @@ mod tests {
                 .any(|diagnostic| diagnostic.severity == crate::Severity::Error),
             "{diagnostics:?}"
         );
-        let types = TypeNamespace::new();
-        let registry = TypeRegistry::new();
         let limits = crate::type_size::TypeLimits::with_work_allowance(0);
-        let resolver = assignable::TypeResolver {
-            types: &types,
-            registry: &registry,
-            limits: &limits,
-            strict_subtype: false,
-        };
-        let error = crate::typechecker::rules::check_package(
-            "@test/resource",
-            &typed_ast,
-            &package,
-            resolver,
-            std::iter::empty(),
-            &[],
-        )
-        .unwrap_err();
+        let error =
+            crate::typechecker::rules::check_package_rules(&typed_ast, &package, &[], &limits)
+                .unwrap_err();
         assert!(
             matches!(
                 error.fatal,
@@ -1607,8 +1768,9 @@ mod tests {
             crate::mangle::prelude("value"),
             Type::Array(Box::new(Type::Number)),
         );
-        let (result, _) =
-            crate::type_walk::tests::observe(Some(0), || check_declaration_types([&declaration]));
+        let (result, _) = submilli_front_end::type_walk::test_support::observe(Some(0), || {
+            check_declaration_types([&declaration])
+        });
         let failure = result.unwrap_err();
         assert!(matches!(
             failure,
@@ -1941,6 +2103,8 @@ pub(super) fn type_limit_at(
 
 /// A value an unannotated function literal's `return` gives.
 pub(super) struct ReturnedValue {
+    /// Original expression, used to distinguish fresh object literals from typed values.
+    pub(super) source: Option<crate::ExprId>,
     /// The value's type as inferred, its literal types kept.
     pub(super) ty: Type,
     /// The value's type when it is the function's only return, a fresh
@@ -1955,6 +2119,7 @@ impl ReturnedValue {
     /// The `undefined` a bare `return` gives.
     pub(super) fn undefined(span: Span) -> Self {
         Self {
+            source: None,
             ty: Type::Undefined,
             widened: Type::Undefined,
             fresh: BTreeSet::new(),

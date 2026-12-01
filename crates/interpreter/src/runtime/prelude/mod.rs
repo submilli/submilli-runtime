@@ -20,6 +20,7 @@ pub(crate) mod collection;
 pub(crate) mod console;
 pub mod declaration;
 pub(crate) mod error;
+pub(crate) mod index;
 pub(crate) mod iterator;
 mod keep;
 mod ledger;
@@ -36,7 +37,9 @@ pub mod textcodec;
 pub mod uint8array;
 pub(crate) mod undefined;
 pub(crate) mod uri;
+pub(crate) mod utility_types;
 pub(crate) mod value;
+mod value_of;
 pub(crate) mod vtable;
 
 use wasmtime::{Linker, Store};
@@ -56,6 +59,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     vtable::install_walk_guards(linker)?;
     console::install(linker)?;
     error::install(linker)?;
+    index::install(linker)?;
     string::install(linker)?;
     array::install(linker)?;
     map::install(linker)?;
@@ -72,6 +76,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     closure::install(linker)?;
     regex::install(linker)?;
     value::install(linker)?;
+    value_of::install(linker)?;
     member::install(linker)
 }
 
@@ -99,6 +104,7 @@ pub fn package_declaration() -> PackageDeclaration {
     let mut defs = PackageDeclaration::with_package(MODULE_NAME);
     vtable::declare_walk_guards(&mut defs);
     console::declare(&mut defs);
+    index::declare(&mut defs);
     string::declare(&mut defs);
     array::declare(&mut defs);
     map::declare(&mut defs);
@@ -115,6 +121,7 @@ pub fn package_declaration() -> PackageDeclaration {
     closure::declare(&mut defs);
     regex::declare(&mut defs);
     value::declare(&mut defs);
+    value_of::declare(&mut defs);
     member::declare(&mut defs);
     defs
 }
@@ -140,7 +147,8 @@ pub(crate) fn declare_method(
             mangled_name,
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params,
                 ret,
                 type_predicate: None,

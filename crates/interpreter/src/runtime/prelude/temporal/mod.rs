@@ -2,6 +2,7 @@
 
 mod duration;
 mod instant;
+pub(crate) mod like;
 mod now;
 mod plain_date;
 mod plain_date_time;
@@ -24,7 +25,7 @@ pub(super) struct DirectTypes {
     engine: Engine,
     intr: IntrinsicTypes,
     object: ValType,
-    object_shape: ValType,
+    structural_object: ValType,
     string: ValType,
 }
 
@@ -36,9 +37,9 @@ impl DirectTypes {
             true,
             HeapType::ConcreteStruct(intr.object.clone()),
         ));
-        let object_shape = ValType::Ref(RefType::new(
+        let structural_object = ValType::Ref(RefType::new(
             false,
-            HeapType::ConcreteStruct(intr.object_shape.clone()),
+            HeapType::ConcreteStruct(intr.object.clone()),
         ));
         let string = ValType::Ref(RefType::new(
             false,
@@ -48,7 +49,7 @@ impl DirectTypes {
             engine,
             intr,
             object,
-            object_shape,
+            structural_object,
             string,
         })
     }
@@ -87,4 +88,35 @@ pub fn declare(defs: &mut PackageDeclaration) {
     plain_year_month::declare(defs);
     plain_month_day::declare(defs);
     zoned_date_time::declare(defs);
+    for name in JSON_TYPES {
+        shared::declare_direct_fn(
+            defs,
+            "fromJson",
+            shared::prelude_key(&format!("{name}Constructor"), "fromJson"),
+            vec![crate::Param::new("value", crate::Type::Unknown)],
+            shared::temporal_type(name),
+        );
+    }
+}
+
+pub(crate) const JSON_TYPES: [&str; 8] = [
+    "Instant",
+    "Duration",
+    "ZonedDateTime",
+    "PlainDate",
+    "PlainTime",
+    "PlainDateTime",
+    "PlainYearMonth",
+    "PlainMonthDay",
+];
+
+/// The decoder is selected by nominal prelude identity, never a display name.
+pub(crate) fn from_json_function(ty: &crate::Type) -> Option<crate::MangledName> {
+    let crate::Type::InterfaceRef { mangled, .. } = ty.peel() else {
+        return None;
+    };
+    JSON_TYPES
+        .into_iter()
+        .find(|name| *mangled == crate::mangle::extend(&crate::mangle::prelude("Temporal"), name))
+        .map(|name| shared::prelude_key(&format!("{name}Constructor"), "fromJson"))
 }

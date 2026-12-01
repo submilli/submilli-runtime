@@ -49,7 +49,6 @@ const PATH_UNITS_PER_STEP: usize = 64;
 pub(super) struct Locals {
     current: u32,
     failure: Failure,
-    key: Option<u32>,
     path: Vec<Segment>,
     /// Union locals by nesting depth: sibling unions reuse them, so a large
     /// type does not cost locals for each union it contains.
@@ -119,6 +118,7 @@ enum Segment {
 /// later failures in the same record do not walk it again.
 #[derive(Clone, Copy)]
 pub(super) struct RecordKeys {
+    domain: u32,
     object: u32,
     values: u32,
     cache: u32,
@@ -173,7 +173,6 @@ pub(super) fn begin(emitter: &mut FunctionEmitter, ctx: &CodegenCtx) -> Option<L
     emitter.cast_diagnostic = Some(Locals {
         current,
         failure,
-        key: None,
         path: Vec::new(),
         unions: Vec::new(),
         open_unions: Vec::new(),
@@ -202,12 +201,6 @@ fn copy_failure(emitter: &mut FunctionEmitter, from: Failure, to: Failure) {
     ] {
         emitter.instruction(Instruction::LocalGet(from));
         emitter.instruction(Instruction::LocalSet(to));
-    }
-}
-
-pub(super) fn session_key(emitter: &mut FunctionEmitter, key: Option<u32>) {
-    if let Some(state) = &mut emitter.cast_diagnostic {
-        state.key = key;
     }
 }
 
@@ -463,11 +456,17 @@ fn is_named(ty: &crate::Type) -> bool {
         | Type::StringEnum { .. } => true,
         Type::Array(element) | Type::Readonly(element) => is_named(element),
         Type::Union(members) => named_with_primitives(members.iter()),
-        Type::Tuple(elements) => named_with_primitives(elements.iter()),
+        Type::Tuple(elements) => named_with_primitives(elements.all_types()),
         Type::Object {
             fields,
             index: Some(index),
-        } => fields.is_empty() && is_named(&index.value),
+            more_indexes,
+        } => {
+            fields.is_empty()
+                && std::iter::once(index)
+                    .chain(more_indexes)
+                    .all(|index| is_named(&index.value))
+        }
         _ => false,
     }
 }
@@ -702,6 +701,7 @@ pub(super) fn record_keys(
     ctx: &CodegenCtx,
     object: u32,
     values: u32,
+    domain: u32,
 ) -> Option<RecordKeys> {
     emitter.cast_diagnostic.as_ref()?;
     let array = ctx.require(ctx.symbols.array_type_idx(), "$Array intrinsic registered")?;
@@ -712,6 +712,7 @@ pub(super) fn record_keys(
     emitter.instruction(Instruction::RefNull(HeapType::Concrete(array)));
     emitter.instruction(Instruction::LocalSet(cache));
     Some(RecordKeys {
+        domain,
         object,
         values,
         cache,
@@ -824,6 +825,7 @@ fn emit_record_key(
         field_index: 2,
     });
     emitter.instruction(Instruction::F64ConvertI32U);
+    emitter.instruction(Instruction::LocalGet(keys.domain));
     emitter.instruction(Instruction::Call(quoted_keys));
     emitter.instruction(Instruction::RefCastNullable(HeapType::Concrete(array)));
     emitter.instruction(Instruction::LocalSet(keys.cache));
@@ -877,17 +879,37 @@ fn append_failure_checked(
     concat(emitter, ctx);
     super::cast_check::emit_inline_string(emitter, ctx, ")");
     concat(emitter, ctx);
+    emit_null_value_hint(emitter, ctx, state.failure.value)?;
+    concat(emitter, ctx);
     emitter.emit_else();
     emitter.instruction(Instruction::LocalGet(message));
     emitter.emit_end();
     emitter.instruction(Instruction::RefAsNonNull);
-    if let Some(key) = state.key {
-        super::cast_check::emit_inline_string(emitter, ctx, " for session key ");
-        concat(emitter, ctx);
-        emitter.instruction(Instruction::LocalGet(key));
-        concat(emitter, ctx);
-    }
 
+    Ok(())
+}
+
+/// Pushes the advice for JSON `null` where the expected type has none, or `""`
+/// for any other value. An optional field accepts a missing key but not
+/// `null`, which data from an API often holds. The advice points at the
+/// message's "expected" type rather than repeating it, since a long type is
+/// named there only by its kind ("an object").
+fn emit_null_value_hint(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value: u32,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefIsNull);
+    emitter.emit_if(BlockType::Result(string_slot(ctx)?));
+    super::cast_check::emit_inline_string(
+        emitter,
+        ctx,
+        " — if null is valid there, add `| null` to the expected type",
+    );
+    emitter.emit_else();
+    super::cast_check::emit_inline_string(emitter, ctx, "");
+    emitter.emit_end();
     Ok(())
 }
 

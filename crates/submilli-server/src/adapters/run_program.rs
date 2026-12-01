@@ -80,6 +80,8 @@ struct ProgramRecord {
     source: String,
     #[serde(default, with = "recorded_tools")]
     tools: Option<crate::domain::tools::SessionTools>,
+    #[serde(default)]
+    approvals: bool,
     #[serde(with = "recorded_blueprint")]
     blueprint: submilli_blueprint::Blueprint,
     variables: submilli_blueprint::VarBindings,
@@ -98,6 +100,10 @@ struct LimitsRecord {
     memory_guard_size: u64,
     memory_reservation_for_growth: u64,
     max_store_bytes: u64,
+    #[serde(default = "legacy_http_max_size")]
+    http_max_response_size: u64,
+    #[serde(default = "legacy_http_max_size")]
+    http_max_download_size: u64,
     timeout: Option<Duration>,
     async_yield_fuel: Option<u64>,
     #[serde(with = "model_option")]
@@ -105,6 +111,17 @@ struct LimitsRecord {
     #[serde(with = "embedding_option")]
     embedding: Option<EmbeddingLimits>,
 }
+
+/// Pre-change durable runs were admitted when both buffered HTTP responses and
+/// `http.download` shared the 50 MiB cap. Restoring that exact pinned limit
+/// preserves recorded `HttpRequest` and `DownloadRequest` fingerprints and
+/// `max_bytes` policy contexts on replay even if live defaults later change.
+const LEGACY_HTTP_MAX_SIZE: u64 = 50 * 1024 * 1024;
+
+fn legacy_http_max_size() -> u64 {
+    LEGACY_HTTP_MAX_SIZE
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ModelLimits")]
 struct ModelLimitsRecord {
@@ -266,6 +283,7 @@ mod tests {
         RunProgram {
             source: "function main(): void {}".into(),
             tools: None,
+            approvals: false,
             blueprint: submilli_blueprint::parse("name: test\ndefault: allow\n").unwrap(),
             variables: Default::default(),
             compatibility: "test-v1".into(),
@@ -278,6 +296,8 @@ mod tests {
                 memory_guard_size: config.memory_guard_size,
                 memory_reservation_for_growth: config.memory_reservation_for_growth,
                 max_store_bytes: config.max_store_bytes,
+                http_max_response_size: config.http_max_response_size,
+                http_max_download_size: config.http_max_download_size,
                 timeout: config.timeout,
                 async_yield_fuel: config.async_yield_fuel,
                 llm: None,
@@ -335,6 +355,33 @@ mod tests {
         let sealed = sealer.seal("run-program:v1:one", &bytes).unwrap();
         program.tools = None;
         assert_eq!(open(&sealer, "one", &sealed).unwrap(), program);
+    }
+
+    #[test]
+    fn legacy_run_limits_without_http_size_caps_default_cleanly() {
+        let sealer = Sealer::new(Some(std::sync::Arc::new(
+            submilli_shared::secret_store::SecretCipher::from_key([21; 32]),
+        )));
+        let mut program = program();
+        program.limits.http_max_response_size = 128 * 1024 * 1024;
+        program.limits.http_max_download_size = 1024 * 1024 * 1024;
+        let sealed = seal(&sealer, "one", &program).unwrap();
+        assert_eq!(open(&sealer, "one", &sealed).unwrap(), program);
+
+        let raw = rmp_serde::to_vec_named(&BorrowedEnvelope {
+            version: 1,
+            program: &program,
+        })
+        .unwrap();
+        let mut legacy: serde_json::Value = rmp_serde::from_slice(&raw).unwrap();
+        let limits = legacy["program"]["limits"].as_object_mut().unwrap();
+        limits.remove("http_max_response_size");
+        limits.remove("http_max_download_size");
+        let bytes = rmp_serde::to_vec_named(&legacy).unwrap();
+        let sealed_legacy = sealer.seal("run-program:v1:one", &bytes).unwrap();
+        let opened = open(&sealer, "one", &sealed_legacy).unwrap();
+        assert_eq!(opened.limits.http_max_response_size, LEGACY_HTTP_MAX_SIZE);
+        assert_eq!(opened.limits.http_max_download_size, LEGACY_HTTP_MAX_SIZE);
     }
 
     #[test]

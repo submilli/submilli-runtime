@@ -94,7 +94,11 @@ impl Inferer<'_> {
         ) else {
             return Ok(None);
         };
-        if own.elements.len() != elements.len() || expected.elements.len() != elements.len() {
+        if own.is_variadic()
+            || expected.is_variadic()
+            || own.elements.len() != elements.len()
+            || expected.elements.len() != elements.len()
+        {
             return Ok(None);
         }
         let mut retyped = own.clone();
@@ -119,6 +123,7 @@ impl Inferer<'_> {
             Type::Object {
                 fields: own_fields,
                 index,
+                more_indexes,
             },
             Some(Type::Object {
                 fields: slot_fields,
@@ -148,6 +153,7 @@ impl Inferer<'_> {
             }
         }
         Ok(changed.then(|| Type::Object {
+            more_indexes: more_indexes.clone(),
             fields: retyped_fields,
             index: index.clone(),
         }))

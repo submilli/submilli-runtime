@@ -40,9 +40,12 @@ use crate::runtime::prelude::closure::{self, Closure};
 use crate::runtime::prelude::collection::{
     both_nan, decode_key, encode_key, is_null_key, probe_capacity, rehash_capacity,
 };
-use crate::runtime::prelude::collection::{is_a, object_field, read_array_vals, unbox_bool};
+use crate::runtime::prelude::collection::{
+    is_a, iterator_result_value, object_field, read_array_vals,
+};
 use crate::runtime::prelude::iterator::{
-    IterKind, IteratorSource, build_iterator, iter_done, iter_yield, next_closure_type, shared_next,
+    IterKind, IteratorSource, IteratorTag, build_iterator, iter_done, iter_yield,
+    next_closure_type, shared_next,
 };
 use crate::runtime::prelude::keep::KeptValue;
 use crate::runtime::prelude::ledger::{
@@ -642,7 +645,7 @@ fn make_map_iterator(
         next_ty,
         move |caller, params, results| map_next_step(caller, params, results, kind),
     )?;
-    build_iterator(caller, next_struct, next, cursor)
+    build_iterator(caller, IteratorTag::Map, next_struct, next, cursor)
 }
 
 /// One `next()` step: yield the projected entry at the cursor's next live
@@ -692,7 +695,7 @@ pub(super) fn entries(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtim
 // Constructor (`new Map(init)`)
 // ---------------------------------------------------------------------------
 
-/// `MapConstructor#new(init?) -> Map`. Builds an empty map, then populates it
+/// `new Map(init?)`, the `MapConstructor` construct signature. Builds an empty map, then populates it
 /// from the initializer (mirroring the Wasm `collect_into`): `null` → empty; an
 /// `$Array` of `[k, v]` tuples → read directly; a `$Map` → its `entries()`
 /// cursor; any other value → drive the iterator protocol (an `iterator()` method
@@ -715,9 +718,11 @@ pub(super) async fn construct(
         return Ok(coll);
     }
 
-    // The iterator and each object its `next()` returns come from guest calls.
+    // The iterator, each object its `next()` returns, and a value a getter
+    // yields come from guest calls.
     let kept_iterator = KeptValue::new(caller)?;
     let kept_result = KeptValue::new(caller)?;
+    let kept_value = KeptValue::new(caller)?;
 
     let it = if is_a(caller, init, &map_backing_struct(caller.engine(), &intr)?)? {
         entries(caller, init)?
@@ -735,13 +740,9 @@ pub(super) async fn construct(
     loop {
         let result = next_closure.call(caller, &[]).await?;
         kept_result.set(caller, result)?;
-        let done = object_field(caller, &result, "done")?
-            .ok_or_else(|| wasmtime::Error::msg("Map ctor: iterator result missing `done`"))?;
-        if unbox_bool(caller, &done)? {
+        let Some(value) = iterator_result_value(caller, &result, &kept_value).await? else {
             break;
-        }
-        let value = object_field(caller, &result, "value")?
-            .ok_or_else(|| wasmtime::Error::msg("Map ctor: iterator result missing `value`"))?;
+        };
         let (k, v) = read_pair(caller, &value)?;
         set(caller, &coll, &k, &v).await?;
     }

@@ -182,13 +182,18 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         ),
         |caller, params, results| {
             let bytes = super::read_bytes(caller, abi_arg(params, 0)?, "Uint8Array#with")?;
-            match super::with(&bytes, f64v(abi_arg(params, 1)?), f64v(abi_arg(params, 2)?)) {
-                Some(out) => {
-                    *abi_result(results, 0)? = super::build(caller, &out)?;
-                    Ok(())
-                }
-                None => Err(crate::runtime::host::range_error("index out of range")),
-            }
+            let Some(out) =
+                super::with(&bytes, f64v(abi_arg(params, 1)?), f64v(abi_arg(params, 2)?))
+            else {
+                crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::PARSE, 1)?;
+                return Err(crate::runtime::host::range_error(format!(
+                    "index {} is out of range (length {})",
+                    crate::runtime::number::format_number_js(f64v(abi_arg(params, 1)?)),
+                    bytes.len()
+                )));
+            };
+            *abi_result(results, 0)? = super::build(caller, &out)?;
+            Ok(())
         },
     )?;
     for name in ["indexOf", "lastIndexOf"] {
@@ -642,7 +647,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn(
         linker,
         MODULE_NAME,
-        ctor_key("new"),
+        crate::mangle::construct_signature(&crate::mangle::prelude("Uint8ArrayConstructor")),
         ft(vec![object_nonnull], vec![uint8.clone()]),
         |caller, params, results| {
             let intr = intrinsic_types(&mut *caller)?;
@@ -651,12 +656,12 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 abi_arg(params, 0)?,
                 &intr.array,
             )? {
-                super::read_number_array(caller, abi_arg(params, 0)?, "Uint8Array.new")?
+                super::read_number_array(caller, abi_arg(params, 0)?, "new Uint8Array")?
             } else {
                 let n = crate::runtime::host::read_boxed_number(
                     caller,
                     abi_arg(params, 0)?,
-                    "Uint8Array.new",
+                    "new Uint8Array",
                 )?;
                 *abi_result(results, 0)? = super::allocate(caller, super::alloc_len(n)?)?;
                 return Ok(());
@@ -764,6 +769,7 @@ pub fn declare(defs: &mut PackageDeclaration) {
     let comparator = || {
         Type::Union(vec![
             Type::Function {
+                generics: Default::default(),
                 optional: 0,
                 params: vec![Type::Number, Type::Number],
                 ret: Box::new(Type::Number),
@@ -922,8 +928,8 @@ pub fn declare(defs: &mut PackageDeclaration) {
     // one slot (the `number[] | number` union lowering) and the host picks.
     declare_method(
         defs,
-        "new",
-        ctor_key("new"),
+        "Uint8Array",
+        crate::mangle::construct_signature(&crate::mangle::prelude("Uint8ArrayConstructor")),
         vec![Param::with_default(
             "values",
             Type::Union(vec![Type::Array(Box::new(Type::Number)), Type::Number]),
@@ -980,27 +986,27 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Uint8Array".to_string(),
             mangled_name: crate::mangle::prelude("Uint8Array"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: Some(crate::runtime::prelude::declaration::numeric_index(Type::Number, false)), more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
                         "toString".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
                             doc: doc(
-                                "/** Returns this array's bytes joined as a comma-separated decimal string — e.g. `Uint8Array.new([1, 2, 3]).toString() === \"1,2,3\"`. Matches the JS `Uint8Array.prototype.toString` shape. */",
+                                "/** Returns this array's bytes joined as a comma-separated decimal string — e.g. `new Uint8Array([1, 2, 3]).toString() === \"1,2,3\"`. Matches the JS `Uint8Array.prototype.toString` shape. */",
                             ),
                         },
                     ),
                     (
                         "toJson".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1011,9 +1017,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "equals".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("other", Type::Uint8Array)],
                             ret: Type::Boolean,
                             predicate: None,
@@ -1024,9 +1030,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "join".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "separator",
                                 Type::String,
@@ -1041,9 +1047,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "reverse".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::Uint8Array,
                             predicate: None,
@@ -1054,9 +1060,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "fill".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("value", Type::Number),
                                 Param::with_default("start", Type::Number, crate::DefaultValue::Number(0.0)),
@@ -1069,9 +1075,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "copyWithin".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("target", Type::Number),
                                 Param::with_default("start", Type::Number, crate::DefaultValue::Number(0.0)),
@@ -1084,9 +1090,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "slice".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::with_default("start", Type::Number, crate::DefaultValue::Number(0.0)),
                                 Param::with_default("end", Type::Number, crate::DefaultValue::Number(f64::INFINITY)),
@@ -1098,9 +1104,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "subarray".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::with_default("start", Type::Number, crate::DefaultValue::Number(0.0)),
                                 Param::with_default("end", Type::Number, crate::DefaultValue::Number(f64::INFINITY)),
@@ -1112,9 +1118,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "with".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("index", Type::Number),
                                 Param::new("value", Type::Number),
@@ -1126,9 +1132,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "set".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("values", Type::Uint8Array),
                                 Param::with_default("offset", Type::Number, crate::DefaultValue::Number(0.0)),
@@ -1140,10 +1146,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "forEach".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("callback", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("callback", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Void),
@@ -1157,10 +1163,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "map".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("callback", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("callback", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Number),
@@ -1174,10 +1180,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "filter".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("predicate", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("predicate", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Unknown),
@@ -1191,10 +1197,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "some".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("predicate", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("predicate", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Unknown),
@@ -1208,10 +1214,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "every".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("predicate", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("predicate", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Unknown),
@@ -1225,11 +1231,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "reduce".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![
-                                Param::new("callback", Type::Function {
+                                Param::new("callback", Type::Function { generics: Default::default(),
                                     optional: 0,
                                     params: byte_callback_params(vec![Type::TypeVar("U".to_string())]),
                                     ret: Box::new(Type::TypeVar("U".to_string())),
@@ -1245,11 +1251,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "reduceRight".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![
-                                Param::new("callback", Type::Function {
+                                Param::new("callback", Type::Function { generics: Default::default(),
                                     optional: 0,
                                     params: byte_callback_params(vec![Type::TypeVar("U".to_string())]),
                                     ret: Box::new(Type::TypeVar("U".to_string())),
@@ -1265,9 +1271,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "keys".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Number]),
                             predicate: None,
@@ -1276,9 +1282,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "values".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Number]),
                             predicate: None,
@@ -1287,9 +1293,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "iterator".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Number]),
                             predicate: None,
@@ -1298,9 +1304,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "entries".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Tuple(vec![Type::Number, Type::Number].into())]),
                             predicate: None,
@@ -1309,9 +1315,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "at".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("index", Type::Number)],
                             ret: Type::Union(vec![Type::Number, Type::Undefined]),
                             predicate: None,
@@ -1320,9 +1326,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "indexOf".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("target", Type::Number),
                                 Param::with_default("fromIndex", Type::Number, crate::DefaultValue::Number(0.0)),
@@ -1334,9 +1340,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "lastIndexOf".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("target", Type::Number),
                                 Param::with_default("fromIndex", Type::Number, crate::DefaultValue::OmittedNumber { omitted: f64::INFINITY, undefined: 0.0 }),
@@ -1348,9 +1354,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "includes".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("target", Type::Number),
                                 Param::with_default("fromIndex", Type::Number, crate::DefaultValue::Number(0.0)),
@@ -1362,10 +1368,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "find".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("predicate", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("predicate", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Boolean),
@@ -1379,10 +1385,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "findLast".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("predicate", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("predicate", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Unknown),
@@ -1396,10 +1402,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "findIndex".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("predicate", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("predicate", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Boolean),
@@ -1413,10 +1419,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "findLastIndex".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("predicate", Type::Function {
+                            generics: Default::default(),
+                            params: vec![Param::new("predicate", Type::Function { generics: Default::default(),
                                 optional: 0,
                                 params: byte_callback_params(Vec::new()),
                                 ret: Box::new(Type::Unknown),
@@ -1430,13 +1436,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "sort".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "compareFn",
                                 Type::Union(vec![
-                                    Type::Function {
+                                    Type::Function { generics: Default::default(),
                                         optional: 0,
                                         params: vec![Type::Number, Type::Number],
                                         ret: Box::new(Type::Number),
@@ -1454,9 +1460,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toReversed".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::Uint8Array,
                             predicate: None,
@@ -1465,13 +1471,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toSorted".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "compareFn",
                                 Type::Union(vec![
-                                    Type::Function {
+                                    Type::Function { generics: Default::default(),
                                         optional: 0,
                                         params: vec![Type::Number, Type::Number],
                                         ret: Box::new(Type::Number),
@@ -1489,9 +1495,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toBase64".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "options",
                                 Type::Union(vec![
@@ -1507,9 +1513,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toHex".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1549,6 +1555,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         },
                     ),
                 ]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc(
                     "/** Packed byte array. Constructed via `new Uint8Array([...])` / `Uint8Array.alloc(n)` / `Uint8Array.fromArray(...)` / etc. */",
@@ -1563,34 +1571,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Uint8ArrayConstructor".to_string(),
             mangled_name: crate::mangle::prelude("Uint8ArrayConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
-                        "new".to_string(),
-                        MethodSig {
-                            optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::with_default(
-                                "values",
-                                Type::Union(vec![
-                                    Type::Array(Box::new(Type::Number)),
-                                    Type::Number,
-                                ]),
-                                crate::DefaultValue::Number(0.0),
-                            )],
-                            ret: Type::Uint8Array,
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Build a new `Uint8Array`. Given an array, truncates each element and reduces it modulo 256, as JavaScript does, so `-1` is 255. Given a number, allocates that many zero bytes (the same as `Uint8Array.alloc`, including its `RangeError` on a negative or too-large length). With no argument, the array is empty.\n * @param values Numeric values to copy into the new array, or the length to allocate. Defaults to `0`.\n */",
-                            ),
-                        },
-                    ),
-                    (
                         "alloc".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("n", Type::Number)],
                             ret: Type::Uint8Array,
                             predicate: None,
@@ -1601,9 +1589,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "fromArray".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "values",
                                 Type::Array(Box::new(Type::Number)),
@@ -1611,15 +1599,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Uint8Array,
                             predicate: None,
                             doc: doc(
-                                "/** Build a new `Uint8Array` from `values` — canonical name for `Uint8Array.new(values)`. */",
+                                "/** Build a new `Uint8Array` from `values` — canonical name for `new Uint8Array(values)`. */",
                             ),
                         },
                     ),
                     (
                         "fromBytes".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("other", Type::Uint8Array)],
                             ret: Type::Uint8Array,
                             predicate: None,
@@ -1630,9 +1618,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "of".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::rest(
                                 "values",
                                 Type::Array(Box::new(Type::Number)),
@@ -1646,9 +1634,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "fromBase64".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("s", Type::String),
                                 Param::with_default(
@@ -1669,9 +1657,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "fromHex".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("s", Type::String)],
                             ret: Type::Uint8Array,
                             predicate: None,
@@ -1691,6 +1679,24 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc("/** The size in bytes of each element: always `1`. */"),
                     },
                 )]),
+                call: None,
+                construct: Some(MethodSig { overloads: Vec::new(),
+                            optional: false,
+                            generics: Default::default(),
+                            params: vec![Param::with_default(
+                                "values",
+                                Type::Union(vec![
+                                    Type::Array(Box::new(Type::Number)),
+                                    Type::Number,
+                                ]),
+                                crate::DefaultValue::Number(0.0),
+                            )],
+                            ret: Type::Uint8Array,
+                            predicate: None,
+                            doc: doc(
+                                "/**\n * Build a new `Uint8Array`. Given an array, truncates each element and reduces it modulo 256, as JavaScript does, so `-1` is 255. Given a number, allocates that many zero bytes (the same as `Uint8Array.alloc`, including its `RangeError` on a negative or too-large length). With no argument, the array is empty.\n * @param values Numeric values to copy into the new array, or the length to allocate. Defaults to `0`.\n */",
+                            ),
+                        }),
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `Uint8Array`. Accessed via the global `Uint8Array` binding. */",
@@ -1705,8 +1711,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Base64Options".to_string(),
             mangled_name: crate::mangle::prelude("Base64Options"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::new(),
                 properties: BTreeMap::from([
                     (
@@ -1737,6 +1743,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         },
                     ),
                 ]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::VTable,
                 doc: doc(
                     "/** Options bag for `Uint8Array#toBase64` / `Uint8Array.fromBase64`. All fields optional. */",
@@ -1754,7 +1762,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             kind: ValueKind::Const {
                 ty: Type::prelude_interface("Uint8ArrayConstructor".to_string(), Vec::new()),
                 doc: doc(
-                    "/** The `Uint8Array` constructor — call `Uint8Array.new([...])` or `Uint8Array.alloc(n)` to make instances. */",
+                    "/** The `Uint8Array` constructor — call `new Uint8Array([...])` or `Uint8Array.alloc(n)` to make instances. */",
                 ),
             },
         },

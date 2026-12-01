@@ -10,15 +10,19 @@ mod argument_defaults;
 pub mod bigint_pool;
 pub mod bounds;
 pub mod box_types;
-mod call_arguments;
+pub(crate) mod call_arguments;
 pub mod cast_check;
 mod cast_diagnostics;
 pub mod classes;
 mod closure_coercions;
 pub(crate) use closure_coercions::ADAPTER_ORIGINAL_FIELD;
+pub(crate) use intrinsics::CALLABLE_SHAPE_CLOSURE;
 pub mod closures;
 pub mod dependency_usage;
+pub(crate) mod descriptor_schema;
 pub mod dwarf;
+#[cfg(test)]
+mod enum_tests;
 mod field_guards;
 mod field_lookup;
 pub mod field_name_strings;
@@ -26,19 +30,25 @@ pub mod field_names;
 mod finalizer_argument;
 pub mod function_adapters;
 pub mod function_emitter;
+mod function_invoke;
+pub(crate) mod generic_binding;
 pub mod imported_classes;
 pub mod init_guard;
 pub mod intrinsics;
 #[cfg(test)]
 mod invariant_tests;
 mod nullish;
+mod number_remainder;
 pub mod recursive_validators;
 mod runtime_descriptors;
+pub(crate) mod template_objects;
+pub(crate) use runtime_descriptors::entry_type_arguments;
 mod runtime_values;
 pub mod string_pool;
 pub mod symbol_table;
 mod this_binding;
 pub mod throw;
+mod type_nullish;
 pub mod user_subtypes;
 mod vtable_walk;
 
@@ -124,51 +134,43 @@ fn index_space_exhausted() -> CompilerFailure {
     }
 }
 
-/// How JavaScript prints the static-dispatch binding `name`. The capitalized
-/// ones (`Number`, `Map`, `Temporal.Instant`) are constructors, which print as
-/// native functions; `console` is the one plain object, printed by its tag.
+/// The static value tag. Constructor tags retain the binding's namespace
+/// path so the runtime can find its interface and print its local name.
 fn static_value_tag(name: &str) -> String {
-    if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+    let local = name.rsplit_once('#').map_or(name, |(_, local)| local);
+    if local.starts_with(|c: char| c.is_ascii_uppercase()) {
         format!("function {name}() {{ [native code] }}")
     } else {
-        format!("[object {name}]")
+        format!("[object {local}]")
     }
 }
 
-/// The `Dispatch::Static` interface `ty` names in `defs`, if any. Constructor
-/// and namespace receiver bindings (`console`, `Map`, `Temporal.Instant`) are
-/// typed by these; every call site drops the receiver, so the bindings are
-/// inert — they lower to a typed null and import no global.
-fn static_interface_of<'a>(
-    defs: &'a PackageDeclaration,
-    ty: &Type,
-) -> Option<&'a crate::TypeSymbol> {
-    fn find<'a>(
-        types: &'a std::collections::BTreeMap<String, crate::TypeSymbol>,
-        namespaces: &'a std::collections::BTreeMap<String, crate::NamespaceSymbol>,
-        mangled: &crate::MangledName,
-    ) -> Option<&'a crate::TypeSymbol> {
-        types
-            .values()
-            .find(|t| t.mangled_name == *mangled)
-            .or_else(|| {
-                namespaces
-                    .values()
-                    .find_map(|ns| find(&ns.types, &ns.namespaces, mangled))
-            })
-    }
-    let Type::InterfaceRef { mangled, .. } = ty.peel() else {
-        return None;
-    };
-    find(&defs.types, &defs.namespaces, mangled).filter(|ts| {
-        matches!(
-            &ts.kind,
-            TypeKind::Interface {
-                dispatch: crate::Dispatch::Static,
-                ..
+fn record_function_value_tags(defs: &PackageDeclaration, symbols: &mut SymbolTable) {
+    fn walk(
+        values: &BTreeMap<String, ValueSymbol>,
+        namespaces: &BTreeMap<String, crate::NamespaceSymbol>,
+        defs: &PackageDeclaration,
+        symbols: &mut SymbolTable,
+    ) {
+        for value in values.values() {
+            let ty = match &value.kind {
+                ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => ty,
+                ValueKind::Function { .. } => continue,
+            };
+            if value.name.starts_with(|c: char| c.is_ascii_uppercase())
+                && let Some(symbol) = defs.static_interface_of(ty)
+            {
+                symbols.record_static_value_tag(
+                    symbol.mangled_name.clone(),
+                    static_value_tag(&value.name),
+                );
             }
-        )
-    })
+        }
+        for namespace in namespaces.values() {
+            walk(&namespace.values, &namespace.namespaces, defs, symbols);
+        }
+    }
+    walk(&defs.values, &defs.namespaces, defs, symbols);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -177,6 +179,7 @@ fn import_value_symbol(
     value: &ValueSymbol,
     defs: &PackageDeclaration,
     intrinsics: &intrinsics::IntrinsicTypeIndices,
+    validator_bodies: &recursive_validators::ValidatorBodies,
     next_type_idx: &mut u32,
     next_func_idx: &mut u32,
     next_global_idx: &mut u32,
@@ -186,26 +189,91 @@ fn import_value_symbol(
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     use wasm_encoder::{EntityType, GlobalType, ValType};
     match &value.kind {
-        ValueKind::Function { params, ret, .. } => {
+        ValueKind::Function {
+            overloads,
+            params,
+            ret,
+            ..
+        } => {
             let sig_idx = *next_type_idx;
             crate::codegen::next_index(next_type_idx)?;
+            // An overloaded function shares one Wasm import whose parameter and
+            // return slots widen to the union across every declared signature.
+            let (abi_params, abi_ret): (Vec<crate::Param>, crate::Type) = if overloads.is_empty() {
+                (params.clone(), ret.clone())
+            } else {
+                let mut all_params: Vec<&[crate::Param]> =
+                    Vec::with_capacity(1usize.saturating_add(overloads.len()));
+                all_params.push(params.as_slice());
+                all_params.extend(overloads.iter().map(|sig| sig.params.as_slice()));
+                let max_len = all_params.iter().map(|ps| ps.len()).max().unwrap_or(0);
+                let mut merged_params = Vec::with_capacity(max_len);
+                for index in 0..max_len {
+                    let mut tys = Vec::new();
+                    let mut first_param = None;
+                    let mut all_defaults_match = true;
+                    let mut shared_default: Option<&Option<crate::DefaultValue>> = None;
+                    let mut any_optional = false;
+                    for sig_params in &all_params {
+                        if let Some(param) = sig_params.get(index) {
+                            if first_param.is_none() {
+                                first_param = Some(param);
+                            }
+                            tys.push(param.ty.clone());
+                            any_optional |= param.is_omittable();
+                            match shared_default {
+                                None => shared_default = Some(&param.default),
+                                Some(prev) if *prev != param.default => {
+                                    all_defaults_match = false;
+                                }
+                                Some(_) => {}
+                            }
+                        } else {
+                            tys.push(crate::Type::Undefined);
+                            any_optional = true;
+                            all_defaults_match = false;
+                        }
+                    }
+                    let template = first_param.expect("index < max_len");
+                    let merged_ty = if tys.len() == 1 {
+                        tys.into_iter().next().unwrap()
+                    } else {
+                        crate::Type::union(tys)
+                    };
+                    merged_params.push(crate::Param {
+                        name: template.name.clone(),
+                        ty: merged_ty,
+                        default: if all_defaults_match {
+                            shared_default.and_then(Clone::clone)
+                        } else {
+                            None
+                        },
+                        optional: any_optional,
+                        rest: false,
+                    });
+                }
+                let mut ret_tys = Vec::with_capacity(1usize.saturating_add(overloads.len()));
+                ret_tys.push(ret.clone());
+                ret_tys.extend(overloads.iter().map(|sig| sig.ret.clone()));
+                (merged_params, crate::Type::union(ret_tys))
+            };
             // `submilli:json` is the last host package on the raw ABI: its host
             // fns take/return `$rawString` (codegen re-wraps at the boundary).
             // Every other host package speaks the real `$string`/`$Array` ABI,
             // so it goes through the normal `value_type` path, same as user modules.
             let raw_string_abi = defs.package_name.as_str() == crate::runtime::JSON_MODULE_NAME;
             let (mut param_types, result_types): (Vec<ValType>, Vec<ValType>) = if raw_string_abi {
-                json_host_signature(name, params, symbols, intrinsics)?
+                json_host_signature(name, &abi_params, symbols, intrinsics)?
             } else {
                 (
-                    params
+                    abi_params
                         .iter()
                         .map(|p| symbols.value_type(&p.ty))
                         .collect::<Result<_, _>>()?,
-                    if is_resultless(&defs.package_name, ret) {
+                    if is_resultless(&defs.package_name, &abi_ret) {
                         vec![]
                     } else {
-                        symbols.wasm_result(ret)?
+                        symbols.wasm_result(&abi_ret)?
                     },
                 )
             };
@@ -218,9 +286,21 @@ fn import_value_symbol(
             if is_host_package(&defs.package_name) {
                 symbols.record_host_parameter_defaults(
                     *next_func_idx,
-                    params.iter().map(|param| param.default.clone()).collect(),
+                    abi_params
+                        .iter()
+                        .map(|param| param.default.clone())
+                        .collect(),
                 );
             }
+            check_function_parameters(
+                || {
+                    format!(
+                        "the host function `{}` of package `{}`",
+                        value.name, defs.package_name
+                    )
+                },
+                &param_types,
+            )?;
             if result_types.is_empty() {
                 symbols.resultless_functions.insert(*next_func_idx);
             }
@@ -230,15 +310,11 @@ fn import_value_symbol(
                 value.mangled_name.as_str(),
                 EntityType::Function(sig_idx),
             );
-            if let Some(metadata) = call_arguments::metadata(params.iter().map(|param| {
-                (
-                    param
-                        .default
-                        .as_ref()
-                        .or(param.optional.then_some(&crate::DefaultValue::Undefined)),
-                    param.rest,
-                )
-            })) {
+            if let Some(metadata) = call_arguments::param_metadata(
+                &abi_params,
+                symbols.authored_fn_param_types(&value.mangled_name),
+                Some(validator_bodies),
+            )? {
                 symbols
                     .function_argument_metadata
                     .insert(value.mangled_name.clone(), metadata);
@@ -246,22 +322,21 @@ fn import_value_symbol(
             symbols.record_imported_fn(
                 value.mangled_name.clone(),
                 *next_func_idx,
-                params.iter().map(|p| p.ty.clone()).collect(),
-                ret.clone(),
+                abi_params.iter().map(|p| p.ty.clone()).collect(),
+                abi_ret,
                 raw_string_abi,
             );
             crate::codegen::next_index(next_func_idx)?;
         }
         ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => {
             // Static-interface receiver bindings are inert (see
-            // `static_interface_of`): record the dispatch so the emitter lowers
-            // references to a typed null, and import nothing.
-            if let Some(ts) = static_interface_of(defs, ty) {
+            // `PackageDeclaration::static_interface_of`): record the dispatch so
+            // the emitter lowers references to a typed null, and import nothing.
+            if let Some(ts) = defs.static_interface_of(ty) {
+                let tag = static_value_tag(name);
                 symbols.record_iface_dispatch(ts.mangled_name.clone(), crate::Dispatch::Static);
-                symbols.record_static_value_tag(
-                    ts.mangled_name.clone(),
-                    static_value_tag(&value.name),
-                );
+                symbols.record_static_value_tag(ts.mangled_name.clone(), tag.clone());
+                symbols.record_static_binding_tag(value.mangled_name.clone(), tag);
                 return Ok(());
             }
             // Every exported value-global is Wasm-mutable across the board — a
@@ -315,31 +390,50 @@ fn declared_wrapper_abi(
     if let Some(imported) = symbols.top_level_fn(mangled)
         && sig.params.len().checked_add(receiver_offset) == Some(imported.params.len())
     {
+        let ret = if symbols.resultless_functions.contains(&imported.wasm_idx) {
+            None
+        } else {
+            symbols.wasm_result(&imported.ret)?.first().copied()
+        };
         return Ok(symbol_table::MethodSlotAbi {
+            types: false,
+            has_rest: sig.params.last().is_some_and(|p| p.rest),
             params: imported
                 .params
                 .iter()
                 .skip(receiver_offset)
                 .map(|ty| symbols.value_type(ty))
                 .collect::<Result<_, _>>()?,
-            ret: if symbols.resultless_functions.contains(&imported.wasm_idx) {
-                None
-            } else {
-                symbols.wasm_result(&imported.ret)?.first().copied()
-            },
+            rest_function_params: imported
+                .params
+                .iter()
+                .skip(receiver_offset)
+                .map(closure_coercions::is_rest_function)
+                .collect(),
+            ret_rest_function: ret.is_some() && closure_coercions::is_rest_function(&imported.ret),
+            ret,
         });
     }
+    let ret = if is_resultless(mangled.as_str(), &sig.ret) {
+        None
+    } else {
+        symbols.wasm_result(&sig.ret)?.first().copied()
+    };
     Ok(symbol_table::MethodSlotAbi {
+        types: false,
+        has_rest: sig.params.last().is_some_and(|p| p.rest),
         params: sig
             .params
             .iter()
             .map(|p| symbols.value_type(&p.ty))
             .collect::<Result<_, _>>()?,
-        ret: if is_resultless(mangled.as_str(), &sig.ret) {
-            None
-        } else {
-            symbols.wasm_result(&sig.ret)?.first().copied()
-        },
+        rest_function_params: sig
+            .params
+            .iter()
+            .map(|p| closure_coercions::is_rest_function(&p.ty))
+            .collect(),
+        ret_rest_function: ret.is_some() && closure_coercions::is_rest_function(&sig.ret),
+        ret,
     })
 }
 
@@ -686,9 +780,63 @@ struct FinishedFunction {
     locals_limit_span: Option<crate::Span>,
 }
 
+/// Fails when `function`, the `member` function codegen generates for the
+/// type or class `describe_owner` names, is larger than the
+/// Wasm engine accepts. These bodies grow with the owner's fields and are
+/// built without a [`FunctionEmitter`], which measures every function it
+/// builds.
+pub(crate) fn check_generated_body(
+    function: &wasm_encoder::Function,
+    member: &str,
+    describe_owner: impl FnOnce() -> String,
+) -> Result<(), CompilerFailure> {
+    if FunctionLimit::body_fits(function.byte_len()) {
+        return Ok(());
+    }
+    Err(CompilerFailure::Limit {
+        stage: crate::compiler_error::CompilerStage::Codegen,
+        span: None,
+        message: format!(
+            "the `{member}` function generated for {} {}",
+            describe_owner(),
+            FunctionLimit::BodyBytes.function_exceeds(),
+        ),
+        help: vec![
+            "the functions generated for an object type or a class grow with its fields; group the fields into nested objects".into(),
+        ],
+    })
+}
+
+/// Fails when a function type of `params`, for the function
+/// `describe_function` names, would take more Wasm parameters than the
+/// engine accepts. A source function or method stops at the closure arity
+/// rule first; this covers constructors, which keep their own ABI, and
+/// declarations from elsewhere: host packages, other front ends.
+pub(crate) fn check_function_parameters(
+    describe_function: impl FnOnce() -> String,
+    params: &[wasm_encoder::ValType],
+) -> Result<(), CompilerFailure> {
+    use crate::compiler_limits::MAX_FUNCTION_PARAMS;
+    if params.len() <= MAX_FUNCTION_PARAMS {
+        return Ok(());
+    }
+    Err(CompilerFailure::Limit {
+        stage: crate::compiler_error::CompilerStage::Codegen,
+        span: None,
+        message: format!(
+            "{} takes {} WebAssembly parameters, more than the {MAX_FUNCTION_PARAMS} a function may have",
+            describe_function(),
+            params.len()
+        ),
+        help: vec![
+            "declare the function with fewer parameters; one object parameter can carry many values".into(),
+        ],
+    })
+}
+
 /// `ty` as a diagnostic names it, cut short: a type near the size limit
 /// renders as hundreds of kilobytes.
-fn abbreviated(ty: &Type) -> String {
+pub(crate) fn abbreviated(ty: &Type) -> String {
     const MAX_CHARS: usize = 120;
     let text = ty.to_string();
     if text.chars().count() <= MAX_CHARS {
@@ -830,21 +978,18 @@ fn codegen_inner(
             .map_err(|error| error.into_compiler_failure(CompilerStage::Codegen))?;
         debug_sources.location(stmt.span)?;
     }
-    let source_main_return_ty = ta
-        .functions
-        .iter()
-        .find(|function| function.name.name == "main")
-        .map(|function| function.return_type.clone());
-    let lowered = runtime_values::lower(ta, dependencies)?;
+    let original_ta = ta;
+    let lowered = runtime_values::lower(original_ta, dependencies)?;
     let ta = &lowered;
-    let lowered_dependencies: Vec<_> = dependencies
+    let original_dependencies = dependencies;
+    let lowered_dependencies: Vec<_> = original_dependencies
         .iter()
         .map(|defs| runtime_values::lower_declaration(defs))
         .collect::<Result<_, _>>()?;
     let dependencies: Vec<_> = lowered_dependencies.iter().collect();
     let dependencies = dependencies.as_slice();
     let analysis = CodegenAnalysis::collect(ta, dependencies)?;
-    let pool = analysis.string_pool;
+    let mut pool = analysis.string_pool;
     let bigint_pool = analysis.bigint_pool;
     let dependency_usage = analysis.dependency_usage.finish(dependencies);
 
@@ -852,6 +997,7 @@ fn codegen_inner(
     let mut types = TypeSection::new();
     let mut import_section = ImportSection::new();
     let mut symbols = SymbolTable::default();
+    record_authored_param_types(original_ta, original_dependencies, &mut symbols)?;
     let mut next_type_idx: u32 = 0;
     let mut next_func_idx: u32 = 0;
 
@@ -901,8 +1047,11 @@ fn codegen_inner(
     // discover them up front so their internal object shapes contribute field-name
     // globals even when no literal of that shape appears in the program.
     let dependency_types = dependency_usage.dependency_types(dependencies);
-    let validator_bodies =
-        recursive_validators::ValidatorBodies::collect(ta, dependency_types.iter());
+    let mut validator_bodies =
+        recursive_validators::ValidatorBodies::collect(ta, dependency_types.iter())
+            .map_err(|limit| limit.into_failure(CompilerStage::Codegen, None))?;
+    validator_bodies.register_imported_aliases(original_dependencies);
+    let validator_bodies = validator_bodies;
     let recursive_validators =
         recursive_validators::discover(ta, dependency_types.iter(), &validator_bodies)?;
     let mut all_shapes = ta.shapes.clone();
@@ -968,7 +1117,13 @@ fn codegen_inner(
     );
 
     // Env structs must come after box_types::emit.
-    closures::emit_env_types(&closure_metas, &mut types, &mut symbols, &mut next_type_idx)?;
+    closures::emit_env_types(
+        generic_binding::binds_type_arguments(ta, dependencies)?,
+        &closure_metas,
+        &mut types,
+        &mut symbols,
+        &mut next_type_idx,
+    )?;
 
     // Wasm uses separate index spaces for functions and globals.
     let mut next_global_idx: u32 = 0;
@@ -976,12 +1131,12 @@ fn codegen_inner(
     // Reconstruct imported classes (their rec groups + function imports + vtable
     // globals) before the local class plan, so a local subclass can subtype an
     // imported parent and lay its fields out after the parent's (SUB-488).
-    symbols.record_rewritable_members(classes::RewritableMembers::of(ta)?);
     let imported_class_layouts = imported_classes::reconstruct(
         dependencies,
         ta,
         &dependency_usage,
         intrinsics,
+        &validator_bodies,
         file,
         &mut types,
         &mut next_type_idx,
@@ -993,8 +1148,19 @@ fn codegen_inner(
 
     // Class rec group last among types so class field slots can resolve string /
     // array / closure / box field types via `value_type`.
-    let mut class_plan = classes::ClassPlan::collect(ta, &imported_class_layouts)?;
-    class_plan.reserve_and_emit_types(&mut types, &mut next_type_idx, &mut symbols, intrinsics)?;
+    let mut class_plan = classes::ClassPlan::collect(
+        ta,
+        &imported_class_layouts,
+        &symbols,
+        Some(&validator_bodies),
+    )?;
+    class_plan.reserve_and_emit_types(
+        &imported_class_layouts,
+        &mut types,
+        &mut next_type_idx,
+        &mut symbols,
+        intrinsics,
+    )?;
     for value in &dependency_values {
         let defs = value.package;
         // Virtual-package functions (`@mcp/<server>`, `@tools`) aren't per-function
@@ -1009,6 +1175,7 @@ fn codegen_inner(
             value.symbol,
             defs,
             &intrinsics,
+            &validator_bodies,
             &mut next_type_idx,
             &mut next_func_idx,
             &mut next_global_idx,
@@ -1016,6 +1183,11 @@ fn codegen_inner(
             &mut import_section,
             &mut symbols,
         )?;
+    }
+    // A module may receive a constructor (`NumberConstructor`) without naming
+    // the binding. Record the function tag anyway so `JSON.stringify` omits it.
+    for defs in dependencies {
+        record_function_value_tags(defs, &mut symbols);
     }
     function_adapters::import_shared_closure_caches(
         &adapter_metas,
@@ -1041,6 +1213,7 @@ fn codegen_inner(
         (crate::runtime::prelude::MODULE_NAME, "array_vtable"),
         (crate::runtime::prelude::MODULE_NAME, "closure_vtable"),
         (crate::runtime::prelude::MODULE_NAME, "object_vtable"),
+        (crate::runtime::prelude::MODULE_NAME, "opaque_vtable"),
     ] {
         let mangled = crate::mangle::prelude(name);
         import_section.import(
@@ -1229,7 +1402,6 @@ fn codegen_inner(
         let ty_sym = dependency_type.symbol;
         let TypeKind::Interface {
             dispatch,
-            methods,
             properties,
             ..
         } = &ty_sym.kind
@@ -1260,22 +1432,12 @@ fn codegen_inner(
                 ));
             }
         };
-        for (method_name, sig) in methods {
-            if !dependency_usage.is_interface_member_used(ty_sym, method_name) {
+        for (member, sig) in ty_sym.kind.interface_members() {
+            let used = dependency_usage.is_interface_key_used(ty_sym, member);
+            if !used {
                 continue;
             }
-            // TODO(reified generics): `Response#json` is recognised by the typechecker
-            // and lowered to `JSON.parse(body)`; it has no host export, so skip its
-            // import (declaring it would import an unresolvable symbol and fail link).
-            // Remove once reified generics let the shim host a real per-call validator
-            // (SUB-363).
-            if defs.package_name.as_str() == crate::stdlib::http::MODULE_NAME
-                && iface_name == "Response"
-                && method_name == "json"
-            {
-                continue;
-            }
-            let mangled = crate::mangle::extend(&ty_sym.mangled_name, method_name);
+            let mangled = member.symbol(&ty_sym.mangled_name);
             // Recorded above the host-implemented `continue` below, not after it:
             // the methods that take that branch are precisely the ones whose call
             // sites have no other record of the erased slots.
@@ -1285,7 +1447,7 @@ fn codegen_inner(
             // earlier value-symbol loop is host-implemented (every prelude
             // method is — its value symbol is declared beside the Rust impl in
             // `runtime::prelude`); only interface members without one
-            // (stdlib shim exports like `File#close`) import here.
+            // (stdlib host methods like `File#close`) import here.
             // The receiver, when the method has one, is a Wasm parameter
             // without a default.
             let host_defaults = is_host_package(&defs.package_name).then(|| {
@@ -1304,9 +1466,25 @@ fn codegen_inner(
                 params.push(recv);
             }
             params.extend(abi.params.iter().copied());
+            // A runtime-generic method takes its type arguments' descriptors
+            // after the declared parameters; kept out of `abi.params`, which
+            // a call fills one slot per argument.
+            if defs.runtime_generics.contains(&mangled) {
+                symbols.runtime_generic_functions.insert(mangled.clone());
+                params.push(runtime_descriptors::environment_type(&symbols)?);
+            }
             if let Some(defaults) = host_defaults {
                 symbols.record_host_parameter_defaults(next_func_idx, defaults);
             }
+            check_function_parameters(
+                || {
+                    format!(
+                        "the host method `{mangled}` of package `{}`",
+                        defs.package_name
+                    )
+                },
+                &params,
+            )?;
             let results: Vec<ValType> = abi.ret.into_iter().collect();
             let sig_idx = next_type_idx;
             crate::codegen::next_index(&mut next_type_idx)?;
@@ -1425,7 +1603,11 @@ fn codegen_inner(
         let func_idx = next_func_idx;
         crate::codegen::next_index(&mut next_func_idx)?;
         let param_types: Vec<Type> = f.params.iter().map(|p| p.ty.clone()).collect();
-        if let Some(metadata) = call_arguments::typed_metadata(&f.params) {
+        if let Some(metadata) = call_arguments::typed_metadata(
+            &f.params,
+            symbols.authored_fn_param_types(&f.mangled_name),
+            Some(&validator_bodies),
+        )? {
             symbols
                 .function_argument_metadata
                 .insert(f.mangled_name.clone(), metadata);
@@ -1445,7 +1627,7 @@ fn codegen_inner(
             body: f.body,
             return_type: f.return_type.clone(),
             params: f.params.clone(),
-            generics: f.generics.clone(),
+            generics: f.generics.to_vec(),
         });
     }
 
@@ -1496,6 +1678,7 @@ fn codegen_inner(
         &mut symbols,
         &mut next_func_idx,
     )?;
+    runtime_descriptors::prepare_descriptor_data(&mut pool, ta, &mut symbols);
 
     let field_lookup_signature = field_lookup::allocate(
         &mut types,
@@ -1503,6 +1686,12 @@ fn codegen_inner(
         &mut next_type_idx,
         &mut next_func_idx,
     )?;
+
+    let number_remainder_signature = next_index(&mut next_type_idx)?;
+    types
+        .ty()
+        .function([ValType::F64, ValType::F64], [ValType::F64]);
+    symbols.number_remainder_function = Some(next_index(&mut next_func_idx)?);
 
     // Recursive runtime validators. Allocate signatures and indices, then
     // register each back-edge key so structural checks can call its plan.
@@ -1552,17 +1741,49 @@ fn codegen_inner(
         })
         .transpose()?;
 
+    let generic_rebind = if symbols.generic_environment_type.is_some() {
+        Some(generic_binding::allocate_rebind(
+            &mut types,
+            &mut symbols,
+            &mut next_type_idx,
+            &mut next_func_idx,
+        )?)
+    } else {
+        None
+    };
+
+    let function_invoke = ta
+        .function_invoke
+        .as_ref()
+        .map(|plan| {
+            function_invoke::allocate(
+                ta,
+                plan,
+                &mut types,
+                &symbols,
+                &mut next_type_idx,
+                &mut next_func_idx,
+            )
+        })
+        .transpose()?;
+
     // `main`'s result is encoded to its output `$string` entirely in wasm by the
     // `__main_output` shim (`() -> (ref null $string)`): scalars render via `toString`
     // (a `string` passes through verbatim — no JSON quoting), and structured
     // returns route through the same `toJson` machinery as `JSON.stringify`. Codegen
     // — which has the typed return type — is the single source of truth for the
     // encoding; the host reads the shim's `$string` verbatim. Undefined produces
-    // no output; `never`/`error` never produce a value to encode.
+    // no output; `never`/`error` never produce a value to encode, so they have no
+    // shim, except in a generic `main`: the runtime calls a `main` without a shim
+    // with no arguments, so its shim passes the type descriptors and then traps.
     let main_func = ta.functions.iter().find(|f| f.name.name == "main");
     let main_return_ty = main_func.map(|f| f.return_type.clone());
+    let main_type_args = main_func
+        .map(runtime_descriptors::entry_type_arguments)
+        .unwrap_or_default();
     let main_output_shim = match main_return_ty.as_ref().map(Type::peel) {
-        None | Some(Type::Never | Type::Error) => None,
+        None => None,
+        Some(Type::Never | Type::Error) if main_type_args.is_empty() => None,
         Some(_) => {
             let sig_idx = next_type_idx;
             types.ty().function(
@@ -1642,11 +1863,21 @@ fn codegen_inner(
         );
     }
     functions.function(field_lookup_signature);
+    functions.function(number_remainder_signature);
     for &sig_idx in &runtime_validator_sigs {
         functions.function(sig_idx);
     }
     if let Some(argument) = &finalizer_argument {
         functions.function(argument.type_idx);
+    }
+    if let Some(helper) = generic_rebind {
+        functions.function(helper.type_idx);
+    }
+    if let Some(invoke) = &function_invoke {
+        for argument in &invoke.arguments {
+            functions.function(argument.type_idx);
+        }
+        functions.function(invoke.invoke_type_idx);
     }
     if let Some((sig_idx, _)) = main_output_shim {
         functions.function(sig_idx);
@@ -1807,9 +2038,12 @@ fn codegen_inner(
     )?;
     let descriptor_globals_count =
         runtime_descriptors::allocate_globals(&mut globals, &mut symbols, &mut next_global_idx)?;
+    let template_object_globals_count =
+        template_objects::allocate_globals(ta, &mut globals, &mut symbols, &mut next_global_idx)?;
     if [
         adapter_closure_globals_count,
         descriptor_globals_count,
+        template_object_globals_count,
         globals_count,
         vtable_globals_count,
         field_names_globals_count,
@@ -1834,6 +2068,20 @@ fn codegen_inner(
             crate::mangle::finalizer_argument(&ta.package_name).as_str(),
             WasmExportKind::Func,
             argument.func_idx,
+        );
+    }
+    if let Some(invoke) = &function_invoke {
+        for argument in &invoke.arguments {
+            exports.export(
+                crate::mangle::function_argument(&ta.package_name, argument.index).as_str(),
+                WasmExportKind::Func,
+                argument.func_idx,
+            );
+        }
+        exports.export(
+            crate::mangle::function_invoke(&ta.package_name).as_str(),
+            WasmExportKind::Func,
+            invoke.invoke_func_idx,
         );
     }
     // A test build also exports what its non-entry modules export, each once.
@@ -1932,7 +2180,7 @@ fn codegen_inner(
     );
     declared.extend(class_plan.declared_funcs(&symbols));
     declared.extend(instance_field_guards.iter().map(|guard| guard.function));
-    declared.extend(type_descriptors.iter().map(|(_, function)| *function));
+    declared.extend(type_descriptors.iter().map(|descriptor| descriptor.index));
     if !declared.is_empty() {
         let mut elements = wasm_encoder::ElementSection::new();
         elements.declared(wasm_encoder::Elements::Functions(Cow::Owned(declared)));
@@ -2042,11 +2290,17 @@ fn codegen_inner(
     for guard in &instance_field_guards {
         code.function(&field_guards::body(&ctx, guard)?);
     }
-    for (ty, _) in &type_descriptors {
-        code.function(&runtime_descriptors::body(&ctx, ty)?);
+    for descriptor in &type_descriptors {
+        let body = if descriptor.from_json {
+            runtime_descriptors::from_json_body(&ctx, &descriptor.ty)?
+        } else {
+            runtime_descriptors::body(&ctx, &descriptor.ty)?
+        };
+        code.function(&body);
     }
 
     code.function(&field_lookup::body(&ctx)?);
+    code.function(&number_remainder::body());
     for (validator_id, plan) in recursive_validators.plans.iter().enumerate() {
         let validator = ctx.checking_standalone(&plan.key, || {
             cast_check::emit_runtime_validator_body(
@@ -2063,6 +2317,15 @@ fn codegen_inner(
     if let Some(argument) = &finalizer_argument {
         code.function(&finalizer_argument::body(&ctx, argument)?);
     }
+    if let Some(helper) = generic_rebind {
+        code.function(&generic_binding::rebind_body(&symbols, helper)?);
+    }
+    if let Some(invoke) = &function_invoke {
+        for argument in &invoke.arguments {
+            code.function(&function_invoke::argument_body(&ctx, argument)?);
+        }
+        code.function(&function_invoke::invoke_body(&ctx, invoke)?);
+    }
 
     if let (Some(_), Some(main_func_idx), Some(main_return_ty)) =
         (main_output_shim, main_func_idx, main_return_ty.as_ref())
@@ -2070,8 +2333,8 @@ fn codegen_inner(
         code.function(&function_emitter::json::emit_main_output_shim(
             &ctx,
             main_func_idx,
+            &main_type_args,
             main_return_ty,
-            source_main_return_ty.as_ref().unwrap_or(main_return_ty),
         )?);
     }
 
@@ -2122,6 +2385,75 @@ fn codegen_inner(
         runtime_globals: runtime_values::global_types(ta),
         closure_caches: exported_closure_caches.into_keys().collect(),
     })
+}
+
+/// Preserve the authored (pre-widening) parameter types of local/imported
+/// functions, class methods, and closures so `call_arguments` never mistakes a
+/// `runtime_values`-widened `Type::Unknown` slot for an authored `unknown`.
+fn record_authored_param_types(
+    original_ta: &TypedAst,
+    original_dependencies: &[&PackageDeclaration],
+    symbols: &mut SymbolTable,
+) -> Result<(), CompilerFailure> {
+    for f in &original_ta.functions {
+        symbols.record_authored_fn_param_types(
+            f.mangled_name.clone(),
+            f.params.iter().map(|p| p.ty.clone()).collect(),
+        );
+    }
+    for decl in &original_ta.types {
+        if let crate::TypedTypeDecl::Class(class) = decl {
+            for method in &class.methods {
+                symbols.record_authored_fn_param_types(
+                    crate::mangle::extend(&class.mangled_name, &method.name.name),
+                    method.params.iter().map(|p| p.ty.clone()).collect(),
+                );
+            }
+        }
+    }
+    for id in original_ta.expr_ids().map_err(arena_failure)? {
+        if let crate::TypedExprKind::Closure { params, .. } =
+            &original_ta.try_expr(id).map_err(arena_failure)?.kind
+        {
+            symbols.record_authored_closure_param_types(
+                id,
+                params.iter().map(|p| p.ty.clone()).collect(),
+            );
+        }
+    }
+    for defs in original_dependencies {
+        if defs.runtime_functions.is_empty() {
+            continue;
+        }
+        for value in defs.values.values() {
+            if let ValueKind::Function {
+                params, overloads, ..
+            } = &value.kind
+                && overloads.is_empty()
+                && defs.runtime_functions.contains_key(&value.mangled_name)
+            {
+                symbols.record_authored_fn_param_types(
+                    value.mangled_name.clone(),
+                    params.iter().map(|p| p.ty.clone()).collect(),
+                );
+            }
+        }
+        for symbol in defs.types.values().chain(defs.runtime_types.values()) {
+            let TypeKind::Class { methods, .. } = &symbol.kind else {
+                continue;
+            };
+            for (name, method) in methods {
+                let key = crate::mangle::extend(&symbol.mangled_name, name);
+                if defs.runtime_functions.contains_key(&key) {
+                    symbols.record_authored_fn_param_types(
+                        key,
+                        method.params.iter().map(|p| p.ty.clone()).collect(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Backtrace names for functions without a source name: the start function,
@@ -2197,6 +2529,10 @@ fn json_host_signature(
                 nullable: true,
                 heap_type: HeapType::Concrete(intrinsics.object),
             })],
+        ),
+        "decode" => (
+            vec![symbols.value_type(&Type::Unknown)?; 2],
+            vec![symbols.value_type(&Type::Unknown)?],
         ),
         "stringify" => (vec![raw_string_ref], vec![raw_string_ref]),
         "stringifyTypedObject" => (
@@ -2289,7 +2625,7 @@ fn arena_failure(error: crate::arena::ArenaError) -> CompilerFailure {
 pub(crate) fn host_property_iface(receiver_ty: &Type) -> Option<crate::MangledName> {
     match receiver_ty.lowered() {
         Type::InterfaceRef { mangled, .. } => Some(mangled.clone()),
-        Type::Array(_) => Some(crate::mangle::prelude("Array")),
+        Type::Array(_) | Type::Tuple(_) => Some(crate::mangle::prelude("Array")),
         _ if receiver_ty.array_like_union_element().is_some() => {
             Some(crate::mangle::prelude("Array"))
         }
@@ -2297,14 +2633,34 @@ pub(crate) fn host_property_iface(receiver_ty: &Type) -> Option<crate::MangledNa
     }
 }
 
+/// Primitive writes and erased generic receivers use the dynamic property ABI.
+pub(crate) fn field_write_needs_dynamic_receiver(ty: &Type) -> bool {
+    ty.all_members(&|member| {
+        member.lowers_to_erased_slot()
+            || matches!(
+                member.primitive_behavior(),
+                Type::Number
+                    | Type::NumberLiteral(_)
+                    | Type::Boolean
+                    | Type::BooleanLiteral(_)
+                    | Type::String
+                    | Type::StringLiteral(_)
+                    | Type::BigInt
+                    | Type::AliasRef { .. }
+            )
+    })
+}
+
 /// Whether a field access on `receiver_ty` may meet a value with no object
 /// payload: a built-in seen through a structural view or `unknown`.
 pub(crate) fn may_hold_builtin_value(receiver_ty: &Type) -> bool {
     match receiver_ty.lowered() {
-        Type::InterfaceRef { .. } | Type::Unknown => true,
-        Type::Union(members) => members
-            .iter()
-            .any(|member| !matches!(member.lowered(), Type::Object { .. })),
+        // A hybrid (`F & { label: string }`) is a callable object shape,
+        // erased to `$Object`.
+        Type::Object { .. } | Type::InterfaceRef { .. } | Type::Unknown | Type::Intersection(_) => {
+            true
+        }
+        Type::Union(_) => true,
         _ => false,
     }
 }
@@ -2350,7 +2706,7 @@ pub(crate) mod tests {
         super::tests::compile("function main(): number { return 42; }");
     }
 
-    fn type_check(source: &str) -> TypedAst {
+    pub(crate) fn type_check(source: &str) -> TypedAst {
         type_check_with_packages(source, &[])
     }
 
@@ -2512,6 +2868,7 @@ function main(): string {
             crate::compile::compile_script(source, "script.subm", crate::FileId(0), &[], &[])
                 .expect("script should compile");
         let ty = Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields: std::collections::BTreeMap::from([
                 ("id".to_string(), ObjectField::required(Type::Number)),
@@ -2552,6 +2909,9 @@ function main(): string {
             vtable: 1,
             object: 2,
             undefined: 51,
+            type_descriptor: 52,
+            callable_shape: 53,
+            frozen_array: 54,
             string: 3,
             boxed_number: 4,
             boxed_boolean: 5,
@@ -3344,6 +3704,39 @@ function main(): string {
         (store, consumer_inst)
     }
 
+    #[test]
+    fn bigint_literal_union_truthiness_from_an_external_front_end() {
+        let source = r#"
+            function main(): number {
+                let g: bigint = 0n;
+                let n: number = 1;
+                if (g && n) { return 10; }
+                return !(g && n) ? 1 : 0;
+            }
+        "#;
+        let mut ta = type_check(source);
+        // ts-rust preserves the falsy literal in `g && n`: the engine's
+        // front end widens it to bigint. Both use the same boxed union slot.
+        let mut replaced = 0;
+        for id in ta.expr_ids().unwrap() {
+            let expr = ta.try_expr_mut(id).unwrap();
+            if matches!(
+                expr.kind,
+                crate::TypedExprKind::Binary {
+                    op: crate::BinOp::And,
+                    ..
+                }
+            ) {
+                expr.ty = Type::union(vec![Type::Number, Type::BigIntLiteral("0".into())]);
+                replaced += 1;
+            }
+        }
+        assert_eq!(replaced, 2);
+        let dependencies = runtime_packages(&[]);
+        let wasm = codegen(source, "main.ts", crate::FileId(0), &ta, &dependencies).unwrap();
+        assert_eq!(run_main_number(&wasm), 1.0);
+    }
+
     fn run_main_f64(source: &str) -> f64 {
         run_main_number(&compile(source))
     }
@@ -3599,8 +3992,8 @@ function main(): string {
     #[test]
     fn string_runtime_imported_from_prelude() {
         let bytes = compile("function main(): void { }");
-        // User functions, module start, output shim, and shared field lookup.
-        assert_eq!(function_count(&bytes), 4);
+        // User functions, module start, output shim, field lookup, and numeric remainder.
+        assert_eq!(function_count(&bytes), 5);
         let stable_imports: Vec<_> = imports(&bytes)
             .into_iter()
             .filter(|(_, name)| !is_sub421_temporal_getter_import(name))
@@ -3703,15 +4096,16 @@ function main(): string {
     #[test]
     fn symbol_table_resolves_prelude_function_indices() {
         let map = build_symbol_table("function main(): void { }");
-        // Alphabetical: isFinite, isNaN, string_cmp, string_concat, string_eq,
-        // string_index, string_length.
-        assert_eq!(map.prelude_func_idx("isFinite"), Some(0));
-        assert_eq!(map.prelude_func_idx("isNaN"), Some(1));
-        assert_eq!(map.prelude_func_idx("string_cmp"), Some(2));
-        assert_eq!(map.prelude_func_idx("string_concat"), Some(3));
-        assert_eq!(map.prelude_func_idx("string_eq"), Some(4));
-        assert_eq!(map.prelude_func_idx("string_index"), Some(5));
-        assert_eq!(map.prelude_func_idx("string_length"), Some(6));
+        // Alphabetical: assert, isFinite, isNaN, string_cmp, string_concat,
+        // string_eq, string_index, string_length.
+        assert_eq!(map.prelude_func_idx("assert"), Some(0));
+        assert_eq!(map.prelude_func_idx("isFinite"), Some(1));
+        assert_eq!(map.prelude_func_idx("isNaN"), Some(2));
+        assert_eq!(map.prelude_func_idx("string_cmp"), Some(3));
+        assert_eq!(map.prelude_func_idx("string_concat"), Some(4));
+        assert_eq!(map.prelude_func_idx("string_eq"), Some(5));
+        assert_eq!(map.prelude_func_idx("string_index"), Some(6));
+        assert_eq!(map.prelude_func_idx("string_length"), Some(7));
         assert_eq!(map.prelude_func_idx("missing"), None);
     }
 
@@ -3758,8 +4152,8 @@ function main(): string {
     #[test]
     fn module_with_strings_keeps_runtime_imports() {
         let bytes = compile(r#"let x: string = "hi"; function main(): void { }"#);
-        // User functions, module start, output shim, and shared field lookup.
-        assert_eq!(function_count(&bytes), 4);
+        // User functions, module start, output shim, field lookup, and numeric remainder.
+        assert_eq!(function_count(&bytes), 5);
         let imp = imports(&bytes);
         assert!(imp.contains(&(
             crate::runtime::prelude::MODULE_NAME.to_string(),
@@ -3782,8 +4176,8 @@ function main(): string {
     fn helper_emits_function_body_but_is_not_exported() {
         let bytes = compile("function main(): void { } function helper(): void { }");
         instantiate_against_prelude(&bytes);
-        // User functions, module start, output shim, and shared field lookup.
-        assert_eq!(function_count(&bytes), 5);
+        // User functions, module start, output shim, field lookup, and numeric remainder.
+        assert_eq!(function_count(&bytes), 6);
         assert_eq!(
             export_names(&bytes),
             vec!["main".to_string(), "__main_output".to_string()]
@@ -4219,6 +4613,117 @@ function main(): string {
         );
     }
 
+    /// A host import of more Wasm parameters than the engine accepts is a
+    /// compile-time limit, not a module the engine refuses to load. A tree
+    /// from this front end stops earlier, at the closure signature of the
+    /// callee; the import check covers a tree that reaches codegen without it.
+    #[test]
+    fn host_function_parameters_stop_at_the_engine_limit() {
+        let at_limit = vec![wasm_encoder::ValType::F64; 1_000];
+        let wide = || "the host function `wide` of package `test:wide`".to_string();
+        super::check_function_parameters(wide, &at_limit).expect("an import at the limit fits");
+        let past_limit = vec![wasm_encoder::ValType::F64; 1_001];
+        let Err(super::CompilerFailure::Limit { message, .. }) =
+            super::check_function_parameters(wide, &past_limit)
+        else {
+            panic!("an import past the limit is a limit");
+        };
+        assert!(
+            message.contains("`wide` of package `test:wide` takes 1001 WebAssembly parameters"),
+            "{message}"
+        );
+    }
+
+    /// The closure arity rule doesn't cover constructors, so a constructor
+    /// past the engine's parameter limit is a limit at its class. Its
+    /// functions take one argument more than it declares: the receiver, and
+    /// the field-guard argument of a class with guarded fields.
+    #[test]
+    fn constructor_parameters_stop_at_the_engine_limit() {
+        for (open, type_args) in [
+            ("class C {", ""),
+            ("class C<T> { items: T[] = [];", "<number>"),
+        ] {
+            for declared in [999, 1_000] {
+                let params = (0..declared)
+                    .map(|i| format!("a{i}: number"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let args = vec!["0"; declared].join(", ");
+                let source = format!(
+                    "{open} constructor({params}) {{}} }}\nfunction main(): number {{ const c = new C{type_args}({args}); return 1; }}"
+                );
+                let result =
+                    crate::compile::compile_script(&source, "ctor.ts", crate::FileId(0), &[], &[]);
+                if declared == 999 {
+                    result.unwrap_or_else(|d| panic!("{open} at 999 compiles: {d:?}"));
+                    continue;
+                }
+                let Err(diagnostics) = result else {
+                    panic!("{open} at 1000 is a limit");
+                };
+                let expected = "the constructor of `C` (1000 declared parameters and its receiver) takes 1001 WebAssembly parameters";
+                let limit = diagnostics
+                    .iter()
+                    .find(|d| d.message.contains(expected))
+                    .unwrap_or_else(|| panic!("{expected}: {diagnostics:?}"));
+                assert_eq!(limit.span.text(&source, crate::FileId(0)).ok(), Some("C"));
+            }
+        }
+    }
+
+    /// A generic `main` that never returns still has an entry shim, so the
+    /// runtime never calls `main` without its type descriptors.
+    #[test]
+    fn generic_never_main_has_an_entry_shim() {
+        let source = "function main<T>(): never { throw new Error(\"stop\"); }";
+        let compiled =
+            crate::compile::compile_script(source, "main.ts", crate::FileId(0), &[], &[])
+                .expect("a generic never main compiles");
+        let engine = crate::runtime::RuntimeConfig::default()
+            .engine()
+            .expect("engine");
+        let module =
+            wasmtime::Module::new(&engine, &compiled.wasm).expect("a generic never main loads");
+        assert!(
+            module
+                .exports()
+                .any(|export| export.name() == "__main_output"),
+            "a generic never main exports its entry shim"
+        );
+    }
+
+    /// A generated body over the engine's size limit names its type.
+    #[test]
+    fn generated_bodies_stop_at_the_engine_size_limit() {
+        let ty = Type::Object {
+            more_indexes: Vec::new(),
+            index: None,
+            fields: std::collections::BTreeMap::from([(
+                "wide".to_string(),
+                ObjectField::required(Type::Number),
+            )]),
+        };
+        let mut fits = wasm_encoder::Function::new([]);
+        fits.instruction(&wasm_encoder::Instruction::End);
+        let owner = || format!("the type `{}`", super::abbreviated(&ty));
+        super::check_generated_body(&fits, "equals", owner).expect("a small body fits");
+        let mut over = wasm_encoder::Function::new([]);
+        for _ in 0..=crate::compiler_limits::MAX_FUNCTION_BODY_BYTES {
+            over.instruction(&wasm_encoder::Instruction::Nop);
+        }
+        over.instruction(&wasm_encoder::Instruction::End);
+        let Err(super::CompilerFailure::Limit { message, .. }) =
+            super::check_generated_body(&over, "equals", owner)
+        else {
+            panic!("a body over the limit is a limit");
+        };
+        assert!(
+            message.contains("the `equals` function generated for the type `{ wide: number }`"),
+            "{message}"
+        );
+    }
+
     fn fake_globals_definitions() -> crate::PackageDeclaration {
         use crate::{PackageDeclaration, Span, Type, ValueKind, ValueSymbol};
         let mut defs = PackageDeclaration::with_package("test:globals");
@@ -4377,16 +4882,16 @@ function main(): number { return counter + max_iterations; }"#,
                    assert(ni.epochMilliseconds > 0 && ntz.length > 0 && nz.timeZoneId === \"UTC\"); \
                    const re: RegExp = new RegExp(\"a\", \"g\"); \
                    assert(re.test(\"a\") && re.global && re.source === \"a\" && re.flags === \"g\" && re.lastIndex >= 0); \
-                   const rmatch: RegExpMatch | null = re.exec(\"a\"); \
+                   const rmatch: RegExpExecArray | null = re.exec(\"a\"); \
                    assert(rmatch !== null); \
-                   if (rmatch !== null) { const gg = rmatch.groups; const ng = rmatch.namedGroups; \
-                     assert(rmatch.match === \"a\" && rmatch.index === 0 && rmatch.input === \"a\" && gg.length >= 0 && ng.size >= 0); } \
-                   const sm: RegExpMatch | null = \"a\".match(re); \
+                   if (rmatch !== null) { const gg = rmatch.groups; \
+                     assert(rmatch[0] === \"a\" && rmatch.index === 0 && rmatch.input === \"a\" && gg === undefined && rmatch.length >= 1); } \
+                   const sm: RegExpMatchArray | null = \"a\".match(re); \
                    const marr = \"aa\".matchAll(re); \
                    const rep: string = \"a\".replace(\"a\", \"b\"); \
                    const repall: string = \"aa\".replaceAll(\"a\", \"b\"); \
                    const sp = \"a,b\".split(\",\"); \
-                   assert(sm === sm && \"a\".search(re) >= -1 && marr.length >= 0 && rep.length >= 0 && repall.length >= 0 && sp.length === 2); \
+                   assert(sm === sm && \"a\".search(re) >= -1 && marr.next().done === false && rep.length >= 0 && repall.length >= 0 && sp.length === 2); \
                    assert(isNaN(NaN) && !isFinite(Infinity)); \
                    const oo = { a: 1 }; \
                    assert(Object.keys(oo).length === 1 && Object.values(oo).length === 1); \
@@ -4408,7 +4913,6 @@ function main(): number { return counter + max_iterations; }"#,
         for (iface, method) in [
             ("String", "repeat"),
             ("Array", "forEach"),
-            ("SetConstructor", "new"),
             ("Set", "add"),
             ("Set", "has"),
             ("Set", "delete"),
@@ -4424,25 +4928,19 @@ function main(): number { return counter + max_iterations; }"#,
             ("Uint8Array", "length"),
             ("Uint8Array", "toHex"),
             ("Uint8ArrayConstructor", "fromHex"),
-            // TextEncoder/TextDecoder: stateless instance methods + their `new` ctors.
+            // TextEncoder/TextDecoder: stateless instance methods.
             ("TextEncoder", "encode"),
             ("TextDecoder", "decode"),
-            ("TextEncoderConstructor", "new"),
-            ("TextDecoderConstructor", "new"),
-            // RegExp: construction, instance methods, property getters.
-            ("RegExpConstructor", "new"),
+            // RegExp: instance methods, property getters.
             ("RegExp", "test"),
             ("RegExp", "exec"),
             ("RegExp", "source"),
             ("RegExp", "flags"),
             ("RegExp", "lastIndex"),
             ("RegExp", "global"),
-            // RegExpMatch accessors, including the Array/Map-building ones.
-            ("RegExpMatch", "match"),
-            ("RegExpMatch", "index"),
-            ("RegExpMatch", "input"),
-            ("RegExpMatch", "groups"),
-            ("RegExpMatch", "namedGroups"),
+            ("RegExpExecArray", "index"),
+            ("RegExpExecArray", "input"),
+            ("RegExpExecArray", "groups"),
             // String regex-arm methods (subsumes the SUB-605 string arm).
             ("String", "match"),
             ("String", "search"),
@@ -4463,6 +4961,20 @@ function main(): number { return counter + max_iterations; }"#,
                     .any(|(m, n, _, _)| m == crate::runtime::prelude::MODULE_NAME
                         && n == key.as_str()),
                 "{iface}#{method} should import from the prelude host module"
+            );
+        }
+        for iface in [
+            "SetConstructor",
+            "TextEncoderConstructor",
+            "TextDecoderConstructor",
+            "RegExpConstructor",
+        ] {
+            let key = crate::mangle::construct_signature(&crate::mangle::prelude(iface));
+            assert!(
+                imp.iter()
+                    .any(|(m, n, _, _)| m == crate::runtime::prelude::MODULE_NAME
+                        && n == key.as_str()),
+                "{iface}'s construct signature should import from the prelude host module"
             );
         }
 
@@ -4497,7 +5009,6 @@ function main(): number { return counter + max_iterations; }"#,
             ("Now", "instant"),
             ("Now", "timeZoneId"),
             ("Now", "zonedDateTimeISO"),
-            ("DurationConstructor", "new"),
             ("DurationConstructor", "from"),
             ("DurationConstructor", "compare"),
             ("Duration", "years"),
@@ -4601,6 +5112,16 @@ function main(): number { return counter + max_iterations; }"#,
                 "Temporal#{iface}#{method} should import from the prelude host module"
             );
         }
+        let duration = crate::mangle::construct_signature(&crate::mangle::extend(
+            &crate::mangle::prelude("Temporal"),
+            "DurationConstructor",
+        ));
+        assert!(
+            imp.iter()
+                .any(|(m, n, _, _)| m == crate::runtime::prelude::MODULE_NAME
+                    && n == duration.as_str()),
+            "the Duration construct signature should import from the prelude host module"
+        );
 
         // The boxed-primitive vtables are host-owned now, imported from prelude-host.
         for name in ["boxed_number_vtable", "boxed_boolean_vtable"] {
@@ -4707,8 +5228,8 @@ function main(): number { return counter + max_iterations; }"#,
             start_function_idx(&bytes),
             Some(imported_func_count(&bytes))
         );
-        // User functions, module start, output shim, and shared field lookup.
-        assert_eq!(function_count(&bytes), 4);
+        // User functions, module start, output shim, field lookup, and numeric remainder.
+        assert_eq!(function_count(&bytes), 5);
     }
 
     #[test]
@@ -4778,6 +5299,75 @@ function main(): number { return counter + max_iterations; }"#,
             run_main_f64("function main(): number { return 10 % -3; }"),
             1.0
         );
+    }
+
+    #[test]
+    fn number_remainder_helper_matches_native_fmod_for_binary64_operands() {
+        // Exercise raw binary64 inputs directly; language-level fixtures cover
+        // operator lowering and the boxed user-function ABI separately.
+        let mut types = TypeSection::new();
+        types
+            .ty()
+            .function([ValType::F64, ValType::F64], [ValType::F64]);
+        let mut functions = FunctionSection::new();
+        functions.function(0);
+        let mut exports = ExportSection::new();
+        exports.export("remainder", wasm_encoder::ExportKind::Func, 0);
+        let mut code = CodeSection::new();
+        code.function(&super::number_remainder::body());
+        let mut module = Module::new();
+        module.section(&types);
+        module.section(&functions);
+        module.section(&exports);
+        module.section(&code);
+        let (mut store, instance) = link_consumer(&module.finish());
+        let function = instance
+            .get_func(&mut store, "remainder")
+            .expect("remainder exported");
+        let mut state = 0x2201_5eed_0123_4567_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            f64::from_bits(state)
+        };
+        let edges = [
+            0.0,
+            -0.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::from_bits((1 << 52) - 1),
+            1.0,
+            -1.0,
+            3.0,
+            1e17,
+            1e308,
+            1e-308,
+        ];
+        let pairs = edges
+            .into_iter()
+            .flat_map(|left| edges.into_iter().map(move |right| (left, right)))
+            .chain((0..4096).map(|_| (next(), next())));
+        for (left, right) in pairs {
+            let args = [
+                wasmtime::Val::F64(left.to_bits()),
+                wasmtime::Val::F64(right.to_bits()),
+            ];
+            let mut results = [wasmtime::Val::F64(0)];
+            pollster::block_on(function.call_async(&mut store, &args, &mut results))
+                .expect("remainder executes");
+            let actual = results[0].f64().expect("number result");
+            let expected = left % right;
+            if expected.is_nan() {
+                assert!(actual.is_nan(), "{left:?} % {right:?}: {actual:?}");
+            } else {
+                assert_eq!(actual.to_bits(), expected.to_bits(), "{left:?} % {right:?}");
+            }
+        }
     }
 
     #[test]
@@ -5863,6 +6453,47 @@ function main(): void {
     }
 
     #[test]
+    fn string_index_diagnostic_label_does_not_allocate_on_the_hot_path() {
+        let bytes = compile("let s = \"ab\"; function main(): string { return s[1]; }");
+        let body_idx = (main_export_func_idx(&bytes).expect("main exported")
+            - imported_func_count(&bytes)) as usize;
+        let body = Parser::new(0)
+            .parse_all(&bytes)
+            .filter_map(|payload| match payload.expect("payload") {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            })
+            .nth(body_idx)
+            .expect("main body");
+        let mut controls = Vec::new();
+        let mut calls_index = false;
+        let helper = imported_func_idx(&bytes, "submilli:prelude#string_index");
+        for operator in body.get_operators_reader().expect("operators") {
+            use wasmparser::Operator;
+            match operator.expect("operator") {
+                Operator::If { .. } => controls.push(true),
+                Operator::Block { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => {
+                    controls.push(false);
+                }
+                Operator::End => {
+                    controls.pop();
+                }
+                Operator::ArrayNewData { .. }
+                | Operator::ArrayNewFixed { .. }
+                | Operator::StructNew { .. } => {
+                    assert!(
+                        controls.contains(&true),
+                        "string index allocated outside a failure branch"
+                    );
+                }
+                Operator::Call { function_index } if function_index == helper => calls_index = true,
+                _ => {}
+            }
+        }
+        assert!(calls_index, "the test exercises string indexing");
+    }
+
+    #[test]
     fn array_index_out_of_bounds_throws_catchable() {
         // An OOB index used to map to a raw `array.get` that traps uncatchably;
         // it now throws a catchable `Error`, so user `try/catch` can recover.
@@ -5870,7 +6501,7 @@ function main(): void {
             r#"function main(): string {
                 let a = [1, 2, 3];
                 try {
-                    let _ = a[10];
+                    let _: number = a[10];
                     return "no throw";
                 } catch (e: Error) {
                     return e.message;
@@ -5880,7 +6511,10 @@ function main(): void {
         let cfg = crate::runtime::RuntimeConfig::default();
         let result =
             pollster::block_on(cfg.run(&bytes)).expect("OOB throw is catchable, not a trap");
-        assert_eq!(result.value.as_deref(), Some("index out of range"));
+        assert_eq!(
+            result.value.as_deref(),
+            Some("index 10 is out of range for `a` (length 3); use `a[10] ?? …` or `a.at(10)`")
+        );
     }
 
     #[test]
@@ -6056,6 +6690,9 @@ function main(): void {
                 box_walk_expr(ta, receiver, names);
                 box_walk_expr(ta, value, names);
             }
+            TypedStmtKind::SuperSet { value, .. } => {
+                box_walk_expr(ta, value, names);
+            }
             TypedStmtKind::AssignIndex {
                 receiver,
                 index,
@@ -6135,8 +6772,16 @@ function main(): void {
                     box_walk_expr(ta, a, names);
                 }
             }
-            TypedExprKind::CallClosure { callee, args } => {
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
                 box_walk_expr(ta, callee, names);
+                if let Some(receiver) = receiver {
+                    box_walk_expr(ta, receiver, names);
+                }
                 for a in args {
                     box_walk_expr(ta, a, names);
                 }
@@ -6181,6 +6826,7 @@ function main(): void {
                 }
             }
             TypedExprKind::FieldAccess { receiver, .. }
+            | TypedExprKind::DeleteField { receiver, .. }
             | TypedExprKind::InterfacePropertyAccess { receiver, .. } => {
                 box_walk_expr(ta, receiver, names);
             }
@@ -6211,7 +6857,8 @@ function main(): void {
                         | crate::TypedChainPart::MethodCall { args, .. } => args.clone(),
                         crate::TypedChainPart::Field { .. }
                         | crate::TypedChainPart::InterfaceProperty { .. }
-                        | crate::TypedChainPart::NonNull { .. } => Vec::new(),
+                        | crate::TypedChainPart::NonNull { .. }
+                        | crate::TypedChainPart::Constraint { .. } => Vec::new(),
                     })
                     .collect();
                 for id in to_walk {
@@ -6240,7 +6887,9 @@ function main(): void {
                     box_walk_expr(ta, index, names);
                 }
             },
-            TypedExprKind::NonNullAssert { value } | TypedExprKind::Cast { value, .. } => {
+            TypedExprKind::NonNullAssert { value }
+            | TypedExprKind::InstantiateFunction { value, .. }
+            | TypedExprKind::Cast { value, .. } => {
                 box_walk_expr(ta, value, names);
             }
             TypedExprKind::EffectThen { effect, result } => {
@@ -6260,7 +6909,9 @@ function main(): void {
             | TypedExprKind::Null
             | TypedExprKind::Undefined
             | TypedExprKind::This
+            | TypedExprKind::SuperGet { .. }
             | TypedExprKind::Regex { .. }
+            | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
             | TypedExprKind::NumberEnumMember { .. }
@@ -6417,6 +7068,9 @@ function main(): void {
             vtable: 1,
             object: 2,
             undefined: 51,
+            type_descriptor: 52,
+            callable_shape: 53,
+            frozen_array: 54,
             string: 3,
             boxed_number: 4,
             boxed_boolean: 5,

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::type_size::{TypeBudget, TypeLimits, TypeTooLarge, map_children};
 use crate::typechecker::infer::assignable::{
-    TypeResolver, assignable, drops_readonly, expand_alias_ref, expand_interface_data_shape,
-    rest_function_accepts,
+    TypeResolver, assignable, drops_readonly, expand_alias_ref, expand_interface_call_signature,
+    expand_interface_data_shape, rest_function_accepts,
 };
 use crate::typechecker::infer::type_aliases::rehydrate_alias_refs;
 use crate::typechecker::infer::variance::Variance;
@@ -49,6 +49,12 @@ pub struct TypeParamSubstitution {
     /// union parameter while its type parameter was unbound: each must fit
     /// the parameter once inference is done, as tsc checks the argument then.
     close_matches: Vec<CloseMatch>,
+    /// Replace each bound variable by its binding as it stands, without
+    /// following a binding into another or substituting inside it: an
+    /// alias instantiated with arguments that mention the caller's own type
+    /// parameters (`type B<K, T> = A<K, T>`) keeps them apart from the
+    /// alias's (see [`Self::instantiation`]).
+    simultaneous: bool,
 }
 
 /// An argument member that must fit the union parameter `param` once
@@ -86,6 +92,18 @@ impl TypeParamSubstitution {
     }
 
     /// Mismatched lengths silently truncate to the shorter — caller validates arity.
+    /// [`from_pairs`](Self::from_pairs) for instantiating a declaration's
+    /// body: every parameter is replaced by its argument at once, so an
+    /// argument naming a type parameter of the same name as another of the
+    /// declaration's (`Sel<K, "a">` for `type Sel<T, K> = Pick<T, K>`) is
+    /// never substituted again.
+    pub fn instantiation(generics: &[String], type_args: &[Type]) -> Self {
+        Self {
+            simultaneous: true,
+            ..Self::from_pairs(generics, type_args)
+        }
+    }
+
     pub fn from_pairs(generics: &[String], type_args: &[Type]) -> Self {
         Self {
             bindings: generics
@@ -101,6 +119,7 @@ impl TypeParamSubstitution {
             several_literal_candidates: Default::default(),
             whole_union_fallbacks: Default::default(),
             close_matches: Vec::new(),
+            simultaneous: false,
         }
     }
 
@@ -119,6 +138,7 @@ impl TypeParamSubstitution {
             several_literal_candidates: Default::default(),
             whole_union_fallbacks: Default::default(),
             close_matches: Vec::new(),
+            simultaneous: false,
         }
     }
 
@@ -387,6 +407,7 @@ impl TypeParamSubstitution {
             several_literal_candidates,
             whole_union_fallbacks,
             close_matches: _,
+            simultaneous: _,
         } = before;
         let names: std::collections::BTreeSet<String> = self
             .bindings
@@ -460,6 +481,46 @@ impl TypeParamSubstitution {
         budget: &mut TypeBudget<'_>,
         substituting: &mut Vec<String>,
     ) -> Result<Type, TypeTooLarge> {
+        if self.simultaneous
+            && let Type::TypeVar(name) = ty
+            && let Some(bound) = self.bindings.get(name)
+        {
+            budget.charge_copy(bound, depth)?;
+            return Ok(bound.clone());
+        }
+        // A generic function type's own type parameter that a substituted
+        // value names is renamed first, so the value isn't captured.
+        if let Type::Function { generics, .. } = ty
+            && !generics.is_empty()
+        {
+            let avoid: std::collections::BTreeSet<String> = crate::type_size::free_type_vars(ty)
+                .iter()
+                .filter_map(|name| self.bindings.get(name))
+                .flat_map(crate::type_size::free_type_vars)
+                .collect();
+            if generics.names.iter().any(|name| avoid.contains(name)) {
+                let renamed = crate::type_size::rename_capturing_binders(ty, &avoid);
+                return self.apply_rec(&renamed, depth, budget, substituting);
+            }
+        }
+        // A generic function type binds its own type parameters: an outer
+        // binding of the same name does not reach inside it.
+        if let Type::Function { generics, .. } = ty
+            && generics
+                .names
+                .iter()
+                .any(|name| self.bindings.contains_key(name))
+        {
+            let mut inner = self.clone();
+            for name in &generics.names {
+                inner.bindings.remove(name);
+            }
+            budget.charge(depth)?;
+            let child = depth.saturating_add(1);
+            return map_children(ty, |child_ty| {
+                inner.apply_rec(child_ty, child, budget, substituting)
+            });
+        }
         let open_before = substituting.len();
         let applied = self
             .chase_binding(ty, budget, substituting)
@@ -468,9 +529,11 @@ impl TypeParamSubstitution {
                 let child = depth.saturating_add(1);
                 // An unbound or re-entered variable stays a leaf. GenericParam is
                 // opaque here: body-form, not substituted.
-                map_children(bound, |inner| {
+                let result = map_children(bound, |inner| {
                     self.apply_rec(inner, child, budget, substituting)
-                })
+                })?;
+                let result = crate::type_size::normalize_tuple(result, budget)?;
+                crate::property_keys::normalize_template(result, budget)
             });
         substituting.truncate(open_before);
         applied
@@ -776,6 +839,15 @@ impl<'a> Unifier<'a> {
             return Ok(());
         }
 
+        if let Some(result) = self.unify_type_operator(param_ty, unpeeled_arg) {
+            return result;
+        }
+        // Inference doesn't look inside a generic function type: its own
+        // type parameters are not the call's, and an argument's would leak
+        // into the call's bindings.
+        if param_ty.is_generic_function() || arg_ty.is_generic_function() {
+            return Ok(());
+        }
         if let Some(types) = self.alias_ref_expansion(param_ty, arg_ty) {
             return self.unify_expanded(param_ty, arg_ty, types);
         }
@@ -912,32 +984,33 @@ impl<'a> Unifier<'a> {
         }
 
         match (param_ty, arg_ty) {
+            (Type::Array(a), b) if b.is_regexp_match_array() => {
+                self.unify(a, &Type::regexp_element())
+            }
             (Type::Array(a), Type::Array(b)) => self.unify(a, b),
             // A tuple *is* an array at runtime and routes to `Array` for member dispatch
             // (`Type::interface_routing`), so it infers `T[]`'s element as the union of
             // its positions — the same element type that routing gives it. Without this,
             // `Array.from(pair)` and `xs.concat(pair)` reject a value `const a: number[] =
             // pair` accepts.
-            (Type::Array(a), Type::Tuple(elems)) => {
-                self.unify(a, &Type::union(elems.elements.clone()))
-            }
-            (Type::Tuple(aa), Type::Tuple(ab)) => {
-                if ab.required_len() < aa.required_len() || ab.len() > aa.len() {
-                    return Err(UnifyError::Mismatch {
+            (Type::Array(a), Type::Tuple(elems)) => self.unify(a, &elems.element_union()),
+            (Type::Tuple(aa), Type::Array(_)) if aa.elements.is_empty() => {
+                if let Some(va) = &aa.variadic {
+                    self.unify(&va.ty, arg_ty)
+                } else {
+                    Err(UnifyError::Mismatch {
                         expected: param_ty.clone(),
                         got: arg_ty.clone(),
-                    });
+                    })
                 }
-                for (a, b) in aa.iter().zip(ab.iter()) {
-                    self.unify(a, b)?;
-                }
-                Ok(())
             }
+            (Type::Tuple(aa), Type::Tuple(ab)) => self.unify_tuples(param_ty, arg_ty, aa, ab),
             (
                 Type::Function {
                     params: pa,
                     ret: ra,
                     has_rest: rest_a,
+                    optional: optional_a,
                     ..
                 },
                 Type::Function {
@@ -949,20 +1022,23 @@ impl<'a> Unifier<'a> {
                 },
             ) => {
                 if *rest_b && !rest_a {
-                    return self.unify_rest_function(param_ty, arg_ty, pa, pb, ra, rb);
-                }
-                // A callback may also declare more parameters than the slot
-                // passes, when the extra ones are optional.
-                let fits = Type::function_arity_fits(pb.len(), pa.len(), *rest_a || *rest_b)
-                    || (!*rest_a && !*rest_b && pb.len().saturating_sub(*optional_b) <= pa.len());
-                if !fits {
-                    return Err(UnifyError::Mismatch {
-                        expected: param_ty.clone(),
-                        got: arg_ty.clone(),
-                    });
-                }
-                for (p, a) in pa.iter().zip(pb.iter()) {
-                    self.unify_callback_parameter(p, a)?;
+                    self.unify_rest_parameters(param_ty, arg_ty, pa, *optional_a, pb, *optional_b)?;
+                } else {
+                    // A callback may also declare more parameters than the slot
+                    // passes, when the extra ones are optional.
+                    let fits = Type::function_arity_fits(pb.len(), pa.len(), *rest_a || *rest_b)
+                        || (!*rest_a
+                            && !*rest_b
+                            && pb.len().saturating_sub(*optional_b) <= pa.len());
+                    if !fits {
+                        return Err(UnifyError::Mismatch {
+                            expected: param_ty.clone(),
+                            got: arg_ty.clone(),
+                        });
+                    }
+                    for (p, a) in pa.iter().zip(pb.iter()) {
+                        self.unify_callback_parameter(p, a)?;
+                    }
                 }
                 self.in_function_result(|u| u.unify(ra, rb))
             }
@@ -970,18 +1046,31 @@ impl<'a> Unifier<'a> {
                 Type::Object {
                     fields: a,
                     index: ai,
+                    more_indexes: am,
                 },
                 Type::Object {
                     fields: b,
                     index: bi,
+                    more_indexes: bm,
                 },
             ) => {
                 if let Some(index) = ai {
-                    if let Some(actual) = bi {
-                        self.unify(&index.value, &actual.value)?;
-                    }
-                    for field in b.values() {
-                        self.unify(&index.value, &field.ty)?;
+                    if am.is_empty() && bm.is_empty() {
+                        // One signature on each side infers from every value
+                        // the argument holds, each in turn.
+                        if let Some(actual) = bi {
+                            self.unify(&index.value, &actual.value)?;
+                        }
+                        for field in b.values() {
+                            self.unify(&index.value, &field.ty)?;
+                        }
+                    } else {
+                        for param_index in crate::stored_index_signatures(ai, am) {
+                            let read = index_inference_sources(param_index, bi, bm, b, self.limits);
+                            if !read.is_empty() {
+                                self.unify(&param_index.value, &Type::union(read))?;
+                            }
+                        }
                     }
                     for (name, expected) in a {
                         let Some(actual) = b.get(name) else {
@@ -1094,6 +1183,30 @@ impl<'a> Unifier<'a> {
                         expected: param_ty.clone(),
                         got: arg_ty.clone(),
                     }),
+                }
+            }
+            (Type::InterfaceRef { .. }, Type::Function { .. })
+            | (Type::Function { .. }, Type::InterfaceRef { .. }) => {
+                let expanded = self.types.and_then(|types| {
+                    let param = expand_interface_call_signature(param_ty, types);
+                    let arg = expand_interface_call_signature(arg_ty, types);
+                    Some((
+                        param.unwrap_or_else(|| param_ty.clone()),
+                        arg.unwrap_or_else(|| arg_ty.clone()),
+                    ))
+                    .filter(|(param, arg)| param != param_ty || arg != arg_ty)
+                });
+                if let Some((param, arg)) = expanded {
+                    self.unify(&param, &arg)
+                } else if self.accepts_as_subtype(arg_ty, param_ty)
+                    || self.accepts_as_supertype(arg_ty, param_ty)
+                {
+                    Ok(())
+                } else {
+                    Err(UnifyError::Mismatch {
+                        expected: param_ty.clone(),
+                        got: arg_ty.clone(),
+                    })
                 }
             }
             // Union-vs-union: a lone unbound type parameter takes what its
@@ -1255,6 +1368,96 @@ impl<'a> Unifier<'a> {
             expected: param_ty.clone(),
             got: arg_ty.clone(),
         })
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn unify_tuples(
+        &mut self,
+        param_ty: &Type,
+        arg_ty: &Type,
+        aa: &crate::TupleType,
+        ab: &crate::TupleType,
+    ) -> Result<(), UnifyError> {
+        let mismatch = || UnifyError::Mismatch {
+            expected: param_ty.clone(),
+            got: arg_ty.clone(),
+        };
+        match (&aa.variadic, &ab.variadic) {
+            (None, None) => {
+                if ab.required_len() < aa.required_len() || ab.len() > aa.len() {
+                    return Err(mismatch());
+                }
+                for (a, b) in aa.iter().zip(ab.iter()) {
+                    self.unify(a, b)?;
+                }
+                Ok(())
+            }
+            (Some(va), None) => {
+                let prefix = aa.fixed_prefix_len();
+                let suffix = aa.suffix_len();
+                if ab.required_len() < aa.required_len() {
+                    return Err(mismatch());
+                }
+                if suffix > 0 {
+                    for len in ab.required_len()..=ab.len() {
+                        if len < prefix + suffix {
+                            return Err(mismatch());
+                        }
+                        for (a, b) in aa.elements[..prefix]
+                            .iter()
+                            .zip(ab.elements[..prefix].iter())
+                        {
+                            self.unify(a, b)?;
+                        }
+                        let mid_end = len - suffix;
+                        for (a, b) in aa.elements[prefix..]
+                            .iter()
+                            .zip(ab.elements[mid_end..len].iter())
+                        {
+                            self.unify(a, b)?;
+                        }
+                        let mid = Type::Tuple(crate::TupleType {
+                            elements: ab.elements[prefix..mid_end].to_vec(),
+                            optional: 0,
+                            variadic: None,
+                        });
+                        self.unify(&va.ty, &mid)?;
+                    }
+                    return Ok(());
+                }
+                let prefix_cmp = prefix.min(ab.len());
+                for (a, b) in aa.elements[..prefix_cmp]
+                    .iter()
+                    .zip(ab.elements[..prefix_cmp].iter())
+                {
+                    self.unify(a, b)?;
+                }
+                let mid = ab.slice_middle(prefix, 0).ok_or_else(mismatch)?;
+                self.unify(&va.ty, &mid)
+            }
+            (Some(va), Some(_)) => {
+                if ab.required_len() < aa.required_len() {
+                    return Err(mismatch());
+                }
+                let prefix = aa.fixed_prefix_len();
+                let suffix = aa.suffix_len();
+                let mid = ab.slice_middle(prefix, suffix).ok_or_else(mismatch)?;
+                for (a, b) in aa.elements[..prefix]
+                    .iter()
+                    .zip(ab.elements[..prefix].iter())
+                {
+                    self.unify(a, b)?;
+                }
+                for (a, b) in aa.elements[prefix..]
+                    .iter()
+                    .zip(ab.elements[ab.len() - suffix..].iter())
+                {
+                    self.unify(a, b)?;
+                }
+                self.unify(&va.ty, &mid)
+            }
+            (None, Some(_)) => Err(mismatch()),
+        }
     }
 
     fn new(
@@ -1480,36 +1683,42 @@ impl<'a> Unifier<'a> {
             && assignable(arg, bound, types)
     }
 
-    /// Unify a fixed-arity function type, `param_ty`, with an argument that
-    /// has a rest parameter: each fixed position against the argument's
-    /// parameter there, and each position past them against the rest
-    /// parameter's element type (see [`rest_function_accepts`]).
+    /// Unify the parameter lists of a fixed-arity function type, `param_ty`,
+    /// with an argument that has a rest parameter: each fixed position against
+    /// the argument's parameter there, and each position past them against the
+    /// rest parameter's element type (see [`rest_function_accepts`]).
     #[allow(clippy::result_large_err)]
-    fn unify_rest_function(
+    fn unify_rest_parameters(
         &mut self,
         param_ty: &Type,
         arg_ty: &Type,
         params: &[Type],
+        params_optional: usize,
         arg_params: &[Type],
-        ret: &Type,
-        arg_ret: &Type,
+        arg_optional: usize,
     ) -> Result<(), UnifyError> {
         let mut result = Ok(());
-        let fits = rest_function_accepts(arg_params, params, |passed, declared| {
-            let unified = self.in_function_parameter(|u| u.unify(passed, declared));
-            let ok = unified.is_ok();
-            if result.is_ok() {
-                result = unified;
-            }
-            ok
-        });
+        let fits = rest_function_accepts(
+            arg_params,
+            arg_optional,
+            params,
+            params_optional,
+            |passed, declared| {
+                let unified = self.in_function_parameter(|u| u.unify(passed, declared));
+                let ok = unified.is_ok();
+                if result.is_ok() {
+                    result = unified;
+                }
+                ok
+            },
+        );
         if !fits {
             return Err(result.err().unwrap_or(UnifyError::Mismatch {
                 expected: param_ty.clone(),
                 got: arg_ty.clone(),
             }));
         }
-        self.in_function_result(|u| u.unify(ret, arg_ret))
+        Ok(())
     }
 
     /// Whether `arg` is a literal type of the primitive `param`, which binds
@@ -2079,6 +2288,51 @@ impl<'a> Unifier<'a> {
         }
     }
 
+    /// A parameter that is a utility over a type parameter, `keyof T` or
+    /// `T[K]`. A matching application unifies argument by argument; `Partial`,
+    /// `Readonly` and `Required` reverse their mapping (tsc's reverse mapped
+    /// type), and `Exclude`, `Extract`, `NonNullable`, `Pick` and `Omit` take
+    /// the argument as a candidate for `T`. The rest, like `NoInfer`, bind
+    /// nothing. `None` for any other parameter.
+    #[allow(clippy::result_large_err)]
+    fn unify_type_operator(
+        &mut self,
+        param_ty: &Type,
+        arg_ty: &Type,
+    ) -> Option<Result<(), UnifyError>> {
+        use crate::typechecker::infer::utility_types::{Utility, deferred_application, utility};
+        if matches!(param_ty, Type::KeyOf(_) | Type::IndexedAccess { .. }) {
+            return Some(Ok(()));
+        }
+        let (applied, params) = deferred_application(param_ty)?;
+        if let Type::Alias { mangled, args, .. } | Type::AliasRef { mangled, args, .. } = arg_ty
+            && utility(mangled) == Some(applied)
+            && args.len() == params.len()
+        {
+            return Some(
+                params
+                    .iter()
+                    .zip(args)
+                    .try_for_each(|(param, arg)| self.unify(param, arg)),
+            );
+        }
+        let operand = params.first()?;
+        Some(match applied {
+            Utility::Partial | Utility::Readonly | Utility::Required => {
+                let reversed = reverse_mapped(applied, arg_ty.peel());
+                self.unify(operand, &reversed)
+            }
+            // `Pick<T, K>` and `Omit<T, K>` hold `T`'s fields, so the
+            // argument is a candidate for `T`, as tsc infers it.
+            Utility::Exclude
+            | Utility::Extract
+            | Utility::NonNullable
+            | Utility::Pick
+            | Utility::Omit => self.unify(operand, arg_ty),
+            _ => Ok(()),
+        })
+    }
+
     /// The registry to expand with when one side is a recursion back-edge, and
     /// `None` otherwise. A back-edge is a *name*, so `peel` stops at it and the
     /// structural arms never see the body — left alone, the pair falls through
@@ -2144,6 +2398,48 @@ impl<'a> Unifier<'a> {
             });
         }
         self.unify(&expanded_param, &expanded_arg)
+    }
+}
+
+/// The `T` whose `Partial<T>`, `Readonly<T>` or `Required<T>` is `ty`: the
+/// modifier the utility adds is removed from each field, and arrays map
+/// element by element. Other types are their own source.
+fn reverse_mapped(utility: crate::typechecker::infer::utility_types::Utility, ty: &Type) -> Type {
+    use crate::typechecker::infer::utility_types::Utility;
+    let element = |element: &Type| match utility {
+        Utility::Partial => crate::typechecker::infer::narrowing::strip_undefined(element),
+        _ => element.clone(),
+    };
+    match ty {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => Type::Object {
+            more_indexes: more_indexes.clone(),
+            fields: fields
+                .iter()
+                .map(|(name, field)| {
+                    let mut field = field.clone();
+                    match utility {
+                        Utility::Partial => field.optional = false,
+                        Utility::Readonly => field.readonly = false,
+                        _ => {}
+                    }
+                    (name.clone(), field)
+                })
+                .collect(),
+            index: index.clone(),
+        },
+        Type::Array(inner) => Type::Array(Box::new(element(inner))),
+        Type::Readonly(inner) if utility == Utility::Readonly => inner.as_ref().clone(),
+        Type::Union(members) => Type::union(
+            members
+                .iter()
+                .map(|member| reverse_mapped(utility, member))
+                .collect(),
+        ),
+        _ => ty.clone(),
     }
 }
 
@@ -2250,13 +2546,16 @@ fn holds_class_instance(ty: &Type) -> bool {
     match ty {
         Type::ClassRef { .. } => true,
         Type::Array(elem) | Type::Readonly(elem) => holds_class_instance(elem),
-        Type::Tuple(tuple) => tuple.elements.iter().any(holds_class_instance),
+        Type::Tuple(tuple) => tuple.all_types().any(holds_class_instance),
         Type::Union(elems) => elems.iter().any(holds_class_instance),
         Type::Function { ret, .. } => holds_class_instance(ret),
-        Type::Object { fields, index } => {
-            index
-                .as_ref()
-                .is_some_and(|i| holds_class_instance(&i.value))
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            crate::stored_index_signatures(index, more_indexes)
+                .any(|i| holds_class_instance(&i.value))
                 || fields.values().any(|f| holds_class_instance(&f.ty))
         }
         Type::Alias { ty: inner, .. } => holds_class_instance(inner),
@@ -2270,6 +2569,39 @@ fn restore_entry(map: &mut BTreeMap<String, Type>, before: &BTreeMap<String, Typ
         Some(ty) => map.insert(name.to_string(), ty.clone()),
         None => map.remove(name),
     };
+}
+
+/// What a parameter's `index` signature infers from, gathered into one
+/// candidate as tsc's `inferFromIndexTypes` does: the argument's
+/// signatures it applies to (a `string` one reads all; another reads those of
+/// its own key, else the argument's `string` one) and the fields its key names.
+fn index_inference_sources(
+    index: &crate::IndexSignature,
+    argument_index: &Option<crate::IndexSignature>,
+    argument_more: &[crate::IndexSignature],
+    argument_fields: &BTreeMap<String, crate::ObjectField>,
+    limits: &TypeLimits,
+) -> Vec<Type> {
+    let signatures = crate::stored_index_signatures(argument_index, argument_more);
+    let mut read: Vec<Type> = signatures
+        .clone()
+        .filter(|actual| index.is_string() || actual.key.peel() == index.key.peel())
+        .map(|actual| (*actual.value).clone())
+        .collect();
+    if read.is_empty() {
+        read.extend(
+            signatures
+                .filter(|actual| actual.is_string())
+                .map(|actual| (*actual.value).clone()),
+        );
+    }
+    read.extend(
+        argument_fields
+            .iter()
+            .filter(|(name, _)| crate::property_keys::matches_name(&index.key, name, limits))
+            .map(|(_, field)| field.ty.clone()),
+    );
+    read
 }
 
 #[cfg(test)]
@@ -2303,6 +2635,7 @@ mod tests {
             fields.insert((*k).to_string(), crate::ObjectField::required(v.clone()));
         }
         Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields,
         }
@@ -2435,6 +2768,7 @@ mod tests {
         s.insert("T".to_string(), Type::Number);
         s.insert("U".to_string(), Type::String);
         let f = Type::Function {
+            generics: Default::default(),
             params: vec![t("T")],
             ret: Box::new(t("U")),
             predicate: None,
@@ -2445,6 +2779,7 @@ mod tests {
             s.apply(&f, &crate::type_size::TypeLimits::default())
                 .unwrap(),
             Type::Function {
+                generics: Default::default(),
                 params: vec![Type::Number],
                 ret: Box::new(Type::String),
                 predicate: None,
@@ -2571,6 +2906,7 @@ mod tests {
     fn unify_function_recurses_per_param_and_ret() {
         let mut s = TypeParamSubstitution::new();
         let param = Type::Function {
+            generics: Default::default(),
             params: vec![t("T")],
             ret: Box::new(t("U")),
             predicate: None,
@@ -2578,6 +2914,7 @@ mod tests {
             optional: 0,
         };
         let arg = Type::Function {
+            generics: Default::default(),
             params: vec![Type::Number],
             ret: Box::new(Type::String),
             predicate: None,
@@ -2593,6 +2930,7 @@ mod tests {
     fn unify_function_arity_mismatch_fails() {
         let mut s = TypeParamSubstitution::new();
         let param = Type::Function {
+            generics: Default::default(),
             params: vec![t("T")],
             ret: Box::new(t("U")),
             predicate: None,
@@ -2600,6 +2938,7 @@ mod tests {
             optional: 0,
         };
         let arg = Type::Function {
+            generics: Default::default(),
             params: vec![Type::Number, Type::String],
             ret: Box::new(Type::String),
             predicate: None,
@@ -2614,6 +2953,7 @@ mod tests {
     fn unify_function_with_fewer_params_binds_the_return() {
         let mut s = TypeParamSubstitution::new();
         let param = Type::Function {
+            generics: Default::default(),
             params: vec![t("T"), Type::Number],
             ret: Box::new(t("U")),
             predicate: None,
@@ -2621,6 +2961,7 @@ mod tests {
             optional: 0,
         };
         let arg = Type::Function {
+            generics: Default::default(),
             params: vec![Type::String],
             ret: Box::new(Type::Boolean),
             predicate: None,
@@ -2718,5 +3059,221 @@ mod tests {
             .unwrap()
             .expect("T resolves through U");
         assert_eq!(resolved, vec![Type::Number]);
+    }
+}
+
+/// Substitution against the type limits (moved from `type_size` when it
+/// became part of `submilli-front-end`).
+#[cfg(test)]
+mod limit_tests {
+    use std::collections::BTreeMap;
+
+    use crate::compiler_thread::on_test_stack as on_compiler_stack;
+
+    use super::TypeParamSubstitution;
+    use crate::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
+    use crate::type_size::{TypeLimits, TypeTooLarge, measure};
+    use crate::{ObjectField, Type};
+
+    /// A tuple of `n - 1` numbers: `n` nodes, depth 2.
+    fn nodes(n: u64) -> Type {
+        Type::Tuple((1..n).map(|_| Type::Number).collect::<Vec<_>>().into())
+    }
+
+    /// `depth - 1` arrays around a number.
+    fn nested(depth: u32) -> Type {
+        (1..depth).fold(Type::Number, |inner, _| Type::Array(Box::new(inner)))
+    }
+
+    /// `{ a: T; b: T }`: each application doubles its argument.
+    fn pair_of_t() -> Type {
+        let field = || ObjectField::required(Type::TypeVar("T".into()));
+        Type::Object {
+            more_indexes: Vec::new(),
+            fields: BTreeMap::from([("a".into(), field()), ("b".into(), field())]),
+            index: None,
+        }
+    }
+
+    fn binding(ty: Type) -> TypeParamSubstitution {
+        TypeParamSubstitution::from_pairs(&["T".to_string()], &[ty])
+    }
+
+    #[test]
+    fn substitution_stops_at_the_size_limit_instead_of_building_it() {
+        let limits = TypeLimits::default();
+        let half = nodes(MAX_TYPE_NODES / 2);
+        // `{ a: T; b: T }` is one node plus two copies of the argument.
+        assert_eq!(
+            binding(half).apply(&pair_of_t(), &limits),
+            Err(TypeTooLarge::Nodes)
+        );
+        let fits = nodes(MAX_TYPE_NODES / 2 - 1);
+        let applied = binding(fits).apply(&pair_of_t(), &limits).unwrap();
+        assert_eq!(
+            measure(&applied, u64::MAX, u32::MAX).unwrap().nodes,
+            MAX_TYPE_NODES - 1
+        );
+    }
+
+    #[test]
+    fn substitution_stops_at_the_depth_limit() {
+        on_compiler_stack(substitution_stops_at_the_depth_limit_inner);
+    }
+
+    #[test]
+    fn substitutions_share_the_phase_work_allowance() {
+        let limits = TypeLimits::with_work_allowance(29);
+        let sub = binding(nodes(5));
+        // Each application builds 1 + 2 * 5 nodes and chases two bindings.
+        assert!(sub.apply(&pair_of_t(), &limits).is_ok());
+        assert!(sub.apply(&pair_of_t(), &limits).is_ok());
+        assert_eq!(sub.apply(&pair_of_t(), &limits), Err(TypeTooLarge::Work));
+    }
+
+    fn substitution_stops_at_the_depth_limit_inner() {
+        let limits = TypeLimits::default();
+        let deep = binding(nested(MAX_TYPE_DEPTH - 1));
+        // The object adds one level above the argument.
+        assert!(deep.apply(&pair_of_t(), &limits).is_ok());
+        let deeper = binding(nested(MAX_TYPE_DEPTH));
+        assert_eq!(
+            deeper.apply(&pair_of_t(), &limits),
+            Err(TypeTooLarge::Depth)
+        );
+    }
+
+    #[test]
+    fn variadic_tuple_instantiation_and_unification() {
+        let limits = TypeLimits::default();
+        let spread_u = Type::Tuple(crate::TupleType {
+            elements: vec![],
+            optional: 0,
+            variadic: Some(crate::Variadic {
+                at: 0,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let wrapped_u = Type::Tuple(crate::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+
+        let pair = Type::Tuple(vec![Type::Number, Type::String].into());
+        let sub_pair =
+            TypeParamSubstitution::instantiation(&["U".into()], std::slice::from_ref(&pair));
+        assert_eq!(sub_pair.apply(&spread_u, &limits).unwrap(), pair);
+        assert_eq!(
+            sub_pair.apply(&wrapped_u, &limits).unwrap(),
+            Type::Tuple(vec![Type::String, Type::Number, Type::String, Type::Boolean].into())
+        );
+
+        let num_arr = Type::Array(Box::new(Type::Number));
+        let sub_arr = TypeParamSubstitution::instantiation(
+            &["U".into()],
+            &[Type::Readonly(Box::new(num_arr.clone()))],
+        );
+        assert_eq!(sub_arr.apply(&spread_u, &limits).unwrap(), num_arr);
+        assert_eq!(
+            sub_arr.apply(&wrapped_u, &limits).unwrap(),
+            Type::Tuple(crate::TupleType {
+                elements: vec![Type::String, Type::Boolean],
+                optional: 0,
+                variadic: Some(crate::Variadic {
+                    at: 1,
+                    ty: Box::new(num_arr),
+                }),
+            })
+        );
+
+        // Unify [string, ...U, boolean] against [string, number, string, boolean] -> U = [number, string]
+        let mut inferred = TypeParamSubstitution::new();
+        let arg = Type::Tuple(vec![Type::String, Type::Number, Type::String, Type::Boolean].into());
+        super::Unifier::new(&mut inferred, None, &limits)
+            .unify(&wrapped_u, &arg)
+            .unwrap();
+        assert_eq!(inferred.get("U"), Some(&pair));
+
+        // Unify [...U] against number[] -> U = number[]
+        let mut inferred_arr = TypeParamSubstitution::new();
+        let num_arr = Type::Array(Box::new(Type::Number));
+        super::Unifier::new(&mut inferred_arr, None, &limits)
+            .unify(&spread_u, &num_arr)
+            .unwrap();
+        assert_eq!(inferred_arr.get("U"), Some(&num_arr));
+
+        // Unify [string, number?, ...U] against [string] -> U = []
+        let opt_prefix = Type::Tuple(crate::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: Some(crate::Variadic {
+                at: 2,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let mut inferred_empty = TypeParamSubstitution::new();
+        super::Unifier::new(&mut inferred_empty, None, &limits)
+            .unify(&opt_prefix, &Type::Tuple(vec![Type::String].into()))
+            .unwrap();
+        assert_eq!(inferred_empty.get("U"), Some(&Type::Tuple(vec![].into())));
+
+        // [string?, ...number[]] must not unify into [string | undefined, ...number[]]
+        let opt_variadic = Type::Tuple(crate::TupleType {
+            elements: vec![Type::union(vec![Type::String, Type::Undefined])],
+            optional: 1,
+            variadic: Some(crate::Variadic {
+                at: 1,
+                ty: Box::new(num_arr.clone()),
+            }),
+        });
+        let req_variadic = Type::Tuple(crate::TupleType {
+            elements: vec![Type::union(vec![Type::String, Type::Undefined])],
+            optional: 0,
+            variadic: Some(crate::Variadic {
+                at: 1,
+                ty: Box::new(num_arr),
+            }),
+        });
+        let mut rejected = TypeParamSubstitution::new();
+        assert!(
+            super::Unifier::new(&mut rejected, None, &limits)
+                .unify(&req_variadic, &opt_variadic)
+                .is_err()
+        );
+
+        // Optional trailing element [string, number, boolean?] must not unify into [string, ...U, boolean | undefined]
+        let suffixed_u = Type::Tuple(crate::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            optional: 0,
+            variadic: Some(crate::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let opt_trailing = Type::Tuple(crate::TupleType {
+            elements: vec![
+                Type::String,
+                Type::Number,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: None,
+        });
+        let mut rejected_suffix = TypeParamSubstitution::new();
+        assert!(
+            super::Unifier::new(&mut rejected_suffix, None, &limits)
+                .unify(&suffixed_u, &opt_trailing)
+                .is_err()
+        );
     }
 }

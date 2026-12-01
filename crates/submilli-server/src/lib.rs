@@ -8,7 +8,6 @@ mod app_tools;
 mod application;
 pub mod auth;
 pub mod blueprint;
-mod compiler_thread;
 pub mod config;
 pub mod database;
 mod docs_scopes;
@@ -43,7 +42,8 @@ pub use app::{AppState, app, route_table};
 pub use auth::{Access, ApiToken, AuthConfig, Role};
 pub use config::ServerConfig;
 pub use interpreter::runtime::{
-    DEFAULT_MAX_EXECUTION_TOKENS, DEFAULT_MAX_STORE_BYTES, LlmLimits, NetworkPolicy, RuntimeConfig,
+    DEFAULT_HTTP_MAX_DOWNLOAD_SIZE, DEFAULT_HTTP_MAX_RESPONSE_SIZE, DEFAULT_MAX_EXECUTION_TOKENS,
+    DEFAULT_MAX_STORE_BYTES, LlmLimits, NetworkPolicy, RuntimeConfig,
 };
 pub use serve::{prepare_blueprint_store, runtime, serve};
 pub use submilli_shared::mcp_token::{McpTokenError, OAuthTokenManager};

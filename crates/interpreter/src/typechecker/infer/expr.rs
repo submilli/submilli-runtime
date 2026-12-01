@@ -6,6 +6,7 @@
 //! `.toString()` and `String(x)` paths.
 
 use crate::compiler_error::CompilerFailure;
+use crate::lower_local_types::display_type_name;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +18,7 @@ use crate::{
 
 use super::assignable::{TypeResolver, strict_subtype};
 use super::format_signature::SignatureKind;
+use super::missing_reads::PendingRead;
 use super::namespace_symbol;
 use super::reserved::{is_reserved_object_field, override_field_signature, reserved_field_message};
 use super::stmt::StaticWrite;
@@ -33,9 +35,9 @@ use super::{Inferer, assignable, narrowing, object_normalization};
 pub(super) type InferredObjectFields = std::collections::BTreeMap<ExprId, (ExprId, Type, bool)>;
 
 pub(super) struct StaticCallTarget<'a> {
-    package: &'a str,
-    symbol: &'a str,
-    mangled: crate::MangledName,
+    pub(super) package: &'a str,
+    pub(super) symbol: &'a str,
+    pub(super) mangled: crate::MangledName,
 }
 
 /// What a use of a class's constructor does, for the help a private one gets.
@@ -65,7 +67,7 @@ pub(super) enum CallLift<'a> {
     /// generics render substituted.
     Method {
         receiver_ty: &'a Type,
-        name: &'a str,
+        member: crate::MemberKey<'a>,
         sig: &'a MethodSig,
     },
 }
@@ -143,9 +145,26 @@ pub(super) fn typeof_result_type() -> Type {
 /// `type Status = "a" | "b"` and a plain `"a" | "b"` hint behave identically.
 fn expects_literal(expected: Option<&Type>, is_literal: fn(&Type) -> bool) -> bool {
     match expected.map(crate::types::Type::peel) {
-        Some(Type::Union(ms)) => ms.iter().any(|m| names_literal(m.peel(), is_literal)),
-        Some(ty) => names_literal(ty, is_literal),
+        Some(Type::Union(ms)) => ms.iter().any(|m| is_literal_context(m, is_literal)),
+        Some(_) => expected.is_some_and(|ty| is_literal_context(ty, is_literal)),
         None => false,
+    }
+}
+
+/// Whether `ty` keeps a literal `is_literal` accepts: a literal type, and, as
+/// in tsc, a template literal type, a string mapping (`Uppercase<string>`)
+/// for strings, and `keyof T` for strings and numbers.
+fn is_literal_context(ty: &Type, is_literal: fn(&Type) -> bool) -> bool {
+    let string = || is_literal(&Type::StringLiteral(String::new()));
+    if super::utility_types::symbolic_chain(ty).is_some() {
+        return string();
+    }
+    match ty.peel() {
+        Type::TemplateLiteral { .. } => string(),
+        Type::KeyOf(_) => {
+            string() || is_literal(&Type::NumberLiteral(crate::types::LiteralF64(0.0)))
+        }
+        peeled => names_literal(peeled, is_literal),
     }
 }
 
@@ -317,6 +336,16 @@ pub(super) fn type_admits_nullish(ty: &Type, types: TypeResolver<'_>) -> bool {
     type_admits_null(ty, types) || type_admits_undefined(ty, types)
 }
 
+/// [`type_admits_nullish`], with a `T[K]` member nullish where its base
+/// constraint is (an optional property among `K`'s, or an unbounded `T`).
+pub(super) fn may_be_nullish(ty: &Type, types: TypeResolver<'_>) -> bool {
+    type_admits_nullish(ty, types)
+        || any_resolved_member(ty, types, &|member| {
+            matches!(member, Type::IndexedAccess { .. })
+                && type_admits_nullish(&super::assignable::base_constraint(member, types), types)
+        })
+}
+
 /// The `typeof` result a tag names, for each tag narrowing understands.
 pub(super) fn typeof_tag_kind(tag: &str) -> Option<crate::TypeofTagKind> {
     Some(match tag {
@@ -344,10 +373,15 @@ fn admits_undefined_leaf(member: &Type) -> bool {
     )
 }
 
-/// Whether `JSON.stringify` of a `ty` may return `undefined`.
-fn json_stringify_may_return_undefined(ty: &Type, types: TypeResolver<'_>) -> bool {
+/// Whether `JSON.stringify` of a `ty` may have no JSON text. The call is still
+/// typed `string`; that missing text is a missing read.
+fn stringify_arg_may_omit_json_text(ty: &Type, types: TypeResolver<'_>) -> bool {
     any_resolved_member(ty, types, &|member| {
-        Type::stringifies_to_undefined(member) || is_constructor_binding(member, types)
+        Type::stringifies_to_undefined(member)
+            || is_constructor_binding(member, types)
+            || super::assignable::interface_has_signature(member, types)
+            || assignable::hybrid_parts(member).is_some()
+            || super::assignable::interface_may_hold_function(member, types)
     })
 }
 
@@ -357,8 +391,8 @@ fn json_stringify_may_return_undefined(ty: &Type, types: TypeResolver<'_>) -> bo
 /// `Console` is the one that types a plain object. Codegen tells the two
 /// apart by binding name instead (`static_value_tag` in codegen/mod.rs), and
 /// every prelude constructor interface is bound to a capitalized name.
-fn is_constructor_binding(ty: &Type, types: TypeResolver<'_>) -> bool {
-    let Type::InterfaceRef { mangled, name, .. } = ty else {
+pub(super) fn is_constructor_binding(ty: &Type, types: TypeResolver<'_>) -> bool {
+    let Type::InterfaceRef { mangled, name, .. } = ty.peel() else {
         return false;
     };
     types.lookup(mangled, name).is_some_and(|symbol| {
@@ -518,8 +552,9 @@ fn sole_array_like_member(hint: &Type) -> Option<&Type> {
 /// arrays and tuples as any member's element: both are arrays at runtime.
 pub(super) fn spread_element_type(peeled_source: &Type) -> Option<Type> {
     match peeled_source {
+        ty if ty.is_regexp_match_array() => Some(Type::regexp_element()),
         Type::Array(elem) => Some((**elem).clone()),
-        Type::Tuple(elements) => Some(Type::union(elements.to_vec())),
+        Type::Tuple(elements) => Some(elements.element_union()),
         Type::Union(_) => peeled_source.array_like_union_element(),
         _ => None,
     }
@@ -542,16 +577,81 @@ pub(super) fn is_type_parameter_position(hint: &Type) -> bool {
     matches!(hint.peel(), Type::TypeVar(_) | Type::GenericParam { .. })
 }
 
+/// Whether `ty` holds `keyof T`, `T[K]` or a utility over a type parameter.
+fn contains_type_operator(ty: &Type) -> bool {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if ty.is_type_operator() {
+            return true;
+        }
+        crate::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    false
+}
+
+/// Whether every value of `ty` is a string, array, byte array or primitive,
+/// which `o[k]` indexes as its own type rather than by name.
+fn is_builtin_value(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Union(members) => members.iter().all(is_builtin_value),
+        other => super::utility_types::apparent_interface(other).is_some(),
+    }
+}
+
+/// The type parameter (or form over one) a generic `o[k]` indexes: `T` for
+/// a narrowed `T & {}`, whose keys are `T`'s.
+pub(super) fn generic_receiver(receiver: &Type) -> &Type {
+    let Type::Refined { original, .. } = receiver.without_aliases() else {
+        return receiver.without_aliases();
+    };
+    // `o?.[k]` on `T | undefined` refines it to `(T | undefined) & {}`,
+    // which holds only `T`'s values.
+    if let Type::Union(members) = original.without_aliases() {
+        let mut erased = members
+            .iter()
+            .filter(|member| member.lowers_to_erased_slot());
+        if let (Some(only), None) = (erased.next(), erased.next())
+            && members.iter().all(|member| {
+                member == only || matches!(member.peel(), Type::Null | Type::Undefined)
+            })
+        {
+            return only.without_aliases();
+        }
+    }
+    original.without_aliases()
+}
+
 /// Does `ty` mention a `TypeVar` whose name `wanted` accepts?
 pub(crate) fn mentions_type_var(ty: &Type, wanted: &impl Fn(&str) -> bool) -> bool {
-    let recurse = |ty: &Type| mentions_type_var(ty, wanted);
+    mentions_type_var_where(ty, wanted)
+}
+
+fn mentions_type_var_where(ty: &Type, wanted: &dyn Fn(&str) -> bool) -> bool {
+    let recurse = |ty: &Type| mentions_type_var_where(ty, wanted);
     match ty {
         Type::TypeVar(name) => wanted(name),
-        Type::Array(elem) | Type::Readonly(elem) => recurse(elem),
-        Type::Tuple(elems) => elems.iter().any(recurse),
-        Type::Function { params, ret, .. } => params.iter().any(recurse) || recurse(ret),
-        Type::Object { fields, index } => {
-            index.as_ref().is_some_and(|i| recurse(&i.value))
+        Type::Array(elem) | Type::Readonly(elem) | Type::KeyOf(elem) => recurse(elem),
+        Type::IndexedAccess { object, index } => recurse(object) || recurse(index),
+        Type::Tuple(elems) => elems.all_types().any(recurse),
+        // A generic function type's own type parameters are bound inside it.
+        Type::Function {
+            generics,
+            params,
+            ret,
+            ..
+        } => {
+            let free = |name: &str| !generics.names.iter().any(|own| own == name) && wanted(name);
+            params
+                .iter()
+                .any(|param| mentions_type_var_where(param, &free))
+                || mentions_type_var_where(ret, &free)
+        }
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            crate::stored_index_signatures(index, more_indexes).any(|i| recurse(&i.value))
                 || fields.values().any(|f| recurse(&f.ty))
         }
         Type::InterfaceRef { args, .. }
@@ -561,6 +661,11 @@ pub(crate) fn mentions_type_var(ty: &Type, wanted: &impl Fn(&str) -> bool) -> bo
             args, ty: inner, ..
         } => args.iter().any(recurse) || recurse(inner),
         Type::Union(members) => members.iter().any(recurse),
+        Type::Mapped { .. } | Type::Conditional { .. } | Type::Intersection(_) => {
+            let mut found = false;
+            crate::type_size::for_each_child(ty, |child| found = found || recurse(child));
+            found
+        }
         _ => false,
     }
 }
@@ -591,7 +696,7 @@ fn wildcard_undetermined_args(ty: &Type) -> Type {
     }
 }
 
-/// Whether `kind` is `JSON.parse(…)`, or `r.json()`, which lowers to it.
+/// Whether `kind` is `JSON.parse(…)`.
 fn parses_json(kind: &TypedExprKind) -> bool {
     matches!(
         kind,
@@ -659,6 +764,36 @@ impl Inferer<'_> {
         expr_id: ExprId,
         expected: Option<&Type>,
     ) -> Result<(ExprId, Type), CompilerFailure> {
+        // The syntactic pass cannot resolve a user binding named JSON. Keep
+        // that call's original contextual typing, including generic inference.
+        let expr_id = if let Some(original) = self.ast.implicit_json_casts.get(&expr_id)
+            && self.shadows_namespace("JSON")
+        {
+            *original
+        } else {
+            expr_id
+        };
+        let inferred = match self.deferred_constraint_literals(expr_id)? {
+            None => self.infer_expr_inner(expr_id, expected)?,
+            Some(context) => {
+                self.constraint_literal_scopes.push(context);
+                let result = self.infer_expr_inner(expr_id, expected);
+                self.constraint_literal_scopes.pop();
+                result?
+            }
+        };
+        let expression = self.ast.try_expr(expr_id).map_err(super::arena_failure)?;
+        if matches!(expression.kind, ExprKind::New { .. }) {
+            self.invalidate_globals_after_call(expression.span);
+        }
+        self.instantiate_generic_value(inferred, expected)
+    }
+
+    fn infer_expr_inner(
+        &mut self,
+        expr_id: ExprId,
+        expected: Option<&Type>,
+    ) -> Result<(ExprId, Type), CompilerFailure> {
         // A limit recorded before this expression belongs to an enclosing
         // check, whose own checkpoint reports it.
         let limit_was_pending = self.type_limits.limit_reached();
@@ -672,9 +807,11 @@ impl Inferer<'_> {
         // recursion back-edge, which carries no body to read. Rehydrating first
         // is what lets the hint reach the second level of a recursive shape.
         let rehydrated_hint = expected.and_then(|want| {
-            super::type_aliases::type_has_alias_ref(want).then(|| {
+            (super::type_aliases::type_has_alias_ref(want)
+                || super::utility_types::has_evaluable_application(want))
+            .then(|| {
                 self.type_limits
-                    .type_or_error(self.rehydrate_alias_refs(want))
+                    .type_or_error(self.rehydrate_and_evaluate(want))
             })
         });
         let expected = rehydrated_hint.as_ref().or(expected);
@@ -716,6 +853,9 @@ impl Inferer<'_> {
         // An arrow or object literal whose own errors explain its mismatch
         // with `expected` isn't reported again as a whole.
         let mut reported_in_parts = false;
+        // A read nested inside notes itself to its own `infer_expr`; what is
+        // pending now belongs to no node.
+        self.pending_read = None;
         // Propagate once after dispatch: per-arm `?` creates large temporary
         // results that inflate every recursive frame in debug builds.
         let (kind, ty) = (match expr.kind {
@@ -731,7 +871,7 @@ impl Inferer<'_> {
                 let canonical = if v == 0.0 { 0.0 } else { v };
                 let literal = Type::NumberLiteral(crate::types::LiteralF64(canonical));
                 // A numeric enum member type takes a number literal of its value.
-                let ty = self.literal_or_base(keeps_literal, expected, literal, |t| {
+                let ty = self.literal_or_base(span, keeps_literal, expected, literal, |t| {
                     matches!(
                         t,
                         Type::NumberLiteral(_)
@@ -745,21 +885,21 @@ impl Inferer<'_> {
             }
             ExprKind::BigInt(digits) => {
                 let literal = crate::types::bigint_literal_type(&digits);
-                let ty = self.literal_or_base(keeps_literal, expected, literal, |t| {
+                let ty = self.literal_or_base(span, keeps_literal, expected, literal, |t| {
                     matches!(t, Type::BigIntLiteral(_))
                 });
                 Ok((TypedExprKind::BigInt(digits), ty))
             }
             ExprKind::String(s) => {
                 let literal = Type::StringLiteral(s.clone());
-                let ty = self.literal_or_base(keeps_literal, expected, literal, |t| {
+                let ty = self.literal_or_base(span, keeps_literal, expected, literal, |t| {
                     matches!(t, Type::StringLiteral(_))
                 });
                 Ok((TypedExprKind::String(s), ty))
             }
             ExprKind::Boolean(b) => {
                 let literal = Type::BooleanLiteral(b);
-                let ty = self.literal_or_base(keeps_literal, expected, literal, |t| {
+                let ty = self.literal_or_base(span, keeps_literal, expected, literal, |t| {
                     matches!(t, Type::BooleanLiteral(_))
                 });
                 Ok((TypedExprKind::Boolean(b), ty))
@@ -772,7 +912,7 @@ impl Inferer<'_> {
             ExprKind::Identifier(ident) => self.infer_identifier(ident, span),
             ExprKind::Binary { op, lhs, rhs } => self.infer_binary(op, lhs, rhs, expected, span),
             ExprKind::Unary { op, operand } => {
-                self.infer_unary_keeping_literals(op, operand, expected, keeps_literal)
+                self.infer_unary_keeping_literals(op, operand, expected, keeps_literal, span)
             }
             ExprKind::Call {
                 callee,
@@ -815,6 +955,22 @@ impl Inferer<'_> {
                 ));
             }
             ExprKind::Arrow {
+                generics,
+                params,
+                return_type,
+                type_predicate,
+                body,
+            } if !generics.is_empty() => self.infer_generic_arrow(
+                &generics,
+                params,
+                return_type,
+                type_predicate,
+                body,
+                keeps_returned_literals,
+                span,
+            ),
+            ExprKind::Arrow {
+                generics: _,
                 params,
                 return_type,
                 type_predicate,
@@ -904,6 +1060,7 @@ impl Inferer<'_> {
             }
         })?;
         let static_receiver = self.pending_static_receiver.take();
+        let pending_read = self.pending_read.take();
         // an expression's type must be free of bare recursion
         // back-edges — codegen lowers `AliasRef` to the universal
         // `$Object`, but the equivalent inline alias-to-object peels to
@@ -911,7 +1068,7 @@ impl Inferer<'_> {
         // Rehydrate any `AliasRef` (read out of a recursive alias's body
         // via field / index / call) back to the inline `Alias` form.
         let ty = self
-            .rehydrate_alias_refs(&ty)
+            .rehydrate_and_evaluate(&ty)
             .map_err(super::type_limit_at(span))?;
         // The expression's own type may compose several values of the
         // largest size.
@@ -928,11 +1085,14 @@ impl Inferer<'_> {
             && !self.arguments_with_replaceable_hints.contains(&expr_id)
             && !assignable(&ty, want, self.resolver())
             && !self.widens_candidate(expr_id, want, &ty)
+            // A generic function value instantiated to `want` at this
+            // conversion (`infer_expr` wraps it in `InstantiateFunction`).
+            && self.instantiation(&ty, want, span)?.is_none()
         {
             let has_structural_diff = self
                 .render_optional_help(super::type_diff::format_type_diff(want, &ty))
                 .is_some();
-            let mut help = self.render_help_list(super::type_diff::type_mismatch_help(want, &ty));
+            let mut help = self.render_help_list(self.type_mismatch_help(want, &ty));
             // No structural diff to show (e.g. `number` vs an interface): lift
             // the expected interface's shape so the fix is visible in-place. Keyed
             // on the structural half alone — a lossy-rendering note is not a
@@ -950,19 +1110,14 @@ impl Inferer<'_> {
             // checked cast, which is the usual fix, when `as` accepts the target.
             if matches!(ty.peel(), Type::Unknown) && self.is_legal_cast_target(&ty, want) {
                 if parses_json(&kind) {
-                    help.extend(self.parsed_json_cast_help(expr_id, span, want)?);
+                    help.extend(self.parsed_json_cast_help(span, want)?);
                 } else {
                     help.push(self.checked_cast_help(expr_id, span, want)?);
                 }
             }
             let shown = self.reported_result_type(&kind, &ty, want)?;
-            self.error_with_help(
-                span,
-                super::diagnostics::mismatch_message(&want, &shown),
-                help,
-            );
+            self.error_type_mismatch(span, want, &shown, help);
         }
-        self.check_expression_arity(&kind, &ty, span);
         self.note_tested_read_after_inference(expr_id, &ty)?;
         self.check_and_left_operand(expr_id)?;
         let id = self
@@ -978,7 +1133,9 @@ impl Inferer<'_> {
                 .inherited_static_receivers
                 .insert(id, receiver);
         }
+        self.record_pending_read(pending_read, id)?;
         self.record_narrowed_read_freshness(id)?;
+        self.record_constraint_literal_freshness(id, &ty, span);
         self.record_runtime_type_test(&ty)
             .map_err(|failure| failure.with_span(span))?;
         // Report an oversized type met while inferring or checking this
@@ -1040,11 +1197,13 @@ impl Inferer<'_> {
     /// expected type names a literal of its kind, else its base primitive.
     fn literal_or_base(
         &self,
+        span: Span,
         keeps_literal: bool,
         expected: Option<&Type>,
         literal: Type,
         is_literal: fn(&Type) -> bool,
     ) -> Type {
+        let keeps_literal = keeps_literal || self.constraint_literal_kinds(span).keeps(&literal);
         if self.keeps_literal_type(keeps_literal, expected, &literal)
             || expects_literal(expected, is_literal)
         {
@@ -1072,7 +1231,7 @@ impl Inferer<'_> {
             && !self.top_symbols.contains_key("undefined")
     }
 
-    fn resolve_ident(
+    pub(super) fn resolve_ident(
         &mut self,
         ident: Ident,
         span: Span,
@@ -1089,6 +1248,9 @@ impl Inferer<'_> {
         if self.names_global_undefined(&ident.name) {
             return Ok((TypedExprKind::Undefined, Type::Undefined));
         }
+        if self.report_unassigned_local_read(&ident, span) {
+            return Ok(unresolved_ref(ident));
+        }
         if let Some(entry) = self.scopes.get(&ident.name) {
             // Plan 75.8: consult the active narrow-scope stack. If
             // this binding has been narrowed in an enclosing branch,
@@ -1100,15 +1262,24 @@ impl Inferer<'_> {
                 name: ident.name.clone(),
                 decl_scope: entry.decl_scope,
             });
-            if let Some(read) = self.narrowed_read(path) {
-                return Ok(read);
+            let narrowed = self.narrowed_read(path);
+            let read_ty = match narrowed {
+                Some(read) if entry.missing_read.is_none() => return Ok(read),
+                // A narrowing never proves a maybe-missing local present: the
+                // read keeps the narrowed type but still checks the value. A
+                // narrowing that rules out every value leaves the local's type.
+                Some((_, ty)) if !super::narrowing::is_ruled_out(&ty) => ty,
+                _ => entry.read_type().clone(),
+            };
+            if entry.missing_read.is_some() {
+                self.pending_read = Some(PendingRead::MaybeMissingLocal);
             }
             return Ok((
                 TypedExprKind::LocalRef {
                     ident: ident.clone(),
                     boxed: false,
                 },
-                entry.ty.clone(),
+                read_ty,
             ));
         }
         // `JSON` is a compiler-intrinsic namespace
@@ -1149,14 +1320,31 @@ impl Inferer<'_> {
             if let Some(read) = self.narrowed_read(global_path) {
                 return Ok(read);
             }
-            // Reject generic functions used as first-class values —
-            // `let f = identity` and friends. Rationale: a generic
-            // function's "type as a value" needs `Type::Function` to
-            // carry its own generics list, which is out of scope for
-            // v1. The call form `identity(42)` is recognised
-            // separately in `infer_call`, before this branch.
+            if let ValueKind::Function { overloads, .. } = &entry.kind
+                && !overloads.is_empty()
+            {
+                self.error(
+                    span,
+                    format!(
+                        "cannot bind overloaded function `{}` to a value; \
+                         call it directly instead",
+                        ident.name,
+                    ),
+                );
+                return Ok((
+                    TypedExprKind::FunctionRef {
+                        mangled,
+                        name: ident.clone(),
+                    },
+                    Type::Error,
+                ));
+            }
+            // A generic function read as a value has a generic function
+            // type. A checked host call is the exception: its type gate runs
+            // at the call, which a value would skip.
             if let ValueKind::Function { generics, .. } = &entry.kind
                 && !generics.is_empty()
+                && crate::stdlib::checked_call::checked_call(&mangled).is_some()
             {
                 self.error(
                     span,
@@ -1174,29 +1362,40 @@ impl Inferer<'_> {
                     Type::Error,
                 ));
             }
+            if let ValueKind::Function { params, ret, .. } = &entry.kind
+                && self.is_virtual_package(&entry.package_name)
+            {
+                let (package, symbol) = (entry.package_name.clone(), entry.symbol_name.clone());
+                let (params, ret) = (params.clone(), ret.clone());
+                let adapter =
+                    self.virtual_function_value(&package, &symbol, &mangled, &params, &ret, span)?;
+                return Ok((
+                    TypedExprKind::FunctionRef {
+                        mangled: adapter,
+                        name: ident,
+                    },
+                    function_value_type(&params, &ret, None),
+                ));
+            }
             let (kind, ty) = match &entry.kind {
                 ValueKind::Function {
+                    generics,
                     params,
                     ret,
                     type_predicate,
                     ..
-                } => (
-                    TypedExprKind::FunctionRef {
-                        mangled,
-                        name: ident,
-                    },
-                    Type::Function {
-                        params: params.iter().map(callable_parameter_type).collect(),
-                        ret: Box::new(ret.clone()),
-                        predicate: type_predicate.clone().map(Box::new),
-                        // lift the rest flag from the resolved
-                        // signature so a function-as-value reference
-                        // (`const f = sum;`) carries the variadic shape
-                        // through to its callers.
-                        has_rest: params.last().is_some_and(|p| p.rest),
-                        optional: crate::package_declaration::optional_parameter_count(params),
-                    },
-                ),
+                } => {
+                    let ty = function_value_type(params, ret, type_predicate.as_ref());
+                    let generics = generics.clone();
+                    let ty = self.with_function_generics(ty, &generics);
+                    (
+                        TypedExprKind::FunctionRef {
+                            mangled,
+                            name: ident,
+                        },
+                        ty,
+                    )
+                }
                 ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => (
                     TypedExprKind::GlobalRef {
                         mangled,
@@ -1238,17 +1437,18 @@ impl Inferer<'_> {
         // but is not a first-class value. The common LLM misuse is
         // forgetting to qualify; point at the right syntax.
         if let Some(sym) = self.lookup_named_type(&ident.name) {
+            let shown = display_type_name(&ident.name);
             let variant_names: Option<Vec<String>> = match &sym.kind {
                 crate::TypeKind::NumberEnum { variants, .. } => Some(
                     variants
                         .iter()
-                        .map(|(v, _)| format!("`{}.{}`", ident.name, v))
+                        .map(|(v, _)| format!("`{shown}.{v}`"))
                         .collect(),
                 ),
                 crate::TypeKind::StringEnum { variants, .. } => Some(
                     variants
                         .iter()
-                        .map(|(v, _)| format!("`{}.{}`", ident.name, v))
+                        .map(|(v, _)| format!("`{shown}.{v}`"))
                         .collect(),
                 ),
                 _ => None,
@@ -1261,10 +1461,7 @@ impl Inferer<'_> {
                 };
                 self.error_with_help(
                     span,
-                    format!(
-                        "`{}` is an enum type, not a value; use `{}.<variant>`",
-                        ident.name, ident.name,
-                    ),
+                    format!("`{shown}` is an enum type, not a value; use `{shown}.<variant>`"),
                     help,
                 );
                 return Ok(unresolved_ref(ident));
@@ -1440,27 +1637,17 @@ impl Inferer<'_> {
                 }
             }
         };
-        let (typed_lhs, typed_rhs) =
-            self.convert_for_concatenation((typed_lhs, &lt), (typed_rhs, &rt), span)?;
-        Ok((
-            TypedExprKind::Binary {
-                op: BinOp::Add,
-                lhs: typed_lhs,
-                rhs: typed_rhs,
-            },
-            result_ty,
-        ))
+        let kind = self.addition_with_conversions((typed_lhs, &lt), (typed_rhs, &rt), span)?;
+        Ok((kind, result_ty))
     }
 
-    /// `+`'s result for an operand pair: [`plus_result`], plus a number or an
-    /// `Error` beside a string, which concatenates as in TypeScript.
+    /// `+`'s result for an operand pair, including supported conversions beside a string.
     pub(super) fn plus_accepts(&self, lt: &Type, rt: &Type) -> Option<Type> {
         plus_result(lt, rt).or_else(|| self.concatenation_converts(lt, rt).map(|_| Type::String))
     }
 
-    /// Which operand a string concatenation converts: a number or an `Error`
-    /// beside a string. Other types stay rejected (booleans, bigints, nullish
-    /// values and plain objects), as the help on their error explains.
+    /// Convert supported primitive, nullish and `Error` members beside a string.
+    /// Every union member must qualify; plain objects remain unsupported.
     fn concatenation_converts(&self, lt: &Type, rt: &Type) -> Option<ConcatOperand> {
         let is_error = |ty: &Type| match ty.peel() {
             Type::ClassRef { mangled, .. } => self
@@ -1468,10 +1655,19 @@ impl Inferer<'_> {
                 .is_subclass(mangled, &crate::mangle::prelude("Error")),
             _ => false,
         };
-        let converts = |ty: &Type| match ty.primitive_behavior() {
-            Type::Number | Type::NumberLiteral(_) => true,
-            Type::Union(members) => members.iter().all(is_error),
-            other => is_error(other),
+        let converts = |ty: &Type| {
+            ty.all_members(&|member| match member.primitive_behavior() {
+                Type::String
+                | Type::StringLiteral(_)
+                | Type::Number
+                | Type::NumberLiteral(_)
+                | Type::BigInt
+                | Type::Boolean
+                | Type::BooleanLiteral(_)
+                | Type::Null
+                | Type::Undefined => true,
+                other => is_error(other),
+            })
         };
         if lt.is_string_shaped() && converts(rt) {
             Some(ConcatOperand::Rhs)
@@ -1482,31 +1678,39 @@ impl Inferer<'_> {
         }
     }
 
-    /// The operands of an accepted `+`, with a number or an `Error` beside a
-    /// string converted as `String(x)` converts it, so codegen sees two strings.
-    /// The conversion and the nodes it synthesizes (`toString`'s default radix)
-    /// take `span`, the whole concatenation's: at the operand's own span they
-    /// would stand in for the operand.
-    pub(super) fn convert_for_concatenation(
+    /// Evaluate both operands before converting either: an Error's `toString`
+    /// can observe effects from the right operand, or throw after those effects.
+    pub(super) fn addition_with_conversions(
         &mut self,
         lhs: (ExprId, &Type),
         rhs: (ExprId, &Type),
         span: Span,
-    ) -> Result<(ExprId, ExprId), CompilerFailure> {
-        if plus_result(lhs.1, rhs.1).is_some() {
-            return Ok((lhs.0, rhs.0));
+    ) -> Result<TypedExprKind, CompilerFailure> {
+        let mut stmts = Vec::new();
+        let (mut left, mut right) = (lhs.0, rhs.0);
+        if plus_result(lhs.1, rhs.1).is_none() {
+            match self.concatenation_converts(lhs.1, rhs.1) {
+                Some(ConcatOperand::Lhs) => {
+                    left = self.hold_in_temp(left, "concat_left", &mut stmts)?;
+                    right = self.hold_in_temp(right, "concat_right", &mut stmts)?;
+                    left = self.wrap_interpolation_in_to_string(left, lhs.1, span, span)?;
+                }
+                Some(ConcatOperand::Rhs) => {
+                    right = self.wrap_interpolation_in_to_string(right, rhs.1, span, span)?;
+                }
+                None => {}
+            }
         }
-        Ok(match self.concatenation_converts(lhs.1, rhs.1) {
-            Some(ConcatOperand::Lhs) => (
-                self.wrap_interpolation_in_to_string(lhs.0, lhs.1, span, span)?,
-                rhs.0,
-            ),
-            Some(ConcatOperand::Rhs) => (
-                lhs.0,
-                self.wrap_interpolation_in_to_string(rhs.0, rhs.1, span, span)?,
-            ),
-            None => (lhs.0, rhs.0),
-        })
+        let binary = TypedExprKind::Binary {
+            op: BinOp::Add,
+            lhs: left,
+            rhs: right,
+        };
+        if stmts.is_empty() {
+            return Ok(binary);
+        }
+        let result = self.push_synthetic_expr(binary, Type::String, span)?;
+        Ok(TypedExprKind::Sequence { stmts, result })
     }
 
     /// `value as T` written against the expression's source. An operand other
@@ -1540,13 +1744,12 @@ impl Inferer<'_> {
         ))
     }
 
-    /// [`Self::checked_cast_help`] for `JSON.parse(…)` or `r.json()` itself,
+    /// [`Self::checked_cast_help`] for `JSON.parse(…)` itself,
     /// which says why the value is `unknown` and what the cast does. `None` when
     /// a parsed value could never pass the cast, or would pass it only to fail
     /// on the first read.
     fn parsed_json_cast_help(
         &self,
-        expr_id: ExprId,
         span: Span,
         want: &Type,
     ) -> Result<Option<String>, CompilerFailure> {
@@ -1554,32 +1757,63 @@ impl Inferer<'_> {
         if !json_can_fill(&shape, 0) || self.holds_host_type(want, &mut Vec::new()) {
             return Ok(None);
         }
-        // A call binds tighter than `as`, so it needs no parentheses.
-        let call = match self.short_source(span) {
-            Some(call) => call.to_string(),
-            None if self.calls_json_method(expr_id)? => "….json()".to_string(),
-            None => "JSON.parse(…)".to_string(),
-        };
-        Ok(Some(format!(
-            "`{call}` returns `unknown`. Cast it to the type you expect, which checks the value at \
-             run time and throws a `TypeError` if it doesn't match: `{call} as {want}`"
-        )))
+        Ok(Some(self.parsed_json_cast_advice(span, &want.to_string())))
     }
 
-    /// Whether `expr_id` is a `….json()` call, as an http response's is.
-    fn calls_json_method(&self, expr_id: ExprId) -> Result<bool, CompilerFailure> {
-        let ExprKind::Call { callee, .. } = self
-            .ast
-            .try_expr(expr_id)
-            .map_err(super::arena_failure)?
-            .kind
-        else {
-            return Ok(false);
+    /// The help for reading `member` on `receiver` when `receiver` is a
+    /// `JSON.parse(…)` result, directly or through the unannotated `const` it
+    /// initialized: cast the parse to an array for `length`, otherwise to an
+    /// object that declares `member`. `None` for any other `unknown`, and for a
+    /// built-in method's name: a field read can't tell `body.map(…)` on an
+    /// array from a `"map"` key, so the narrowing help, which covers both,
+    /// stays.
+    fn parsed_json_read_help(
+        &self,
+        receiver: ExprId,
+        member: &str,
+    ) -> Result<Option<String>, CompilerFailure> {
+        let source = self.alias_initializer(receiver)?.unwrap_or(receiver);
+        let source_expr = self
+            .typed_ast
+            .try_expr(source)
+            .map_err(crate::typechecker::arena_failure)?;
+        if !parses_json(&source_expr.kind) || self.is_builtin_method_name(member) {
+            return Ok(None);
+        }
+        // `length` is a property, not a method, so the guard above lets it by.
+        let target = if member == "length" {
+            "{ … }[]".to_string()
+        } else {
+            format!(
+                "{{ {}: … }}",
+                crate::type_rendering::render_field_name(member)?
+            )
         };
-        Ok(matches!(
-            &self.ast.try_expr(callee).map_err(super::arena_failure)?.kind,
-            ExprKind::FieldAccess { name, .. } if name.name == "json"
+        Ok(Some(
+            self.parsed_json_cast_advice(source_expr.span, &target),
         ))
+    }
+
+    /// Whether `name` is a method of an array, a string or a number.
+    fn is_builtin_method_name(&self, name: &str) -> bool {
+        [
+            Type::Array(Box::new(Type::Unknown)),
+            Type::String,
+            Type::Number,
+        ]
+        .iter()
+        .any(|ty| self.find_method(ty, name).is_some())
+    }
+
+    /// Why a `JSON.parse(…)` call at `call_span` is `unknown`, and the checked
+    /// cast to `target` that types it.
+    fn parsed_json_cast_advice(&self, call_span: Span, target: &str) -> String {
+        // A call binds tighter than `as`, so it needs no parentheses.
+        let call = self.short_source(call_span).unwrap_or("JSON.parse(…)");
+        format!(
+            "`{call}` returns `unknown`. Cast it to the type you expect, which checks the value at \
+             run time and throws a `TypeError` if it doesn't match: `{call} as {target}`"
+        )
     }
 
     /// Whether `ty` holds a host type anywhere, interface properties and index
@@ -1619,6 +1853,7 @@ impl Inferer<'_> {
                     Some(crate::TypeKind::Interface {
                         properties,
                         index,
+                        more_indexes,
                         dispatch,
                         ..
                     }) => {
@@ -1626,9 +1861,8 @@ impl Inferer<'_> {
                             || properties
                                 .values()
                                 .any(|property| self.holds_host_type(&property.ty, seen))
-                            || index
-                                .as_ref()
-                                .is_some_and(|index| self.holds_host_type(&index.value, seen))
+                            || crate::stored_index_signatures(index, more_indexes)
+                                .any(|index| self.holds_host_type(&index.value, seen))
                     }
                     _ => crate::mangle::is_builtin(mangled),
                 }
@@ -1638,16 +1872,18 @@ impl Inferer<'_> {
                 .any(|member| self.holds_host_type(member, seen)),
             Type::Array(element) => self.holds_host_type(element, seen),
             Type::Tuple(tuple) => tuple
-                .elements
-                .iter()
+                .all_types()
                 .any(|element| self.holds_host_type(element, seen)),
-            Type::Object { fields, index } => {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
                 fields
                     .values()
                     .any(|field| self.holds_host_type(&field.ty, seen))
-                    || index
-                        .as_ref()
-                        .is_some_and(|index| self.holds_host_type(&index.value, seen))
+                    || crate::stored_index_signatures(index, more_indexes)
+                        .any(|index| self.holds_host_type(&index.value, seen))
             }
             _ => false,
         }
@@ -1689,7 +1925,7 @@ impl Inferer<'_> {
         Some((
             span,
             format!(
-                "`+` converts only a number or an `Error` onto a string; {rewrite} to concatenate"
+                "`+` converts a number, boolean or an `Error` onto a string; {rewrite} to concatenate"
             ),
         ))
     }
@@ -1859,6 +2095,11 @@ impl Inferer<'_> {
         if self.is_global_nan(typed_lhs)? || self.is_global_nan(typed_rhs)? {
             self.error_nan_comparison(op, span);
         }
+        // `===` and `!==` check both sides: a missing value is `undefined`,
+        // which strict equality compares like any other value. The operands
+        // were related at their written types above.
+        self.absorb_missing(typed_lhs)?;
+        self.absorb_missing(typed_rhs)?;
         Ok((
             TypedExprKind::Binary {
                 op,
@@ -1895,6 +2136,14 @@ impl Inferer<'_> {
             None
         };
         let (typed_lhs, lhs_ty) = self.infer_with_soft_context(lhs, lhs_context)?;
+        // `x || d` tests `x`: a missing left side is falsy and takes `d`,
+        // including through a `&&` there. `x && …` checks `x` only where its
+        // result is itself tested, which `absorb_missing_in_test` handles.
+        let lhs_ty = if op == BinOp::Or && self.absorb_missing_in_test(typed_lhs)? {
+            Type::union(vec![lhs_ty, Type::Undefined])
+        } else {
+            lhs_ty
+        };
         self.check_constant_truthiness(lhs)?;
         let mut condition_error = false;
         if matches!(lhs_ty.peel(), Type::Unknown) {
@@ -1938,7 +2187,8 @@ impl Inferer<'_> {
         } else {
             expected
         };
-        let (typed_rhs, rhs_ty) = self.infer_conditional_operand(rhs, &rhs_env, rhs_expected)?;
+        let (typed_rhs, rhs_ty, assigned) =
+            self.infer_conditional_operand(rhs, &rhs_env, rhs_expected)?;
         let rhs_span = self.ast.try_expr(rhs).map_err(super::arena_failure)?.span;
         let wrapped_rhs = self.wrap_narrow_exprs(typed_rhs, &rhs_env, rhs_span)?;
         let lhs_kept = match op {
@@ -1968,6 +2218,14 @@ impl Inferer<'_> {
                 self.resolver(),
             )
         };
+        let always_runs = match op {
+            BinOp::And => narrowing::is_never_falsy(&lhs_ty),
+            BinOp::Or => matches!(narrowing::truthy_part(&lhs_ty), Type::Never),
+            _ => false,
+        };
+        if always_runs && let Some(env) = self.narrow_scopes.last_mut() {
+            env.definitely_assigned.extend(assigned);
+        }
         Ok((
             TypedExprKind::Binary {
                 op,
@@ -1978,11 +2236,9 @@ impl Inferer<'_> {
         ))
     }
 
-    /// `"field" in obj`. LHS must be a string literal; RHS
-    /// receiver must be `unknown`, an `Object`, or a union of objects.
-    /// Result is `boolean`. The narrowing-engine side is driven from
-    /// `predicate_envs_in_operator` — this method only enforces the
-    /// type-level shape.
+    /// `key in obj` accepts string or number keys and converts numbers to strings.
+    /// Result is `boolean`. Known literal keys drive field-presence narrowing
+    /// through `predicate_envs_in_operator`.
     fn infer_in_operator(
         &mut self,
         lhs: ExprId,
@@ -1990,20 +2246,36 @@ impl Inferer<'_> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let lhs_span = self.ast.try_expr(lhs).map_err(super::arena_failure)?.span;
-        let (typed_lhs, lhs_ty) = self.infer_expr(lhs, Some(&Type::String))?;
-        if !assignable(&lhs_ty, &Type::String, self.resolver()) {
+        let (typed_lhs, lhs_ty) = self.infer_object_key(lhs)?;
+        if !assignable(
+            &lhs_ty,
+            &Type::union(vec![Type::String, Type::Number]),
+            self.resolver(),
+        ) {
             self.error(
                 lhs_span,
-                "`in` operator requires a string on the left".into(),
+                "`in` operator requires a string or number on the left".into(),
             );
+        } else if let Some(keys) = super::records::finite_string_keys(&lhs_ty, self.resolver())
+            && let [key] = keys.as_slice()
+        {
+            // Conversion of a single known key preserves its literal identity
+            // for field-presence narrowing, without replacing its evaluation.
+            self.typed_ast
+                .try_expr_mut(typed_lhs)
+                .map_err(super::arena_failure)?
+                .ty = Type::StringLiteral(key.clone());
         }
         let (typed_rhs, rhs_ty) = self.infer_expr(rhs, None)?;
+        let is_receiver = |ty: &Type| {
+            Self::is_field_bearing(ty) || matches!(ty.peel(), Type::Array(_) | Type::Tuple(_))
+        };
         let receiver_ok = match rhs_ty.peel() {
             Type::Unknown | Type::NonPrimitive | Type::Error => true,
-            ty if Self::is_field_bearing(ty) => true,
+            ty if is_receiver(ty) => true,
             // A union discriminated by field presence is the reason `in` exists;
             // its members are as often named (interfaces, classes) as inline.
-            Type::Union(members) => members.iter().all(Self::is_field_bearing),
+            Type::Union(members) => members.iter().all(is_receiver),
             _ => false,
         };
         if !receiver_ok {
@@ -2033,6 +2305,7 @@ impl Inferer<'_> {
         operand: ExprId,
         expected: Option<&Type>,
         keeps_literal: bool,
+        span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let (kind, ty) = self.infer_unary(op, operand)?;
         if !matches!(op, UnOp::Neg) {
@@ -2046,13 +2319,13 @@ impl Inferer<'_> {
         {
             ExprKind::BigInt(digits) => {
                 let literal = Type::BigIntLiteral(crate::types::negate_bigint_digits(digits));
-                self.literal_or_base(keeps_literal, expected, literal, |t| {
+                self.literal_or_base(span, keeps_literal, expected, literal, |t| {
                     matches!(t, Type::BigIntLiteral(_))
                 })
             }
             ExprKind::Number(value) => {
                 let literal = number_literal_type(-value);
-                self.literal_or_base(keeps_literal, expected, literal, |t| {
+                self.literal_or_base(span, keeps_literal, expected, literal, |t| {
                     matches!(t, Type::NumberLiteral(_))
                 })
             }
@@ -2071,6 +2344,12 @@ impl Inferer<'_> {
                 // The operand keeps a literal type, which can decide the result:
                 // `!true` is `false`.
                 let (id, operand_ty) = self.infer_expr_keeping_literals(operand, None, true)?;
+                // `!x` tests `x`: a missing operand is falsy.
+                let operand_ty = if self.absorb_missing_in_test(id)? {
+                    Type::union(vec![operand_ty, Type::Undefined])
+                } else {
+                    operand_ty
+                };
                 self.check_constant_truthiness(operand)?;
                 if matches!(operand_ty.peel(), Type::Unknown) {
                     // `!x` on un-narrowed `unknown` rejected
@@ -2204,10 +2483,30 @@ impl Inferer<'_> {
         {
             self.check_nested_function_use(index, span)?;
         }
+        let evolving = self.evolving_binding_path(&ident);
+        if let Some(path) = &evolving {
+            for reads in &mut self.loop_direct_evolving_reads {
+                reads.insert(path.clone());
+            }
+        }
+        if evolving.as_ref().is_some_and(|path| {
+            !self.reads_ruled_out_as_never(path)
+                && self.lookup_narrowed_view(path).is_none_or(|view| {
+                    view.evolving == Some(narrowing::EvolvingType::UnresolvedArray)
+                        || (view.evolving == Some(narrowing::EvolvingType::Array)
+                            && super::evolving::array_element(&view.narrowed_ty)
+                                == Some(Type::Never))
+                })
+        }) {
+            self.report_evolving_read(&ident, span);
+        }
         let (kind, ty) = self.resolve_ident(ident, span)?;
+        // A local holding a maybe-missing read is read, checked and cast to
+        // `ty` by codegen itself (see `missing_reads`).
         let storage = if let TypedExprKind::LocalRef { ident, .. } = &kind {
             self.scopes
                 .get(&ident.name)
+                .filter(|entry| entry.missing_read.is_none())
                 .map(|entry| entry.storage_type().clone())
         } else {
             None
@@ -2273,6 +2572,12 @@ impl Inferer<'_> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let (value, value_ty) = self.infer_expr(operand, None)?;
+        // `typeof x` checks `x`: a missing value is `"undefined"`.
+        let value_ty = if self.absorb_missing(value)? {
+            Type::union(vec![value_ty, Type::Undefined])
+        } else {
+            value_ty
+        };
         let name = Ident {
             name: format!("#typeof_{}", self.typed_ast.exprs_len()),
             span,
@@ -2387,6 +2692,8 @@ impl Inferer<'_> {
             return Ok(None);
         };
         let (typed_operand, _) = self.infer_expr(operand_id, None)?;
+        // `typeof x` checks `x`: a missing value is `"undefined"`.
+        self.absorb_missing(typed_operand)?;
         // Retained refinements cannot prove the kind of a later live read.
         let tag = if let Some(kind) = typeof_tag_kind(&tag) {
             kind
@@ -2445,7 +2752,10 @@ impl Inferer<'_> {
     /// own right: an unresolved name or a bad nested call in one is a second
     /// real problem, and skipping the walk would hide it until the first is
     /// fixed.
-    fn walk_rejected_call_args(&mut self, args: &[ExprId]) -> Result<(), CompilerFailure> {
+    pub(super) fn walk_rejected_call_args(
+        &mut self,
+        args: &[ExprId],
+    ) -> Result<(), CompilerFailure> {
         for arg in args {
             let _ = self.infer_expr(*arg, None)?;
         }
@@ -2668,8 +2978,11 @@ impl Inferer<'_> {
                     span,
                 );
             }
-            let help =
-                Self::missing_export_help(&package_name, &name.name, ns.members.exports_help());
+            let help = Self::missing_export_help(
+                &package_name,
+                &name.name,
+                ns.members.missing_value_help(&name.name),
+            );
             self.error_with_help(
                 name.span,
                 format!("package `{package_name}` does not export `{}`", name.name),
@@ -2764,24 +3077,25 @@ impl Inferer<'_> {
         // (infer_to_string_call, infer_array_join_call,
         // console.log special case).
         if let ExprKind::FieldAccess { receiver, name } = &callee_kind {
-            let diags_before = self.diagnostics.len();
-            let (mut typed_receiver, mut recv_ty) = self.infer_expr(*receiver, None)?;
-            // `r.json()` on an http `Response` has no host backing, so the
-            // typechecker lowers it to `JSON.parse(r.body)`. This must run before `find_method`: the `json`
-            // method is declared on `Response` only for the LLM-facing type surface and
-            // must never be dispatched as a real (importless) interface method.
-            if name.name == "json"
-                && matches!(&recv_ty, Type::InterfaceRef { name: iface, .. } if iface == "Response")
+            if super::evolving::is_growth_method(name)
+                && let Some(binding) = self.evolving_array_receiver(*receiver)?
             {
-                return self.infer_response_json_call(
-                    typed_receiver,
-                    &recv_ty,
-                    type_args,
-                    args,
-                    expected,
-                    span,
+                return self.infer_evolving_array_call(
+                    *receiver,
+                    binding,
+                    MethodCallSite {
+                        member: crate::Member::Named(name.clone()),
+                        type_args,
+                        args,
+                        expected,
+                        span,
+                    },
                 );
             }
+            let diags_before = self.diagnostics.len();
+            let (typed_receiver, recv_ty) = self.infer_expr(*receiver, None)?;
+            let (mut typed_receiver, mut recv_ty) =
+                self.constraint_receiver(typed_receiver, recv_ty, span)?;
             // A generic receiver inferred in isolation can't resolve its own type
             // parameters and reports a premature "cannot infer" error — e.g.
             // `new Map()` in `new Map().set(k, v)`. The enclosing call resolves
@@ -2826,7 +3140,7 @@ impl Inferer<'_> {
             }
             if let Some(methods) = self.string_or_array_methods(&recv_ty, &name.name) {
                 let call = MethodCallSite {
-                    name: name.clone(),
+                    member: crate::Member::Named(name.clone()),
                     type_args,
                     args,
                     expected,
@@ -2836,7 +3150,7 @@ impl Inferer<'_> {
             }
             if let Some(method) = self.find_method(&recv_ty, &name.name) {
                 let call = MethodCallSite {
-                    name: name.clone(),
+                    member: crate::Member::Named(name.clone()),
                     type_args,
                     args,
                     expected,
@@ -2849,7 +3163,21 @@ impl Inferer<'_> {
                     .lookup_interface_property(&recv_ty, &name.name)
                     .is_none()
             {
-                let help = self.interface_member_miss_help(&recv_ty, &name.name);
+                let mut help = self.interface_member_miss_help(&recv_ty, &name.name);
+                // A construct signature is no member: `Map.new()` is not
+                // `new Map()`, as in TypeScript.
+                if name.name == "new" && self.find_construct_signature(&recv_ty).is_some() {
+                    let callee_span = self
+                        .typed_ast
+                        .try_expr(typed_receiver)
+                        .map_err(crate::typechecker::arena_failure)?
+                        .span;
+                    let callee = self.rewritable_snippet(callee_span);
+                    help.insert(
+                        0,
+                        format!("`{callee}.new` is not a member; construct with `new {callee}(…)`"),
+                    );
+                }
                 self.error_with_help(
                     name.span,
                     format!("no method `{}` on `{}`", name.name, recv_ty),
@@ -2884,7 +3212,7 @@ impl Inferer<'_> {
                     TypedExprKind::MethodCall {
                         receiver: typed_receiver,
                         iface: crate::mangle::prelude("Null"),
-                        name: name.clone(),
+                        member: crate::Member::Named(name.clone()),
                         args: Vec::new(),
                         type_predicate: None,
                     },
@@ -2903,6 +3231,29 @@ impl Inferer<'_> {
             // field one day (function-typed object fields when those
             // land), or this is a real "no method" diagnostic. The
             // legacy field-access-then-call path below handles it.
+        }
+
+        if let ExprKind::Identifier(ident) = &callee_kind
+            && let Some(entry) = self.lookup_top_function(&ident.name)
+            && let ValueKind::Function { overloads, .. } = &entry.kind
+            && !overloads.is_empty()
+            && let Some(candidates) = entry.kind.function_signatures()
+        {
+            let target = StaticCallTarget {
+                package: &entry.package_name.clone(),
+                symbol: &entry.symbol_name.clone(),
+                mangled: entry.mangled_name.clone(),
+            };
+            return self.infer_overloaded_function_call(
+                &ident.name,
+                ident.span,
+                target,
+                candidates,
+                type_args,
+                args,
+                expected,
+                span,
+            );
         }
 
         // Generic dispatch — when the callee is a bare identifier
@@ -2938,6 +3289,101 @@ impl Inferer<'_> {
             );
         }
 
+        let (typed_callee, callee_ty) = self.infer_expr(callee, None)?;
+        let (typed_callee, callee_ty) = self.constraint_receiver(typed_callee, callee_ty, span)?;
+        if super::union_call::union_has_interface_member(&callee_ty)
+            && let Some(signature) = self.union_signature_of(&callee_ty, Some(args.len()))
+            && let Type::Function {
+                params,
+                ret,
+                has_rest,
+                ..
+            } = signature.peel()
+        {
+            let (param_tys, ret_ty, has_rest) = (params.clone(), (**ret).clone(), *has_rest);
+            let typed_args = self.bind_fn_type_call_args(
+                &param_tys,
+                &ret_ty,
+                has_rest,
+                CallLift::Anon { ty: &signature },
+                &args,
+                span,
+            )?;
+            return Ok((
+                TypedExprKind::MethodCall {
+                    receiver: typed_callee,
+                    iface: crate::mangle::prelude("Object"),
+                    member: crate::Member::CallSignature(span),
+                    args: typed_args,
+                    type_predicate: None,
+                },
+                ret_ty,
+            ));
+        }
+        // An overload set, or a hybrid (`F & { label: string }`): its function
+        // members give the signatures.
+        if matches!(callee_ty.peel(), Type::Intersection(_))
+            && let Some(signature) = self.resolver().callable_method_signature(&callee_ty)
+        {
+            return self.infer_overloaded_method_call(
+                typed_callee,
+                crate::mangle::prelude("Object"),
+                crate::Member::CallSignature(span),
+                signature,
+                BTreeMap::new(),
+                type_args,
+                args,
+                expected,
+                span,
+            );
+        }
+        let (typed_callee, callee_ty) =
+            self.cast_up_to_union_signature(typed_callee, callee_ty, args.len())?;
+        // A callee typed by an interface with a call signature goes through
+        // the method-call pipeline, as `new` does through the construct
+        // signature; the receiver is the evaluated callee. Without one, the
+        // "cannot call value of type X" diagnostic below reports it.
+        if matches!(callee_ty.peel(), Type::InterfaceRef { .. })
+            && let Some((sig, interface_bindings, iface_mangled, _dispatch)) =
+                self.find_call_signature(&callee_ty)
+        {
+            return self.infer_found_method_call(
+                typed_callee,
+                &callee_ty,
+                (sig, interface_bindings, iface_mangled, _dispatch),
+                MethodCallSite {
+                    member: crate::Member::CallSignature(span),
+                    type_args,
+                    args,
+                    expected,
+                    span,
+                },
+            );
+        }
+        // A value of a generic function type: infer its type arguments as a
+        // generic function's, then bind them for the call.
+        if let Some(signature) = generic_value_signature(&callee_ty) {
+            let callee_span = self
+                .typed_ast
+                .try_expr(typed_callee)
+                .map_err(super::arena_failure)?
+                .span;
+            let name = Ident {
+                name: self.rewritable_snippet(callee_span),
+                span: callee_span,
+            };
+            return self.infer_generic_value_call(
+                name,
+                typed_callee,
+                signature,
+                CallSiteArgs {
+                    type_args,
+                    args,
+                    expected,
+                    span,
+                },
+            );
+        }
         if let Some(targs) = &type_args {
             self.error(
                 span,
@@ -2945,52 +3391,6 @@ impl Inferer<'_> {
                     "type arguments are only valid on generic functions; got {} argument(s)",
                     targs.len(),
                 ),
-            );
-        }
-
-        let (typed_callee, callee_ty) = self.infer_expr(callee, None)?;
-        let (typed_callee, callee_ty) =
-            self.cast_up_to_union_signature(typed_callee, callee_ty, args.len())?;
-        // call-signature dispatch — when the callee types
-        // as an `InterfaceRef` declaring `@call`, route through the
-        // same method-call pipeline as `find_method(_, "new")` for
-        // `new` Receiver is `typed_callee` (the
-        // already-evaluated callee expression); the sentinel name
-        // `@call` resolves against the interface's `methods` map.
-        // On a miss we fall through to the existing "cannot call
-        // value of type X" diagnostic below.
-        if matches!(callee_ty.peel(), Type::InterfaceRef { .. })
-            && let Some((sig, interface_bindings, iface_mangled, _dispatch)) =
-                self.find_method(&callee_ty, "@call")
-        {
-            let call_name = Ident {
-                name: "@call".to_string(),
-                span,
-            };
-            return Ok(
-                if interface_bindings.is_empty() && sig.generics.is_empty() {
-                    self.infer_method_call(
-                        typed_callee,
-                        iface_mangled,
-                        call_name,
-                        sig,
-                        type_args,
-                        args,
-                        span,
-                    )?
-                } else {
-                    self.infer_generic_method_call(
-                        typed_callee,
-                        iface_mangled,
-                        call_name,
-                        sig,
-                        interface_bindings,
-                        type_args,
-                        args,
-                        expected,
-                        span,
-                    )?
-                },
             );
         }
         // also lift `has_rest` from the function type so a
@@ -3026,6 +3426,7 @@ impl Inferer<'_> {
             _ => {
                 let culprit = self.nullish_culprit(&[(typed_callee, &callee_ty)], |t| {
                     matches!(t.peel(), Type::Function { .. })
+                        || self.find_call_signature(t).is_some()
                 });
                 let help = if culprit.is_some() {
                     let callee_span = self
@@ -3037,6 +3438,15 @@ impl Inferer<'_> {
                     vec![format!(
                         "call it only when present with `{callee}?.(…)`, or assert it with `{callee}!(…)`"
                     )]
+                } else if matches!(callee_ty.peel(), Type::Union(members)
+                    if members.iter().any(Type::is_generic_function))
+                {
+                    vec![
+                        "a union with a generic function member has no signature to call: its \
+                         type arguments would go unbound; annotate the value with one function \
+                         type, or narrow it first"
+                            .into(),
+                    ]
                 } else {
                     self.definition_help(&callee_ty)
                 };
@@ -3107,6 +3517,9 @@ impl Inferer<'_> {
 
         if let Some(ref params) = param_types
             && !arity_ok
+            && !args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
         {
             // When the callee is a bare identifier resolving to a
             // top-level non-generic function, lift the `Function` form
@@ -3129,7 +3542,7 @@ impl Inferer<'_> {
                 Some((name, sig_params)) => self.format_signature(SignatureKind::Function {
                     name,
                     predicate: None,
-                    generics: &[],
+                    generics: &Default::default(),
                     params: sig_params,
                     ret: &ret_ty,
                     doc: lift_doc.as_ref(),
@@ -3179,7 +3592,40 @@ impl Inferer<'_> {
             .as_ref()
             .map_or(0, |ps| ps.len().saturating_sub(args.len()));
         let mut typed_args = Vec::with_capacity(args.len() + extra);
-        for (i, &arg_id) in args.iter().enumerate() {
+        let mut spread_sources = Vec::with_capacity(args.len());
+        let mut dynamic_tuple = false;
+        let mut invalid_spread = false;
+        for &arg_id in &args {
+            let i = typed_args.len();
+            if (i < fixed_count || !has_rest) && self.ast.call_spread_args.contains(&arg_id) {
+                let (source, source_ty) = self.infer_expr(arg_id, None)?;
+                if let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
+                    spread_sources.push(crate::TypedArrayElement::Spread(source));
+                    dynamic_tuple = true;
+                    typed_args.extend(
+                        self.project_checked_tuple_call_spread(
+                            source,
+                            tuple,
+                            param_types
+                                .as_deref()
+                                .unwrap_or(&[])
+                                .get(..fixed_count)
+                                .unwrap_or(&[]),
+                            rest_elem_ty.as_ref(),
+                            i,
+                            span,
+                        )?,
+                    );
+                    continue;
+                }
+                self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                invalid_spread = true;
+                spread_sources.push(crate::TypedArrayElement::Spread(source));
+                typed_args.push(source);
+                continue;
+            }
             let hint = if i < fixed_count {
                 param_types
                     .as_ref()
@@ -3195,12 +3641,37 @@ impl Inferer<'_> {
             } else {
                 rest_elem_ty.clone()
             };
-            let (typed_id, _) = self.infer_expr(arg_id, hint.as_ref())?;
+            let typed_id = self.infer_call_argument(
+                arg_id,
+                hint.as_ref(),
+                i >= fixed_count && rest_elem_ty.is_some(),
+            )?;
+            spread_sources.push(if self.ast.call_spread_args.contains(&arg_id) {
+                crate::TypedArrayElement::Spread(typed_id)
+            } else {
+                crate::TypedArrayElement::Value(typed_id)
+            });
             typed_args.push(typed_id);
         }
-        if arity_ok {
+        let expanded_arity_ok =
+            param_types.is_some() && typed_args.len() >= min_args && typed_args.len() <= max_args;
+        if !expanded_arity_ok
+            && !invalid_spread
+            && args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
+            self.error(
+                span,
+                format!(
+                    "expected {min_args}-{max_args} argument(s), got {}",
+                    typed_args.len()
+                ),
+            );
+        }
+        if expanded_arity_ok && !dynamic_tuple {
             if let Some(ps) = &named_params {
-                self.fill_omitted_defaults(ps, args.len(), span, &mut typed_args)?;
+                self.fill_omitted_defaults(ps, typed_args.len(), span, &mut typed_args)?;
             } else {
                 for _ in typed_args.len()..fixed_count {
                     typed_args.push(self.synthesize_default_arg(
@@ -3211,8 +3682,27 @@ impl Inferer<'_> {
                 }
             }
         }
-        if arity_ok && let Some(elem_ty) = rest_elem_ty {
+        if expanded_arity_ok
+            && !dynamic_tuple
+            && let Some(elem_ty) = rest_elem_ty
+        {
             self.pack_rest_tail(fixed_count, elem_ty, span, &mut typed_args)?;
+        }
+        if expanded_arity_ok && dynamic_tuple {
+            let fixed = param_types.as_deref().unwrap_or(&[]);
+            let rest = fixed.get(fixed_count).and_then(Type::rest_element);
+            if fixed_count == 0 && rest.is_none() {
+                let elements = self.materialize_call_elements(&spread_sources)?;
+                self.typed_ast.record_authored_arguments(span, elements);
+                typed_args.clear();
+            } else {
+                typed_args = self.collect_call_arguments(
+                    &spread_sources,
+                    &fixed[..fixed_count],
+                    rest,
+                    span,
+                )?;
+            }
         }
 
         // Static dispatch when the callee is a bare top-level
@@ -3242,6 +3732,8 @@ impl Inferer<'_> {
             return self.static_call_expr(target, typed_args, type_predicate, &ret_ty, span);
         } else {
             TypedExprKind::CallClosure {
+                receiver: None,
+                type_args: Vec::new(),
                 callee: typed_callee,
                 args: typed_args,
             }
@@ -3280,7 +3772,8 @@ impl Inferer<'_> {
         else {
             return Ok((kind, ty));
         };
-        if predicate.parameter_index != 0 {
+        // An assertion is not a guard: tsc picks the plain overload for it.
+        if !predicate.kind.is_guard() || predicate.parameter_index != 0 {
             return Ok((kind, ty));
         }
         let guarded = predicate.asserted_type.clone();
@@ -3306,52 +3799,6 @@ impl Inferer<'_> {
         ))
     }
 
-    /// Computes `flat`'s return type by un-nesting `depth` array levels from the
-    /// receiver's element type. `depth` must be a non-negative integer literal
-    /// (default `1`) so the result type is statically known; anything else is a
-    /// compile error and the depth falls back to `1`.
-    fn array_flat_return_type(
-        &mut self,
-        recv_ty: &Type,
-        args: &[ExprId],
-    ) -> Result<Type, CompilerFailure> {
-        let elem = match recv_ty.peel() {
-            Type::Array(inner) => (**inner).clone(),
-            _ => return Ok(Type::Error),
-        };
-        let depth = match args.first() {
-            None => 1usize,
-            Some(arg) => {
-                let arg_expr = self.ast.try_expr(*arg).map_err(super::arena_failure)?;
-                match &arg_expr.kind {
-                    ExprKind::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 => {
-                        *v as usize
-                    }
-                    _ => {
-                        let arg_span = arg_expr.span;
-                        self.error_with_help(
-                            arg_span,
-                            "`flat`'s depth must be a non-negative integer literal".to_string(),
-                            vec![
-                                "pass a literal like `.flat()` or `.flat(2)`, or chain `.flat().flat()` for deeper flattening"
-                                    .to_string(),
-                            ],
-                        );
-                        1
-                    }
-                }
-            }
-        };
-        let mut result_elem = elem;
-        for _ in 0..depth {
-            match result_elem.peel() {
-                Type::Array(inner) => result_elem = (**inner).clone(),
-                _ => break,
-            }
-        }
-        Ok(Type::Array(Box::new(result_elem)))
-    }
-
     /// Typecheck a method call where neither the interface nor the
     /// method declares any generic parameters. No substitution work
     /// is needed — the sig's params + return type are already
@@ -3366,12 +3813,25 @@ impl Inferer<'_> {
         &mut self,
         typed_receiver: ExprId,
         iface_mangled: crate::MangledName,
-        name: Ident,
+        member: crate::Member,
         sig: MethodSig,
         type_args: Option<Vec<TypeAnnotation>>,
         args: Vec<ExprId>,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        if !sig.overloads.is_empty() {
+            return self.infer_overloaded_method_call(
+                typed_receiver,
+                iface_mangled,
+                member,
+                sig,
+                BTreeMap::new(),
+                type_args,
+                args,
+                None,
+                span,
+            );
+        }
         if !sig.generics.is_empty() {
             return Err(
                 super::inference_failure("generic method reached non-generic dispatch")
@@ -3384,17 +3844,18 @@ impl Inferer<'_> {
             .map_err(crate::typechecker::arena_failure)?
             .ty
             .clone();
+        let key = member.key();
         if let Some(targs) = &type_args {
             let help = self.format_signature(SignatureKind::Method {
                 receiver_ty: &receiver_ty,
-                name: &name.name,
+                member: key,
                 sig: &sig,
             });
             self.error_with_help(
                 span,
                 format!(
-                    "method `{}` is not generic; got {} type argument(s)",
-                    name.name,
+                    "{} is not generic; got {} type argument(s)",
+                    key.describe(),
                     targs.len(),
                 ),
                 vec![help],
@@ -3408,7 +3869,7 @@ impl Inferer<'_> {
             &sig.ret,
             CallLift::Method {
                 receiver_ty: &receiver_ty,
-                name: &name.name,
+                member: key,
                 sig: &sig,
             },
             &args,
@@ -3433,15 +3894,15 @@ impl Inferer<'_> {
         // member is already an `$Object` subtype, `emit_box` is a
         // no-op so the extra flag is harmless.
         let needs_box = |t: &Type| -> bool {
-            matches!(t.peel(), Type::TypeVar(_) | Type::Unknown | Type::Union(_))
+            matches!(t.peel(), Type::TypeVar(_) | Type::Unknown) || t.is_boxed_union()
         };
         let any_object_shaped = sig.params.iter().any(|p| needs_box(&p.ty));
         let return_is_object_shaped = needs_box(&sig.ret);
         if any_object_shaped || return_is_object_shaped {
             let generic_args: Vec<crate::GenericArgument> = typed_args
-                .into_iter()
+                .iter()
                 .zip(sig.params.iter())
-                .map(|(expr, p)| crate::GenericArgument {
+                .map(|(&expr, p)| crate::GenericArgument {
                     expr,
                     is_generic: needs_box(&p.ty),
                 })
@@ -3451,23 +3912,30 @@ impl Inferer<'_> {
             } else {
                 None
             };
-            return Ok((
-                TypedExprKind::GenericMethodCall {
-                    receiver: typed_receiver,
-                    iface: iface_mangled,
-                    name,
-                    args: generic_args,
-                    return_cast,
-                    type_predicate,
-                },
-                sig.ret,
-            ));
+            let object_enumeration = iface_mangled == crate::mangle::prelude("ObjectConstructor")
+                && (key.is_named("values") || key.is_named("entries"));
+            let lists_entries = key.is_named("entries");
+            let call = TypedExprKind::GenericMethodCall {
+                receiver: typed_receiver,
+                iface: iface_mangled,
+                member,
+                type_args: Vec::new(),
+                args: generic_args,
+                return_cast,
+                type_predicate,
+            };
+            // `Object.values` and `Object.entries` take `obj: unknown`, so
+            // they always take this branch.
+            if object_enumeration && let Some(&arg) = typed_args.first() {
+                return self.type_object_enumeration(call, sig.ret, lists_entries, arg, span);
+            }
+            return Ok((call, sig.ret));
         }
         Ok((
             TypedExprKind::MethodCall {
                 receiver: typed_receiver,
                 iface: iface_mangled,
-                name,
+                member,
                 args: typed_args,
                 type_predicate,
             },
@@ -3504,12 +3972,14 @@ impl Inferer<'_> {
             | crate::DefaultValue::OmittedNumber { omitted: n, .. } => {
                 (TypedExprKind::Number(*n), Type::Number)
             }
-            crate::DefaultValue::String(s) => (TypedExprKind::String(s.clone()), Type::String),
+            crate::DefaultValue::String(s) | crate::DefaultValue::OmittedString(s) => {
+                (TypedExprKind::String(s.clone()), Type::String)
+            }
             crate::DefaultValue::Boolean(b) => (TypedExprKind::Boolean(*b), Type::Boolean),
             crate::DefaultValue::Null => (TypedExprKind::Null, Type::Null),
             crate::DefaultValue::Undefined => (TypedExprKind::Undefined, Type::Undefined),
             crate::DefaultValue::EmptyArray => {
-                let element_ty = match param_ty {
+                let element_ty = match param_ty.peel() {
                     Type::Array(t) => (**t).clone(),
                     _ => Type::Error,
                 };
@@ -3617,17 +4087,25 @@ impl Inferer<'_> {
         span: Span,
         typed_args: &mut Vec<ExprId>,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        self.typed_ast.record_rest_packed_call(span);
         // The actual per-arg types ride through as elements; `element_ty`
         // carries the rest's declared element type for downstream consumers
         // (e.g. `PackageDeclaration::from_typed_ast`).
-        let elements: Vec<crate::TypedArrayElement> = if typed_args.len() > fixed_count {
-            typed_args
-                .drain(fixed_count..)
-                .map(crate::TypedArrayElement::Value)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let mut elements = Vec::new();
+        for typed_arg in typed_args.drain(fixed_count..) {
+            if self.typed_ast.call_spread_values.contains(&typed_arg) {
+                let source_ty = self
+                    .typed_ast
+                    .try_expr(typed_arg)
+                    .map_err(super::arena_failure)?
+                    .ty
+                    .clone();
+                let source = self.materialize_spread_source(typed_arg, &source_ty, span)?;
+                elements.push(crate::TypedArrayElement::Spread(source));
+            } else {
+                elements.push(crate::TypedArrayElement::Value(typed_arg));
+            }
+        }
         let array_id = self
             .typed_ast
             .try_push_expr(TypedExpr {
@@ -3643,17 +4121,11 @@ impl Inferer<'_> {
         Ok(())
     }
 
-    /// `new Foo(args)` typechecks as `Foo.new(args)`. The
-    /// callee must be a value typed `InterfaceRef("FooConstructor")`
-    /// whose interface declares a `new` method under `Dispatch::Static`.
-    /// We synthesize the equivalent of a method-call lookup via
-    /// `find_method(callee_ty, "new")` and reuse the existing
-    /// `infer_method_call` / `infer_generic_method_call` pipelines so
-    /// `new` lowers to a `TypedExprKind::MethodCall` — codegen never
-    /// sees a separate `New` node.
-    ///
-    /// The bare `Foo.new(args)` form keeps working through the
-    /// FieldAccess-callee path in `infer_call` (forgiveness rule).
+    /// `new Foo(args)` on a class constructs an instance. On any other value
+    /// the callee's type must declare a construct signature `new (…)`, such as
+    /// the prelude's `MapConstructor`; the call goes through the method-call
+    /// pipeline and lowers to a `TypedExprKind::MethodCall` on
+    /// `Member::ConstructSignature`, so codegen sees no separate `New` node.
     fn infer_new(
         &mut self,
         callee: ExprId,
@@ -3785,12 +4257,8 @@ impl Inferer<'_> {
         if matches!(callee_ty, Type::Error) {
             return Ok((TypedExprKind::Null, Type::Error));
         }
-        let new_name = Ident {
-            name: "new".to_string(),
-            span,
-        };
         let Some((sig, interface_bindings, iface_mangled, _dispatch)) =
-            self.find_method(&callee_ty, "new")
+            self.find_construct_signature(&callee_ty)
         else {
             // Probe for a constructor by convention: if `<Type>` is
             // also bound as a top-level value (the prelude registers
@@ -3807,58 +4275,43 @@ impl Inferer<'_> {
                         },
                     ..
                 } = &entry.kind
-                && self
-                    .lookup_named_type(ctor_iface)
-                    .and_then(|s| match &s.kind {
-                        crate::TypeKind::Interface { methods, .. } => Some(methods),
-                        _ => None,
-                    })
-                    .is_some_and(|methods| methods.contains_key("new"))
+                && self.lookup_named_type(ctor_iface).is_some_and(|s| {
+                    matches!(
+                        &s.kind,
+                        crate::TypeKind::Interface {
+                            construct: Some(_),
+                            ..
+                        }
+                    )
+                })
             {
                 help.push(format!(
-                    "did you mean `new {iface_name}(...)`? `{iface_name}` (the constructor) declares a `new` method, but `{iface_name}` instances don't.",
+                    "did you mean `new {iface_name}(...)`? `{iface_name}` (the constructor) declares a construct signature, but `{iface_name}` instances don't.",
                 ));
             }
             help.push(self.format_definition(&callee_ty));
             self.error_with_help(
                 span,
-                format!("`new` expects a constructor; `{callee_ty}` declares no `new` method",),
+                format!(
+                    "`new` expects a constructor; `{callee_ty}` declares no construct signature",
+                ),
                 help,
             );
             return Ok((TypedExprKind::Null, Type::Error));
         };
-        // `new foo(args)` lowers to the same MethodCall as
-        // `foo.new(args)` — the dispatch mode (Static vs Direct)
-        // only changes whether the receiver is pushed or dropped at
-        // the call site, and that decision lives in
-        // `emit_method_call`. No reason to gate `new` on Static
-        // dispatch: a Direct `new` method on an instance interface
-        // is just an instance method whose name happens to be `new`,
-        // and the prefix form is a perfectly valid alias for the
-        // dotted form.
-        Ok(
-            if interface_bindings.is_empty() && sig.generics.is_empty() {
-                self.infer_method_call(
-                    typed_callee,
-                    iface_mangled,
-                    new_name,
-                    sig,
-                    type_args,
-                    args,
-                    span,
-                )?
-            } else {
-                self.infer_generic_method_call(
-                    typed_callee,
-                    iface_mangled,
-                    new_name,
-                    sig,
-                    interface_bindings,
-                    type_args,
-                    args,
-                    expected,
-                    span,
-                )?
+        // The dispatch mode (Static vs Direct) only changes whether the
+        // receiver is pushed or dropped at the call site, a decision that
+        // lives in `emit_method_call`.
+        self.infer_found_method_call(
+            typed_callee,
+            &callee_ty,
+            (sig, interface_bindings, iface_mangled, _dispatch),
+            MethodCallSite {
+                member: crate::Member::ConstructSignature(span),
+                type_args,
+                args,
+                expected,
+                span,
             },
         )
     }
@@ -3923,167 +4376,113 @@ impl Inferer<'_> {
         })
     }
 
-    /// Rewrite `session.get<T>(key)` into a runtime-checked cast.
+    /// The gate of a checked host call (`session.get<T>`, `llm.call<T>`,
+    /// …; [`crate::stdlib::checked_call::checked_call`]):
+    /// whether `T` is a type the host's descriptor check can verify and, for
+    /// a call that sends a JSON Schema, one a request can carry. The host
+    /// tests what it hands back against the descriptor's predicate — the same
+    /// structural test `x as T` gets — and throws a catchable `TypeError` on a
+    /// mismatch; codegen emits the schema. What neither can do is rejected
+    /// here.
     ///
-    /// `get` is declared generic so callers can name the shape they expect, but
-    /// the ordinary generic lowering would satisfy that `T` with `return_cast`,
-    /// a Wasm representation cast that tests nothing — stored data of the wrong
-    /// shape would arrive statically typed as `T` and never be verified. So the
-    /// call node is pushed typed `unknown` and wrapped in a `Cast` carrying the
-    /// reduced check shape, exactly as an MCP call with a known return type is
-    /// (see [`Self::static_call_expr`]). Codegen then emits the same structural
-    /// test `x as T` gets, and a mismatch throws a catchable `TypeError`.
-    ///
-    /// Call only for a [`crate::stdlib::session::declaration::is_checked_get`]
-    /// mangled name; `call` is the `GenericCall` node the ordinary path would
-    /// have returned. `type_args_written` separates an explicit `get<unknown>`
-    /// from a bare `get(key)`, whose `T` defaulted to `unknown` and keeps its
-    /// pre-generic unchecked-read meaning.
-    pub(super) fn checked_session_get(
+    /// `target_ty` is the instantiated `T`. `type_args_written` separates an
+    /// explicit `<unknown>` from a call whose `T` defaulted to `unknown`,
+    /// which is an unchecked read where the call allows one. `Err(())` means
+    /// a diagnostic was reported (or deliberately suppressed) and the call is
+    /// an error.
+    pub(super) fn checked_call_gate(
         &mut self,
-        call: TypedExprKind,
-        result_ty: &Type,
+        checked: &crate::stdlib::checked_call::CheckedCall,
+        target_ty: &Type,
         type_args_written: bool,
         span: Span,
-    ) -> Result<(TypedExprKind, Type), crate::compiler_error::CompilerFailure> {
-        Ok({
-            // An `unknown` target admits every value, and the cast machinery treats
-            // it as a no-op widen that emits no test at all. As the *default* that
-            // is the honest reading of `get(key)` — an unchecked read. Written out,
-            // it asks for a check that cannot exist, so only that form is an error.
-            if matches!(result_ty.peel(), Type::Unknown) && !type_args_written {
-                return Ok((call, result_ty.clone()));
-            }
-            if matches!(result_ty.peel(), Type::Unknown) {
-                self.error_with_help(
-                    span,
-                    "`session.get<unknown>` would not verify anything: `unknown` admits \
-                 every value, so no runtime check is possible"
-                        .to_string(),
-                    vec![
-                        "name the shape you expect — `session.get<Progress>(key)` — or drop \
-                     the type argument and narrow the result yourself with a \
-                     runtime-checked `as`: `session.get(key) as Progress`. Use \
-                     `session.get<Progress>(key)` returns undefined when the key is absent."
-                            .to_string(),
-                    ],
-                );
-                return Ok((TypedExprKind::Null, Type::Error));
-            }
-
-            match self.checked_cast_around(call, result_ty, span)? {
-                Ok(checked) => checked,
-                Err(reason) => {
-                    self.error_with_help(
-                        span,
-                        format!(
-                            "`session.get<{result_ty}>` cannot be verified at runtime: {reason}"
-                        ),
-                        cast_gate_help(
-                            reason,
-                            format!(
-                                "`session.get` checks the stored value against its type argument, so \
-                         that argument must be one the runtime can test: an object, array, \
-                         tuple, union, or primitive shape, optionally `| null`. Call it at a \
-                         concrete type instead of `{result_ty}` — `session.get<Progress>(key)` \
-                         — or drop the type argument and narrow the result yourself with a \
-                         runtime-checked `as`."
-                            ),
-                        ),
-                    );
-                    (TypedExprKind::Null, Type::Error)
-                }
-            }
-        })
-    }
-
-    /// Rewrite a schema-checked call such as `llm.call<T>(model, prompt)` into a
-    /// runtime-checked cast, and emit the JSON Schema for `T` that rides along
-    /// to the provider.
-    ///
-    /// Mirrors [`Self::checked_session_get`] — same soundness argument, same
-    /// `checked_cast_around` — with one addition: the schema gate. A typed call
-    /// must pass **both** gates, because the schema surface is strictly
-    /// narrower than what the cast machinery can test (KTD5). `Function`,
-    /// `bigint`, `Uint8Array`, and `unknown` are all castable and none has a
-    /// JSON Schema in the safe subset, so a type that cleared only the cast
-    /// gate would reach a provider as a schema that constrained nothing.
-    ///
-    /// Both gates run here rather than at the wrap, because the emitted schema
-    /// has to replace the trailing `schema` argument before the call node's
-    /// argument list is frozen. `Ok(None)` is the untyped form, which sends no
-    /// schema and gets no check; `Ok(Some(schema))` means both gates passed and
-    /// the caller must wrap the call in [`Self::schema_checked_cast`]; `Err(())`
-    /// means a diagnostic was reported (or deliberately suppressed) and the
-    /// call is an error.
-    ///
-    /// `checked` describes the call, from [`crate::stdlib::schema_checked_call`].
-    /// `type_args_written` separates an explicit `call<unknown>` from a bare
-    /// `call(...)`, whose result is the untyped default and needs no check.
-    pub(super) fn schema_checked_call_schema(
-        &mut self,
-        checked: &crate::stdlib::SchemaCheckedCall,
-        result_ty: &Type,
-        type_args_written: bool,
-        span: Span,
-    ) -> Result<Option<String>, ()> {
-        let crate::stdlib::SchemaCheckedCall {
+    ) -> Result<(), ()> {
+        let crate::stdlib::checked_call::CheckedCall {
             callee,
             example,
-            checks,
+            alternative,
             answerer,
-            untyped_hint,
-            untyped_hint_for_unknown,
-            untyped_hint_for_no_schema,
             ..
         } = checked;
-        // No type argument: the call keeps its pre-generic meaning and returns
-        // the `Completion` envelope, which the declaration already typed. There
-        // is nothing to check and no schema to send.
-        if !type_args_written {
-            return Ok(None);
-        }
-        // Written `<unknown>` asks for a check that cannot exist. Unlike
-        // `session.get`, there is no honest unchecked reading to fall back on —
-        // the untyped form is a different, fully-typed result — so this is
-        // caught here as well as by the schema gate, which would also reject it.
-        if matches!(result_ty.peel(), Type::Unknown) {
-            self.error_with_help(
+        // An `unknown` target admits every value, so its descriptor accepts
+        // everything. As a predicate call's *default* that is the honest
+        // reading — an unchecked read. Written out, or for a schema call,
+        // whose text form is the unchecked reading, it asks for a check that
+        // cannot exist.
+        if matches!(target_ty.peel(), Type::Unknown) {
+            if !type_args_written && !checked.sends_schema() {
+                return Ok(());
+            }
+            let schema = match answerer {
+                Some(answerer) => format!(
+                    " and its JSON Schema could only be `{{}}`, which constrains {answerer} to \
+                     nothing"
+                ),
+                None => String::new(),
+            };
+            self.checked_call_error(
+                type_args_written,
+                target_ty,
                 span,
                 format!(
                     "`{callee}<unknown>` would not verify anything: `unknown` admits every \
-                     value, so no runtime check is possible and its JSON Schema could only \
-                     be `{{}}`, which constrains {answerer} to nothing"
+                     value, so no runtime check is possible{schema}"
                 ),
                 vec![format!(
-                    "name the shape you expect — `{example}` — or drop the type argument \
-                     and {untyped_hint_for_unknown}."
+                    "name the shape you expect — `{example}` — or {alternative}."
                 )],
             );
             return Err(());
         }
 
-        // An erased `T` — a type parameter of the *calling* function — is
-        // reported against the cast gate rather than the schema gate. Both
-        // reject it, but only this diagnostic says what to do about it, and it
-        // is the wording `as` and MCP already use for the same mistake
-        // (`unsupported_cast_target_reason`'s `TypeVar | GenericParam` arm), so
-        // a program hitting it under `llm.call` reads the same advice it would
-        // hit under `as`.
-        let shape = self.reduce_cast_target(result_ty);
-        if matches!(shape.peel(), Type::TypeVar(_) | Type::GenericParam { .. })
-            && let Some(reason) =
-                unsupported_cast_target_reason(&shape, self.resolver(), &mut Vec::new())
-        {
-            self.error_with_help(
+        // A bare type parameter of the calling generic forwards the caller's
+        // descriptor: the caller named the type, and its descriptor carries
+        // the predicate and, when the type has one, the schema. Whether it
+        // has one is known only there, so a forwarded type without one is
+        // the host's catchable `TypeError`, not a diagnostic here.
+        if is_type_parameter_position(target_ty) {
+            return Ok(());
+        }
+        // `keyof T`, `T[K]` and a utility over `T` need `T`'s structure, which
+        // its descriptor's predicate does not carry (SUB-2152).
+        if contains_type_operator(target_ty) {
+            self.checked_call_error(
+                type_args_written,
+                target_ty,
                 span,
-                format!("`{callee}<{result_ty}>` cannot be verified at runtime: {reason}"),
+                format!(
+                    "`{callee}<{target_ty}>` cannot be checked at run time: `{target_ty}` \
+                     computes a type from a type parameter, whose descriptor carries only a \
+                     predicate"
+                ),
                 vec![format!(
-                    "`{callee}` checks {checks} against its type argument, so \
-                     that argument must be one the runtime can test, and the schema is \
-                     emitted at compile time where `{result_ty}` is not yet known. Call it \
-                     at a concrete type — `{example}` — inside the \
-                     generic function, or drop the type argument and {untyped_hint}."
+                    "pass the type parameter itself (`{callee}<T>`), call it at a concrete \
+                     type — `{example}` — or {alternative}."
+                )],
+            );
+            return Err(());
+        }
+        // A type built from a type parameter (`T[]`, `{ item: T }`) gets a
+        // descriptor assembled here, whose predicate tests through the
+        // caller's. That is enough for a call that only checks; a schema
+        // cannot be described where `T` is unknown.
+        if super::utility_types::holds_type_parameter(target_ty) {
+            if !checked.sends_schema() {
+                return Ok(());
+            }
+            self.checked_call_error(
+                type_args_written,
+                target_ty,
+                span,
+                format!(
+                    "`{callee}<{target_ty}>` cannot send a JSON Schema: `{target_ty}` is \
+                     built from a type parameter, and its schema would only be known where \
+                     the parameter is"
+                ),
+                vec![format!(
+                    "pass the type parameter itself (`{callee}<T>`) and let the caller \
+                     name the whole type, call it at a concrete type — `{example}` — or \
+                     {alternative}."
                 )],
             );
             return Err(());
@@ -4091,118 +4490,128 @@ impl Inferer<'_> {
 
         // The schema gate runs before the cast gate, because it is strictly
         // narrower (KTD5) *and* its rejections name the offending field. A
-        // recursive type fails both; the schema reason points at the field that
-        // closes the cycle, which is the one the author has to change.
-        match self.json_schema_for(result_ty) {
-            Ok(schema) => {
-                // The cast gate still has to pass: it is what `checked_cast_around`
-                // will re-run, and the two surfaces agree everywhere except the
-                // arms handled above.
-                if let Some(reason) =
-                    unsupported_cast_target_reason(&shape, self.resolver(), &mut Vec::new())
-                {
-                    self.error_with_help(
+        // recursive type fails both; the schema reason points at the field
+        // that closes the cycle, which is the one the author has to change.
+        // `Function`, `bigint`, `Uint8Array` and `unknown` are castable and
+        // have no schema, so a type that cleared only the cast gate would
+        // reach the answerer as a schema that constrained nothing.
+        if let Some(answerer) = answerer {
+            match self.json_schema_for(target_ty) {
+                Ok(schema) if schema.len() > crate::stdlib::json_schema::MAX_SCHEMA_BYTES => {
+                    self.checked_call_error(
+                        type_args_written,
+                        target_ty,
                         span,
-                        format!("`{callee}<{result_ty}>` cannot be verified at runtime: {reason}"),
-                        cast_gate_help(
-                            reason,
-                            format!(
-                                "`{callee}` checks {checks} against its type \
-                                 argument, so that argument must be one the runtime can test: \
-                                 an object, array, tuple, union, or primitive shape. Call it \
-                                 at a concrete type instead of `{result_ty}` — \
-                                 `{example}` — or drop the type \
-                                 argument and {untyped_hint}."
-                            ),
+                        format!(
+                            "`{callee}<{target_ty}>` has a JSON Schema of {} bytes, more than \
+                             the {} a request may carry",
+                            schema.len(),
+                            crate::stdlib::json_schema::MAX_SCHEMA_BYTES
                         ),
+                        vec![format!(
+                            "name a smaller shape — `{example}` — or {alternative}."
+                        )],
                     );
                     return Err(());
                 }
-                Ok(Some(schema))
-            }
-            Err(reject) => {
-                // A `Type::Error` already reported its own diagnostic; a second
-                // one here would blame the same mistake twice.
-                if !reject.cascading {
-                    self.error_with_help(
-                        span,
-                        format!(
-                            "`{callee}<{result_ty}>` has no JSON Schema: {}",
-                            reject.describe()
-                        ),
-                        vec![format!(
-                            "the schema sent to {answerer} is fully inlined and carries no \
-                             `$ref`, so every field must be an object, array, tuple, union, \
-                             enum, or primitive shape. Replace that field with one — a \
-                             `string` for bytes or a big number, a named shape in place of \
-                             `unknown` — or drop the type argument and {untyped_hint_for_no_schema}."
-                        )],
-                    );
+                Ok(_) => {}
+                Err(reject) => {
+                    // A `Type::Error` already reported its own diagnostic; a
+                    // second one here would blame the same mistake twice.
+                    if !reject.cascading {
+                        self.checked_call_error(
+                            type_args_written,
+                            target_ty,
+                            span,
+                            format!(
+                                "`{callee}<{target_ty}>` has no JSON Schema: {}",
+                                reject.describe()
+                            ),
+                            vec![format!(
+                                "the schema sent to {answerer} is fully inlined and carries \
+                                 no `$ref`, so every field must be an object, array, tuple, \
+                                 union, enum, or primitive shape. Replace that field with one \
+                                 — a `string` for bytes or a big number, a named shape in \
+                                 place of `unknown` — or {alternative}."
+                            )],
+                        );
+                    }
+                    return Err(());
                 }
-                Err(())
             }
         }
-    }
 
-    /// Wrap a gated schema-checked call in its checked cast. Split from
-    /// [`Self::schema_checked_call_schema`] because the gates must run before the
-    /// call node's arguments are frozen and this must run after.
-    /// `checked_cast_around` cannot fail here: `schema_checked_call_schema`
-    /// already ran the same cast gate on the same type, and passing it is what
-    /// produced the schema that got us here.
-    pub(super) fn schema_checked_cast(
-        &mut self,
-        call: TypedExprKind,
-        result_ty: &Type,
-        span: Span,
-    ) -> Result<(TypedExprKind, Type), crate::compiler_error::CompilerFailure> {
-        Ok({
-            match self.checked_cast_around(call, result_ty, span)? {
-                Ok(checked) => checked,
-                Err(reason) => {
-                    return Err(super::inference_failure(&format!(
-                        "schema-checked result cast rejected a previously validated schema: {reason}"
-                    ))
-                    .with_span(span));
-                }
-            }
-        })
-    }
-
-    /// Replace the trailing `schema` argument — which the declaration's `null`
-    /// default just filled — with the compile-time schema string, the way
-    /// `VirtualCall` carries its target and `tool` as constants.
-    ///
-    /// The slot is found by name rather than by index so the declaration can
-    /// grow a parameter without silently overwriting the wrong argument; a
-    /// program that passed a schema by hand has it replaced, which is why the
-    /// parameter is documented as not being surface a program writes.
-    pub(super) fn substitute_schema_argument(
-        &mut self,
-        params: &[crate::Param],
-        typed_args: &mut [ExprId],
-        schema: &str,
-        span: Span,
-    ) -> Result<(), crate::compiler_error::CompilerFailure> {
-        let Some(slot) = params.iter().position(|p| p.name == "schema") else {
+        // The cast gate: the descriptor's predicate, which the host runs, is
+        // the structural test the cast gate admits.
+        let shape = self.reduce_cast_target(target_ty);
+        let Some(reason) = unsupported_cast_target_reason(&shape, self.resolver(), &mut Vec::new())
+        else {
             return Ok(());
         };
-        let Some(arg) = typed_args.get_mut(slot) else {
-            return Ok(());
-        };
-        *arg = self
-            .typed_ast
-            .try_push_expr(TypedExpr {
-                kind: TypedExprKind::String(schema.to_string()),
-                span,
-                ty: Type::String,
-            })
-            .map_err(crate::typechecker::arena_failure)?;
-        Ok(())
+        self.cast_gate_rejection(checked, target_ty, type_args_written, reason, span);
+        Err(())
     }
 
-    /// The inlined JSON Schema for `target_ty`, as the compact string the host
-    /// function takes.
+    /// The diagnostic for a checked call whose `T` the runtime cannot test,
+    /// worded as the cast gate words it.
+    fn cast_gate_rejection(
+        &mut self,
+        checked: &crate::stdlib::checked_call::CheckedCall,
+        target_ty: &Type,
+        type_args_written: bool,
+        reason: &'static str,
+        span: Span,
+    ) {
+        let crate::stdlib::checked_call::CheckedCall {
+            callee,
+            example,
+            checks,
+            alternative,
+            ..
+        } = checked;
+        let help = cast_gate_help(
+            reason,
+            format!(
+                "`{callee}` checks {checks} against its type argument, so that argument \
+                 must be one the runtime can test: an object, array, tuple, union, or \
+                 primitive shape. Call it at a concrete type instead of `{target_ty}` — \
+                 `{example}` — or {alternative}."
+            ),
+        );
+        self.checked_call_error(
+            type_args_written,
+            target_ty,
+            span,
+            format!("`{callee}<{target_ty}>` cannot be verified at runtime: {reason}"),
+            help,
+        );
+    }
+
+    /// Report a checked call's gate rejection. When no type argument is
+    /// written, the expected type supplied `T`, so the diagnostic names a
+    /// type the program never wrote as one: say where it came from.
+    fn checked_call_error(
+        &mut self,
+        type_args_written: bool,
+        target_ty: &Type,
+        span: Span,
+        message: String,
+        mut help: Vec<String>,
+    ) {
+        if !type_args_written {
+            help.push(format!(
+                "no type argument is written, so the expected type supplies \
+                 `{target_ty}`: change the type the result is assigned, returned or \
+                 passed to, or write the type argument."
+            ));
+        }
+        self.error_with_help(span, message, help);
+    }
+
+    /// The inlined JSON Schema for `target_ty`, for the gate to judge: whether
+    /// it exists (a rejection names the field that has none) and how large it
+    /// is. Codegen emits the schema a descriptor carries
+    /// (`codegen::descriptor_schema`).
     ///
     /// Reduces interfaces to their structural shapes first, since a schema
     /// describes fields, not names; the cast gate that also runs rejects what
@@ -4220,16 +4629,9 @@ impl Inferer<'_> {
         Ok(value.to_string())
     }
 
-    /// Wrap `call` in the runtime-checked cast that verifies its result is
-    /// really a `target_ty`. The call node is pushed typed `unknown` — so
-    /// nothing downstream believes its static type before the check runs — and
-    /// the `Cast` around it carries the interface-reduced shape codegen walks,
-    /// giving the same structural test `x as T` gets.
-    ///
-    /// This is the soundness-critical construction behind every "the host
-    /// handed us data, prove it matches" call — an MCP tool with a declared
-    /// return type and `session.get<T>` — so both go through here rather than
-    /// building the `Cast` themselves. `Err` carries the reason `target_ty`
+    /// Wrap the call of an MCP tool with a declared return type in the
+    /// runtime-checked cast that verifies its result is really a `target_ty`
+    /// (see [`Self::checked_call`]). `Err` carries the reason `target_ty`
     /// cannot be verified; the caller words its own diagnostic around it.
     fn checked_cast_around(
         &mut self,
@@ -4243,22 +4645,60 @@ impl Inferer<'_> {
         {
             return Ok(Err(reason));
         }
+        Ok(Ok(self.checked_call(
+            call,
+            Type::Unknown,
+            target_ty,
+            shape,
+            span,
+        )?))
+    }
+
+    /// Push `call`, typed `call_ty`, and wrap it in the `Cast` that checks at
+    /// run time that its result matches `check`, a reduced shape of
+    /// `target_ty` that `unsupported_cast_target_reason` accepts. `call_ty` is
+    /// the type the host promises, such as `unknown`, so nothing downstream
+    /// believes `target_ty` before the check runs.
+    ///
+    /// This is the soundness-critical construction behind every "the host
+    /// handed us data, prove it matches" call the guest verifies, such as an
+    /// MCP tool's result or `Object.values`, so each goes through here rather
+    /// than building the `Cast` itself.
+    pub(super) fn checked_call(
+        &mut self,
+        call: TypedExprKind,
+        call_ty: Type,
+        target_ty: &Type,
+        check: Type,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let value = self
             .typed_ast
             .try_push_expr(TypedExpr {
                 kind: call,
                 span,
-                ty: Type::Unknown,
+                ty: call_ty,
             })
             .map_err(crate::typechecker::arena_failure)?;
-        Ok(Ok((
+        Ok((
             TypedExprKind::Cast {
                 value,
                 target_ty: target_ty.clone(),
-                check: Some(Box::new(shape)),
+                check: Some(Box::new(check)),
             },
             target_ty.clone(),
-        )))
+        ))
+    }
+
+    /// The shape `value as target_ty` checks at run time: interfaces reduced
+    /// to their object shapes and enums to their members. `Err` carries the
+    /// reason the runtime can't check a `target_ty`.
+    pub(super) fn as_check_shape(&self, target_ty: &Type) -> Result<Type, &'static str> {
+        let shape = self.reduce_enums_to_members(&self.reduce_cast_target(target_ty));
+        match unsupported_cast_target_reason(&shape, self.resolver(), &mut Vec::new()) {
+            Some(reason) => Err(reason),
+            None => Ok(shape),
+        }
     }
 
     /// Records how the argument of `declaration`'s valid `finalizer` is
@@ -4274,28 +4714,88 @@ impl Inferer<'_> {
         let Some(ty) = crate::typechecker::rules::finalizers::value_type(&symbol.kind) else {
             return Ok(());
         };
-        let check = self.reduce_enums_to_members(&self.reduce_cast_target(ty));
-        if let Some(reason) =
-            unsupported_cast_target_reason(&check, self.resolver(), &mut Vec::new())
-        {
-            self.error_with_help(
-                symbol.declaration_span,
-                format!("finalizer value type `{ty}` cannot be verified at runtime: {reason}"),
-                cast_gate_help(
-                    reason,
-                    "cleanup checks the stored value against this type as `value as T` \
+        let check = match self.as_check_shape(ty) {
+            Ok(check) => check,
+            Err(reason) => {
+                self.error_with_help(
+                    symbol.declaration_span,
+                    format!("finalizer value type `{ty}` cannot be verified at runtime: {reason}"),
+                    cast_gate_help(
+                        reason,
+                        "cleanup checks the stored value against this type as `value as T` \
                      checks it, so `T` must be a type `as` accepts"
-                        .into(),
-                ),
-            );
-            return Ok(());
-        }
+                            .into(),
+                    ),
+                );
+                return Ok(());
+            }
+        };
         // Every expression records a runtime test for its type when it is
         // pushed; this argument has no expression, so record it here.
         self.record_runtime_type_test(ty)?;
         self.typed_ast.finalizer_argument = Some(crate::FinalizerArgumentCheck {
             target: ty.clone(),
             check,
+        });
+        Ok(())
+    }
+
+    /// Records how a `@functions/<name>` module's exported `run` function
+    /// validates incoming JSON arguments and encodes its return value for host
+    /// `invoke`. Non-castable parameter types are recorded rather than rejected
+    /// so guest `@functions` callers can still pass non-JSON values directly.
+    pub(super) fn record_function_invoke(
+        &mut self,
+        declaration: &crate::PackageDeclaration,
+    ) -> Result<(), CompilerFailure> {
+        if !declaration
+            .package_name
+            .starts_with(crate::functions::FUNCTIONS_MODULE_PREFIX)
+        {
+            return Ok(());
+        }
+        let Some(symbol) = declaration.values.get("run") else {
+            return Ok(());
+        };
+        let ValueKind::Function {
+            generics,
+            params,
+            ret,
+            ..
+        } = &symbol.kind
+        else {
+            return Ok(());
+        };
+        if !generics.is_empty() {
+            return Ok(());
+        }
+        let mut arguments = Vec::with_capacity(params.len());
+        for param in params {
+            let check = if crate::runtime::json::from_json_function(&param.ty).is_some() {
+                Ok(param.ty.clone())
+            } else {
+                self.as_check_shape(&param.ty)
+            };
+            match check {
+                Ok(check) => {
+                    self.record_runtime_type_test(&param.ty)?;
+                    arguments.push(crate::FunctionArgumentCheck::Checked(Box::new(
+                        crate::FinalizerArgumentCheck {
+                            target: param.ty.clone(),
+                            check,
+                        },
+                    )));
+                }
+                Err(reason) => {
+                    arguments.push(crate::FunctionArgumentCheck::Uncastable {
+                        reason: reason.to_string(),
+                    });
+                }
+            }
+        }
+        self.typed_ast.function_invoke = Some(crate::FunctionInvokePlan {
+            arguments,
+            return_type: ret.clone(),
         });
         Ok(())
     }
@@ -4321,6 +4821,7 @@ impl Inferer<'_> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let ValueKind::Function {
+            overloads,
             generics,
             params,
             ret,
@@ -4342,6 +4843,25 @@ impl Inferer<'_> {
             ));
         };
         let display = format!("{}.{}", recv_ident.name, member.name);
+        if !overloads.is_empty()
+            && let Some(candidates) = sym.kind.function_signatures()
+        {
+            let target = StaticCallTarget {
+                package: &package_name,
+                symbol: &member.name,
+                mangled: sym.mangled_name.clone(),
+            };
+            return self.infer_overloaded_function_call(
+                &display,
+                member.span,
+                target,
+                candidates,
+                type_args,
+                args,
+                expected,
+                span,
+            );
+        }
         // Generic functions take the same explicit-args + bidirectional +
         // arg-walk pipeline as bare-identifier generic calls, threaded with
         // the package-export mangled name.
@@ -4409,7 +4929,6 @@ impl Inferer<'_> {
         Ok(
             match self.class_static_in_chain(&class_mangled, &member.name) {
                 Some((StaticResolution::Method(sig, vis), owner)) => {
-                    self.check_class_callable_types(&owner, span);
                     self.check_static_privacy(vis, &owner, &class_name, &member);
                     let mangled = crate::mangle::static_member(&owner, &member.name);
                     if !sig.generics.is_empty() {
@@ -4458,7 +4977,6 @@ impl Inferer<'_> {
                     )
                 }
                 Some((StaticResolution::Field(field), owner)) => {
-                    self.check_class_callable_types(&owner, span);
                     self.check_static_privacy(field.visibility, &owner, &class_name, &member);
                     let mangled = crate::mangle::static_member(&owner, &member.name);
                     self.note_rebindable_static(&field, &owner, &member.name);
@@ -4484,6 +5002,22 @@ impl Inferer<'_> {
                             ty: field.ty.clone(),
                         })
                         .map_err(crate::typechecker::arena_failure)?;
+                    // A static field of a generic function type: its type
+                    // arguments are inferred and passed as for any generic
+                    // function value.
+                    if let Some(signature) = generic_value_signature(&field.ty) {
+                        return self.infer_generic_value_call(
+                            member.clone(),
+                            callee,
+                            signature,
+                            CallSiteArgs {
+                                type_args,
+                                args,
+                                expected,
+                                span,
+                            },
+                        );
+                    }
                     let typed_args = self.bind_fn_type_call_args(
                         &params,
                         &ret,
@@ -4494,6 +5028,8 @@ impl Inferer<'_> {
                     )?;
                     (
                         TypedExprKind::CallClosure {
+                            receiver: None,
+                            type_args: Vec::new(),
                             callee,
                             args: typed_args,
                         },
@@ -4521,38 +5057,28 @@ impl Inferer<'_> {
     }
 
     /// `ClassName.member` in non-call position: a static field reads the backing
-    /// module global; a non-generic static method becomes a `FunctionRef` value.
+    /// module global; a static method becomes a `FunctionRef` value, of a
+    /// generic function type when the method is generic.
     fn infer_class_static_access(
         &mut self,
         class_name: String,
         class_mangled: crate::MangledName,
         member: Ident,
-        span: Span,
     ) -> (TypedExprKind, Type) {
         use super::classes::StaticResolution;
         match self.class_static_in_chain(&class_mangled, &member.name) {
             Some((StaticResolution::Method(sig, vis), owner)) => {
-                self.check_class_callable_types(&owner, span);
                 self.check_static_privacy(vis, &owner, &class_name, &member);
-                if !sig.generics.is_empty() {
-                    self.error(
-                        span,
-                        format!(
-                            "cannot bind generic function `{class_name}.{}` to a value; \
-                             call it directly instead",
-                            member.name,
-                        ),
-                    );
-                    return (TypedExprKind::Null, Type::Error);
-                }
                 let mangled = crate::mangle::static_member(&owner, &member.name);
                 let ty = Type::Function {
+                    generics: Default::default(),
                     params: sig.params.iter().map(callable_parameter_type).collect(),
                     ret: Box::new(sig.ret.clone()),
                     predicate: None,
                     has_rest: sig.params.last().is_some_and(|p| p.rest),
                     optional: crate::package_declaration::optional_parameter_count(&sig.params),
                 };
+                let ty = self.with_function_generics(ty, &sig.generics);
                 (
                     TypedExprKind::FunctionRef {
                         mangled,
@@ -4562,7 +5088,6 @@ impl Inferer<'_> {
                 )
             }
             Some((StaticResolution::Field(field), owner)) => {
-                self.check_class_callable_types(&owner, span);
                 self.check_static_privacy(field.visibility, &owner, &class_name, &member);
                 let mangled = crate::mangle::static_member(&owner, &member.name);
                 self.note_rebindable_static(&field, &owner, &member.name);
@@ -4702,6 +5227,9 @@ impl Inferer<'_> {
             did_you_mean::closest_match(&member.name, statics.iter().map(String::as_str))
                 .map(|s| vec![format!("did you mean `{class_name}.{s}`?")])
                 .unwrap_or_default();
+        if member.name == "new" {
+            help.insert(0, format!("construct with `new {class_name}(…)`"));
+        }
         let package = self.type_package(class_name);
         help.push(self.format_definition(&Type::class_ref(
             package,
@@ -4736,13 +5264,16 @@ impl Inferer<'_> {
         args: &[ExprId],
         span: Span,
     ) -> Result<Vec<ExprId>, CompilerFailure> {
-        self.check_call_signature_types(params, ret, lift, span);
         let has_rest = params.last().is_some_and(|p| p.rest);
         let fixed_count = params.iter().take_while(|p| !p.rest).count();
         let max_args = if has_rest { usize::MAX } else { params.len() };
         let min_args = required_parameter_count(params);
         let arity_ok = args.len() >= min_args && args.len() <= max_args;
-        if !arity_ok {
+        if !arity_ok
+            && !args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
             let help = match lift {
                 CallLift::Constructor { class_ty } => {
                     self.format_signature(SignatureKind::Constructor {
@@ -4753,7 +5284,7 @@ impl Inferer<'_> {
                 CallLift::Function { name } => self.format_signature(SignatureKind::Function {
                     name,
                     predicate: None,
-                    generics: &[],
+                    generics: &Default::default(),
                     params,
                     ret,
                     doc: None,
@@ -4769,11 +5300,11 @@ impl Inferer<'_> {
                 }
                 CallLift::Method {
                     receiver_ty,
-                    name,
+                    member,
                     sig,
                 } => self.format_signature(SignatureKind::Method {
                     receiver_ty,
-                    name,
+                    member,
                     sig,
                 }),
             };
@@ -4782,7 +5313,7 @@ impl Inferer<'_> {
                     format!("constructor of `{class_ty}` expects")
                 }
                 CallLift::Function { .. } | CallLift::Anon { .. } => "expected".to_string(),
-                CallLift::Method { name, .. } => format!("method `{name}` expects"),
+                CallLift::Method { member, .. } => format!("{} expects", member.describe()),
             };
             let msg = if has_rest {
                 format!("{subject} {}+ argument(s), got {}", min_args, args.len())
@@ -4813,27 +5344,345 @@ impl Inferer<'_> {
         };
 
         let mut typed_args: Vec<ExprId> = Vec::with_capacity(args.len().max(params.len()));
-        for (i, &arg_id) in args.iter().enumerate() {
+        let mut spread_sources = Vec::with_capacity(args.len());
+        let mut dynamic_tuple = false;
+        let mut invalid_spread = false;
+        for &arg_id in args {
+            let i = typed_args.len();
+            if (i < fixed_count || !has_rest) && self.ast.call_spread_args.contains(&arg_id) {
+                let (source, source_ty) = self.infer_expr(arg_id, None)?;
+                if let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
+                    spread_sources.push(crate::TypedArrayElement::Spread(source));
+                    dynamic_tuple = true;
+                    let fixed = params
+                        .iter()
+                        .take(fixed_count)
+                        .map(callable_parameter_type)
+                        .collect::<Vec<_>>();
+                    typed_args.extend(self.project_checked_tuple_call_spread(
+                        source,
+                        tuple,
+                        &fixed,
+                        rest_elem_ty.as_ref(),
+                        i,
+                        span,
+                    )?);
+                    continue;
+                }
+                self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                invalid_spread = true;
+                spread_sources.push(crate::TypedArrayElement::Spread(source));
+                typed_args.push(source);
+                continue;
+            }
             let hint = if i < fixed_count {
                 params.get(i).map(callable_parameter_type)
             } else {
                 rest_elem_ty.clone()
             };
-            let (typed_id, _) = self.infer_expr(arg_id, hint.as_ref())?;
+            let typed_id =
+                self.infer_call_argument(arg_id, hint.as_ref(), i >= fixed_count && has_rest)?;
+            spread_sources.push(if self.ast.call_spread_args.contains(&arg_id) {
+                crate::TypedArrayElement::Spread(typed_id)
+            } else {
+                crate::TypedArrayElement::Value(typed_id)
+            });
             typed_args.push(typed_id);
         }
 
-        if has_rest || typed_args.len() < params.len() {
-            self.typed_ast
-                .record_authored_arguments(span, typed_args.clone());
+        let expanded_arity_ok = typed_args.len() >= min_args && typed_args.len() <= max_args;
+        if !expanded_arity_ok
+            && !invalid_spread
+            && args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
+            self.error(
+                span,
+                format!(
+                    "expected {min_args}-{max_args} argument(s), got {}",
+                    typed_args.len()
+                ),
+            );
         }
-        if arity_ok {
-            self.fill_omitted_defaults(params, args.len(), span, &mut typed_args)?;
+
+        let has_spread = spread_sources
+            .iter()
+            .any(|element| matches!(element, crate::TypedArrayElement::Spread(_)));
+        if has_rest || dynamic_tuple || has_spread || typed_args.len() < params.len() {
+            let elements = self.materialize_call_elements(&spread_sources)?;
+            self.typed_ast.record_authored_arguments(span, elements);
         }
-        if arity_ok && let Some(elem_ty) = rest_elem_ty {
+        if expanded_arity_ok && !dynamic_tuple {
+            self.fill_omitted_defaults(params, typed_args.len(), span, &mut typed_args)?;
+        }
+        if expanded_arity_ok
+            && !dynamic_tuple
+            && let Some(elem_ty) = rest_elem_ty
+        {
             self.pack_rest_tail(fixed_count, elem_ty, span, &mut typed_args)?;
         }
+        if expanded_arity_ok && dynamic_tuple {
+            let fixed = params
+                .iter()
+                .take(fixed_count)
+                .map(callable_parameter_type)
+                .collect::<Vec<_>>();
+            let rest = params.get(fixed_count).and_then(|p| p.ty.rest_element());
+            typed_args = self.collect_call_arguments(&spread_sources, &fixed, rest, span)?;
+        }
         Ok(typed_args)
+    }
+
+    pub(super) fn infer_call_argument(
+        &mut self,
+        arg: ExprId,
+        expected: Option<&Type>,
+        rest: bool,
+    ) -> Result<ExprId, CompilerFailure> {
+        if !self.ast.call_spread_args.contains(&arg) {
+            let typed = self.infer_expr(arg, expected)?.0;
+            // A parameter whose type names `undefined` takes a missing value.
+            if let Some(param) = expected {
+                self.absorb_missing_into(typed, param)?;
+            }
+            return Ok(typed);
+        }
+        let span = self.ast.try_expr(arg).map_err(super::arena_failure)?.span;
+        let (typed, source_ty) = self.infer_expr(arg, None)?;
+        if !rest {
+            self.error(
+                span,
+                "A spread argument must either have a tuple type or be passed to a rest parameter"
+                    .into(),
+            );
+            return Ok(typed);
+        }
+        let element = spread_element_type(source_ty.peel())
+            .or_else(|| self.spread_iterable_element(&source_ty));
+        match element {
+            Some(element) => {
+                if let Some(want) = expected
+                    && !super::assignable(&element, want, self.resolver())
+                {
+                    self.error_type_mismatch(span, want, &element, vec![]);
+                }
+            }
+            None if !matches!(source_ty, Type::Error) => {
+                self.error(
+                    span,
+                    format!("expected an array to spread or an iterable, got `{source_ty}`"),
+                );
+            }
+            _ => {}
+        }
+        if rest {
+            self.typed_ast.call_spread_values.insert(typed);
+        }
+        Ok(typed)
+    }
+
+    pub(super) fn project_tuple_call_spread(
+        &mut self,
+        source: ExprId,
+        tuple: &crate::TupleType,
+        span: Span,
+    ) -> Result<Vec<ExprId>, CompilerFailure> {
+        let mut projected = Vec::with_capacity(tuple.elements.len());
+        for (offset, element_ty) in tuple.elements.iter().enumerate() {
+            let index =
+                self.push_synthetic_expr(TypedExprKind::Number(offset as f64), Type::Number, span)?;
+            let read = self.push_synthetic_expr(
+                TypedExprKind::IndexAccess {
+                    receiver: source,
+                    index,
+                },
+                element_ty.clone(),
+                span,
+            )?;
+            projected.push(read);
+        }
+        self.typed_ast.tuple_call_spread_sources.insert(source);
+        Ok(projected)
+    }
+
+    pub(super) fn project_checked_tuple_call_spread(
+        &mut self,
+        source: ExprId,
+        tuple: &crate::TupleType,
+        fixed: &[Type],
+        rest: Option<&Type>,
+        start: usize,
+        span: Span,
+    ) -> Result<Vec<ExprId>, CompilerFailure> {
+        let projected = self.project_tuple_call_spread(source, tuple, span)?;
+        for (offset, element_ty) in tuple.elements.iter().enumerate() {
+            if let Some(want) = fixed.get(start + offset).or(rest)
+                && !super::assignable(element_ty, want, self.resolver())
+            {
+                self.error_type_mismatch(span, want, element_ty, vec![]);
+            }
+        }
+        Ok(projected)
+    }
+
+    pub(super) fn materialize_call_elements(
+        &mut self,
+        sources: &[crate::TypedArrayElement],
+    ) -> Result<Vec<crate::TypedArrayElement>, CompilerFailure> {
+        let mut elements = Vec::with_capacity(sources.len());
+        for source in sources {
+            if let crate::TypedArrayElement::Spread(source) = source {
+                let source = *source;
+                let source_expr = self
+                    .typed_ast
+                    .try_expr(source)
+                    .map_err(super::arena_failure)?;
+                let ty = source_expr.ty.clone();
+                // Zero-width point span at the spread operand's start so a
+                // synthesized `Array.from` call never shares the `Span` key of
+                // the enclosing or inner authored call in `authored_arguments`.
+                let synthetic_span = Span {
+                    file: source_expr.span.file,
+                    start: source_expr.span.start,
+                    end: source_expr.span.start,
+                };
+                let source = self.materialize_spread_source(source, &ty, synthetic_span)?;
+                elements.push(crate::TypedArrayElement::Spread(source));
+            } else {
+                elements.push(source.clone());
+            }
+        }
+        Ok(elements)
+    }
+
+    pub(super) fn collect_call_arguments(
+        &mut self,
+        sources: &[crate::TypedArrayElement],
+        fixed: &[Type],
+        rest: Option<&Type>,
+        span: Span,
+    ) -> Result<Vec<ExprId>, CompilerFailure> {
+        let elements = self.materialize_call_elements(sources)?;
+        let collected = self.push_synthetic_expr(
+            TypedExprKind::ArrayLiteral {
+                elements,
+                element_ty: Type::Unknown,
+            },
+            Type::Array(Box::new(Type::Unknown)),
+            span,
+        )?;
+        self.typed_ast.tuple_call_spread_sources.insert(collected);
+        let mut arguments = Vec::with_capacity(fixed.len() + usize::from(rest.is_some()));
+        for (position, ty) in fixed.iter().enumerate() {
+            let index = self.push_synthetic_expr(
+                TypedExprKind::Number(position as f64),
+                Type::Number,
+                span,
+            )?;
+            let read = self.push_synthetic_expr(
+                TypedExprKind::IndexAccess {
+                    receiver: collected,
+                    index,
+                },
+                ty.clone(),
+                span,
+            )?;
+            self.typed_ast.call_spread_index_reads.insert(read);
+            arguments.push(read);
+        }
+        if let Some(rest_ty) = rest {
+            self.typed_ast.record_rest_packed_call(span);
+            let start = self.push_synthetic_expr(
+                TypedExprKind::Number(fixed.len() as f64),
+                Type::Number,
+                span,
+            )?;
+            let end =
+                self.push_synthetic_expr(TypedExprKind::Number(f64::INFINITY), Type::Number, span)?;
+            let tail = self.push_synthetic_expr(
+                TypedExprKind::MethodCall {
+                    receiver: collected,
+                    iface: crate::mangle::prelude("Array"),
+                    member: crate::Member::Named(Ident {
+                        name: "slice".into(),
+                        span,
+                    }),
+                    args: vec![start, end],
+                    type_predicate: None,
+                },
+                Type::Array(Box::new(rest_ty.clone())),
+                span,
+            )?;
+            arguments.push(tail);
+        }
+        Ok(arguments)
+    }
+
+    fn infer_fixed_spread_args(
+        &mut self,
+        args: &[ExprId],
+        hints: &[Type],
+        span: Span,
+    ) -> Result<(Vec<ExprId>, Option<Vec<crate::TypedArrayElement>>), CompilerFailure> {
+        let mut typed = Vec::new();
+        let mut sources = Vec::with_capacity(args.len());
+        let mut dynamic_tuple = false;
+        for &arg in args {
+            let position = typed.len();
+            if self.ast.call_spread_args.contains(&arg) {
+                let (source, source_ty) = self.infer_expr(arg, None)?;
+                sources.push(crate::TypedArrayElement::Spread(source));
+                if let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
+                    dynamic_tuple = true;
+                    typed.extend(self.project_checked_tuple_call_spread(
+                        source, tuple, hints, None, position, span,
+                    )?);
+                } else {
+                    self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                    typed.push(source);
+                }
+            } else {
+                let value = self.infer_expr(arg, hints.get(position))?.0;
+                sources.push(crate::TypedArrayElement::Value(value));
+                typed.push(value);
+            }
+        }
+        Ok((typed, dynamic_tuple.then_some(sources)))
+    }
+
+    fn infer_call_arg_at(
+        &mut self,
+        args: &[ExprId],
+        spread_args: Option<&[ExprId]>,
+        position: usize,
+        hint: Option<&Type>,
+    ) -> Result<(ExprId, Type), CompilerFailure> {
+        if let Some(ids) = spread_args {
+            let id = *ids
+                .get(position)
+                .ok_or_else(|| super::inference_failure("missing expanded call argument"))?;
+            let ty = self
+                .typed_ast
+                .try_expr(id)
+                .map_err(super::arena_failure)?
+                .ty
+                .clone();
+            return Ok((id, ty));
+        }
+        let arg = *args
+            .get(position)
+            .ok_or_else(|| super::inference_failure("missing call argument"))?;
+        let (typed, ty) = self.infer_expr(arg, hint)?;
+        // A parameter whose type names `undefined` takes a missing value.
+        if let Some(param) = hint {
+            self.absorb_missing_into(typed, param)?;
+        }
+        Ok((typed, ty))
     }
 
     /// [`Self::bind_param_call_args`] for a callee known only by its
@@ -4849,7 +5698,6 @@ impl Inferer<'_> {
         args: &[ExprId],
         span: Span,
     ) -> Result<Vec<ExprId>, CompilerFailure> {
-        self.report_closure_arity(param_types.len(), span, None);
         let mut params: Vec<crate::Param> = param_types
             .iter()
             .enumerate()
@@ -4887,21 +5735,17 @@ impl Inferer<'_> {
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         Ok(match name.name.as_str() {
             "fromString" => {
-                if args.len() != 1 {
+                let (mut typed_args, spread_sources) =
+                    self.infer_fixed_spread_args(&args, &[Type::String], span)?;
+                if typed_args.len() != 1 {
                     self.error(
                         span,
                         format!(
                             "`BigInt.fromString(s)` takes 1 argument, got {}",
-                            args.len(),
+                            typed_args.len(),
                         ),
                     );
                 }
-                let typed_args: Vec<ExprId> = args
-                    .iter()
-                    .map(|&id| {
-                        Ok::<_, CompilerFailure>(self.infer_expr(id, Some(&Type::String))?.0)
-                    })
-                    .collect::<Result<_, _>>()?;
                 let arg_ty = typed_args
                     .first()
                     .map(|&id| {
@@ -4923,6 +5767,16 @@ impl Inferer<'_> {
                         span,
                         format!("`BigInt.fromString(s)`: expected `string`, got `{arg_ty}`",),
                     );
+                }
+                if typed_args.len() == 1
+                    && let Some(sources) = &spread_sources
+                {
+                    typed_args = self.collect_call_arguments(
+                        sources,
+                        std::slice::from_ref(&arg_ty),
+                        None,
+                        span,
+                    )?;
                 }
                 (
                     TypedExprKind::IntrinsicCall {
@@ -5009,6 +5863,28 @@ impl Inferer<'_> {
         type_args: Option<Vec<crate::TypeAnnotation>>,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        let spread_args = if args
+            .iter()
+            .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
+            let hints = vec![
+                Type::Unknown,
+                Type::union(vec![Type::Null, Type::Undefined]),
+                Type::union(vec![
+                    Type::Number,
+                    Type::String,
+                    Type::Null,
+                    Type::Undefined,
+                ]),
+            ];
+            Some(self.infer_fixed_spread_args(&args, &hints, span)?)
+        } else {
+            None
+        };
+        let arg_count = spread_args
+            .as_ref()
+            .map_or(args.len(), |(typed, _)| typed.len());
+        let expanded_args = spread_args.as_ref().map(|(typed, _)| typed.as_slice());
         if let Some(targs) = &type_args {
             // Span over the whole call — we don't keep the `<...>`
             // span separately on `Call`, but anchoring on the call
@@ -5026,20 +5902,19 @@ impl Inferer<'_> {
             // Continue typechecking as if the type args weren't
             // there so unrelated errors still surface.
         }
-        if args.is_empty() || args.len() > 3 {
+        if arg_count == 0 || arg_count > 3 {
             let help = self.format_signature(SignatureKind::Intrinsic {
                 kind: Intrinsic::JsonStringify,
             });
             self.error_with_help(
                 span,
-                format!(
-                    "`JSON.stringify(...)` takes 1 to 3 arguments, got {}",
-                    args.len()
-                ),
+                format!("`JSON.stringify(...)` takes 1 to 3 arguments, got {arg_count}"),
                 vec![help],
             );
-            for &arg in &args {
-                let _ = self.infer_expr(arg, None)?;
+            if spread_args.is_none() {
+                for &arg in &args {
+                    let _ = self.infer_expr(arg, None)?;
+                }
             }
             return Ok((
                 TypedExprKind::IntrinsicCall {
@@ -5049,12 +5924,14 @@ impl Inferer<'_> {
                 Type::String,
             ));
         }
-        let (typed_arg, arg_ty) = self.infer_expr(args[0], None)?;
+        let (typed_arg, arg_ty) = self.infer_call_arg_at(&args, expanded_args, 0, None)?;
         let mut typed_args = vec![typed_arg];
 
-        if let Some(&replacer) = args.get(1) {
-            let (typed_replacer, replacer_ty) = self.infer_expr(
-                replacer,
+        if arg_count > 1 {
+            let (typed_replacer, replacer_ty) = self.infer_call_arg_at(
+                &args,
+                expanded_args,
+                1,
                 Some(&Type::union(vec![Type::Null, Type::Undefined])),
             )?;
             if !matches!(
@@ -5062,7 +5939,7 @@ impl Inferer<'_> {
                 Type::Null | Type::Undefined | Type::Error
             ) {
                 self.error_with_help(
-                    self.ast.try_expr(replacer).map_err(super::arena_failure)?.span,
+                    self.typed_ast.try_expr(typed_replacer).map_err(super::arena_failure)?.span,
                     "`JSON.stringify` only accepts `null` or `undefined` as its replacer argument".to_string(),
                     vec![
                         "use `JSON.stringify(value, null, space)`; replacer functions are not supported"
@@ -5073,20 +5950,18 @@ impl Inferer<'_> {
             typed_args.push(typed_replacer);
         }
 
-        if let Some(&space) = args.get(2) {
-            let (typed_space, space_ty) = self.infer_expr(space, None)?;
-            if !matches!(
+        if arg_count > 2 {
+            let (typed_space, space_ty) = self.infer_call_arg_at(&args, expanded_args, 2, None)?;
+            // Unions of number literals (`2 | 4`) lower to `f64`, and string-shaped
+            // types (`"  " | "\t"`, template literals) to `$string`, like the bases.
+            let space_accepted = matches!(
                 space_ty.peel(),
-                Type::Number
-                    | Type::NumberLiteral(_)
-                    | Type::String
-                    | Type::StringLiteral(_)
-                    | Type::Null
-                    | Type::Undefined
-                    | Type::Error
-            ) {
+                Type::Number | Type::NumberLiteral(_) | Type::Null | Type::Undefined | Type::Error
+            ) || space_ty.unboxed_union_primitive() == Some(&Type::Number)
+                || space_ty.is_string_shaped();
+            if !space_accepted {
                 self.error_with_help(
-                    self.ast.try_expr(space).map_err(super::arena_failure)?.span,
+                    self.typed_ast.try_expr(typed_space).map_err(super::arena_failure)?.span,
                     "`JSON.stringify` space argument must be `number`, `string`, `null`, or `undefined`"
                         .to_string(),
                     vec![
@@ -5098,17 +5973,23 @@ impl Inferer<'_> {
             typed_args.push(typed_space);
         }
 
-        let result_ty = if json_stringify_may_return_undefined(&arg_ty, self.resolver()) {
-            Type::union(vec![Type::String, Type::Undefined])
-        } else {
-            Type::String
-        };
+        // tsc types every `JSON.stringify` call as `string`. A result with no
+        // JSON text is a missing read: a check or a `| undefined` place takes
+        // `undefined`, and any other use throws.
+        if let Some((_, Some(sources))) = &spread_args {
+            let mut slots = vec![Type::Unknown; typed_args.len()];
+            slots[0] = arg_ty.clone();
+            typed_args = self.collect_call_arguments(sources, &slots, None, span)?;
+        }
+        if stringify_arg_may_omit_json_text(&arg_ty, self.resolver()) {
+            self.note_missable_read();
+        }
         Ok((
             TypedExprKind::IntrinsicCall {
                 kind: Intrinsic::JsonStringify,
                 args: typed_args,
             },
-            result_ty,
+            Type::String,
         ))
     }
 
@@ -5121,19 +6002,32 @@ impl Inferer<'_> {
         _expected: Option<&Type>,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        let spread_args = if args
+            .iter()
+            .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
+            Some(self.infer_fixed_spread_args(&args, &[Type::String], span)?)
+        } else {
+            None
+        };
+        let arg_count = spread_args
+            .as_ref()
+            .map_or(args.len(), |(typed, _)| typed.len());
         // Arity first — we want the same arity diagnostic regardless of
         // whether the target resolves.
-        if args.len() != 1 {
+        if arg_count != 1 {
             let help = self.format_signature(SignatureKind::Intrinsic {
                 kind: Intrinsic::JsonParse,
             });
             self.error_with_help(
                 span,
-                format!("`JSON.parse(...)` takes 1 argument, got {}", args.len()),
+                format!("`JSON.parse(...)` takes 1 argument, got {arg_count}"),
                 vec![help],
             );
-            for &arg in &args {
-                let _ = self.infer_expr(arg, None)?;
+            if spread_args.is_none() {
+                for &arg in &args {
+                    let _ = self.infer_expr(arg, None)?;
+                }
             }
             return Ok((
                 TypedExprKind::IntrinsicCall {
@@ -5149,7 +6043,25 @@ impl Inferer<'_> {
         // verify the resolved type is assignable to `string`, as a call's
         // argument is: `string | (T & string)` narrowed from `string | T`
         // passes. Codegen coerces it to the string slot.
-        let (typed_arg, arg_ty) = self.infer_expr(args[0], Some(&Type::String))?;
+        let (mut typed_arg, arg_ty) = if let Some((typed, _)) = &spread_args {
+            let id = typed[0];
+            let ty = self
+                .typed_ast
+                .try_expr(id)
+                .map_err(super::arena_failure)?
+                .ty
+                .clone();
+            (id, ty)
+        } else {
+            self.infer_expr(args[0], Some(&Type::String))?
+        };
+        if let Some((_, Some(sources))) = &spread_args {
+            let collected =
+                self.collect_call_arguments(sources, std::slice::from_ref(&arg_ty), None, span)?;
+            if let Some(&first) = collected.first() {
+                typed_arg = first;
+            }
+        }
         if !matches!(arg_ty.peel(), Type::Error)
             && !super::assignable::assignable(&arg_ty, &Type::String, self.resolver())
         {
@@ -5187,76 +6099,6 @@ impl Inferer<'_> {
         ))
     }
 
-    fn infer_response_json_call(
-        &mut self,
-        typed_receiver: ExprId,
-        recv_ty: &Type,
-        type_args: Option<Vec<crate::TypeAnnotation>>,
-        args: Vec<ExprId>,
-        _expected: Option<&Type>,
-        span: Span,
-    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
-        // `r.json()` takes no value arguments — the body is the implicit source.
-        if !args.is_empty() {
-            self.error_with_help(
-                span,
-                format!("`r.json()` takes no value arguments, got {}", args.len()),
-                vec![
-                    "the response body is parsed automatically; validate the \
-                     result with `as`, for example `r.json() as User`"
-                        .to_string(),
-                ],
-            );
-            for &arg in &args {
-                let _ = self.infer_expr(arg, None)?;
-            }
-        }
-        if let Some(targs) = &type_args {
-            self.error_with_help(
-                span,
-                format!("`r.json` does not take type arguments, got {}", targs.len()),
-                vec!["parse first, then validate with `as`: `r.json() as User`".to_string()],
-            );
-        }
-
-        // Synthesize the `r.body` argument — a `string` property on `Response`.
-        let Some((body_prop, _bindings, iface_mangled, _dispatch)) =
-            self.find_property(recv_ty, "body")
-        else {
-            // `Response` always declares `body`; unreachable in practice.
-            return Ok((
-                TypedExprKind::IntrinsicCall {
-                    kind: Intrinsic::JsonParse,
-                    args: Vec::new(),
-                },
-                Type::Error,
-            ));
-        };
-        let body = self
-            .typed_ast
-            .try_push_expr(TypedExpr {
-                kind: TypedExprKind::InterfacePropertyAccess {
-                    receiver: typed_receiver,
-                    iface: iface_mangled,
-                    name: Ident {
-                        name: "body".to_string(),
-                        span,
-                    },
-                },
-                span,
-                ty: body_prop.ty,
-            })
-            .map_err(crate::typechecker::arena_failure)?;
-
-        Ok((
-            TypedExprKind::IntrinsicCall {
-                kind: Intrinsic::JsonParse,
-                args: vec![body],
-            },
-            Type::Unknown,
-        ))
-    }
-
     /// Walk a `JSON.parse` target type and reject forbidden shapes.
     /// Infer an intrinsic call. The intrinsic's signature is fixed
     /// (see [`Intrinsic::params`] / [`Intrinsic::ret`]); we typecheck
@@ -5269,24 +6111,73 @@ impl Inferer<'_> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let params = intrinsic.params();
+        let spread = args
+            .iter()
+            .any(|arg| self.ast.call_spread_args.contains(arg));
+        let hints = params.iter().map(|p| p.ty.clone()).collect::<Vec<_>>();
+        let (mut typed_args, spread_sources) = if spread {
+            self.infer_fixed_spread_args(&args, &hints, span)?
+        } else {
+            let mut typed = Vec::with_capacity(params.len());
+            for (i, &arg_id) in args.iter().enumerate() {
+                typed.push(self.infer_expr(arg_id, params.get(i).map(|p| &p.ty))?.0);
+            }
+            (typed, None)
+        };
+        let count = typed_args.len();
         let omitted_have_defaults =
-            args.len() < params.len() && params[args.len()..].iter().all(|p| p.default.is_some());
-        if args.len() != params.len() && !omitted_have_defaults {
+            count < params.len() && params[count..].iter().all(|p| p.default.is_some());
+        if count != params.len() && !omitted_have_defaults {
             let help = self.format_signature(SignatureKind::Intrinsic { kind: intrinsic });
             self.error_with_help(
                 span,
-                format!("expected {} argument(s), got {}", params.len(), args.len()),
+                format!("expected {} argument(s), got {}", params.len(), count),
                 vec![help],
             );
-        }
-        let mut typed_args = Vec::with_capacity(params.len());
-        for (i, &arg_id) in args.iter().enumerate() {
-            let hint = params.get(i).map(|p| &p.ty);
-            let (typed_id, _) = self.infer_expr(arg_id, hint)?;
-            typed_args.push(typed_id);
+        } else if let Some(sources) = &spread_sources {
+            if count > 0 {
+                typed_args = self.collect_call_arguments(sources, &hints[..count], None, span)?;
+            } else {
+                let elements = self.materialize_call_elements(sources)?;
+                if omitted_have_defaults {
+                    self.fill_omitted_defaults(&params, count, span, &mut typed_args)?;
+                    if let Some(first) = typed_args.first_mut() {
+                        let effect = self.push_synthetic_expr(
+                            TypedExprKind::ArrayLiteral {
+                                elements,
+                                element_ty: Type::Unknown,
+                            },
+                            Type::Array(Box::new(Type::Unknown)),
+                            span,
+                        )?;
+                        let first_ty = self
+                            .typed_ast
+                            .try_expr(*first)
+                            .map_err(super::arena_failure)?
+                            .ty
+                            .clone();
+                        *first = self.push_synthetic_expr(
+                            TypedExprKind::EffectThen {
+                                effect,
+                                result: *first,
+                            },
+                            first_ty,
+                            span,
+                        )?;
+                    }
+                    return Ok((
+                        TypedExprKind::IntrinsicCall {
+                            kind: intrinsic,
+                            args: typed_args,
+                        },
+                        intrinsic.ret(),
+                    ));
+                }
+                self.typed_ast.record_authored_arguments(span, elements);
+            }
         }
         if omitted_have_defaults {
-            self.fill_omitted_defaults(&params, args.len(), span, &mut typed_args)?;
+            self.fill_omitted_defaults(&params, count, span, &mut typed_args)?;
         }
         Ok((
             TypedExprKind::IntrinsicCall {
@@ -5512,7 +6403,7 @@ impl Inferer<'_> {
     /// Diagnostics point at the interpolated expression. The conversion node
     /// spans the whole `${…}`: it is not the source expression, and sharing that
     /// expression's span would make the conversion's `string` read as its type.
-    fn wrap_interpolation_in_to_string(
+    pub(super) fn wrap_interpolation_in_to_string(
         &mut self,
         expr_id: ExprId,
         ty: &Type,
@@ -5522,6 +6413,10 @@ impl Inferer<'_> {
         let peeled = ty.primitive_behavior();
         if matches!(peeled, Type::String | Type::StringLiteral(_)) {
             return Ok(expr_id);
+        }
+        // Objects and collection elements may provide user-defined conversion hooks.
+        if !is_primitive(peeled) {
+            self.invalidate_globals_after_call(substitution_span);
         }
         // A `never` value has no `toString` to call, yet a read of a `never[]`
         // an alias filled holds a value.
@@ -5571,7 +6466,7 @@ impl Inferer<'_> {
                     kind: TypedExprKind::MethodCall {
                         receiver: expr_id,
                         iface: crate::mangle::prelude("Null"),
-                        name: method_name,
+                        member: crate::Member::Named(method_name),
                         args: Vec::new(),
                         type_predicate: None,
                     },
@@ -5585,13 +6480,30 @@ impl Inferer<'_> {
             || crate::mangle::prelude("Object"),
             |(_, _, iface, _)| iface.clone(),
         );
-        // Fill defaulted params (Number/BigInt `toString(radix = 10)`) the
-        // same way a spelled-out call site would — the import is arity-N.
+        // Fill omittable params (Number/BigInt `toString(radix = 10)` or a user
+        // `toString` with optional, defaulted, or rest parameters) the same way
+        // a 0-argument call site would.
+        if let Some((ref sig, _, _, _)) = resolved
+            && !sig.params.is_empty()
+            && !crate::codegen::is_host_package(iface_mangled.as_str())
+        {
+            self.typed_ast
+                .record_authored_arguments(substitution_span, Vec::new());
+        }
         let args = resolved
             .map(|(sig, _, _, _)| {
                 sig.params
                     .iter()
-                    .filter_map(|p| p.default.as_ref().map(|d| (d.clone(), p.ty.clone())))
+                    .filter_map(|p| {
+                        let default = if p.rest {
+                            Some(crate::DefaultValue::EmptyArray)
+                        } else {
+                            p.default
+                                .clone()
+                                .or_else(|| p.optional.then_some(crate::DefaultValue::Undefined))
+                        };
+                        default.map(|d| (d, p.ty.clone()))
+                    })
                     .collect::<Vec<_>>()
                     .into_iter()
                     .map(|(default, param_ty)| {
@@ -5606,7 +6518,7 @@ impl Inferer<'_> {
                 kind: TypedExprKind::MethodCall {
                     receiver: expr_id,
                     iface: iface_mangled,
-                    name: method_name,
+                    member: crate::Member::Named(method_name),
                     args,
                     type_predicate: None,
                 },
@@ -5636,18 +6548,42 @@ impl Inferer<'_> {
         self.push_synthetic_expr(kind, Type::String, span)
     }
 
-    /// The value of an object literal's field when it is spelled as a literal.
-    /// tsc uses such values to pick the union members a literal could be
-    /// constructing.
-    fn literal_tag_value(
+    /// A literal or a binding whose declared type has one value. Reading this
+    /// information does not infer or evaluate an expression ahead of its turn.
+    pub(super) fn literal_tag_value(
         &self,
         value: crate::ExprId,
     ) -> Result<Option<narrowing::LiteralValue>, CompilerFailure> {
+        let value = peel_parens(self.ast, value)?;
         let expr = self.ast.try_expr(value).map_err(super::arena_failure)?;
         Ok(match &expr.kind {
             crate::ExprKind::Null => Some(narrowing::LiteralValue::Null),
             crate::ExprKind::Identifier(ident) if self.names_global_undefined(&ident.name) => {
                 Some(narrowing::LiteralValue::Undefined)
+            }
+            crate::ExprKind::Identifier(ident) => {
+                let ty = match self.scopes.get(&ident.name) {
+                    Some(entry) => Some(if entry.is_const {
+                        entry.read_type()
+                    } else {
+                        entry.write_type()
+                    }),
+                    None => self
+                        .top_symbols
+                        .get(&ident.name)
+                        .and_then(|entry| match &entry.kind {
+                            ValueKind::Const { ty, .. } => Some(ty),
+                            _ => None,
+                        }),
+                };
+                ty.and_then(|ty| {
+                    let ty = self.apparent_type(ty);
+                    match ty.peel() {
+                        Type::Null => Some(narrowing::LiteralValue::Null),
+                        Type::Undefined => Some(narrowing::LiteralValue::Undefined),
+                        other => narrowing::unit_literal_value(other),
+                    }
+                })
             }
             crate::ExprKind::String(s) => Some(narrowing::LiteralValue::String(s.clone())),
             crate::ExprKind::Boolean(b) => Some(narrowing::LiteralValue::Boolean(*b)),
@@ -5750,6 +6686,7 @@ impl Inferer<'_> {
         }
         let literal_ty = Type::Object {
             index: None,
+            more_indexes: Vec::new(),
             fields: literal_fields
                 .iter()
                 .map(|(name, (field, _))| (name.clone(), field.clone()))
@@ -5786,13 +6723,14 @@ impl Inferer<'_> {
             Type::Object {
                 fields,
                 index: None,
+                ..
             } => fields.clone(),
             Type::InterfaceRef {
                 mangled,
                 name,
                 args,
                 ..
-            } if self.resolver().index_signature(ty).is_none() => {
+            } if !self.resolver().has_index_signature(ty) => {
                 self.structural_form(mangled, name, args)?
             }
             _ => return None,
@@ -5807,6 +6745,11 @@ impl Inferer<'_> {
     fn union_object_shapes(&self, union_members: &[Type]) -> Option<Vec<ObjectFields>> {
         let mut shapes = Vec::new();
         for member in union_members {
+            if matches!(member.peel(), Type::InterfaceRef { mangled, .. }
+                if mangled == &crate::mangle::prelude("Object"))
+            {
+                return None;
+            }
             if is_primitive(member) {
                 continue;
             }
@@ -5814,13 +6757,14 @@ impl Inferer<'_> {
                 Type::Object {
                     fields,
                     index: None,
+                    ..
                 } => fields.clone(),
                 Type::InterfaceRef {
                     mangled,
                     name,
                     args,
                     ..
-                } if self.resolver().index_signature(member).is_none() => {
+                } if !self.resolver().has_index_signature(member) => {
                     self.structural_form(mangled, name, args)?
                 }
                 // An index signature, or a type whose fields aren't known here.
@@ -5897,7 +6841,7 @@ impl Inferer<'_> {
     /// still checked against the selected variant's field, so it is rejected
     /// rather than mistyped. `None` (defer to the caller's single-shape scan)
     /// for ambiguity or no match.
-    fn select_union_variant<'a>(
+    pub(super) fn select_union_variant<'a>(
         &self,
         members: &'a [Type],
         literal: &[crate::ObjectLiteralMember],
@@ -5922,6 +6866,14 @@ impl Inferer<'_> {
                         crate::ObjectLiteralMember::Field(f) if f.name.name == key => {
                             self.literal_tag_value(f.value)?
                         }
+                        crate::ObjectLiteralMember::Computed {
+                            key: property,
+                            value,
+                        } if self.literal_property_name(*property)?.as_deref()
+                            == Some(key.as_str()) =>
+                        {
+                            self.literal_tag_value(*value)?
+                        }
                         _ => None,
                     })
                 })
@@ -5940,14 +6892,22 @@ impl Inferer<'_> {
             return Ok(None);
         }
 
-        let lit_names: std::collections::BTreeSet<&str> = literal
-            .iter()
-            .filter_map(|m| match m {
-                crate::ObjectLiteralMember::Field(f) => Some(f.name.name.as_str()),
-                crate::ObjectLiteralMember::Spread { .. }
-                | crate::ObjectLiteralMember::Computed { .. } => None,
-            })
-            .collect();
+        let mut names = BTreeSet::new();
+        for member in literal {
+            match member {
+                crate::ObjectLiteralMember::Field(field) => {
+                    names.insert(field.name.name.clone());
+                }
+                crate::ObjectLiteralMember::Computed { key, .. } => {
+                    let Some(name) = self.literal_property_name(*key)? else {
+                        return Ok(None);
+                    };
+                    names.insert(name);
+                }
+                crate::ObjectLiteralMember::Spread { .. } => {}
+            }
+        }
+        let lit_names = names.iter().map(String::as_str).collect();
 
         let mut selected: Option<&Type> = None;
         for member in members {
@@ -6077,8 +7037,9 @@ impl Inferer<'_> {
             unknown_fields = self.report_unknown_union_fields(union_members, &members)?;
         }
         // A literal can't become a host-backed interface, whose reads need the
-        // host's backing struct, so it keeps its own type and the assignment
-        // fails.
+        // host's backing struct, nor one with a call or construct signature,
+        // which an object has none of, so it keeps its own type and the
+        // assignment fails.
         let interface_target: Option<(crate::Package, String, crate::MangledName, Vec<Type>)> =
             match peeled {
                 Some(
@@ -6088,7 +7049,10 @@ impl Inferer<'_> {
                         name,
                         args,
                     },
-                ) if !assignable::is_host_backed_interface(interface) => {
+                ) if mangled != &crate::mangle::prelude("Object")
+                    && !assignable::is_host_backed_interface(interface)
+                    && !assignable::interface_has_signature(interface, self.resolver()) =>
+                {
                     Some((package.clone(), name.clone(), mangled.clone(), args.clone()))
                 }
                 _ => None,
@@ -6105,10 +7069,11 @@ impl Inferer<'_> {
             (Some(Type::Union(union_members)), None) => self.union_shape_fields(union_members),
             _ => Vec::new(),
         };
-        let expected_index = expected.and_then(|ty| self.resolver().index_signature(ty));
+        let expected_indexes = expected
+            .map(|ty| self.resolver().index_signatures(ty))
+            .unwrap_or_default();
         if let Some(want) = expected_fields.as_ref()
-            && expected_index.is_none()
-            && !want.is_empty()
+            && (!want.is_empty() || !expected_indexes.is_empty())
             && checks_unknown_fields
         {
             // Against a type whose fields are all optional, an unknown field
@@ -6118,6 +7083,13 @@ impl Inferer<'_> {
             for member in &members {
                 if let crate::ObjectLiteralMember::Field(field) = member
                     && !want.contains_key(&field.name.name)
+                    && !expected_indexes.iter().any(|index| {
+                        crate::property_keys::matches_name(
+                            &index.key,
+                            &field.name.name,
+                            &self.type_limits,
+                        )
+                    })
                 {
                     self.report_unknown_field(field, want);
                     if is_weak_target {
@@ -6133,7 +7105,7 @@ impl Inferer<'_> {
             literal,
             &members,
             expected_fields.as_ref(),
-            expected_index.as_ref(),
+            &expected_indexes,
             &mut inferred_fields,
         )?;
 
@@ -6147,7 +7119,10 @@ impl Inferer<'_> {
             .any(|member| matches!(member, crate::ObjectLiteralMember::Spread { .. }));
         let mut object_members: Vec<crate::TypedObjectMember> = Vec::new();
         let mut spread_count = 0;
-        let mut spread_index_values = Vec::new();
+        let mut spread_indexes = super::records::SpreadIndexes::default();
+        // Whether any spread source has a signature, which turns off the
+        // no-field-in-common check.
+        let mut spread_has_index = false;
         let mut merged: std::collections::BTreeMap<
             String,
             (crate::ObjectField, crate::TypedObjectFieldSource),
@@ -6166,6 +7141,9 @@ impl Inferer<'_> {
                     );
                 }
                 crate::ObjectLiteralMember::Field(field) => {
+                    // A written-out property has no signatures, so no earlier
+                    // one survives it.
+                    spread_indexes.join(Vec::new());
                     written_fields.insert(field.name.name.clone(), field.name.span);
                     if is_reserved_object_field(&field.name.name) {
                         self.error(field.name.span, reserved_field_message(&field.name.name));
@@ -6187,7 +7165,7 @@ impl Inferer<'_> {
                             literal,
                             &field.name.name,
                             expected_fields.as_ref(),
-                            expected_index.as_ref(),
+                            &expected_indexes,
                         )
                         .or_else(|| {
                             self.function_literal_union_hint(
@@ -6230,6 +7208,13 @@ impl Inferer<'_> {
                         },
                     )?;
                     self.object_this_hint = previous_hint;
+                    // An optional field takes a missing value as `undefined`.
+                    let value_ty = match &hint {
+                        Some(hint) if self.absorb_missing_into(typed_value, hint)? => {
+                            Type::union(vec![value_ty, Type::Undefined])
+                        }
+                        _ => value_ty,
+                    };
                     let in_type_parameter_position = expected_field_ty
                         .as_ref()
                         .is_some_and(is_type_parameter_position);
@@ -6263,10 +7248,7 @@ impl Inferer<'_> {
                             value_span,
                             &expected_field.ty,
                             &value_ty,
-                            format!(
-                                "field `{}`: expected `{}`, got `{}`",
-                                field.name.name, expected_field.ty, value_ty,
-                            ),
+                            format!("field `{}`: ", field.name.name),
                             already_errored,
                         );
                     }
@@ -6312,6 +7294,7 @@ impl Inferer<'_> {
                         if has_spread {
                             let source_ty = Type::Object {
                                 index: None,
+                                more_indexes: Vec::new(),
                                 fields: std::collections::BTreeMap::from([(
                                     field.name.name.clone(),
                                     crate::ObjectField::required(field_ty.clone()),
@@ -6361,12 +7344,16 @@ impl Inferer<'_> {
                                 &overwritten,
                             )?
                         };
-                    if let Some(value) = self.spread_source_index(typed_source, &source_ty)? {
-                        for (field, _) in merged.values_mut() {
-                            field.ty = Type::union(vec![field.ty.clone(), value.clone()]);
-                        }
-                        spread_index_values.push(value);
-                    }
+                    let signatures = self.spread_source_signatures(typed_source, &source_ty)?;
+                    super::records::widen_overwritable_fields(
+                        merged
+                            .iter_mut()
+                            .map(|(name, (field, _))| (name, &mut field.ty)),
+                        &signatures.all,
+                        &self.type_limits,
+                    );
+                    spread_has_index |= !signatures.all.is_empty();
+                    spread_indexes.join(signatures.kept);
                     let Some(SpreadFields { fields, by_name }) =
                         self.spread_source_fields(typed_source, &source_ty, spread_span)?
                     else {
@@ -6381,6 +7368,7 @@ impl Inferer<'_> {
                     });
                     let source_ty_for_origin = Type::Object {
                         index: None,
+                        more_indexes: Vec::new(),
                         fields: fields.clone(),
                     };
                     for (name, field) in fields {
@@ -6404,7 +7392,8 @@ impl Inferer<'_> {
 
         // A literal rejected here reads as an error, so the slot it fills
         // doesn't report it again.
-        let shares_no_field = if !checks_unknown_fields && spread_index_values.is_empty() {
+        let kept_indexes = spread_indexes.finish();
+        let shares_no_field = if !checks_unknown_fields && !spread_has_index {
             self.report_no_field_in_common(expected, &merged, span)
         } else {
             false
@@ -6443,7 +7432,8 @@ impl Inferer<'_> {
                     self.error_with_help(
                         span,
                         format!(
-                            "object literal is missing required {noun} {list} of type `{name}`"
+                            "object literal is missing required {noun} {list} of type `{}`",
+                            display_type_name(name)
                         ),
                         vec![self.format_definition(&ty)],
                     );
@@ -6451,7 +7441,10 @@ impl Inferer<'_> {
                     let of_type = self
                         .literal_hint_interfaces
                         .get(&literal)
-                        .map(|name| format!(" of type `{name}`"))
+                        .map(|name| {
+                            let name = display_type_name(name);
+                            format!(" of type `{name}`")
+                        })
                         .unwrap_or_default();
                     self.error(
                         span,
@@ -6467,7 +7460,7 @@ impl Inferer<'_> {
             .then(|| {
                 self.own_object_literal_type(
                     &merged,
-                    &spread_index_values,
+                    &kept_indexes,
                     expected,
                     expected_fields.as_ref(),
                     interface_target.is_some(),
@@ -6502,11 +7495,13 @@ impl Inferer<'_> {
                         && interface_target.is_some()
                         && !assignable(&existing_field.ty, &want_field.read_ty(), self.resolver())
                     {
-                        let message = format!(
-                            "spread field `{name}`: expected `{}`, got `{}`",
-                            want_field.ty, existing_field.ty,
+                        self.error_type_mismatch_with_context(
+                            span,
+                            &format!("spread field `{name}`: "),
+                            &want_field.ty,
+                            &existing_field.ty,
+                            vec![],
                         );
-                        self.error(span, message);
                     }
                     existing_field.optional = want_field.optional;
                     if interface_target.is_some() {
@@ -6546,7 +7541,15 @@ impl Inferer<'_> {
             Vec::with_capacity(merged.len());
         let mut resolved: std::collections::BTreeMap<String, crate::ObjectField> =
             std::collections::BTreeMap::new();
-        for (name, (field, source)) in merged {
+        for (name, (mut field, source)) in merged {
+            // A generic interface's member at its arguments (`Readonly<T>` at
+            // `I<{ a: number }>`) is laid out as the type it stands for. A
+            // recursive alias's back-edge (`meta?: T` in `T`) is rehydrated:
+            // codegen keys the literal's vtable on this layout, and the shape
+            // collector records it rehydrated.
+            field.ty = self
+                .rehydrate_and_evaluate(&field.ty)
+                .map_err(super::type_limit_at(span))?;
             field_origins.push(crate::TypedObjectFieldOrigin {
                 name: Ident {
                     name: name.clone(),
@@ -6589,21 +7592,18 @@ impl Inferer<'_> {
                 Type::interface_ref(iface_package, iface_name, iface_mangled, iface_args),
             ));
         }
-        Ok((
-            kind,
+        Ok((kind, {
+            let (index, more_indexes) = super::records::literal_signatures(
+                kept_indexes,
+                resolved.iter().map(|(name, field)| (name, &field.ty)),
+                &self.type_limits,
+            );
             Type::Object {
-                index: if spread_index_values.is_empty() {
-                    None
-                } else {
-                    spread_index_values.extend(resolved.values().map(|f| f.ty.clone()));
-                    Some(crate::IndexSignature {
-                        value: Box::new(Type::union(spread_index_values)),
-                        readonly: false,
-                    })
-                },
+                index,
+                more_indexes,
                 fields: resolved,
-            },
-        ))
+            }
+        }))
     }
 
     /// The fields of each member of a union an object literal is checked
@@ -6673,7 +7673,7 @@ impl Inferer<'_> {
             String,
             (crate::ObjectField, crate::TypedObjectFieldSource),
         >,
-        spread_index_values: &[Type],
+        spread_indexes: &[crate::IndexSignature],
         expected: Option<&Type>,
         expected_fields: Option<&std::collections::BTreeMap<String, crate::ObjectField>>,
         against_interface: bool,
@@ -6689,17 +7689,13 @@ impl Inferer<'_> {
         }
         // A spread record's index signature holds the named fields too, as the
         // literal's type below has it.
-        let index = (!spread_index_values.is_empty()).then(|| crate::IndexSignature {
-            value: Box::new(Type::union(
-                spread_index_values
-                    .iter()
-                    .cloned()
-                    .chain(merged.values().map(|(field, _)| field.ty.clone()))
-                    .collect(),
-            )),
-            readonly: false,
-        });
+        let (index, more_indexes) = super::records::literal_signatures(
+            spread_indexes.to_vec(),
+            merged.iter().map(|(name, (field, _))| (name, &field.ty)),
+            &self.type_limits,
+        );
         let own = Type::Object {
+            more_indexes,
             index,
             fields: merged
                 .iter()
@@ -6722,16 +7718,10 @@ impl Inferer<'_> {
         if !self.has_index_signature_member(members) {
             return None;
         }
-        let shapes: Vec<(ObjectFields, Option<Type>)> = members
+        let shapes: Vec<(ObjectFields, &Type)> = members
             .iter()
             .filter(|member| !matches!(member.peel(), Type::Null | Type::Undefined))
-            .map(|member| {
-                let index = self
-                    .resolver()
-                    .index_signature(member)
-                    .map(|index| *index.value);
-                (self.member_shape(member).unwrap_or_default(), index)
-            })
+            .map(|member| (self.member_shape(member).unwrap_or_default(), member))
             .collect();
         let fields = literal
             .iter()
@@ -6742,11 +7732,15 @@ impl Inferer<'_> {
             .filter_map(|name| {
                 let types: Vec<Type> = shapes
                     .iter()
-                    .filter_map(|(fields, index)| {
+                    .filter_map(|(fields, member)| {
                         fields
                             .get(name)
                             .map(crate::ObjectField::read_ty)
-                            .or_else(|| index.clone())
+                            .or_else(|| {
+                                self.resolver()
+                                    .index_for_name(member, name)
+                                    .map(|index| *index.value)
+                            })
                     })
                     .collect();
                 (!types.is_empty()).then(|| {
@@ -6759,6 +7753,7 @@ impl Inferer<'_> {
             .collect();
         Some(Type::Object {
             index: None,
+            more_indexes: Vec::new(),
             fields,
         })
     }
@@ -6799,6 +7794,7 @@ impl Inferer<'_> {
             .partition(|alternative| is_definitely_falsy(alternative));
         let empty = Type::Object {
             index: None,
+            more_indexes: Vec::new(),
             fields: ObjectFields::new(),
         };
         let every_alternative_fits = copying.len() > 1
@@ -6825,7 +7821,7 @@ impl Inferer<'_> {
     fn has_index_signature_member(&self, members: &[Type]) -> bool {
         members
             .iter()
-            .any(|member| self.resolver().index_signature(member).is_some())
+            .any(|member| self.resolver().has_index_signature(member))
     }
 
     /// A field written before a spread that always sets it is dead: the spread
@@ -6859,8 +7855,8 @@ impl Inferer<'_> {
     /// their join — `c ? a : {}` joins to `{}`, which would copy nothing when `a`
     /// is chosen — and a union contributes each member. Over more than one alternative, a
     /// field some lack is optional and its type is the union of theirs, as in
-    /// TypeScript. Only structural object types and interfaces with an index
-    /// signature spread; anything else is reported. A `by_name` spread's fields
+    /// TypeScript. Structural objects, shape-backed interfaces, and regex match
+    /// arrays spread; anything else is reported. A `by_name` spread's fields
     /// are recorded in `TypedAst::spread_mask_fields`, which codegen reads.
     pub(super) fn spread_source_fields(
         &mut self,
@@ -6881,12 +7877,15 @@ impl Inferer<'_> {
         }
         let mut objects: Vec<SpreadAlternative> = Vec::new();
         for alternative in alternatives {
-            let index_value = self
-                .resolver()
-                .index_signature(&alternative)
-                .map(|index| *index.value);
+            let indexes = self.resolver().index_signatures(&alternative);
             let fields = match alternative {
                 Type::Object { fields, .. } => fields,
+                // A hybrid copies its properties; its function has none.
+                ref hybrid @ Type::Intersection(_) if assignable::is_hybrid(hybrid) => {
+                    assignable::hybrid_parts(hybrid)
+                        .map(|(_, fields)| fields)
+                        .unwrap_or_default()
+                }
                 // Like `{}`, `object` names no field to copy.
                 Type::NonPrimitive => ObjectFields::new(),
                 // A spread copies nothing from a value that is always falsy, as
@@ -6894,26 +7893,50 @@ impl Inferer<'_> {
                 // `undefined`, when
                 // another alternative is an object (as in tsc).
                 ref falsy if is_definitely_falsy(falsy) => ObjectFields::new(),
+                ref interface @ Type::InterfaceRef { ref name, .. }
+                    if assignable::is_host_backed_interface(interface) =>
+                {
+                    self.error_with_help(
+                        span,
+                        format!(
+                            "cannot spread host-backed interface `{}` into an object literal",
+                            display_type_name(name)
+                        ),
+                        vec![
+                            "its properties require host getters; copy the needed properties explicitly"
+                                .into(),
+                        ],
+                    );
+                    return Ok(None);
+                }
+                ref interface @ Type::InterfaceRef { ref name, .. }
+                    if !interface.is_regexp_match_array()
+                        && (assignable::is_wrapper_interface(interface)
+                            || self
+                                .interface_narrowing_test(interface)
+                                .is_some_and(|test| !test.shape_allowed)) =>
+                {
+                    self.error_with_help(
+                        span,
+                        format!(
+                            "cannot spread interface `{}` whose runtime backing is not a structural object",
+                            display_type_name(name)
+                        ),
+                        vec!["copy the needed properties explicitly".into()],
+                    );
+                    return Ok(None);
+                }
                 Type::InterfaceRef {
                     ref mangled,
                     ref name,
                     ref args,
                     ..
-                } if index_value.is_some() => {
+                } => {
                     let Some(fields) = self.resolver().interface_full_form(mangled, name, args)
                     else {
                         return Ok(None);
                     };
                     fields
-                }
-                Type::InterfaceRef { name, .. } => {
-                    self.error(
-                        span,
-                        format!(
-                            "cannot spread interface `{name}` into an object literal — only structural object types are accepted",
-                        ),
-                    );
-                    return Ok(None);
                 }
                 // Inner inference already reported it.
                 Type::Error => return Ok(None),
@@ -6925,10 +7948,7 @@ impl Inferer<'_> {
                     return Ok(None);
                 }
             };
-            let object = SpreadAlternative {
-                fields,
-                index_value,
-            };
+            let object = SpreadAlternative { fields, indexes };
             if !objects.contains(&object) {
                 objects.push(object);
             }
@@ -6939,7 +7959,7 @@ impl Inferer<'_> {
                 by_name: false,
             }));
         }
-        let fields = merge_spread_alternatives(&objects);
+        let fields = merge_spread_alternatives(&objects, &self.type_limits);
         self.typed_ast.spread_mask_fields.insert(
             typed_source,
             fields
@@ -6968,7 +7988,7 @@ impl Inferer<'_> {
         if !self.spreads_as_rest_source(typed_source, source_ty)? {
             return Ok(None);
         }
-        let index_value = self.spread_source_index(typed_source, source_ty)?;
+        let signatures = self.spread_source_signatures(typed_source, source_ty)?;
         let Some(SpreadFields { mut fields, .. }) =
             self.spread_source_fields(typed_source, source_ty, span)?
         else {
@@ -6977,6 +7997,20 @@ impl Inferer<'_> {
         let omitted: std::collections::BTreeSet<String> =
             exclude.iter().map(|name| name.name.clone()).collect();
         fields.retain(|name, _| !omitted.contains(name));
+        // A recursive alias's back-edge is rehydrated, as an object literal's
+        // field is: codegen keys the rest's vtable on its fields and index
+        // signatures, and the shape collector records them rehydrated.
+        for field in fields.values_mut() {
+            field.ty = self
+                .rehydrate_and_evaluate(&field.ty)
+                .map_err(super::type_limit_at(span))?;
+        }
+        let mut kept_signatures = signatures.kept;
+        for signature in &mut kept_signatures {
+            *signature.value = self
+                .rehydrate_and_evaluate(&signature.value)
+                .map_err(super::type_limit_at(span))?;
+        }
         // Every rest is read by name, so its mask can leave the excluded names
         // out; a lone object's fields need no value check.
         let checked = self
@@ -6990,6 +8024,7 @@ impl Inferer<'_> {
             .insert(typed_source, omitted);
         let origin_ty = Type::Object {
             index: None,
+            more_indexes: Vec::new(),
             fields: fields.clone(),
         };
         let origins = fields
@@ -7009,15 +8044,12 @@ impl Inferer<'_> {
                 ty: field.ty.clone(),
             })
             .collect();
-        let index = index_value.map(|value| crate::IndexSignature {
-            value: Box::new(Type::union(
-                std::iter::once(value)
-                    .chain(fields.values().map(|field| field.ty.clone()))
-                    .collect(),
-            )),
-            readonly: false,
-        });
-        let ty = Type::Object { index, fields };
+        let (index, more_indexes) = crate::split_index_signatures(kept_signatures);
+        let ty = Type::Object {
+            index,
+            fields,
+            more_indexes,
+        };
         let rest = self.push_synthetic_expr(
             TypedExprKind::ObjectLiteral {
                 members: vec![crate::TypedObjectMember::Spread {
@@ -7045,22 +8077,46 @@ impl Inferer<'_> {
         Ok(!alternatives.is_empty()
             && alternatives.iter().all(|alternative| {
                 matches!(alternative.peel(), Type::Object { .. } | Type::NonPrimitive)
-                    || self.resolver().index_signature(alternative).is_some()
+                    || self.resolver().has_index_signature(alternative)
             }))
     }
 
-    pub(super) fn spread_source_index(
-        &self,
+    /// The index signatures a spread of `ty` keeps, and every signature its
+    /// alternatives have. As in tsc, a spread of a union keeps a signature
+    /// only where every alternative that copies something has it; an
+    /// alternative that is always falsy copies nothing.
+    pub(super) fn spread_source_signatures(
+        &mut self,
         source: ExprId,
         ty: &Type,
-    ) -> Result<Option<Type>, crate::compiler_error::CompilerFailure> {
+    ) -> Result<SpreadSignatures, crate::compiler_error::CompilerFailure> {
         let mut alternatives = Vec::new();
         self.collect_spread_alternatives(source, ty, &mut alternatives)?;
-        let values: Vec<Type> = alternatives
-            .iter()
-            .filter_map(|ty| self.resolver().index_signature(ty).map(|i| *i.value))
-            .collect();
-        Ok((!values.is_empty()).then(|| Type::union(values)))
+        // Alternatives combine as successive spread sources do: a signature
+        // stays only where every one has it.
+        let mut kept = super::records::SpreadIndexes::default();
+        let mut all = Vec::new();
+        for alternative in &alternatives {
+            if is_definitely_falsy(alternative) {
+                continue;
+            }
+            // A spread's copy is writable, whatever its source's signatures.
+            let signatures: Vec<_> = self
+                .resolver()
+                .index_signatures(alternative)
+                .into_iter()
+                .map(|index| crate::IndexSignature {
+                    readonly: false,
+                    ..index
+                })
+                .collect();
+            all.extend(signatures.iter().cloned());
+            kept.join(signatures);
+        }
+        Ok(SpreadSignatures {
+            kept: kept.finish(),
+            all,
+        })
     }
 
     fn collect_spread_alternatives(
@@ -7174,8 +8230,7 @@ impl Inferer<'_> {
 
         // Walk elements in source order. The first resolved element
         // (Value or Spread source) seeds the running element type unless
-        // an expected concrete hint pins it. For Spread,
-        // the source must peel to `Type::Array(T)` and `T`
+        // an expected concrete hint pins it. A spread's iterable element type
         // participates in unification.
         //
         // The hint informs assignability, but a concrete inferred
@@ -7206,9 +8261,10 @@ impl Inferer<'_> {
             None
         };
         let mut saw_never = false;
-        // Unless a hint pins it, the element type stays open: an element that types
-        // itself takes no hint from the elements before it, as in tsc, and the
-        // elements join by type afterwards.
+        // Unless a hint pins it, the element type stays open, and the elements join
+        // by type, as their union where no one type fits them all. An element that
+        // can be typed alone takes no hint from the elements before it, as in tsc,
+        // and one that can't takes their type only as a guide.
         let open_element_type = !hint_pins_element_ty;
         let normalization = if open_element_type {
             object_normalization::array_normalization(self.ast, &elements)?
@@ -7221,9 +8277,6 @@ impl Inferer<'_> {
         let arrays_of_object_literals = open_element_type
             && normalization.is_none()
             && object_normalization::every_array_of_object_literals(self.ast, &elements)?;
-        // Whether the running element type is still the first element's, which
-        // mismatch messages name.
-        let mut running_is_first = true;
         // Under a pinning hint the literal still has a type of its own, as in tsc:
         // `["a"]` checked against `(string | number)[]` is `string[]`.
         let mut own_element_types = Vec::new();
@@ -7235,7 +8288,13 @@ impl Inferer<'_> {
                         .try_expr(elem_id)
                         .map_err(super::arena_failure)?
                         .span;
-                    let types_itself = self.types_itself(elem_id)?;
+                    // An empty array's `never[]` says nothing of what later elements
+                    // hold, so it hints none: `[[], [1]]` holds `number[]`. Nor does
+                    // a running type of only `null`/`undefined`: the element widens
+                    // the type instead (`[undefined, { a: 1 }]`).
+                    let sibling_hint = element_ty
+                        .as_ref()
+                        .filter(|t| !t.holds_no_element() && !is_nullish_only(t));
                     // A literal that will normalize takes a hint only from a running
                     // type of its own shape, which one with other fields can't match.
                     let lacks_running_shape = normalization.is_some()
@@ -7244,28 +8303,30 @@ impl Inferer<'_> {
                             elem_id,
                             element_ty.as_ref(),
                         )?;
-                    // Such a literal still takes the expected element type, which only
-                    // reaches here when it holds an unbound type parameter: its empty
-                    // arrays and callbacks need that context, as in tsc.
-                    // An empty array's `never[]` says nothing of what later elements
-                    // hold, so it hints none: `[[], [1]]` holds `number[]`. Nor does
-                    // a running type of only `null`/`undefined`, unless a hint pins
-                    // it: the element widens the type instead (`[undefined, { a: 1 }]`).
-                    let running_hint = element_ty.as_ref().filter(|t| {
-                        !t.holds_no_element() && (hint_pins_element_ty || !is_nullish_only(t))
-                    });
-                    let hint = if open_element_type && (types_itself || arrays_of_object_literals) {
-                        None
-                    } else if open_element_type && lacks_running_shape {
-                        expected_elem
-                    } else {
-                        running_hint.or(expected_elem)
-                    };
                     let ValueOperand {
                         typed_expr: typed_id,
                         ty: elem_ty,
                         already_errored,
-                    } = self.infer_value_operand(elem_id, hint, None)?;
+                    } = if hint_pins_element_ty {
+                        self.infer_value_operand(elem_id, expected_elem, None)?
+                    } else if self.types_itself(elem_id)? || arrays_of_object_literals {
+                        self.infer_value_operand(elem_id, None, None)?
+                    } else if let Some(sibling) = sibling_hint
+                        && !lacks_running_shape
+                        && self.tries_sibling_hint(elem_id)?
+                    {
+                        self.infer_with_sibling_hint(
+                            elem_id,
+                            sibling,
+                            expected_elem,
+                            |this, hint| this.infer_value_operand(elem_id, hint, None),
+                        )?
+                    } else {
+                        // The expected element type reaches here only when it holds
+                        // an unbound type parameter: empty arrays and callbacks need
+                        // that context, as in tsc.
+                        self.infer_value_operand(elem_id, expected_elem, None)?
+                    };
                     // A `never` element holds no value (it is read in code no value
                     // reaches), so it neither seeds nor narrows the element type.
                     if matches!(elem_ty.peel(), Type::Never) {
@@ -7291,23 +8352,15 @@ impl Inferer<'_> {
                     };
                     let join = ElementJoin {
                         widens: open_element_type && !already_errored,
-                        joins_as_union: normalization.is_some() || arrays_of_object_literals,
+                        joins_errored_element: normalization.is_some() || arrays_of_object_literals,
                     };
                     match self.joined_element_type(running, &elem_ty, join) {
-                        Some(joined) => {
-                            running_is_first &= joined == *running;
-                            element_ty = Some(joined);
-                        }
-                        None => self.report_array_element_mismatch(
-                            elem_span,
-                            running,
-                            &elem_ty,
-                            ElementMismatch {
-                                hint_pins_element_ty,
-                                running_is_first,
-                                already_errored,
-                            },
-                        ),
+                        Some(joined) => element_ty = Some(joined),
+                        // An element that reported an error isn't reported again.
+                        None if already_errored => {}
+                        // Only a pinned element type is left here, for an element
+                        // its own check didn't report.
+                        None => self.error_type_mismatch(elem_span, running, &elem_ty, vec![]),
                     }
                     typed_elements.push(crate::TypedArrayElement::Value(typed_id));
                 }
@@ -7316,30 +8369,59 @@ impl Inferer<'_> {
                     span: spread_span,
                 } => {
                     // A spread only reads its source, so a readonly one qualifies.
-                    // Only `null`/`undefined` so far is no context for a source
-                    // that types itself: the spread widens the element type
-                    // instead (`[undefined, ...xs]`). An annotation, or a source
-                    // like `[]` that needs one, still takes it.
+                    // An annotation's element type is the context of an array
+                    // literal source, or of a source like `[]` that needs one.
                     let source_needs_context = cannot_be_typed_alone(self.ast, value)?;
-                    let source_hint = element_ty
+                    let source = peel_parens(self.ast, value)?;
+                    let takes_array_context = source_needs_context
+                        || matches!(
+                            self.ast
+                                .try_expr(source)
+                                .map_err(super::arena_failure)?
+                                .kind,
+                            ExprKind::ArrayLiteral { .. }
+                        );
+                    let readonly_array =
+                        |t: &Type| Type::Readonly(Box::new(Type::Array(Box::new(t.clone()))));
+                    let pinned_hint = element_ty
+                        .as_ref()
+                        .filter(|_| hint_pins_element_ty && takes_array_context)
+                        .map(readonly_array);
+                    // Without an annotation, the elements' type is a hint as it is
+                    // for a value element. Only `null`/`undefined` so far is no
+                    // context for a source that types itself: the spread widens
+                    // the element type instead (`[undefined, ...xs]`).
+                    let sibling_hint = element_ty
                         .as_ref()
                         .filter(|running| {
-                            hint_pins_element_ty
-                                || source_needs_context
-                                || !is_nullish_only(running)
+                            !hint_pins_element_ty
+                                && takes_array_context
+                                && (source_needs_context || !is_nullish_only(running))
                         })
-                        .map(|t| Type::Readonly(Box::new(Type::Array(Box::new(t.clone())))));
+                        .map(readonly_array);
                     let errors_before = self.error_count();
-                    let (typed_source, source_ty) = self.infer_expr(value, source_hint.as_ref())?;
+                    let (typed_source, source_ty) = match &sibling_hint {
+                        Some(sibling) if self.tries_sibling_hint(source)? => self
+                            .infer_with_sibling_hint(source, sibling, None, |this, hint| {
+                                this.infer_expr(value, hint)
+                            })?,
+                        _ => self.infer_expr(value, pinned_hint.as_ref())?,
+                    };
+                    let typed_source =
+                        self.materialize_spread_source(typed_source, &source_ty, spread_span)?;
                     let already_errored = self.error_count() > errors_before;
-                    if let Some(hint) = &source_hint {
+                    if let Some(hint) = &pinned_hint {
                         self.drop_readonly_from_hint_mismatch(value, hint, &source_ty)?;
                     }
-                    // The spread source must be an array, or a tuple or a union of
-                    // arrays and tuples, which are arrays at runtime. Reject other
-                    // shapes (primitive, object, unknown, other unions, function)
-                    // with a typed diagnostic. Aliases peel first.
-                    let peeled_source = source_ty.peel().clone();
+                    // Non-array iterables are collected before codegen copies the
+                    // chunk. Every downstream literal-type pass sees an array.
+                    let peeled_source = self
+                        .typed_ast
+                        .try_expr(typed_source)
+                        .map_err(super::arena_failure)?
+                        .ty
+                        .peel()
+                        .clone();
                     if hint_pins_element_ty {
                         own_element_types.extend(spread_element_type(&peeled_source));
                     }
@@ -7350,38 +8432,48 @@ impl Inferer<'_> {
                         Some(Type::Never) => saw_never = true,
                         None => self.error(
                             spread_span,
-                            format!("expected an array to spread, got `{peeled_source}`"),
+                            format!(
+                                "expected an array to spread or an iterable, got `{peeled_source}`"
+                            ),
                         ),
                         Some(elem_t) => match &element_ty {
                             // Widens for the same reason as the value seed above.
                             None => element_ty = Some(elem_t.widen_literal()),
-                            Some(running)
-                                if !hint_pins_element_ty
-                                    && let Some(widened) =
-                                        Self::widen_nullish_seed(running, &elem_t) =>
-                            {
-                                element_ty = Some(widened);
+                            // Joins as a value element would. A source that reported
+                            // an error and fits no common type isn't reported again.
+                            Some(running) if open_element_type => {
+                                let join = ElementJoin {
+                                    widens: !already_errored,
+                                    joins_errored_element: false,
+                                };
+                                if let Some(joined) =
+                                    self.joined_element_type(running, &elem_t, join)
+                                {
+                                    element_ty = Some(joined);
+                                }
                             }
-                            Some(running) if !assignable(&elem_t, running, self.resolver()) => {
-                                if !hint_pins_element_ty {
-                                    self.report_contextual_mismatch(
+                            Some(running)
+                                if !already_errored
+                                    && !assignable(&elem_t, running, self.resolver()) =>
+                            {
+                                if spread_element_type(source_ty.peel()).is_some() {
+                                    let expected_source = Type::Readonly(Box::new(Type::Array(
+                                        Box::new(running.clone()),
+                                    )));
+                                    let help = self.render_help_list(
+                                        self.type_mismatch_help(&expected_source, &source_ty),
+                                    );
+                                    self.error_type_mismatch(
                                         self.ast
                                             .try_expr(value)
                                             .map_err(super::arena_failure)?
                                             .span,
-                                        &Type::Array(Box::new(running.clone())),
+                                        expected_source.peel(),
                                         &source_ty,
-                                        format!(
-                                            "expected `{running}` ({}), got `{elem_t}`",
-                                            matched_elements(running_is_first),
-                                        ),
-                                        already_errored,
+                                        help,
                                     );
-                                } else if !already_errored {
-                                    self.error(
-                                        spread_span,
-                                        super::diagnostics::mismatch_message(&running, &elem_t),
-                                    );
+                                } else {
+                                    self.error_type_mismatch(spread_span, running, &elem_t, vec![]);
                                 }
                             }
                             Some(_) => {}
@@ -7438,6 +8530,72 @@ impl Inferer<'_> {
             },
             Type::Array(Box::new(element_ty)),
         ))
+    }
+
+    /// Keep arrays on their direct-copy path; collect other iterables through
+    /// the same bounded, fuel-charged host operation as `Array.from`. The fixed
+    /// prelude reference cannot be redirected by a local binding named `Array`.
+    fn materialize_spread_source(
+        &mut self,
+        source: ExprId,
+        ty: &Type,
+        span: Span,
+    ) -> Result<ExprId, CompilerFailure> {
+        if spread_element_type(ty.peel()).is_some() {
+            return Ok(source);
+        }
+        let Some(element) = self.spread_iterable_element(ty) else {
+            return Ok(source);
+        };
+        let receiver = self
+            .typed_ast
+            .try_push_expr(TypedExpr {
+                kind: TypedExprKind::GlobalRef {
+                    mangled: crate::mangle::prelude("Array"),
+                    name: Ident {
+                        name: "Array".into(),
+                        span,
+                    },
+                },
+                ty: Type::prelude_interface("ArrayConstructor", Vec::new()),
+                span,
+            })
+            .map_err(super::arena_failure)?;
+        let mapper = self
+            .typed_ast
+            .try_push_expr(TypedExpr {
+                kind: TypedExprKind::Undefined,
+                ty: Type::Undefined,
+                span,
+            })
+            .map_err(super::arena_failure)?;
+        self.typed_ast
+            .try_push_expr(TypedExpr {
+                kind: TypedExprKind::MethodCall {
+                    receiver,
+                    iface: crate::mangle::prelude("ArrayConstructor"),
+                    member: crate::Member::Named(Ident {
+                        name: "from".into(),
+                        span,
+                    }),
+                    args: vec![source, mapper],
+                    type_predicate: None,
+                },
+                ty: Type::Array(Box::new(element)),
+                span,
+            })
+            .map_err(super::arena_failure)
+    }
+
+    pub(super) fn spread_iterable_element(&mut self, ty: &Type) -> Option<Type> {
+        if let Type::Union(members) = ty.peel() {
+            let elements = members
+                .iter()
+                .map(|member| self.spread_iterable_element(member))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(Type::union(elements));
+        }
+        self.classify_for_of_source(ty).map(|(element, _)| element)
     }
 
     /// An array literal expected as a union of array types, as tsc types it: each
@@ -7527,8 +8685,7 @@ impl Inferer<'_> {
     }
 
     /// The element type of an array literal that so far held only `null` or
-    /// `undefined`, once a value with a type of its own arrives. A spread
-    /// widens only this way: its source's elements are already one type.
+    /// `undefined`, once a value with a type of its own arrives.
     fn widen_nullish_seed(running: &Type, elem: &Type) -> Option<Type> {
         if is_nullish_only(running) && !is_nullish_only(elem) {
             let undefined_as_value = |ty: &Type| match ty.peel() {
@@ -7555,7 +8712,7 @@ impl Inferer<'_> {
 
     /// The running element type widened by `null`/`undefined`: an element that
     /// is the running type plus a nullish member, or a nullish seed followed by
-    /// a value. Arrays stay homogeneous otherwise.
+    /// a value.
     fn widen_by_nullish(&self, running: &Type, elem: &Type) -> Option<Type> {
         if let Some(widened) = Self::widen_nullish_seed(running, elem) {
             return Some(widened);
@@ -7575,27 +8732,6 @@ impl Inferer<'_> {
             members.push(Type::Undefined);
         }
         Some(Type::union(members))
-    }
-
-    fn report_array_element_mismatch(
-        &mut self,
-        span: Span,
-        expected: &Type,
-        actual: &Type,
-        mismatch: ElementMismatch,
-    ) {
-        if !mismatch.hint_pins_element_ty || !mismatch.already_errored {
-            self.report_contextual_mismatch(
-                span,
-                expected,
-                actual,
-                format!(
-                    "expected `{expected}` ({}), got `{actual}`",
-                    matched_elements(mismatch.running_is_first)
-                ),
-                mismatch.already_errored,
-            );
-        }
     }
 
     /// The element type once `elem_ty` joins the `running` one, or `None` when
@@ -7622,8 +8758,71 @@ impl Inferer<'_> {
         if join.widens && assignable(running, elem_ty, self.resolver()) {
             return Some(elem_ty.widen_literal());
         }
-        join.joins_as_union
-            .then(|| Type::union(vec![running.clone(), elem_ty.widen_literal()]))
+        if !join.widens && !join.joins_errored_element {
+            return None;
+        }
+        // Elements no one type fits hold their union, as in tsc: `[1, "x"]` is
+        // `(number | string)[]`. Each join copies the union so far, so it draws
+        // on the type work allowance; past it the element type is an error and
+        // the literal is reported as too large. The union takes `running`'s
+        // place, its members flattening in, and `elem_ty` joins as a member.
+        let mut budget = self.type_limits.budget();
+        let joined = budget
+            .charge_copy(running, 1)
+            .and_then(|()| budget.charge_copy(elem_ty, 2))
+            .map(|()| Type::union(vec![running.clone(), elem_ty.widen_literal()]));
+        Some(self.type_limits.type_or_error(joined))
+    }
+
+    /// Whether an array element, or a spread source, that no annotation pins
+    /// is inferred first with the type of the elements before it as its hint
+    /// (see [`Self::infer_with_sibling_hint`]): one that needs a hint, unless
+    /// it is inside an element inferred again alone.
+    fn tries_sibling_hint(&self, expr: ExprId) -> Result<bool, CompilerFailure> {
+        Ok(!self.array_elements_typed_alone && self.needs_hint(expr)?)
+    }
+
+    /// Infers an array element, or a spread source, with `sibling`, the type
+    /// of the elements before it, as its hint, and keeps that result when it
+    /// reports no error. Otherwise the element is inferred again with only
+    /// `alone` as its hint, as tsc infers every element, and that result
+    /// stands, errors included, so the elements' type never adds an error.
+    fn infer_with_sibling_hint<R>(
+        &mut self,
+        element: ExprId,
+        sibling: &Type,
+        alone: Option<&Type>,
+        mut infer: impl FnMut(&mut Self, Option<&Type>) -> Result<R, CompilerFailure>,
+    ) -> Result<R, CompilerFailure> {
+        let diagnostics_before = self.diagnostics.len();
+        let errors_before = self.error_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
+        // A discarded attempt must not leave the element's writes behind: a
+        // read before a write would see the write's narrowing, and a read
+        // before a `push` the array's wider type. An element that changes no
+        // flow needs no snapshot: a call drops narrowings only by running a
+        // function literal on the spot, which is a write.
+        let flow = if self.changes_no_flow(element)? {
+            None
+        } else {
+            Some(self.copy_flow())
+        };
+        let hinted = infer(self, Some(sibling))?;
+        if self.error_count() == errors_before {
+            return Ok(hinted);
+        }
+        self.diagnostics.truncate(diagnostics_before);
+        self.typed_ast.rest_packed_calls = rest_packed_before;
+        if let Some(flow) = flow {
+            self.restore_flow(flow);
+        }
+        // The array literals inside an element inferred alone are inferred alone
+        // too, so the work grows with their nesting depth rather than doubling
+        // at each level.
+        let enclosing = std::mem::replace(&mut self.array_elements_typed_alone, true);
+        let inferred = infer(self, alone);
+        self.array_elements_typed_alone = enclosing;
+        inferred
     }
 
     /// Whether an expression reads a variable, a field or `this`.
@@ -7635,10 +8834,10 @@ impl Inferer<'_> {
         ))
     }
 
-    /// Whether an array element is typed on its own rather than against the
-    /// elements before it: an identifier or field read, `null`, a fully
-    /// annotated function, or an object literal none of whose fields needs a
-    /// hint.
+    /// Whether an array element is typed on its own rather than with the type
+    /// of the elements before it as its hint: an identifier or field read,
+    /// `null`, a fully annotated function, or an object literal none of whose
+    /// fields needs a hint.
     fn types_itself(&self, expr: ExprId) -> Result<bool, CompilerFailure> {
         let id = peel_parens(self.ast, expr)?;
         Ok(
@@ -7742,11 +8941,13 @@ impl Inferer<'_> {
             .try_expr(source)
             .map_err(super::arena_failure)?
             .span;
+        let original_message = self.mismatch_message(hint, actual);
+        let replacement_message = self.mismatch_message(hint.peel(), actual);
         let _: () = if let Some(diagnostic) = self.diagnostics.last_mut()
             && diagnostic.span == span
-            && diagnostic.message == super::diagnostics::mismatch_message(&hint, &actual)
+            && diagnostic.message == original_message
         {
-            diagnostic.message = super::diagnostics::mismatch_message(hint.peel(), &actual);
+            diagnostic.message = replacement_message;
         };
         Ok(())
     }
@@ -7756,19 +8957,20 @@ impl Inferer<'_> {
         span: Span,
         expected: &Type,
         actual: &Type,
-        message: String,
+        context: String,
         already_errored: bool,
     ) {
         if !already_errored {
-            self.error(span, message);
+            self.error_type_mismatch_with_context(span, &context, expected, actual, vec![]);
             return;
         }
         // Keep the inner diagnostic's help and location while adding slot context.
+        let original_message = self.mismatch_message(expected, actual);
         if let Some(diagnostic) = self.diagnostics.last_mut()
             && diagnostic.span == span
-            && diagnostic.message == super::diagnostics::mismatch_message(&expected, &actual)
+            && diagnostic.message == original_message
         {
-            diagnostic.message = message;
+            diagnostic.message = format!("{context}{original_message}");
         }
     }
 
@@ -7806,11 +9008,11 @@ impl Inferer<'_> {
                 crate::ArrayLiteralElement::Spread { value, span } => {
                     let (id, ty) = self.infer_expr(*value, None)?;
                     match ty.peel() {
-                        Type::Tuple(types) => {
+                        Type::Tuple(types) if !types.is_variadic() => {
                             slots = append_tuple_literal_types(slots, types, &self.type_limits)
                                 .map_err(super::type_limit_at(*span))?;
                             diagnosed.resize(slots.len(), false);
-                        },
+                        }
                         Type::Error => {},
                         _ => self.error_with_help(*span,
                             format!("tuple literal spread requires a fixed-length tuple, got `{ty}`"),
@@ -7842,7 +9044,7 @@ impl Inferer<'_> {
                 continue;
             }
             if !already_errored && !assignable(actual, want, self.resolver()) {
-                self.error(span, super::diagnostics::mismatch_message(&want, &actual));
+                self.error_type_mismatch(span, want, actual, vec![]);
             }
             *actual = want.clone();
         }
@@ -7908,11 +9110,22 @@ impl Inferer<'_> {
                 }
                 crate::ArrayLiteralElement::Spread { value, span } => {
                     let (id, ty) = self.infer_expr(value, None)?;
+                    let id = if allows_array {
+                        self.materialize_spread_source(id, &ty, span)?
+                    } else {
+                        id
+                    };
+                    let ty = self
+                        .typed_ast
+                        .try_expr(id)
+                        .map_err(super::arena_failure)?
+                        .ty
+                        .clone();
                     match ty.peel() {
-                        Type::Tuple(types) => {
+                        Type::Tuple(types) if !types.is_variadic() => {
                             slots = append_tuple_literal_types(slots, types, &self.type_limits)
                                 .map_err(super::type_limit_at(span))?;
-                        },
+                        }
                         Type::Array(element) if allows_array => {
                             has_array_spread = true;
                             slots = append_tuple_literal_types(slots, &vec![(**element).clone()].into(), &self.type_limits)
@@ -8019,13 +9232,21 @@ impl Inferer<'_> {
                 tuple.elements.extend(padding);
                 Type::Tuple(tuple)
             }
-            Type::Object { index, mut fields } => {
+            Type::Object {
+                index,
+                more_indexes,
+                mut fields,
+            } => {
                 for (name, ty) in self.object_pattern_padding(literal)? {
                     fields
                         .entry(name)
                         .or_insert_with(|| crate::ObjectField::optional(ty));
                 }
-                Type::Object { index, fields }
+                Type::Object {
+                    index,
+                    more_indexes,
+                    fields,
+                }
             }
             ty => ty,
         })
@@ -8133,7 +9354,12 @@ impl Inferer<'_> {
             })
             .collect();
         let (kind, ty) = self.infer_object_literal_expr(literal, members, None, span)?;
-        let Type::Object { index, mut fields } = ty.clone() else {
+        let Type::Object {
+            index,
+            more_indexes,
+            mut fields,
+        } = ty.clone()
+        else {
             return Ok((kind, ty));
         };
         let defaulted = self
@@ -8152,7 +9378,11 @@ impl Inferer<'_> {
                 field.ty = self.keep_default_context_literals(literal, default, value, widened)?;
             }
         }
-        let target = Type::Object { index, fields };
+        let target = Type::Object {
+            index,
+            more_indexes,
+            fields,
+        };
         let value = self.push_synthetic_expr(kind, ty, span)?;
         Ok((
             TypedExprKind::Cast {
@@ -8303,10 +9533,7 @@ impl Inferer<'_> {
             elem_ty
         } else {
             if self.error_count() == errors_before {
-                self.error(
-                    elem_span,
-                    super::diagnostics::mismatch_message(&expected_ty, &elem_ty),
-                );
+                self.error_type_mismatch(elem_span, expected_ty, &elem_ty, vec![]);
             }
             expected_ty.clone()
         };
@@ -8422,7 +9649,11 @@ impl Inferer<'_> {
                         let help = enum_variant_help(&recv_name, variants.iter().map(|(v, _)| v));
                         self.error_with_help(
                             name.span,
-                            format!("no variant `{}` on enum `{}`", name.name, recv_name,),
+                            format!(
+                                "no variant `{}` on enum `{}`",
+                                name.name,
+                                display_type_name(&recv_name),
+                            ),
                             help,
                         );
                         return Ok((
@@ -8458,7 +9689,11 @@ impl Inferer<'_> {
                         let help = enum_variant_help(&recv_name, variants.iter().map(|(v, _)| v));
                         self.error_with_help(
                             name.span,
-                            format!("no variant `{}` on enum `{}`", name.name, recv_name,),
+                            format!(
+                                "no variant `{}` on enum `{}`",
+                                name.name,
+                                display_type_name(&recv_name),
+                            ),
                             help,
                         );
                         return Ok((
@@ -8478,12 +9713,8 @@ impl Inferer<'_> {
                         // static method → function value. A value binding of the
                         // same name shadows the class (checked above).
                         let member = name.name.clone();
-                        let access = self.infer_class_static_access(
-                            recv_name,
-                            enum_mangled.clone(),
-                            name,
-                            span,
-                        );
+                        let access =
+                            self.infer_class_static_access(recv_name, enum_mangled.clone(), name);
                         self.note_inherited_static_receiver(&enum_mangled, &member);
                         return Ok(access);
                     }
@@ -8504,7 +9735,14 @@ impl Inferer<'_> {
         name: Ident,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
-        let (typed_receiver, receiver_ty) = self.infer_expr(receiver, None)?;
+        let (typed_receiver, receiver_ty) = if name.name == "length" {
+            self.infer_array_operation_receiver(receiver)?
+        } else {
+            self.infer_expr(receiver, None)?
+        };
+        if self.property_access_may_run_code(&receiver_ty, &name.name) {
+            self.invalidate_globals_after_call(span);
+        }
         // Plan 75.17: in-region rewrite for field-path
         // narrowings. If the candidate path `<receiver>.<name>` has an
         // active `NarrowedView`, return a `LocalNarrowRef` to the
@@ -8529,6 +9767,8 @@ impl Inferer<'_> {
         {
             return Ok(read);
         }
+        let (typed_receiver, receiver_ty) =
+            self.constraint_receiver(typed_receiver, receiver_ty, span)?;
         if let Some(read) = self.numeric_key_read(typed_receiver, &receiver_ty, &name)? {
             return Ok(read);
         }
@@ -8549,9 +9789,14 @@ impl Inferer<'_> {
                 length_ty,
             ));
         }
-        // A function's `length` without a `Function` interface: the spec has
-        // no `Function` type, and `length` is the one property it reads.
-        if name.name == "length" && matches!(receiver_ty.peel(), Type::Function { .. }) {
+        // A function's `length`. The prelude declares it on `Function` for
+        // front ends; this checker still types the read itself and does not
+        // bind that name.
+        if name.name == "length"
+            && (matches!(receiver_ty.peel(), Type::Function { .. })
+                || assignable::hybrid_parts(&receiver_ty)
+                    .is_some_and(|(_, fields)| !fields.contains_key("length")))
+        {
             return Ok((
                 TypedExprKind::InterfacePropertyAccess {
                     receiver: typed_receiver,
@@ -8565,6 +9810,16 @@ impl Inferer<'_> {
         // user-object field path. `lookup_interface_property` returns `None`
         // for `Object` so user-object reads aren't shadowed by a hypothetical
         // `Object.foo`.
+        if self.is_composite_callable_member(&receiver_ty, &name.name) {
+            self.try_report_method_reference(name.span, &receiver_ty, &name.name);
+            return Ok((
+                TypedExprKind::FieldAccess {
+                    receiver: typed_receiver,
+                    name,
+                },
+                Type::Error,
+            ));
+        }
         if let Some((prop_sig, bindings, iface_mangled, dispatch)) =
             self.lookup_interface_property(&receiver_ty, &name.name)
         {
@@ -8637,8 +9892,9 @@ impl Inferer<'_> {
             ));
         }
         if matches!(receiver_ty.peel(), Type::InterfaceRef { .. })
-            && let Some(index) = self.resolver().index_signature(&receiver_ty)
+            && let Some(index) = self.resolver().index_for_name(&receiver_ty, &name.name)
         {
+            self.note_missable_read();
             return Ok((
                 TypedExprKind::FieldAccess {
                     receiver: typed_receiver,
@@ -8664,10 +9920,24 @@ impl Inferer<'_> {
         // Union form. Error messages still use the un-peeled
         // `receiver_ty` so the alias name surfaces in diagnostics.
         let field_ty = match receiver_ty.peel() {
-            Type::Object { fields, index } => {
+            // A hybrid (`F & { label: string }`) reads its properties from its
+            // object members.
+            Type::Intersection(_) if assignable::is_hybrid(&receiver_ty) => {
+                if let Some(field) = assignable::hybrid_parts(&receiver_ty)
+                    .and_then(|(_, mut fields)| fields.remove(&name.name))
+                {
+                    field.read_ty()
+                } else {
+                    self.report_missing_object_field(name.span, &receiver_ty, &name.name);
+                    Type::Error
+                }
+            }
+            Type::Object { fields, .. } => {
                 if let Some(field) = fields.get(&name.name) {
                     field.read_ty()
-                } else if let Some(index) = index {
+                } else if let Some(index) = self.resolver().index_for_name(&receiver_ty, &name.name)
+                {
+                    self.note_missable_read();
                     index.read_ty()
                 } else {
                     // An object literal still resolves the prelude `Object`
@@ -8678,7 +9948,11 @@ impl Inferer<'_> {
                     Type::Error
                 }
             }
-            Type::Union(members) if members.iter().all(Self::is_field_bearing) => {
+            Type::Union(members)
+                if members
+                    .iter()
+                    .all(|member| self.can_read_union_field(member, &name.name)) =>
+            {
                 let path = self.expr_to_reference_path(
                     self.typed_ast
                         .try_expr(typed_receiver)
@@ -8695,24 +9969,23 @@ impl Inferer<'_> {
                 )
             }
             Type::Error => Type::Error,
-            // field access on un-narrowed `unknown` is
-            // rejected. The user must narrow via `typeof` /
-            // `Array.isArray` / `=== null` / a user type guard
-            // before reading fields. Keeping the call path inside
-            // the match (not a fall-through to the catch-all) lets
-            // us tailor the help to point at the narrowing
-            // primitives rather than at `format_definition`, which
-            // for `unknown` is just the literal `"unknown"`.
+            // Field access on un-narrowed `unknown` is rejected, with help
+            // tailored here rather than the catch-all's `format_definition`
+            // (just `"unknown"`): a `JSON.parse` result, directly or through
+            // its `const`, is usually typed by a checked cast; any other
+            // `unknown` is narrowed first.
             Type::Unknown => {
+                let help = match self.parsed_json_read_help(typed_receiver, &name.name)? {
+                    Some(help) => help,
+                    None => "narrow first with `typeof x === \"…\"`, \
+                             `Array.isArray(x)`, `x === null`, or a \
+                             user-defined type guard before reading fields"
+                        .to_string(),
+                };
                 self.error_with_help(
                     span,
                     format!("cannot read field `{}` on `unknown`", name.name,),
-                    vec![
-                        "narrow first with `typeof x === \"…\"`, \
-                         `Array.isArray(x)`, `x === null`, or a \
-                         user-defined type guard before reading fields"
-                            .to_string(),
-                    ],
+                    vec![help],
                 );
                 Type::Error
             }
@@ -8777,7 +10050,7 @@ impl Inferer<'_> {
     }
 
     /// `receiver.name(args)` for the `method` `find_method` found on `recv_ty`.
-    fn infer_found_method_call(
+    pub(super) fn infer_found_method_call(
         &mut self,
         typed_receiver: ExprId,
         recv_ty: &Type,
@@ -8785,30 +10058,35 @@ impl Inferer<'_> {
         call: MethodCallSite<'_>,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let MethodCallSite {
-            name,
+            member,
             type_args,
             args,
             expected,
             span,
         } = call;
-        let (mut sig, interface_bindings, iface_mangled, _dispatch) = method;
+        let (sig, interface_bindings, iface_mangled, _dispatch) = method;
         if sig.optional {
+            let name = member.as_named().map_or("", |name| name.name.as_str());
             self.error_with_help(
-                name.span,
-                format!("method `{}` may be undefined", name.name),
-                vec![format!(
-                    "call it with `?.()`: `receiver.{}?.(…)`",
-                    name.name
-                )],
+                member.span(),
+                format!("method `{name}` may be undefined"),
+                vec![format!("call it with `?.()`: `receiver.{name}?.(…)`")],
             );
             self.walk_rejected_call_args(&args)?;
             return Ok((TypedExprKind::Undefined, Type::Error));
         }
-        // `flat` un-nests `depth` array levels — a return type the
-        // generic machinery can't express. Validate the literal depth
-        // and override the resolved return type before dispatch.
-        if name.name == "flat" && matches!(recv_ty.peel(), Type::Array(_)) {
-            sig.ret = self.array_flat_return_type(recv_ty, &args)?;
+        if !sig.overloads.is_empty() {
+            return self.infer_overloaded_method_call(
+                typed_receiver,
+                iface_mangled,
+                member,
+                sig,
+                interface_bindings,
+                type_args,
+                args,
+                expected,
+                span,
+            );
         }
         // Anything with substitution work — interface generics
         // (`Array<T>`), method generics (`map<U>`), or both —
@@ -8819,7 +10097,7 @@ impl Inferer<'_> {
             return self.infer_method_call(
                 typed_receiver,
                 iface_mangled,
-                name,
+                member,
                 sig,
                 type_args,
                 args,
@@ -8827,13 +10105,16 @@ impl Inferer<'_> {
             );
         }
         let is_array = matches!(recv_ty.peel(), Type::Array(_));
-        let method = name.name.clone();
+        let method = member
+            .as_named()
+            .map(|name| name.name.clone())
+            .unwrap_or_default();
         let is_set = iface_mangled == crate::mangle::prelude("Set");
         let is_array_iface = iface_mangled == crate::mangle::prelude("Array");
         let call = self.infer_generic_method_call(
             typed_receiver,
             iface_mangled,
-            name,
+            member,
             sig,
             interface_bindings,
             type_args,
@@ -9029,7 +10310,7 @@ impl Inferer<'_> {
 
     /// Runs `infer` with `held` (source argument to its temporary) in
     /// [`Self::held_arguments`], removing them again whether or not it fails.
-    fn with_held_arguments<T>(
+    pub(super) fn with_held_arguments<T>(
         &mut self,
         held: BTreeMap<ExprId, ExprId>,
         infer: impl FnOnce(&mut Self) -> Result<T, CompilerFailure>,
@@ -9135,51 +10416,185 @@ impl Inferer<'_> {
         let Some(index) = array_index_key(&name.name) else {
             return Ok(None);
         };
-        let slot = (index >= 0.0 && index.fract() == 0.0).then_some(index as usize);
-        let elem_ty = match receiver_ty.peel() {
-            _ if receiver_ty.is_string_shaped() => Type::String,
-            Type::Array(elem) => (**elem).clone(),
-            Type::Uint8Array => Type::Number,
-            // A tuple has no element at a key that names no slot, as tsc
-            // reports.
-            Type::Tuple(tuple) => match slot.and_then(|slot| tuple.elements.get(slot)) {
-                Some(elem) => elem.clone(),
-                None => return Ok(None),
-            },
-            // A union of arrays and tuples reads each member's element, as
-            // `infer_index_access` does with a numeric literal. With an
-            // array among them, a key that names no slot reads the number
-            // index every member has.
-            Type::Union(members) if receiver_ty.is_array_like_union() => {
-                if slot.is_none()
-                    && !members
-                        .iter()
-                        .any(|member| matches!(member.peel(), Type::Array(_)))
-                {
-                    return Ok(None);
-                }
-                let elements: Option<Vec<Type>> = members
-                    .iter()
-                    .map(|member| match member.peel() {
-                        Type::Array(elem) => Some((**elem).clone()),
-                        Type::Tuple(tuple) => tuple_key_element(tuple, slot),
-                        _ => None,
-                    })
-                    .collect();
-                match elements {
-                    Some(elements) => Type::union(elements),
-                    None => return Ok(None),
-                }
-            }
-            _ => return Ok(None),
+        let Some(elem_ty) = numeric_key_element(receiver_ty, index) else {
+            return Ok(None);
         };
         let typed_index =
             self.push_synthetic_expr(TypedExprKind::Number(index), Type::Number, name.span)?;
+        if numeric_key_may_miss(receiver_ty, index) {
+            self.note_missable_read();
+        }
         let kind = TypedExprKind::IndexAccess {
             receiver: typed_receiver,
             index: typed_index,
         };
         self.narrowed_index_read(kind, elem_ty).map(Some)
+    }
+
+    pub(super) fn infer_numeric_index(
+        &mut self,
+        index: ExprId,
+    ) -> Result<(ExprId, Type), CompilerFailure> {
+        if let Some(key) = string_key_name(self.ast, index)?
+            && let Some(number) = array_index_key(&key.name)
+        {
+            let index =
+                self.push_synthetic_expr(TypedExprKind::Number(number), Type::Number, key.span)?;
+            return Ok((index, Type::Number));
+        }
+        self.infer_expr(index, Some(&Type::Number))
+    }
+
+    /// Whether `o[k]` on `receiver` is tsc's symbolic `T[K]`, read or written
+    /// by name at run time: the receiver is a type parameter, a utility over
+    /// one or an indexed access, or a narrowing of one (`T & {}`). A receiver
+    /// bounded by an array, a tuple, a string or a primitive indexes as its
+    /// bound does.
+    pub(super) fn is_generic_index_receiver(&self, receiver: &Type) -> bool {
+        // `Array.isArray(o)` narrows `T` to `T & unknown[]`, indexed as an
+        // array.
+        if let Type::Refined { ty: shape, .. } = receiver.without_aliases()
+            && is_builtin_value(shape)
+        {
+            return false;
+        }
+        let erased = generic_receiver(receiver);
+        erased.lowers_to_erased_slot()
+            && !matches!(erased.peel(), Type::TypeVar(_) | Type::KeyOf(_))
+            && !is_builtin_value(&self.apparent_type(erased))
+    }
+
+    /// The key a generic `o[k]` reads or writes, converted to the property
+    /// name, and its type, which must fit `keyof T`.
+    pub(super) fn generic_index_key(
+        &mut self,
+        receiver_ty: &Type,
+        index: ExprId,
+    ) -> Result<Option<(ExprId, Type)>, CompilerFailure> {
+        let receiver_ty = generic_receiver(receiver_ty);
+        let index_span = self.ast.try_expr(index).map_err(super::arena_failure)?.span;
+        let (typed_index, key_ty) = self.infer_object_key(index)?;
+        Ok(self
+            .fits_generic_key(receiver_ty, &key_ty, index_span)
+            .then_some((typed_index, key_ty)))
+    }
+
+    /// `u[k]` with `K extends keyof User` is tsc's `User[K]`: the type of a
+    /// read through a generic key on an object without an index signature,
+    /// whose key must fit `keyof User`. `None` for any other key, and for a
+    /// record (`Record<string, V>`), whose element type the read keeps.
+    pub(super) fn generic_key_read(
+        &mut self,
+        receiver_ty: &Type,
+        key_ty: &Type,
+        span: Span,
+    ) -> Option<Type> {
+        if !super::utility_types::holds_type_parameter(key_ty)
+            || self.has_index_signature(receiver_ty)
+        {
+            return None;
+        }
+        if !self.fits_generic_key(receiver_ty, key_ty, span) {
+            return Some(Type::Error);
+        }
+        Some(Type::indexed_access(receiver_ty.clone(), key_ty.clone()))
+    }
+
+    /// Whether `ty`, or a member of it, has an index signature.
+    pub(super) fn has_index_signature(&self, ty: &Type) -> bool {
+        match ty.peel() {
+            Type::Union(members) => self.has_index_signature_member(members),
+            _ => self.has_index_signature_member(std::slice::from_ref(ty)),
+        }
+    }
+
+    /// Whether `key_ty` fits `keyof receiver_ty`, reporting tsc's TS2536 when
+    /// it does not.
+    pub(super) fn fits_generic_key(
+        &mut self,
+        receiver_ty: &Type,
+        key_ty: &Type,
+        span: Span,
+    ) -> bool {
+        let keys = Type::KeyOf(Box::new(receiver_ty.clone()));
+        let fits = assignable(key_ty, &keys, self.resolver());
+        if !fits {
+            self.error(
+                span,
+                format!("Type `{key_ty}` cannot be used to index type `{receiver_ty}`"),
+            );
+        }
+        fits
+    }
+
+    /// `o[k]` on a type parameter `T`: tsc's `T[K]`, read by name at run
+    /// time from the erased object. The key must fit `keyof T`.
+    fn infer_generic_index_access(
+        &mut self,
+        typed_receiver: ExprId,
+        receiver_ty: Type,
+        index: ExprId,
+    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        let Some((typed_index, key_ty)) = self.generic_index_key(&receiver_ty, index)? else {
+            return Ok((TypedExprKind::Null, Type::Error));
+        };
+        // A key that names no type parameter reads through the bound, as
+        // tsc reads `r[k]` with `k: string` and `R extends Record<string,
+        // number>`: as `number`.
+        if !super::utility_types::holds_type_parameter(&key_ty) {
+            let index_span = self.ast.try_expr(index).map_err(super::arena_failure)?.span;
+            let (typed_receiver, bound) =
+                self.constraint_receiver(typed_receiver, receiver_ty.clone(), index_span)?;
+            if bound.is_structural_object() {
+                let ty = self.object_index_read_type(&bound, &key_ty, index_span);
+                let kind = TypedExprKind::IndexAccess {
+                    receiver: typed_receiver,
+                    index: typed_index,
+                };
+                return self.narrowed_index_read(kind, ty);
+            }
+        }
+        let ty = Type::indexed_access(generic_receiver(&receiver_ty).clone(), key_ty);
+        self.note_generic_read(&ty);
+        Ok((
+            TypedExprKind::IndexAccess {
+                receiver: typed_receiver,
+                index: typed_index,
+            },
+            ty,
+        ))
+    }
+
+    /// A generic `o[k]` may find no value: an absent optional property or a
+    /// key an index signature lacks. Where every instantiation's property
+    /// holds `undefined` (`User[K]` with an optional field among `K`'s, or an
+    /// unbounded `T[K]`) a missing key reads `undefined`, as in Node.
+    /// Otherwise (`R[K]` with `R extends Record<string, number>`) it is a
+    /// missing read, decided as one (`missing_reads`). A present `undefined`
+    /// reads as itself either way.
+    fn note_generic_read(&mut self, read_ty: &Type) {
+        if self.generic_read_gives_undefined(read_ty) {
+            self.pending_read = Some(PendingRead::GivesUndefined);
+        } else {
+            self.note_missable_read();
+        }
+    }
+
+    /// Whether every instantiation's property holds `undefined`, so a
+    /// missing key reads it.
+    fn generic_read_gives_undefined(&self, read_ty: &Type) -> bool {
+        super::assignable::base_constraint(read_ty, self.resolver()).holds_undefined()
+    }
+
+    /// The type a chain step's generic read leaves in the typed tree: with
+    /// `undefined` where a missing key reads it, and otherwise a missing
+    /// read for the chain to decide.
+    fn chain_read_result_type(&mut self, ty: &Type) -> Type {
+        if self.generic_read_gives_undefined(ty) {
+            return Type::union(vec![ty.clone(), Type::Undefined]);
+        }
+        self.note_missable_read();
+        ty.clone()
     }
 
     fn infer_index_access(
@@ -9199,22 +10614,35 @@ impl Inferer<'_> {
         // messages anchored on the user's pattern bracket.
         let pattern_origin = self.ast.pattern_origins.get(&expr_id).cloned();
         let (typed_receiver, receiver_ty) = self.infer_expr(receiver, None)?;
-        if receiver_ty.is_structural_object() {
+        if self.is_generic_index_receiver(&receiver_ty) {
+            let inferred = self.infer_generic_index_access(typed_receiver, receiver_ty, index)?;
+            self.invalidate_globals_after_call(span);
+            return Ok(inferred);
+        }
+        let (typed_receiver, receiver_ty) =
+            self.constraint_receiver(typed_receiver, receiver_ty, span)?;
+        if receiver_ty.is_structural_object() || matches!(receiver_ty.peel(), Type::ClassRef { .. })
+        {
             let (typed_index, key_ty) = self.infer_object_key(index)?;
-            let ty = self.object_index_read_type(
-                &receiver_ty,
-                &key_ty,
-                self.ast.try_expr(index).map_err(super::arena_failure)?.span,
-            );
+            self.invalidate_globals_after_call(span);
+            let index_span = self.ast.try_expr(index).map_err(super::arena_failure)?.span;
             let kind = TypedExprKind::IndexAccess {
                 receiver: typed_receiver,
                 index: typed_index,
             };
+            if let Some(ty) = self.generic_key_read(&receiver_ty, &key_ty, index_span) {
+                self.note_generic_read(&ty);
+                return Ok((kind, ty));
+            }
+            let ty = self.object_index_read_type(&receiver_ty, &key_ty, index_span);
             return self.narrowed_index_read(kind, ty);
         }
         // Peel: an array or tuple reached through an alias (`type Pair = [A, B]`)
         // is indexable on the same terms as the type it names.
         let elem_ty = match receiver_ty.peel() {
+            // A match group reads as `string`, as in tsc's `--strict`; a group
+            // that did not take part is a missing value (see `missing_reads`).
+            ty if ty.is_regexp_match_array() => Type::String,
             Type::Array(elem) => (**elem).clone(),
             // tuple indexing must be a non-negative integer
             // literal that's in range. Out-of-range or non-literal
@@ -9229,56 +10657,65 @@ impl Inferer<'_> {
                     }
                     _ => None,
                 };
-                match literal_idx {
-                    Some(idx) if idx < elements.len() => elements[idx].clone(),
-                    Some(_)
-                        if pattern_origin
-                            .as_ref()
-                            .is_some_and(|origin| origin.defaulted) =>
-                    {
-                        Type::Undefined
+                if elements.is_variadic() {
+                    match literal_idx {
+                        Some(idx) => elements
+                            .element_at(idx)
+                            .unwrap_or_else(|| elements.element_union()),
+                        None => elements.element_union(),
                     }
-                    Some(idx) => {
-                        if let Some(origin) = &pattern_origin {
-                            let message = format!(
-                                "destructuring pattern has {} element{}, but right-hand side tuple has {} element{}",
-                                origin.slot_arity,
-                                if origin.slot_arity == 1 { "" } else { "s" },
-                                elements.len(),
-                                if elements.len() == 1 { "" } else { "s" },
-                            );
-                            // Every slot past the end reads out of range; the
-                            // pattern is reported once.
-                            let reported = self.diagnostics.iter().any(|diagnostic| {
-                                diagnostic.span == origin.pattern_span
-                                    && diagnostic.message == message
-                            });
-                            if !reported {
-                                self.error(origin.pattern_span, message);
+                } else {
+                    match literal_idx {
+                        Some(idx) if idx < elements.len() => elements[idx].clone(),
+                        Some(_)
+                            if pattern_origin
+                                .as_ref()
+                                .is_some_and(|origin| origin.defaulted) =>
+                        {
+                            Type::Undefined
+                        }
+                        Some(idx) => {
+                            if let Some(origin) = &pattern_origin {
+                                let message = format!(
+                                    "destructuring pattern has {} element{}, but right-hand side tuple has {} element{}",
+                                    origin.slot_arity,
+                                    if origin.slot_arity == 1 { "" } else { "s" },
+                                    elements.len(),
+                                    if elements.len() == 1 { "" } else { "s" },
+                                );
+                                // Every slot past the end reads out of range; the
+                                // pattern is reported once.
+                                let reported = self.diagnostics.iter().any(|diagnostic| {
+                                    diagnostic.span == origin.pattern_span
+                                        && diagnostic.message == message
+                                });
+                                if !reported {
+                                    self.error(origin.pattern_span, message);
+                                }
+                            } else {
+                                self.error(
+                                    index_expr.span,
+                                    format!(
+                                        "tuple index {} out of bounds; tuple has {} element{}",
+                                        idx,
+                                        elements.len(),
+                                        if elements.len() == 1 { "" } else { "s" },
+                                    ),
+                                );
                             }
-                        } else {
+                            Type::Error
+                        }
+                        None => {
                             self.error(
                                 index_expr.span,
                                 format!(
-                                    "tuple index {} out of bounds; tuple has {} element{}",
-                                    idx,
+                                    "tuple index must be a non-negative integer literal; tuple has {} element{}",
                                     elements.len(),
                                     if elements.len() == 1 { "" } else { "s" },
                                 ),
                             );
+                            Type::Error
                         }
-                        Type::Error
-                    }
-                    None => {
-                        self.error(
-                            index_expr.span,
-                            format!(
-                                "tuple index must be a non-negative integer literal; tuple has {} element{}",
-                                elements.len(),
-                                if elements.len() == 1 { "" } else { "s" },
-                            ),
-                        );
-                        Type::Error
                     }
                 }
             }
@@ -9376,7 +10813,10 @@ impl Inferer<'_> {
                 Type::Error
             }
         };
-        let (typed_index, _) = self.infer_expr(index, Some(&Type::Number))?;
+        let (typed_index, _) = self.infer_numeric_index(index)?;
+        if index_read_may_miss(self.ast, &receiver_ty, index)? {
+            self.note_missable_read();
+        }
         let kind = TypedExprKind::IndexAccess {
             receiver: typed_receiver,
             index: typed_index,
@@ -9423,6 +10863,15 @@ impl Inferer<'_> {
         for member in members {
             match member.peel() {
                 Type::Array(element) => elements.push((**element).clone()),
+                Type::Tuple(positions) if positions.is_variadic() => {
+                    let elem = match literal_idx {
+                        Some(idx) => positions
+                            .element_at(idx)
+                            .unwrap_or_else(|| positions.element_union()),
+                        None => positions.element_union(),
+                    };
+                    elements.push(elem);
+                }
                 Type::Tuple(positions) => {
                     min_tuple_arity =
                         Some(min_tuple_arity.map_or(positions.len(), |m| m.min(positions.len())));
@@ -9518,6 +10967,7 @@ impl Inferer<'_> {
             return Ok((
                 Type::Object {
                     index: None,
+                    more_indexes: Vec::new(),
                     fields,
                 },
                 inferred,
@@ -9568,6 +11018,7 @@ impl Inferer<'_> {
         Ok((
             Type::Object {
                 index: None,
+                more_indexes: Vec::new(),
                 fields,
             },
             inferred,
@@ -9618,6 +11069,7 @@ impl Inferer<'_> {
             let (name, value) = pending.remove(index);
             let previous_hint = self.object_this_hint.replace(Type::Object {
                 index: None,
+                more_indexes: Vec::new(),
                 fields: fields.clone(),
             });
             let errors_before = self.error_count();
@@ -9805,6 +11257,7 @@ impl Inferer<'_> {
         expected: Option<&Type>,
     ) -> Result<Type, CompilerFailure> {
         let ExprKind::Arrow {
+            generics,
             params,
             return_type,
             type_predicate,
@@ -9820,12 +11273,23 @@ impl Inferer<'_> {
                 "function expression wraps its function body",
             ));
         };
-        self.declared_function_type(
+        // A generic function expression's annotations name its own type
+        // parameters, which its signature binds.
+        let own = self.push_function_type_generics(&generics)?;
+        let declared = self.declared_function_type(
             &params,
             return_type.as_ref(),
             type_predicate.as_ref(),
-            expected,
-        )
+            if own.is_some() { None } else { expected },
+        );
+        if own.is_some() {
+            self.pop_body_generics();
+        }
+        let declared = declared?;
+        Ok(match own {
+            Some(own) => self.with_function_generics(declared, &own),
+            None => declared,
+        })
     }
 
     /// The type a function's own declaration gives it: its annotated parameter
@@ -9837,11 +11301,8 @@ impl Inferer<'_> {
         type_predicate: Option<&crate::TypePredicateAnnotation>,
         expected: Option<&Type>,
     ) -> Result<Type, CompilerFailure> {
-        self.check_parameter_arity(params)?;
-        let hint = expected.and_then(|ty| match ty.peel() {
-            Type::Function { params, ret, .. } => Some((params, ret)),
-            _ => None,
-        });
+        let has_rest = params.last().is_some_and(|param| param.rest);
+        let hint = self.contextual_function_hint(expected, params.len(), has_rest);
         let param_types: Vec<Type> = params
             .iter()
             .enumerate()
@@ -9851,12 +11312,16 @@ impl Inferer<'_> {
                     .as_ref()
                     .map(|ty| self.resolve_type(ty))
                     .transpose()?
-                    .or_else(|| hint.and_then(|(params, _)| params.get(index).cloned()))
+                    .or_else(|| {
+                        hint.as_ref()
+                            .and_then(|hint| hint.params.get(index).cloned())
+                    })
                     .unwrap_or(Type::Error);
-                Ok::<_, CompilerFailure>(crate::ObjectField::widen_optional(
-                    param.is_omittable(),
-                    resolved,
-                ))
+                let is_optional = param.is_omittable()
+                    || (param.ty.is_none()
+                        && !param.rest
+                        && hint.as_ref().is_some_and(|h| h.is_param_optional(index)));
+                Ok::<_, CompilerFailure>(crate::ObjectField::widen_optional(is_optional, resolved))
             })
             .collect::<Result<_, _>>()?;
         let predicate = type_predicate
@@ -9874,24 +11339,217 @@ impl Inferer<'_> {
         let ret = return_type
             .map(|ty| self.resolve_type(ty))
             .transpose()?
-            .or_else(|| hint.map(|(_, ret)| (**ret).clone()))
+            .or_else(|| hint.as_ref().map(|hint| hint.ret.clone()))
             .unwrap_or(Type::Unknown);
+        let optional = params
+            .iter()
+            .enumerate()
+            .rev()
+            .skip_while(|(_, p)| p.rest)
+            .take_while(|(index, p)| {
+                p.is_omittable()
+                    || (p.ty.is_none()
+                        && hint.as_ref().is_some_and(|h| h.is_param_optional(*index)))
+            })
+            .count();
         Ok(Type::Function {
+            generics: Default::default(),
             params: param_types,
-            ret: Box::new(if type_predicate.is_some() {
-                Type::Boolean
-            } else {
-                ret
-            }),
+            ret: Box::new(type_predicate.map_or(ret, |pred| pred.kind().return_type())),
             predicate: predicate.map(Box::new),
-            has_rest: params.last().is_some_and(|param| param.rest),
-            optional: params
-                .iter()
-                .rev()
-                .skip_while(|p| p.rest)
-                .take_while(|p| p.is_omittable())
-                .count(),
+            has_rest,
+            optional,
         })
+    }
+
+    /// Contextual parameter and return types from `expected`, looking through
+    /// call-signature interfaces and unions whose callable members agree on the
+    /// leading parameter types. A rest parameter lines up only with a rest hint
+    /// of the same arity.
+    fn contextual_function_hint(
+        &self,
+        expected: Option<&Type>,
+        param_count: usize,
+        has_rest: bool,
+    ) -> Option<ContextualFunctionHint> {
+        let lines_up = |hint_params: &[Type], hint_rest: bool| {
+            (hint_params.len() == param_count && has_rest == hint_rest) || !(has_rest || hint_rest)
+        };
+        let build = |hint_params: &[Type], hint_optional: usize, hint_rest: bool, ret: Type| {
+            let leading = hint_params[..param_count.min(hint_params.len())].to_vec();
+            let fixed = hint_params.len().saturating_sub(usize::from(hint_rest));
+            let optional_start = fixed.saturating_sub(hint_optional);
+            let optional_end = fixed.min(leading.len());
+            ContextualFunctionHint {
+                params: leading,
+                optional_range: optional_start..optional_end,
+                ret,
+            }
+        };
+        match expected.map(crate::types::Type::peel) {
+            Some(Type::Union(members)) => {
+                let functions: Vec<_> = members
+                    .iter()
+                    .filter_map(|member| match self.contextual_call_signature(member) {
+                        Some(Type::Function {
+                            params: hp,
+                            ret,
+                            has_rest: hint_rest,
+                            optional,
+                            ..
+                        }) if lines_up(&hp, hint_rest) => {
+                            Some(build(&hp, optional, hint_rest, (*ret).clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                functions.first().and_then(|first| {
+                    functions
+                        .iter()
+                        .all(|other| other.params == first.params)
+                        .then(|| {
+                            let optional_start = functions
+                                .iter()
+                                .map(|h| h.optional_range.start)
+                                .max()
+                                .unwrap_or(0);
+                            let optional_end = functions
+                                .iter()
+                                .map(|h| h.optional_range.end)
+                                .min()
+                                .unwrap_or(0);
+                            ContextualFunctionHint {
+                                params: first.params.clone(),
+                                optional_range: optional_start..optional_end,
+                                ret: Type::union(functions.iter().map(|h| h.ret.clone()).collect()),
+                            }
+                        })
+                })
+            }
+            Some(ty) => match self.contextual_call_signature(ty) {
+                Some(Type::Function {
+                    params: hp,
+                    ret: hr,
+                    has_rest: hint_rest,
+                    optional,
+                    ..
+                }) if lines_up(&hp, hint_rest) => {
+                    Some(build(&hp, optional, hint_rest, (*hr).clone()))
+                }
+                _ => None,
+            },
+            None => None,
+        }
+    }
+
+    /// The function type a function literal is typed against under `ty`. A
+    /// generic one gives none: its parameters name its own type parameters,
+    /// which a literal without them can't share, so the literal's parameters
+    /// need their own annotations.
+    fn contextual_call_signature(&self, ty: &Type) -> Option<Type> {
+        match ty.peel() {
+            Type::Function { generics, .. } if !generics.is_empty() => None,
+            function @ Type::Function { .. } => Some(function.clone()),
+            interface @ Type::InterfaceRef { .. } => {
+                super::assignable::expand_interface_call_signature(interface, self.resolver())
+            }
+            _ => None,
+        }
+    }
+
+    /// A function literal with its own type parameters (`<T>(x: T) => x`, a
+    /// generic object-literal method, `function<T>() {}`). Its body is checked
+    /// under fresh `GenericParam`s, as a generic function's is, and its type
+    /// is a generic function type over them. It takes no contextual type: a
+    /// generic literal's parameters are annotated, as in tsc.
+    #[allow(clippy::too_many_arguments)]
+    fn infer_generic_arrow(
+        &mut self,
+        generics: &[crate::TypeParameterAnnotation],
+        params: Vec<ParamDecl>,
+        return_ty_ann: Option<TypeAnnotation>,
+        type_predicate: Option<crate::TypePredicateAnnotation>,
+        body: ArrowBody,
+        keeps_returned_literals: bool,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        let Some(parameters) = self.push_function_type_generics(generics)? else {
+            return Err(super::inference_failure(
+                "a generic arrow has type parameters",
+            ));
+        };
+        self.pop_body_generics();
+        // The body sees each parameter, under its source name, as a fresh
+        // `GenericParam` named by its (possibly renamed) contract name.
+        let own = self.push_body_generics(parameters.clone())?;
+        if let Some(frame) = self.body_instantiations.last_mut() {
+            for (annotation, name) in generics.iter().zip(&parameters.names) {
+                if let Some(param) = own.get(name) {
+                    frame.insert(annotation.name.clone(), param.clone());
+                }
+            }
+        }
+        let exprs_before = self.typed_ast.exprs_len();
+        let stmts_before = self.typed_ast.stmts_len();
+        let inferred = self.infer_arrow(
+            params,
+            return_ty_ann,
+            type_predicate,
+            body,
+            None,
+            keeps_returned_literals,
+            span,
+        );
+        self.pop_body_generics();
+        let (mut kind, ty, _) = inferred?;
+        let own_ids: BTreeMap<u32, String> = own
+            .values()
+            .filter_map(|param| match param {
+                Type::GenericParam { id, name } => Some((*id, name.clone())),
+                _ => None,
+            })
+            .collect();
+        for id in self
+            .typed_ast
+            .expr_ids()
+            .map_err(crate::typechecker::arena_failure)?
+            .skip(exprs_before)
+        {
+            super::generic::erase_generic_params_in_expr(
+                self.typed_ast
+                    .try_expr_mut(id)
+                    .map_err(crate::typechecker::arena_failure)?,
+            );
+        }
+        for id in self
+            .typed_ast
+            .stmt_ids()
+            .map_err(crate::typechecker::arena_failure)?
+            .skip(stmts_before)
+        {
+            super::generic::erase_generic_params_in_stmt(
+                self.typed_ast
+                    .try_stmt_mut(id)
+                    .map_err(crate::typechecker::arena_failure)?,
+            );
+        }
+        let erase_own = |ty: &Type| super::generic::erase_listed_generic_params(ty, &own_ids);
+        if let TypedExprKind::Closure {
+            generics: slot,
+            runtime_generics,
+            params,
+            return_type,
+            ..
+        } = &mut kind
+        {
+            *slot = parameters.clone();
+            runtime_generics.retain(|name| !parameters.names.contains(name));
+            for param in params.iter_mut() {
+                param.ty = erase_own(&param.ty);
+            }
+            *return_type = erase_own(return_type);
+        }
+        Ok((kind, erase_own(&ty).with_type_parameters(parameters)))
     }
 
     /// arrow function inference. Two-mode:
@@ -9934,7 +11592,6 @@ impl Inferer<'_> {
             own_expected,
         } = self.arrow_context(span, expected);
         let expected = expected.or(own_expected.as_ref());
-        self.check_parameter_arity(&params)?;
         // Arrow parameters never reach `resolve_params`, so the duplicate check
         // has to be repeated here rather than inherited.
         self.report_duplicate_params(params.iter().map(|p| &p.name));
@@ -9950,48 +11607,7 @@ impl Inferer<'_> {
         // nullable `sort` comparator) still gives the arrow its contextual
         // parameter types.
         let arrow_rest = params.last().is_some_and(|p| p.rest);
-        // A rest arrow standing for a fixed-arity function takes no hint: its
-        // rest parameter would be compared with a single argument's type. It
-        // is checked as a whole function instead.
-        let lines_up = |hint_params: &[Type], hint_rest: bool| {
-            (hint_params.len() == params.len() && arrow_rest == hint_rest)
-                || !(arrow_rest || hint_rest)
-        };
-        let leading =
-            |hint_params: &[Type]| hint_params[..params.len().min(hint_params.len())].to_vec();
-        let hint_owned: Option<(Vec<Type>, Type)> = match expected.map(crate::types::Type::peel) {
-            Some(Type::Function {
-                params: hp,
-                ret: hr,
-                has_rest,
-                ..
-            }) if lines_up(hp, *has_rest) => Some((leading(hp), (**hr).clone())),
-            Some(Type::Union(members)) => {
-                let functions: Vec<_> = members
-                    .iter()
-                    .filter_map(|member| match member.peel() {
-                        Type::Function {
-                            params: hp,
-                            ret,
-                            has_rest,
-                            ..
-                        } if lines_up(hp, *has_rest) => Some((leading(hp), ret)),
-                        _ => None,
-                    })
-                    .collect();
-                functions.first().and_then(|(params, _)| {
-                    functions.iter().all(|(other, _)| other == params).then(|| {
-                        (
-                            params.clone(),
-                            Type::union(
-                                functions.iter().map(|(_, ret)| (***ret).clone()).collect(),
-                            ),
-                        )
-                    })
-                })
-            }
-            _ => None,
-        };
+        let hint_owned = self.contextual_function_hint(expected, params.len(), arrow_rest);
 
         let invoked_types = self.take_invoked_parameter_types(span);
         self.scopes.push();
@@ -10000,7 +11616,8 @@ impl Inferer<'_> {
         for (i, p) in params.iter().enumerate() {
             let ann_ty = p.ty.as_ref().map(|t| self.resolve_type(t)).transpose()?;
             let ty = match (&ann_ty, hint_owned.as_ref()) {
-                (Some(t), Some((hp, _))) => {
+                (Some(t), Some(hint)) => {
+                    let hp = &hint.params;
                     // Parameters are **contravariant**: the call site
                     // will pass a value of type `hp[i]` into a slot
                     // declared as `t`, so we need `hp[i] ≤ t`. (Return
@@ -10029,16 +11646,20 @@ impl Inferer<'_> {
                         && !is_cast_operand
                         && !assignable(h, own_param, self.resolver())
                     {
-                        self.error(
+                        self.error_type_mismatch_with_context(
                             p.name.span,
-                            format!("parameter `{}`: expected `{}`, got `{}`", p.name.name, h, t),
+                            &format!("parameter `{}`: ", p.name.name),
+                            h,
+                            t,
+                            vec![],
                         );
                         params_reported = true;
                     }
                     t.clone()
                 }
                 (Some(t), None) => t.clone(),
-                (None, Some((hp, _))) => {
+                (None, Some(hint)) => {
+                    let hp = &hint.params;
                     if let Some(h) = hp.get(i) {
                         h.clone()
                     } else {
@@ -10065,14 +11686,30 @@ impl Inferer<'_> {
                     self.parameter_default_type(default)?
                 }
                 (None, None) => {
+                    // A generic expected type gives no parameter types: the
+                    // literal needs type parameters of its own.
+                    let generic_target = expected
+                        .map(super::narrowing::strip_nullish)
+                        .filter(Type::is_generic_function);
+                    let help = match &generic_target {
+                        Some(target) => format!(
+                            "the expected type `{target}` is generic, so the function needs its \
+                             own type parameters, written out: `<T,>(x: T): T => …`"
+                        ),
+                        None => "(x: T, y: U) => …".to_string(),
+                    };
                     self.error_with_help(
                         p.name.span,
                         format!("parameter `{}` requires a type annotation", p.name.name),
-                        vec!["(x: T, y: U) => …".to_string()],
+                        vec![help],
                     );
                     Type::Error
                 }
             };
+            let contextual_optional = ann_ty.is_none()
+                && !p.rest
+                && hint_owned.as_ref().is_some_and(|h| h.is_param_optional(i));
+            let is_optional = p.is_omittable() || contextual_optional;
             self.record_authored_parameter_type(
                 p.name.span,
                 &crate::ObjectField::widen_optional(p.optional, ty.clone()),
@@ -10081,13 +11718,13 @@ impl Inferer<'_> {
                 .insert(p.name.name.clone(), ty.clone(), false, p.name.span);
             typed_params.push(TypedParam {
                 name: p.name.clone(),
-                optional: p.is_omittable(),
-                ty: crate::ObjectField::widen_optional(p.is_omittable(), ty),
+                optional: is_optional,
+                ty: crate::ObjectField::widen_optional(is_optional, ty),
                 boxed: false,
                 // arrow rest flag rides from ParamDecl.rest
                 // (set by `parse_arrow_param_list` once that arm lands).
                 rest: p.rest,
-                default: p.is_omittable().then_some(crate::DefaultValue::Undefined),
+                default: is_optional.then_some(crate::DefaultValue::Undefined),
             });
         }
 
@@ -10119,11 +11756,12 @@ impl Inferer<'_> {
             .flatten();
         let mut annotated_ret: Option<Type> = None;
         let ret_hint: Option<Type> = match (&return_ty_ann, hint_owned.as_ref()) {
-            _ if type_predicate.is_some() => {
-                annotated_ret = Some(Type::Boolean);
-                Some(Type::Boolean)
+            _ if let Some(pred) = &type_predicate => {
+                annotated_ret = Some(pred.kind().return_type());
+                Some(pred.kind().return_type())
             }
-            (Some(ann), Some((_, hr))) => {
+            (Some(ann), Some(hint)) => {
+                let hr = &hint.ret;
                 let t = self.resolve_type(ann)?;
                 // After a parameter that doesn't fit, the hint's return is
                 // moot: the whole function is already reported.
@@ -10137,7 +11775,13 @@ impl Inferer<'_> {
                     && !type_contains_type_var(hr)
                     && !assignable(&t, hr, self.resolver())
                 {
-                    self.error(ann.span, format!("return type: expected `{hr}`, got `{t}`"));
+                    self.error_type_mismatch_with_context(
+                        ann.span,
+                        "return type: ",
+                        hr,
+                        &t,
+                        vec![],
+                    );
                 }
                 annotated_ret = Some(t.clone());
                 Some(t)
@@ -10147,14 +11791,14 @@ impl Inferer<'_> {
                 annotated_ret = Some(t.clone());
                 Some(t)
             }
-            (None, Some((_, hr)))
+            (None, Some(hint))
                 if params_reported
-                    || matches!(hr.peel(), Type::TypeVar(_) | Type::Void)
-                    || (is_cast_operand && !matches!(hr.peel(), Type::Unknown)) =>
+                    || matches!(hint.ret.peel(), Type::TypeVar(_) | Type::Void)
+                    || (is_cast_operand && !matches!(hint.ret.peel(), Type::Unknown)) =>
             {
                 None
             }
-            (None, Some((_, hr))) => Some(hr.clone()),
+            (None, Some(hint)) => Some(hint.ret.clone()),
             (None, None) => None,
         };
 
@@ -10162,7 +11806,7 @@ impl Inferer<'_> {
         // whenever there is one. A call's context is not a function's: what
         // a function called on the spot returns is the call's value.
         let contextual_ret_is_void =
-            !returns_into_call && hint_owned.as_ref().is_some_and(|(_, hr)| hr.is_void());
+            !returns_into_call && hint_owned.as_ref().is_some_and(|h| h.ret.is_void());
 
         // Push scope, bind params.
         self.scopes.push();
@@ -10199,7 +11843,7 @@ impl Inferer<'_> {
                                 )
                                 .with_span(span)
                             })?;
-                    Ok::<_, CompilerFailure>((pred.clone(), parameter.name.name.clone()))
+                    Ok::<_, CompilerFailure>((pred.clone(), parameter.name.clone()))
                 })
                 .transpose()?,
         );
@@ -10229,7 +11873,12 @@ impl Inferer<'_> {
         let (typed_body, body_ret) = match body {
             ArrowBody::Expr(e) => {
                 let (id, t) = self.infer_returned_value(e, ret_hint.as_ref())?;
-                self.validate_type_predicate_return(id, span)?;
+                // A declared return type that names `undefined` takes a
+                // missing value, as a `return` statement's does.
+                if let Some(declared) = &annotated_ret {
+                    self.absorb_missing_into(id, declared)?;
+                }
+                let id = self.check_type_guard_return(id, span)?;
                 // Re-emit the seeded regions inside the body, over a fresh read
                 // of the `const` — the closure then captures the ordinary
                 // binding and re-checks the cast per call.
@@ -10248,7 +11897,24 @@ impl Inferer<'_> {
                         .flat_map(|value| value.fresh.iter().cloned())
                         .collect(),
                 );
-                let collected = returned_value_types(returned);
+                let normalizing = if ret_hint.is_none() {
+                    object_normalization::return_normalization(self.ast, &returned)?
+                } else {
+                    None
+                };
+                let mut collected = returned_value_types(returned);
+                if let Some(normalizing) = normalizing
+                    && let Some((_, return_span)) = collected.first()
+                {
+                    let return_span = *return_span;
+                    let reduced = self.without_fresh_subtypes_preserving_literals(
+                        collected.iter().map(|(ty, _)| ty.clone()).collect(),
+                    );
+                    collected = vec![(
+                        object_normalization::normalized(&reduced, &normalizing),
+                        return_span,
+                    )];
+                }
                 let t = self.block_body_return_type(
                     annotated_ret.as_ref(),
                     collected,
@@ -10325,6 +11991,7 @@ impl Inferer<'_> {
         // call's result must not be reported against that context again.
         let call_result_reported = returns_into_call && self.error_count() > errors_before;
         let arrow_ty = Type::Function {
+            generics: Default::default(),
             params: typed_params.iter().map(|p| p.ty.clone()).collect(),
             ret: Box::new(if call_result_reported {
                 Type::Error
@@ -10345,6 +12012,7 @@ impl Inferer<'_> {
         };
         Ok((
             TypedExprKind::Closure {
+                generics: Default::default(),
                 runtime_generics: self
                     .body_instantiations
                     .iter()
@@ -10423,7 +12091,6 @@ impl Inferer<'_> {
             if self.reachable && !collected.is_empty() {
                 collected.push((Type::Undefined, span));
             }
-            let collected = self.returned_types(collected);
             match self.returns_joined_by_context(&collected, ret_hint) {
                 Some(joined) => joined,
                 None => self.unify_returns(&collected),
@@ -10464,6 +12131,7 @@ impl Inferer<'_> {
         // tsc gives such a function no contextual signature, so the literals
         // it returns widen.
         let invoked_context = invoked_ret.map(|ret| Type::Function {
+            generics: Default::default(),
             params: Vec::new(),
             optional: 0,
             ret: Box::new(ret.peel().widen_literal()),
@@ -10478,41 +12146,11 @@ impl Inferer<'_> {
         }
     }
 
-    /// The types of a block body's returns to unify. Literal types kept for a
-    /// function literal passed as the sole candidate of a type parameter that
-    /// is the call's result (see `returns_keep_literals`) form their union
-    /// when every return is a literal, as tsc infers (`() => { if (b) return
-    /// 1; return 2; }` returns `1 | 2`), and widen otherwise when no one of
-    /// them covers the rest.
-    fn returned_types(&self, collected: Vec<(Type, Span)>) -> Vec<(Type, Span)> {
-        if !self.returns_keep_literals {
-            return collected;
-        }
-        let covered = collected.iter().any(|(candidate, _)| {
-            collected
-                .iter()
-                .all(|(other, _)| assignable(other, candidate, self.resolver()))
-        });
-        if covered {
-            return collected;
-        }
-        if let Some((_, span)) = collected.first().cloned()
-            && collected.iter().all(|(ty, _)| ty.literal_base().is_some())
-        {
-            let union = Type::union(collected.into_iter().map(|(ty, _)| ty).collect());
-            return vec![(union, span)];
-        }
-        collected
-            .into_iter()
-            .map(|(ty, span)| (ty.widen_literal(), span))
-            .collect()
-    }
-
     /// Reduce the `(Type, Span)` entries collected during a block-body
     /// arrow's walk to a single return type. Empty → `Void`. Otherwise the
     /// return every other one is `assignable` to, in whichever order they
-    /// appear: each returned value has to fit the closure's type. None such →
-    /// a diagnostic, plus `Type::Error` to keep downstream silent.
+    /// appear; otherwise their union. A void value still needs a diagnostic
+    /// because it cannot occupy a value slot.
     fn unify_returns(&mut self, collected: &[(Type, Span)]) -> Type {
         if collected.is_empty() {
             return Type::Void;
@@ -10523,8 +12161,11 @@ impl Inferer<'_> {
         if let Some(widest) = self.widest_return(collected) {
             return widest;
         }
-        self.report_conflicting_return(collected);
-        Type::Error
+        if collected.iter().any(|(ty, _)| ty.carries_void()) {
+            self.report_conflicting_return(collected);
+            return Type::Error;
+        }
+        Type::union(collected.iter().map(|(ty, _)| ty.clone()).collect())
     }
 
     /// The union of returns that share no one type but each fit the closure's
@@ -10548,14 +12189,14 @@ impl Inferer<'_> {
             .then(|| Type::union(collected.iter().map(|(ty, _)| ty.clone()).collect()))
     }
 
-    /// The return every other one is assignable to, if any.
+    /// The return every other one is a subtype of, if any.
     fn widest_return(&self, collected: &[(Type, Span)]) -> Option<Type> {
         collected
             .iter()
             .find(|(candidate, _)| {
                 collected
                     .iter()
-                    .all(|(other, _)| assignable(other, candidate, self.resolver()))
+                    .all(|(other, _)| strict_subtype(other, candidate, self.resolver()))
             })
             .map(|(widest, _)| widest.clone())
     }
@@ -10752,6 +12393,19 @@ impl Inferer<'_> {
         Ok(declared_holds_more.then_some(path))
     }
 
+    fn report_invalid_update(&mut self, span: Span, operator: &str, ty: &Type) {
+        let help = if ty.spells_null() || ty.spells_undefined() {
+            vec!["the value may be null or undefined: for an optional number use `value = value ?? 0`, or check the value before updating".to_string()]
+        } else {
+            Vec::new()
+        };
+        self.error_with_help(
+            span,
+            format!("postfix `{operator}` expects `number` or `bigint`, found `{ty}`"),
+            help,
+        );
+    }
+
     /// Whether `++`/`--` may write its result back to a slot of `target`. A
     /// `never` slot takes it, as in tsc: it holds no value unless an alias
     /// filled a `never[]`, and then the result is the number it would be.
@@ -10768,6 +12422,7 @@ impl Inferer<'_> {
     ) -> Result<(TypedExprKind, Type), crate::compiler_error::CompilerFailure> {
         // Function-local first, then top-level (mirrors `infer_assign`).
         if let Some(entry) = self.visible_local(&target.name).cloned() {
+            self.report_unassigned_local_read(&target, target.span);
             if entry.is_const {
                 self.report_const_local_write(&target, &entry);
             }
@@ -10775,17 +12430,13 @@ impl Inferer<'_> {
                 name: target.name.clone(),
                 decl_scope: entry.decl_scope,
             });
-            let operand_ty = self
-                .lookup_narrowed_view(&path)
-                .map_or_else(|| entry.ty.clone(), |view| view.narrowed_ty.clone());
+            let operand_ty = self.lookup_narrowed_view(&path).map_or_else(
+                || entry.read_type().clone(),
+                |view| view.narrowed_ty.clone(),
+            );
             self.record_postfix_operand(&target, &operand_ty);
             if !takes_postfix(&operand_ty) {
-                self.error(
-                    target.span,
-                    format!(
-                        "postfix `{op_symbol}` expects `number` or `bigint`, found `{operand_ty}`",
-                    ),
-                );
+                self.report_invalid_update(target.span, op_symbol, &operand_ty);
             }
             // the increment writes back a value of the same
             // numeric kind as the operand — `BigInt` for bigint
@@ -10797,10 +12448,7 @@ impl Inferer<'_> {
             // the result, mirror `infer_assign`'s rejection.
             let fits = self.postfix_write_fits(&result_ty, &entry.ty);
             if !matches!(entry.ty, Type::Error) && !fits {
-                self.error(
-                    span,
-                    super::diagnostics::mismatch_message(&entry.ty, &result_ty),
-                );
+                self.error_type_mismatch(span, &entry.ty, &result_ty, vec![]);
             }
             // A rejected write leaves the declared type, as in TypeScript, and
             // so does a write to a `never` binding, which tsc keeps `never`.
@@ -10820,9 +12468,13 @@ impl Inferer<'_> {
                 TypedExprKind::PostfixUnary {
                     op,
                     target: crate::PostfixTarget::Local {
+                        // A local holding a maybe-missing read is stored as
+                        // `T | undefined`.
+                        // The binding's own type otherwise: a defaulted
+                        // parameter's storage still admits the omission.
+                        target_ty: entry.maybe_missing_storage().unwrap_or(entry.ty),
                         ident: target,
                         boxed: false,
-                        target_ty: entry.ty,
                     },
                 },
                 result_ty,
@@ -10933,6 +12585,8 @@ impl Inferer<'_> {
             .span;
         let rw_op = super::diagnostics::RwOp::Postfix(op);
         let (typed_receiver, receiver_ty) = self.infer_expr(receiver, None)?;
+        let (typed_receiver, receiver_ty) =
+            self.constraint_receiver(typed_receiver, receiver_ty, recv_span)?;
         let target_ty: Type = if let Type::ClassRef { mangled, args, .. } = receiver_ty.peel() {
             let mangled = mangled.clone();
             let class_args = args.clone();
@@ -10966,10 +12620,10 @@ impl Inferer<'_> {
         } else if let Some(fields) = self.assignment_target_fields(&receiver_ty) {
             if let Some(field) = fields.get(&name.name).cloned().or_else(|| {
                 self.resolver()
-                    .index_signature(&receiver_ty)
+                    .index_for_name(&receiver_ty, &name.name)
                     .map(|index| crate::ObjectField {
                         ty: *index.value,
-                        optional: true,
+                        optional: false,
                         readonly: index.readonly,
                         method: false,
                     })
@@ -11020,17 +12674,11 @@ impl Inferer<'_> {
             Type::Error
         };
         if !takes_postfix(&target_ty) {
-            self.error(
-                name.span,
-                format!("postfix `{op_symbol}` expects `number` or `bigint`, found `{target_ty}`",),
-            );
+            self.report_invalid_update(name.span, op_symbol, &target_ty);
         }
         let result_ty = postfix_result_ty(&target_ty);
         if !matches!(target_ty, Type::Error) && !self.postfix_write_fits(&result_ty, &target_ty) {
-            self.error(
-                name.span,
-                super::diagnostics::mismatch_message(&target_ty, &result_ty),
-            );
+            self.error_type_mismatch(name.span, &target_ty, &result_ty, vec![]);
         }
         if let Some(mut path) = self.expr_to_reference_path(
             self.typed_ast
@@ -11040,6 +12688,9 @@ impl Inferer<'_> {
             path.chain
                 .push(narrowing::PathElem::Field(name.name.clone()));
             self.invalidate_for_write(path, name.span);
+        }
+        if self.property_access_may_run_code(&receiver_ty, &name.name) {
+            self.invalidate_globals_after_call(span);
         }
         Ok((
             TypedExprKind::PostfixUnary {
@@ -11084,18 +12735,13 @@ impl Inferer<'_> {
             .map_or_else(|| ty.clone(), |view| view.narrowed_ty.clone());
         self.record_postfix_operand(&name, &operand_ty);
         if !takes_postfix(&operand_ty) {
-            self.error(
-                    name.span,
-                    format!(
-                        "postfix `{op_symbol}` expects `number` or `bigint`, found `{operand_ty}`",
-                    ),
-                );
+            self.report_invalid_update(name.span, op_symbol, &operand_ty);
         }
         let result_ty = postfix_result_ty(&operand_ty);
         if !matches!(ty, Type::Error) && !self.postfix_write_fits(&result_ty, &ty) {
-            self.error(span, super::diagnostics::mismatch_message(&ty, &result_ty));
+            self.error_type_mismatch(span, &ty, &result_ty, vec![]);
         }
-        self.renarrow_global_after_write(&name, &mangled, &ty, result_ty.clone())?;
+        self.renarrow_global_after_write(&name, &mangled, &ty, result_ty.clone(), None)?;
         Ok((
             TypedExprKind::PostfixUnary {
                 op,
@@ -11162,11 +12808,13 @@ impl Inferer<'_> {
             .map_err(super::arena_failure)?
             .span;
         let (typed_receiver, receiver_ty) = self.infer_expr(receiver, None)?;
+        let (typed_receiver, receiver_ty) =
+            self.constraint_receiver(typed_receiver, receiver_ty, recv_span)?;
         let object = receiver_ty.is_structural_object();
         let (typed_index, key_ty) = if object {
             self.infer_object_key(index)?
         } else {
-            self.infer_expr(index, Some(&Type::Number))?
+            self.infer_numeric_index(index)?
         };
         let elem_ty = if object {
             self.object_index_write_type(
@@ -11188,17 +12836,14 @@ impl Inferer<'_> {
         };
         let read_ty = self.index_read_ty(typed_receiver, typed_index, &declared_read)?;
         if !takes_postfix(&read_ty) {
-            self.error(
-                span,
-                format!("postfix `{op_symbol}` expects `number` or `bigint`, found `{read_ty}`",),
-            );
+            self.report_invalid_update(span, op_symbol, &read_ty);
         }
         let result_ty = postfix_result_ty(&read_ty);
         if !matches!(elem_ty, Type::Error) && !self.postfix_write_fits(&result_ty, &elem_ty) {
-            self.error(
-                span,
-                super::diagnostics::mismatch_message(&elem_ty, &result_ty),
-            );
+            self.error_type_mismatch(span, &elem_ty, &result_ty, vec![]);
+        }
+        if object {
+            self.invalidate_globals_after_call(span);
         }
         self.invalidate_index_write(typed_receiver, typed_index, span)?;
         Ok((
@@ -11230,6 +12875,7 @@ impl Inferer<'_> {
         _span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let (typed_cond, cond_ty) = self.infer_expr(cond, None)?;
+        self.absorb_missing_in_test(typed_cond)?;
         let cond_span = self.ast.try_expr(cond).map_err(super::arena_failure)?.span;
         self.check_condition_ty(&cond_ty, cond_span);
         self.check_constant_truthiness(cond)?;
@@ -11238,13 +12884,30 @@ impl Inferer<'_> {
 
         let (true_env, false_env) = self.predicate_envs(typed_cond)?;
 
-        let (typed_then, then_ty) = self.infer_conditional_operand(then_, &true_env, expected)?;
+        let (typed_then, then_ty, then_assigned) =
+            self.infer_conditional_operand(then_, &true_env, expected)?;
         let wrapped_then = self.wrap_narrow_exprs(typed_then, &true_env, then_span)?;
 
-        let (typed_else, else_ty) = self.infer_conditional_operand(else_, &false_env, expected)?;
+        let (typed_else, else_ty, else_assigned) =
+            self.infer_conditional_operand(else_, &false_env, expected)?;
         let else_span = self.ast.try_expr(else_).map_err(super::arena_failure)?.span;
         let wrapped_else = self.wrap_narrow_exprs(typed_else, &false_env, else_span)?;
 
+        let assigned = if matches!(else_ty, Type::Never) || narrowing::is_never_falsy(&cond_ty) {
+            then_assigned
+        } else if matches!(then_ty, Type::Never)
+            || matches!(narrowing::truthy_part(&cond_ty), Type::Never)
+        {
+            else_assigned
+        } else {
+            then_assigned
+                .intersection(&else_assigned)
+                .cloned()
+                .collect()
+        };
+        if let Some(env) = self.narrow_scopes.last_mut() {
+            env.definitely_assigned.extend(assigned);
+        }
         let result_ty = self.ternary_result_type((then_, then_ty), (else_, else_ty), expected)?;
         Ok((
             TypedExprKind::Ternary {
@@ -11344,6 +13007,7 @@ impl Inferer<'_> {
         };
         let diagnostics_before = self.diagnostics.len();
         let errors_before = self.error_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         let outermost = self.soft_context_function_spans.is_none();
         let spans_before = self
             .soft_context_function_spans
@@ -11370,6 +13034,7 @@ impl Inferer<'_> {
             return Ok(hinted);
         }
         self.diagnostics.truncate(diagnostics_before);
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         self.infer_expr_keeping_literals(expr, None, true)
     }
 
@@ -11435,15 +13100,20 @@ impl Inferer<'_> {
         let lhs_context =
             self.left_operand_context(lhs, expected, &[Type::Null, Type::Undefined])?;
         let (typed_lhs, lhs_ty) = self.infer_with_soft_context(lhs, lhs_context)?;
+        // A left side that may be missing is `undefined` here when it is.
+        let lhs_ty = if self.absorb_missing(typed_lhs)? {
+            Type::union(vec![lhs_ty, Type::Undefined])
+        } else {
+            lhs_ty
+        };
         // The right side runs only where the left is `null` or `undefined`.
         let rhs_env = self.nullish_operand_env(typed_lhs)?;
         // An unreachable right side is never the result, so it is not held
         // to the context. Without one, `tags ?? []` and `onDone ?? (() => {})`
         // take their type from the left operand, as in TypeScript; other
         // operands keep their own.
-        let rhs_expected = expected
-            .filter(|_| type_admits_nullish(&lhs_ty, self.resolver()))
-            .cloned();
+        let lhs_may_be_nullish = may_be_nullish(&lhs_ty, self.resolver());
+        let rhs_expected = expected.filter(|_| lhs_may_be_nullish).cloned();
         let fallback_hint = (cannot_be_typed_alone(self.ast, rhs)?
             && !self
                 .ast
@@ -11454,18 +13124,22 @@ impl Inferer<'_> {
                 Type::Error | Type::Null | Type::Undefined | Type::Void
             ))
         .then(|| super::narrowing::strip_nullish(&lhs_ty));
-        let (typed_rhs, rhs_ty) = self.infer_conditional_operand(
+        let (typed_rhs, rhs_ty, assigned) = self.infer_conditional_operand(
             rhs,
             &rhs_env,
             rhs_expected.as_ref().or(fallback_hint.as_ref()),
         )?;
         let rhs_span = self.ast.try_expr(rhs).map_err(super::arena_failure)?.span;
         let typed_rhs = self.wrap_narrow_exprs(typed_rhs, &rhs_env, rhs_span)?;
+        if matches!(lhs_ty.peel(), Type::Null | Type::Undefined)
+            && let Some(env) = self.narrow_scopes.last_mut()
+        {
+            env.definitely_assigned.extend(assigned);
+        }
 
         // A poisoned operand has no knowable nullability, and naming it in the
         // message would print `<error>` at the user.
-        let lhs_decides =
-            !type_admits_nullish(&lhs_ty, self.resolver()) && !matches!(lhs_ty.peel(), Type::Error);
+        let lhs_decides = !lhs_may_be_nullish && !matches!(lhs_ty.peel(), Type::Error);
         // The error for a left side whose syntax is never nullish says the same.
         let reported_constant = self.check_constant_nullishness(lhs)?;
         if lhs_decides && !reported_constant {
@@ -11532,7 +13206,7 @@ impl Inferer<'_> {
         &mut self,
         mut base: ExprId,
         mut parts: Vec<ChainPart>,
-        _expected: Option<&Type>,
+        expected: Option<&Type>,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         // Keep a method's receiver attached when `?.()` starts after its name.
@@ -11561,7 +13235,7 @@ impl Inferer<'_> {
             parts.pop();
             asserts_chain = true;
         }
-        let (kind, ty) = self.infer_chain_steps(base, parts, asserts_chain)?;
+        let (kind, ty) = self.infer_chain_steps(base, parts, asserts_chain, expected)?;
         if !asserts_chain {
             return Ok((kind, ty));
         }
@@ -11588,16 +13262,30 @@ impl Inferer<'_> {
     /// closure-typed receiver; `Call` directly after a `Field` resolving to an
     /// interface method (lowered to `MethodCall`); `NonNull` anywhere.
     /// `asserts_tail`: a `!` follows the chain's last step.
-    fn infer_chain_steps(
+    pub(super) fn infer_chain_steps(
         &mut self,
         base: ExprId,
         parts: Vec<ChainPart>,
         asserts_tail: bool,
+        expected: Option<&Type>,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
-        let (typed_base, base_ty) = self.infer_expr(base, None)?;
+        if let Some(inferred) = self.infer_evolving_chain(base, &parts, asserts_tail)? {
+            return Ok(inferred);
+        }
+        let (typed_base, base_ty) = if matches!(parts.first(), Some(ChainPart::Field { name, .. }) if name.name == "length")
+        {
+            self.infer_array_operation_receiver(base)?
+        } else {
+            self.infer_expr(base, None)?
+        };
+        // A base that may be missing is checked by the `?.` after it. The
+        // chain keeps the type tsc gives it, so the missing value is decided
+        // where the chain goes, as for the base itself; see `missing_reads`.
+        let base_may_miss =
+            parts.first().is_some_and(ChainPart::is_optional) && self.may_be_missing(typed_base);
         // The namespace rejection subsumes the redundancy warning — a namespace
         // receiver is non-nullable too, and two diagnostics for one `?` is noise.
-        if !self.reported_namespace_chain_base(base, &base_ty, &parts)? {
+        if !self.reported_namespace_chain_base(base, &base_ty, &parts)? && !base_may_miss {
             self.warn_redundant_leading_optional(
                 &base_ty,
                 self.ast.try_expr(base).map_err(super::arena_failure)?.span,
@@ -11632,7 +13320,51 @@ impl Inferer<'_> {
                 None => asserts_tail,
             })
             .collect();
-        for (part, asserted) in parts.into_iter().zip(asserted) {
+        // A step whose element or key may be missing gives `undefined` where
+        // the chain's result already has room for it: at the last step, or
+        // before a `?.` that short-circuits on it.
+        let ends_or_short_circuits: Vec<bool> = (0..parts.len())
+            .map(|index| parts.get(index + 1).is_none_or(ChainPart::is_optional))
+            .collect();
+        // Whether the current step's receiver may be a missing value: the
+        // base, or a step before it. A `?.` on it checks it, but adds no
+        // `undefined` to the chain's type, which stays tsc's.
+        let mut receiver_may_miss = base_may_miss;
+        // The steps whose result may be missing and reaches a check: the
+        // `?.` after it, or one around the whole chain for the last step.
+        // Each reads as `T | undefined` once a check takes the chain.
+        let mut missing_steps: Vec<usize> = Vec::new();
+        // Whether a `?.` can short-circuit on a `null` or `undefined` its
+        // receiver's type allows, which adds `undefined` to the chain's type.
+        let mut adds_undefined = false;
+        let part_count = parts.len();
+        let call_expected = expected.map(super::param_defaults::without_undefined);
+        for (index, ((part, asserted), ends_or_short_circuits)) in parts
+            .into_iter()
+            .zip(asserted)
+            .zip(ends_or_short_circuits)
+            .enumerate()
+        {
+            let authored_optional = part.is_optional();
+            let checks_missing_receiver = part.is_optional() && receiver_may_miss;
+            let apparent = self.constraint_receiver_type(&receiver_ty, part.span())?;
+            self.report_unreadable_form(&receiver_ty, &apparent, part.span());
+            if apparent != receiver_ty {
+                // A receiver this step's `?.` checks may be missing: the view
+                // keeps room for `undefined`, which the `?.` then skips.
+                // `receiver_ty` stays the bound, so the chain's type stays
+                // tsc's.
+                let result_ty = if checks_missing_receiver {
+                    Type::union(vec![apparent.clone(), Type::Undefined])
+                } else {
+                    apparent.clone()
+                };
+                typed_parts.push(TypedChainPart::Constraint {
+                    result_ty,
+                    span: part.span(),
+                });
+                receiver_ty = apparent;
+            }
             // A `?.` whose receiver can't be `null` or `undefined` never
             // short-circuits, so it is the plain step and adds no
             // `| undefined`, as in tsc. A method's `?.()` can short-circuit
@@ -11645,12 +13377,17 @@ impl Inferer<'_> {
                 });
             let part = if part.is_optional()
                 && !may_skip_method_call
+                && !checks_missing_receiver
                 && !type_admits_nullish(&receiver_ty, self.resolver())
             {
                 part.as_plain_step()
             } else {
                 part
             };
+            // A receiver whose type also allows `null` or `undefined` can
+            // short-circuit on those too.
+            adds_undefined |= part.is_optional()
+                && (!checks_missing_receiver || type_admits_nullish(&receiver_ty, self.resolver()));
             if part.is_optional() && short_circuit_span.is_none() {
                 short_circuit_span = Some(part.span());
                 self.push_narrow_frame(super::narrowing::NarrowEnv::new());
@@ -11691,19 +13428,69 @@ impl Inferer<'_> {
                 self.reject_nullable_chain_step(&receiver_ty, step_path.as_ref(), &part)?;
                 break;
             }
-            let effective_recv = super::narrowing::strip_nullish(&receiver_ty);
+            let effective_recv = if part.is_optional() {
+                super::narrowing::strip_nullish(&receiver_ty)
+            } else {
+                receiver_ty.clone()
+            };
             // `infer_chain_part` may rewrite the previous part
             // (InterfaceProperty + Call → MethodCall), so it gets
             // `&mut typed_parts` rather than a borrow of the last
             // element. It returns the new part to push and the
             // resulting type.
-            let (mut typed_part, next_ty) = self.infer_chain_part(
+            self.pending_read = None;
+            let part_span = part.span();
+            let invokes = matches!(part, ChainPart::Call { .. });
+            let (mut typed_part, mut next_ty) = self.infer_chain_part(
                 &effective_recv,
                 step_path.as_ref(),
                 part,
                 &mut typed_parts,
                 &mut pending_method,
+                if index + 1 == part_count {
+                    call_expected.as_ref()
+                } else {
+                    None
+                },
             )?;
+            if invokes {
+                self.invalidate_globals_after_call(part_span);
+            }
+            // Static nullability controls inference, but a live property can
+            // later be missing. Preserve authored member short-circuiting for
+            // emission when runtime value tracking widens its receiver.
+            if authored_optional {
+                match &mut typed_part {
+                    TypedChainPart::Field { optional, .. }
+                    | TypedChainPart::Index { optional, .. }
+                    | TypedChainPart::Call { optional, .. }
+                    | TypedChainPart::InterfaceProperty { optional, .. } => *optional = true,
+                    _ => {}
+                }
+            }
+            // Each chain step is a member read, just like a standalone expression:
+            // expand recursive alias back-edges before the next step uses them.
+            next_ty = self
+                .rehydrate_and_evaluate(&next_ty)
+                .map_err(super::type_limit_at(part_span))?;
+            typed_part.set_result_ty(next_ty.clone());
+            let missable = matches!(self.pending_read.take(), Some(PendingRead::Missable))
+                && !asserted
+                && !next_ty.holds_undefined()
+                && !matches!(next_ty.peel(), Type::Error | Type::Never);
+            receiver_may_miss = false;
+            if missable && ends_or_short_circuits {
+                if adds_undefined {
+                    // The chain's result already has room for `undefined`.
+                    next_ty = Type::union(vec![next_ty, Type::Undefined]);
+                    typed_part.set_result_ty(next_ty.clone());
+                } else {
+                    // Its index among the typed parts, which a method call
+                    // folds with its callee.
+                    missing_steps.push(typed_parts.len());
+                    receiver_may_miss = true;
+                }
+            }
             step_path = self.extend_chain_path(step_path, &typed_part)?;
             receiver_ty = self.narrow_step_result(
                 step_path.as_ref(),
@@ -11725,11 +13512,31 @@ impl Inferer<'_> {
 
         // A chain with no step left that can short-circuit has no `undefined`
         // branch to add.
-        let final_ty = if short_circuit_span.is_some() {
+        let final_ty = if adds_undefined {
             Type::union(vec![receiver_ty, Type::Undefined])
         } else {
             receiver_ty
         };
+        if final_ty.holds_undefined() {
+            // The chain's result has room for a missing value's `undefined`.
+            if base_may_miss {
+                self.absorb_missing(typed_base)?;
+            }
+            super::missing_reads::widen_missing_steps(&mut typed_parts, &missing_steps);
+        } else if base_may_miss || !missing_steps.is_empty() {
+            // A chain whose base or a step may find no value is itself a read
+            // a check around it can catch; see `missing_reads`.
+            self.pending_read = Some(PendingRead::Chain(super::missing_reads::MissableChain {
+                base: base_may_miss,
+                steps: missing_steps,
+            }));
+        }
+        for part in &typed_parts {
+            if matches!(part, TypedChainPart::MethodCall { .. }) {
+                self.record_runtime_type_test(part.result_ty())
+                    .map_err(|failure| failure.with_span(part.span()))?;
+            }
+        }
         Ok((
             TypedExprKind::OptionalChain {
                 base: typed_base,
@@ -11750,6 +13557,7 @@ impl Inferer<'_> {
         part: ChainPart,
         typed_parts: &mut Vec<TypedChainPart>,
         pending_method: &mut Option<ChainMethod>,
+        expected: Option<&Type>,
     ) -> Result<(TypedChainPart, Type), CompilerFailure> {
         Ok(match string_key_as_field(self.ast, part)? {
             ChainPart::NonNull { .. } => {
@@ -11762,6 +13570,28 @@ impl Inferer<'_> {
                 optional,
                 span,
             } => {
+                if let Some(index) = array_index_key(&name.name)
+                    && let Some(ty) = numeric_key_element(receiver_ty, index)
+                {
+                    let idx = self.push_synthetic_expr(
+                        TypedExprKind::Number(index),
+                        Type::Number,
+                        name.span,
+                    )?;
+                    if numeric_key_may_miss(receiver_ty, index) {
+                        self.note_missable_read();
+                    }
+                    *pending_method = None;
+                    return Ok((
+                        TypedChainPart::Index {
+                            idx,
+                            optional,
+                            result_ty: ty.clone(),
+                            span,
+                        },
+                        ty,
+                    ));
+                }
                 if self.reject_unsupported_array_call(receiver_ty, &name) {
                     *pending_method = None;
                     let typed_part = TypedChainPart::Field {
@@ -11798,19 +13628,58 @@ impl Inferer<'_> {
                 optional,
                 span,
             } => {
-                let (typed_idx, idx_ty) = if receiver_ty.is_structural_object() {
+                // `o?.[k]` on a type parameter reads `T[K]` by name, as `o[k]`.
+                if self.is_generic_index_receiver(receiver_ty) {
+                    let Some((typed_idx, key_ty)) = self.generic_index_key(receiver_ty, idx)?
+                    else {
+                        return Ok((
+                            TypedChainPart::Index {
+                                idx,
+                                optional,
+                                result_ty: Type::Error,
+                                span,
+                            },
+                            Type::Error,
+                        ));
+                    };
+                    self.invalidate_globals_after_call(span);
+                    let ty = Type::indexed_access(generic_receiver(receiver_ty).clone(), key_ty);
+                    let result_ty = self.chain_read_result_type(&ty);
+                    return Ok((
+                        TypedChainPart::Index {
+                            idx: typed_idx,
+                            optional,
+                            result_ty,
+                            span,
+                        },
+                        ty,
+                    ));
+                }
+                let (typed_idx, idx_ty) = if receiver_ty.is_structural_object()
+                    || matches!(receiver_ty.peel(), Type::ClassRef { .. })
+                {
                     self.infer_object_key(idx)?
                 } else {
                     self.infer_expr(idx, None)?
                 };
                 let idx_span = self.ast.try_expr(idx).map_err(super::arena_failure)?.span;
-                if receiver_ty.is_structural_object() {
-                    let ty = self.object_index_read_type(receiver_ty, &idx_ty, idx_span);
+                if receiver_ty.is_structural_object()
+                    || matches!(receiver_ty.peel(), Type::ClassRef { .. })
+                {
+                    self.invalidate_globals_after_call(span);
+                    let (ty, result_ty) =
+                        if let Some(ty) = self.generic_key_read(receiver_ty, &idx_ty, idx_span) {
+                            let result_ty = self.chain_read_result_type(&ty);
+                            (ty, result_ty)
+                        } else {
+                            let ty = self.object_index_read_type(receiver_ty, &idx_ty, idx_span);
+                            (ty.clone(), ty)
+                        };
                     return Ok((
                         TypedChainPart::Index {
                             idx: typed_idx,
                             optional,
-                            result_ty: ty.clone(),
+                            result_ty,
                             span,
                         },
                         ty,
@@ -11826,31 +13695,43 @@ impl Inferer<'_> {
                     );
                 }
                 let elem_ty = match receiver_ty.peel() {
+                    ty if ty.is_regexp_match_array() => Type::String,
                     Type::Array(elem) => *elem.clone(),
                     Type::Uint8Array => Type::Number,
                     Type::Tuple(elements) => {
-                        match &self.ast.try_expr(idx).map_err(super::arena_failure)?.kind {
-                            ExprKind::Number(n)
-                                if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 =>
-                            {
-                                elements.get(*n as usize).cloned().unwrap_or_else(|| {
-                                    self.error(
-                                        idx_span,
-                                        format!(
-                                            "tuple index {n} out of bounds; tuple has {} elements",
-                                            elements.len()
-                                        ),
-                                    );
-                                    Type::Error
-                                })
+                        let literal_idx =
+                            match &self.ast.try_expr(idx).map_err(super::arena_failure)?.kind {
+                                ExprKind::Number(n)
+                                    if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 =>
+                                {
+                                    Some(*n as usize)
+                                }
+                                _ => None,
+                            };
+                        if elements.is_variadic() {
+                            match literal_idx {
+                                Some(slot) => elements
+                                    .element_at(slot)
+                                    .unwrap_or_else(|| elements.element_union()),
+                                None => elements.element_union(),
                             }
-                            _ => {
+                        } else if let Some(slot) = literal_idx {
+                            elements.get(slot).cloned().unwrap_or_else(|| {
                                 self.error(
                                     idx_span,
-                                    "tuple index must be a non-negative integer literal".into(),
+                                    format!(
+                                        "tuple index {slot} out of bounds; tuple has {} elements",
+                                        elements.len()
+                                    ),
                                 );
                                 Type::Error
-                            }
+                            })
+                        } else {
+                            self.error(
+                                idx_span,
+                                "tuple index must be a non-negative integer literal".into(),
+                            );
+                            Type::Error
                         }
                     }
                     Type::Union(members) if receiver_ty.is_array_like_union() => {
@@ -11867,6 +13748,9 @@ impl Inferer<'_> {
                         Type::Error
                     }
                 };
+                if index_read_may_miss(self.ast, receiver_ty, idx)? {
+                    self.note_missable_read();
+                }
                 (
                     TypedChainPart::Index {
                         idx: typed_idx,
@@ -11879,7 +13763,7 @@ impl Inferer<'_> {
             }
             ChainPart::Call {
                 args,
-                type_args: _,
+                type_args,
                 optional,
                 span,
             } => {
@@ -11897,6 +13781,33 @@ impl Inferer<'_> {
                         )],
                     );
                 }
+                if let Some(method) = &resolved_method
+                    && (!method.sig.overloads.is_empty()
+                        || (type_args.is_some() && method.sig.generics.is_empty())
+                        || self
+                            .find_method(&method.receiver_ty, &method.name)
+                            .is_some_and(|(_, _, iface, _)| {
+                                self.is_runtime_generic_host(&crate::mangle::extend(
+                                    &iface,
+                                    &method.name,
+                                ))
+                            })
+                        || (method.name == "flat"
+                            && method.receiver_ty.interface_routing().is_some_and(
+                                |(owner, _, _, _)| owner == crate::mangle::prelude("Array"),
+                            )))
+                {
+                    return self.infer_instantiated_chain_method_call(
+                        method,
+                        type_args,
+                        args,
+                        typed_parts,
+                        optional,
+                        expected,
+                        span,
+                    );
+                }
+
                 // The call form of a method-level-generic method: genuinely
                 // unimplemented, unlike the bare reference `chain_method_field`
                 // defers to us. Falls through rather than returning so the
@@ -11908,7 +13819,7 @@ impl Inferer<'_> {
                     self.error(
                         m.span,
                         format!(
-                            "optional method `{}` with method-level generics is not yet \
+                            "method `{}` with method-level generics is not yet \
                              supported in chain position",
                             m.name,
                         ),
@@ -11942,6 +13853,20 @@ impl Inferer<'_> {
                             "matched on InterfaceProperty above",
                         ));
                     };
+                    if resolved_method.is_none()
+                        && type_args.as_ref().is_some_and(|args| !args.is_empty())
+                    {
+                        self.error(
+                            span,
+                            "non-generic call expects 0 type arguments".to_string(),
+                        );
+                    }
+                    if resolved_method.is_none()
+                        && let Some(rejected) =
+                            self.reject_generic_chain_call(&fn_ty, &args, optional, span)?
+                    {
+                        return Ok(rejected);
+                    }
                     let Type::Function {
                         params,
                         ret,
@@ -11970,7 +13895,7 @@ impl Inferer<'_> {
                             &ret_ty,
                             CallLift::Method {
                                 receiver_ty: &m.receiver_ty,
-                                name: &name.name,
+                                member: crate::MemberKey::Named(&name.name),
                                 sig: &m.sig,
                             },
                             &args,
@@ -12007,7 +13932,7 @@ impl Inferer<'_> {
                                 optional: true,
                                 result_ty: ret_ty.clone(),
                                 union_signature: None,
-                                span,
+                                span: combined_span,
                             },
                             ret_ty,
                         ));
@@ -12015,8 +13940,9 @@ impl Inferer<'_> {
                     return Ok((
                         TypedChainPart::MethodCall {
                             iface,
-                            name,
+                            member: crate::Member::Named(name),
                             args: typed_args,
+                            type_args: Vec::new(),
                             optional: prop_optional,
                             result_ty: ret_ty.clone(),
                             span: combined_span,
@@ -12025,9 +13951,32 @@ impl Inferer<'_> {
                     ));
                 }
 
+                if let Some(call_part) = self.infer_chain_call_signature(
+                    receiver_ty,
+                    &args,
+                    type_args.clone(),
+                    optional,
+                    span,
+                )? {
+                    return Ok(call_part);
+                }
+
                 // Closure-typed receiver: ordinary `Call` part.
                 let union_signature = self.union_signature_of(receiver_ty, Some(args.len()));
                 let callee_ty = union_signature.as_ref().unwrap_or(receiver_ty);
+                if type_args.as_ref().is_some_and(|args| !args.is_empty())
+                    && matches!(callee_ty.peel(), Type::Function { generics, .. } if generics.is_empty())
+                {
+                    self.error(
+                        span,
+                        "non-generic call expects 0 type arguments".to_string(),
+                    );
+                }
+                if let Some(rejected) =
+                    self.reject_generic_chain_call(callee_ty, &args, optional, span)?
+                {
+                    return Ok(rejected);
+                }
                 let (ret_ty, typed_args) = match callee_ty.peel() {
                     Type::Function {
                         params,
@@ -12066,6 +14015,22 @@ impl Inferer<'_> {
                         (ret_ty, typed_args)
                     }
                 };
+                if super::union_call::union_has_interface_member(receiver_ty)
+                    && union_signature.is_some()
+                {
+                    return Ok((
+                        TypedChainPart::MethodCall {
+                            iface: crate::mangle::prelude("Object"),
+                            member: crate::Member::CallSignature(span),
+                            args: typed_args,
+                            type_args: Vec::new(),
+                            optional,
+                            result_ty: ret_ty.clone(),
+                            span,
+                        },
+                        ret_ty,
+                    ));
+                }
                 (
                     TypedChainPart::Call {
                         args: typed_args,
@@ -12078,6 +14043,297 @@ impl Inferer<'_> {
                 )
             }
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn infer_instantiated_chain_method_call(
+        &mut self,
+        method: &ChainMethod,
+        type_args: Option<Vec<TypeAnnotation>>,
+        args: Vec<ExprId>,
+        typed_parts: &mut Vec<TypedChainPart>,
+        optional: bool,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<(TypedChainPart, Type), CompilerFailure> {
+        let Some((sig, bindings, iface, _)) = self.find_method(&method.receiver_ty, &method.name)
+        else {
+            return Err(
+                super::inference_failure("resolved chain method has no declaration")
+                    .with_span(span),
+            );
+        };
+        let combined_span = match typed_parts.last() {
+            Some(
+                TypedChainPart::InterfaceProperty {
+                    span: field_span, ..
+                }
+                | TypedChainPart::Field {
+                    span: field_span, ..
+                },
+            ) => Span {
+                file: span.file,
+                start: field_span.start.min(span.start),
+                end: field_span.end.max(span.end),
+            },
+            _ => span,
+        };
+        // The synthetic receiver supplies only a type to call inference.
+        // The chain retains and evaluates its real receiver.
+        let receiver = self.push_synthetic_expr(
+            TypedExprKind::Undefined,
+            method.receiver_ty.clone(),
+            combined_span,
+        )?;
+        let (call, ret_ty) = self.infer_generic_method_call(
+            receiver,
+            iface.clone(),
+            crate::Member::Named(Ident {
+                name: method.name.clone(),
+                span: method.span,
+            }),
+            sig,
+            bindings,
+            type_args,
+            args,
+            expected,
+            combined_span,
+        )?;
+        let rest_packed = self.typed_ast.is_rest_packed_call(combined_span);
+        let (args, type_args) = match call {
+            TypedExprKind::MethodCall { args, .. } => (args, Vec::new()),
+            TypedExprKind::GenericMethodCall {
+                args, type_args, ..
+            } => (args.into_iter().map(|arg| arg.expr).collect(), type_args),
+            TypedExprKind::Undefined | TypedExprKind::Null if ret_ty == Type::Error => {
+                (Vec::new(), Vec::new())
+            }
+            _ => {
+                return Err(
+                    super::inference_failure("call inference produced a non-method call")
+                        .with_span(span),
+                );
+            }
+        };
+        let Some(
+            TypedChainPart::InterfaceProperty {
+                name,
+                optional: field_optional,
+                span: field_span,
+                ..
+            }
+            | TypedChainPart::Field {
+                name,
+                optional: field_optional,
+                span: field_span,
+                ..
+            },
+        ) = typed_parts.pop()
+        else {
+            return Err(
+                super::inference_failure("chain method has no preceding field").with_span(span),
+            );
+        };
+        if optional && method.sig.optional {
+            let params = args
+                .iter()
+                .map(|arg| {
+                    self.typed_ast
+                        .try_expr(*arg)
+                        .map(|expr| expr.ty.clone())
+                        .map_err(super::arena_failure)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let function = Type::Function {
+                generics: Default::default(),
+                params,
+                ret: Box::new(ret_ty.clone()),
+                predicate: None,
+                has_rest: rest_packed,
+                optional: 0,
+            };
+            typed_parts.push(TypedChainPart::Field {
+                name,
+                optional: field_optional,
+                result_ty: crate::ObjectField::widen_optional(true, function),
+                span: field_span,
+            });
+            return Ok((
+                TypedChainPart::Call {
+                    args,
+                    optional: true,
+                    result_ty: ret_ty.clone(),
+                    union_signature: None,
+                    span: combined_span,
+                },
+                ret_ty,
+            ));
+        }
+        Ok((
+            TypedChainPart::MethodCall {
+                iface,
+                member: crate::Member::Named(name),
+                args,
+                type_args,
+                optional: field_optional,
+                result_ty: ret_ty.clone(),
+                span: combined_span,
+            },
+            ret_ty,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn infer_overloaded_chain_call(
+        &mut self,
+        receiver_ty: &Type,
+        signature: MethodSig,
+        bindings: BTreeMap<String, Type>,
+        iface: crate::MangledName,
+        args: &[ExprId],
+        type_args: Option<Vec<TypeAnnotation>>,
+        optional: bool,
+        span: Span,
+    ) -> Result<(TypedChainPart, Type), CompilerFailure> {
+        let receiver =
+            self.push_synthetic_expr(TypedExprKind::Undefined, receiver_ty.clone(), span)?;
+        let member = crate::Member::CallSignature(span);
+        let (call, ret_ty) = self.infer_overloaded_method_call(
+            receiver,
+            iface.clone(),
+            member.clone(),
+            signature,
+            bindings,
+            type_args,
+            args.to_vec(),
+            None,
+            span,
+        )?;
+        let args = match call {
+            TypedExprKind::MethodCall { args, .. } => args,
+            TypedExprKind::GenericMethodCall { args, .. } => {
+                args.into_iter().map(|arg| arg.expr).collect()
+            }
+            TypedExprKind::Undefined if ret_ty == Type::Error => Vec::new(),
+            _ => {
+                return Err(super::inference_failure(
+                    "overload inference produced a non-callable chain",
+                )
+                .with_span(span));
+            }
+        };
+        Ok((
+            TypedChainPart::MethodCall {
+                iface,
+                member,
+                args,
+                type_args: Vec::new(),
+                optional,
+                result_ty: ret_ty.clone(),
+                span,
+            },
+            ret_ty,
+        ))
+    }
+
+    fn infer_chain_call_signature(
+        &mut self,
+        receiver_ty: &Type,
+        args: &[ExprId],
+        type_args: Option<Vec<TypeAnnotation>>,
+        optional: bool,
+        span: Span,
+    ) -> Result<Option<(TypedChainPart, Type)>, CompilerFailure> {
+        if matches!(receiver_ty.peel(), Type::Intersection(_))
+            && let Some(signature) = self.resolver().callable_method_signature(receiver_ty)
+        {
+            return self
+                .infer_overloaded_chain_call(
+                    receiver_ty,
+                    signature,
+                    BTreeMap::new(),
+                    crate::mangle::prelude("Object"),
+                    args,
+                    type_args,
+                    optional,
+                    span,
+                )
+                .map(Some);
+        }
+        if !matches!(receiver_ty.peel(), Type::InterfaceRef { .. }) {
+            return Ok(None);
+        }
+        let Some((sig, interface_bindings, iface_mangled, _dispatch)) =
+            self.find_call_signature(receiver_ty)
+        else {
+            return Ok(None);
+        };
+        if !sig.overloads.is_empty() {
+            return self
+                .infer_overloaded_chain_call(
+                    receiver_ty,
+                    sig,
+                    interface_bindings,
+                    iface_mangled,
+                    args,
+                    type_args,
+                    optional,
+                    span,
+                )
+                .map(Some);
+        }
+        if !sig.generics.is_empty() {
+            self.error(
+                span,
+                "optional call signature with method-level generics is not yet \
+                 supported in chain position"
+                    .to_string(),
+            );
+            return self.rejected_chain_call(args, optional, span).map(Some);
+        }
+        if type_args.as_ref().is_some_and(|args| !args.is_empty()) {
+            self.error(
+                span,
+                "non-generic call expects 0 type arguments".to_string(),
+            );
+        }
+        let params: Vec<crate::Param> = sig
+            .params
+            .iter()
+            .map(|p| crate::Param {
+                ty: super::generic::substitute_or_record(
+                    &p.ty,
+                    &interface_bindings,
+                    &self.type_limits,
+                ),
+                ..p.clone()
+            })
+            .collect();
+        let ret_ty =
+            super::generic::substitute_or_record(&sig.ret, &interface_bindings, &self.type_limits);
+        let typed_args = self.bind_param_call_args(
+            &params,
+            &ret_ty,
+            CallLift::Method {
+                receiver_ty,
+                member: crate::MemberKey::Call,
+                sig: &sig,
+            },
+            args,
+            span,
+        )?;
+        Ok(Some((
+            TypedChainPart::MethodCall {
+                iface: iface_mangled,
+                member: crate::Member::CallSignature(span),
+                args: typed_args,
+                type_args: Vec::new(),
+                optional,
+                result_ty: ret_ty.clone(),
+                span,
+            },
+            ret_ty,
+        )))
     }
 
     /// A static-dispatch interface is a namespace, not a value: its binding
@@ -12177,7 +14433,7 @@ impl Inferer<'_> {
         }
         // A poisoned receiver has no knowable nullability, and naming it in the
         // message would print `<error>` at the user.
-        if type_admits_nullish(base_ty, self.resolver()) || matches!(base_ty.peel(), Type::Error) {
+        if may_be_nullish(base_ty, self.resolver()) || matches!(base_ty.peel(), Type::Error) {
             return;
         }
         self.diagnostics.push(crate::Diagnostic {
@@ -12275,13 +14531,12 @@ impl Inferer<'_> {
         Type::Error
     }
 
-    /// `s.field` on a union whose every member carries fields — object types,
-    /// interfaces, classes, or a mix. Accepts iff every member has `field`; the
+    /// `s.field` on a union of object types, interfaces, classes or built-ins.
+    /// Accepts iff every member has `field`; the
     /// result is the canonical union of each member's field type. The members may
     /// lay the field out at different slots, so there is no static index — the
-    /// read goes through the runtime field-name scan over
-    /// `$ObjectShape.field_names`, which class instances carry too (their
-    /// struct's header slots 0-2 are the `$ObjectShape` prefix).
+    /// read resolves by name through the receiver's carrier. Object shapes and
+    /// classes scan `$ObjectShape.field_names`; built-ins call their getter.
     ///
     /// Reports the first member that cannot back the field and returns
     /// `Type::Error`. `receiver_path` anchors the "what killed the narrowing"
@@ -12308,9 +14563,13 @@ impl Inferer<'_> {
             fresh_shapes
         };
         let mut per_member_tys: Vec<Type> = Vec::with_capacity(members.len());
+        let mut through_index_signature = false;
         for m in members {
             match self.union_member_field_read_ty(m, name) {
-                Ok(ty) => per_member_tys.push(ty),
+                Ok(ty) => {
+                    through_index_signature |= self.reads_through_index_signature(m, name);
+                    per_member_tys.push(ty);
+                }
                 Err(_) if is_fresh_literal_member(m, fresh_shapes) => {
                     per_member_tys.push(Type::Undefined);
                 }
@@ -12327,6 +14586,10 @@ impl Inferer<'_> {
                     return Type::Error;
                 }
             }
+        }
+        // A member that backs the name with its index signature may not have it.
+        if through_index_signature {
+            self.note_missable_read();
         }
         Type::union(per_member_tys)
     }
@@ -12449,16 +14712,32 @@ impl Inferer<'_> {
         name: &Ident,
         span: Span,
     ) -> ChainField {
+        if self.property_access_may_run_code(receiver_ty, &name.name) {
+            self.invalidate_globals_after_call(span);
+        }
         if name.name == "length"
             && let Some(length_ty) = tuple_receiver_length_type(receiver_ty)
         {
             return ChainField::property(length_ty, crate::mangle::prelude("Array"));
         }
+        // A union of one interface's instances offers that interface's methods
+        // (see `find_interface_instances_method`); check them before the union
+        // field rule below, which reads only fields.
+        if receiver_ty.interface_instance_union_members().is_some()
+            && let Some(found) = self.chain_method_lookup(receiver_ty, name, span)
+        {
+            return found;
+        }
+        if self.is_composite_callable_member(receiver_ty, &name.name)
+            && let Some(method) = self.chain_method_lookup(receiver_ty, name, span)
+        {
+            return method;
+        }
         match receiver_ty.peel() {
             // An object literal carries the prelude `Object` interface's members
             // (`toJson`, …) beside its own fields, so a miss on the field map is
             // not yet a miss on the receiver.
-            Type::Object { fields, index } => {
+            Type::Object { fields, .. } => {
                 if let Some(f) = fields.get(&name.name) {
                     let ty = if f.optional {
                         Type::union(vec![f.ty.clone(), Type::Undefined])
@@ -12467,7 +14746,8 @@ impl Inferer<'_> {
                     };
                     return ChainField::plain(ty);
                 }
-                if let Some(index) = index {
+                if let Some(index) = self.resolver().index_for_name(receiver_ty, &name.name) {
+                    self.note_missable_read();
                     return ChainField::plain(index.read_ty());
                 }
                 if let Some(found) = self.chain_method_lookup(receiver_ty, name, span) {
@@ -12476,13 +14756,27 @@ impl Inferer<'_> {
                 self.report_missing_object_field(span, receiver_ty, &name.name);
                 ChainField::plain(Type::Error)
             }
+            // A hybrid reads its properties from its object members.
+            Type::Intersection(_) if assignable::is_hybrid(receiver_ty) => {
+                let field = assignable::hybrid_parts(receiver_ty)
+                    .and_then(|(_, mut fields)| fields.remove(&name.name));
+                let Some(f) = field else {
+                    self.report_missing_object_field(span, receiver_ty, &name.name);
+                    return ChainField::plain(Type::Error);
+                };
+                ChainField::plain(f.read_ty())
+            }
             Type::Error => ChainField::plain(Type::Error),
             Type::Unknown => ChainField::plain(Type::Unknown),
             // A union reads the same way it does off a chain; `union_field_read_ty`
             // owns the rule, and this arm exists so `u?.v` and `u.v` agree. A
             // chain receiver is not checked for fresh literals, so
             // `(o || {})?.a` still rejects a field the literal lacks.
-            Type::Union(members) if members.iter().all(Self::is_field_bearing) => {
+            Type::Union(members)
+                if members
+                    .iter()
+                    .all(|member| self.can_read_union_field(member, &name.name)) =>
+            {
                 let ty = self.union_field_read_ty(
                     span,
                     receiver_path,
@@ -12550,13 +14844,21 @@ impl Inferer<'_> {
                 if let Some(found) = self.chain_method_lookup(receiver_ty, name, span) {
                     return found;
                 }
-                if let Some(index) = self.resolver().index_signature(receiver_ty) {
+                if let Some(index) = self.resolver().index_for_name(receiver_ty, &name.name) {
+                    self.note_missable_read();
                     return ChainField::plain(index.read_ty());
                 }
                 self.report_missing_field(span, receiver_ty, &name.name);
                 ChainField::plain(Type::Error)
             }
         }
+    }
+
+    fn is_composite_callable_member(&self, receiver: &Type, member: &str) -> bool {
+        let Some((mangled, _, name, _)) = receiver.interface_routing() else {
+            return false;
+        };
+        matches!(self.resolver().lookup(&mangled, name).map(|symbol| &symbol.kind), Some(crate::TypeKind::Interface { methods, properties, .. }) if methods.contains_key(member) && properties.contains_key(member))
     }
 
     /// The name resolved as a method on `receiver_ty`, in the form a chain step
@@ -12653,7 +14955,7 @@ impl Inferer<'_> {
                 path.chain.push(element);
                 Some(path)
             }
-            TypedChainPart::NonNull { .. } => Some(path),
+            TypedChainPart::NonNull { .. } | TypedChainPart::Constraint { .. } => Some(path),
             TypedChainPart::Call { .. } | TypedChainPart::MethodCall { .. } => None,
         })
     }
@@ -12694,6 +14996,7 @@ impl Inferer<'_> {
                 super::generic::substitute_or_record(&method_sig.ret, bindings, &self.type_limits);
             let has_rest = params.last().is_some_and(|p| p.rest);
             let fn_ty = Type::Function {
+                generics: Default::default(),
                 params: params.iter().map(callable_parameter_type).collect(),
                 ret: Box::new(ret),
                 predicate: None,
@@ -12728,10 +15031,89 @@ impl Inferer<'_> {
     /// and put to the same predicate `infer_as` uses.
     pub(super) fn is_legal_cast_target(&self, source: &Type, target: &Type) -> bool {
         let shape = self.reduce_cast_target(target);
-        if super::assignable::assignable(source, &shape, self.resolver()) {
+        if super::assignable::assignable(source, target, self.resolver())
+            || super::assignable::assignable(source, &shape, self.resolver())
+        {
             return true;
         }
         unsupported_cast_target_reason(&shape, self.resolver(), &mut Vec::new()).is_none()
+    }
+
+    /// A call of `callee`, a value of a generic function type: its type
+    /// arguments are inferred as a generic function's, then bound for the
+    /// call.
+    fn infer_generic_value_call(
+        &mut self,
+        name: Ident,
+        callee: ExprId,
+        signature: MethodSig,
+        call: CallSiteArgs<'_>,
+    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        self.infer_generic_call(
+            name,
+            signature.generics,
+            signature.params,
+            signature.ret,
+            crate::mangle::prelude("@value"),
+            signature.predicate,
+            call.type_args,
+            call.args,
+            call.expected,
+            call.span,
+            super::generic::GenericCallee::Value(callee),
+        )
+    }
+
+    /// Reports a call of a value of a generic function type in an optional
+    /// chain, and returns the part to continue with: the chain doesn't infer
+    /// the call's type arguments, so the closure would run without them. The
+    /// arguments are still inferred, as for other rejected chain calls.
+    fn reject_generic_chain_call(
+        &mut self,
+        callee_ty: &Type,
+        args: &[ExprId],
+        optional: bool,
+        span: Span,
+    ) -> Result<Option<(TypedChainPart, Type)>, CompilerFailure> {
+        if !super::narrowing::strip_nullish(callee_ty).is_generic_function() {
+            return Ok(None);
+        }
+        self.error_with_help(
+            span,
+            format!(
+                "a call of the generic function `{callee_ty}` in an optional chain is not \
+                 supported yet"
+            ),
+            vec![
+                "narrow first and call it outside the chain: `if (o !== undefined) { o.f(x); }`"
+                    .into(),
+            ],
+        );
+        self.rejected_chain_call(args, optional, span).map(Some)
+    }
+
+    /// The part a rejected call in an optional chain continues with: its
+    /// arguments inferred, its result an error.
+    fn rejected_chain_call(
+        &mut self,
+        args: &[ExprId],
+        optional: bool,
+        span: Span,
+    ) -> Result<(TypedChainPart, Type), CompilerFailure> {
+        let args = args
+            .iter()
+            .map(|arg| self.infer_expr(*arg, None).map(|(id, _)| id))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((
+            TypedChainPart::Call {
+                args,
+                optional,
+                result_ty: Type::Error,
+                union_signature: None,
+                span,
+            },
+            Type::Error,
+        ))
     }
 
     /// typecheck `x as T`. Resolves the target, infers the operand, validates the static
@@ -12774,6 +15156,20 @@ impl Inferer<'_> {
             None
         };
         let (inner_id, inner_ty) = self.infer_expr(inner, operand_hint)?;
+        // A generic function value cast to a non-generic function type it
+        // fits is instantiated there, as at any other conversion.
+        if let Some((type_args, target)) = self.instantiation(&inner_ty, &target_ty, span)? {
+            for argument in &type_args {
+                self.record_runtime_type_test(argument)?;
+            }
+            return Ok((
+                TypedExprKind::InstantiateFunction {
+                    value: inner_id,
+                    type_args,
+                },
+                target,
+            ));
+        }
         // Error escape — already in error state; produce a Cast so
         // downstream passes see a sensible node, but don't emit more
         // diagnostics on top.
@@ -12787,16 +15183,21 @@ impl Inferer<'_> {
                 target_ty,
             ));
         }
-        // `assignable` is nominal for `InterfaceRef`; relate (and later check) against the
-        // interface's structural data shape so `unknown`/structurally-compatible sources pass.
+        // Relate against both `target_ty` (so callable sub-interfaces and functions
+        // satisfy weak/callable interface targets) and its reduced structural data shape
+        // (so `unknown` and plain-object sources relate to data-only interfaces).
         let shape = self.reduce_cast_target(&target_ty);
-        let inner_to_target = assignable(&inner_ty, &shape, self.resolver());
-        let target_to_inner = assignable(&shape, &inner_ty, self.resolver());
-        let target_to_widened =
-            assignable(&shape, &widen_assertion_source(&inner_ty), self.resolver());
+        let widened_inner = widen_assertion_source(&inner_ty);
+        let inner_to_target = assignable(&inner_ty, &target_ty, self.resolver())
+            || assignable(&inner_ty, &shape, self.resolver());
+        let target_to_inner = assignable(&target_ty, &inner_ty, self.resolver())
+            || assignable(&shape, &inner_ty, self.resolver());
+        let target_to_widened = assignable(&target_ty, &widened_inner, self.resolver())
+            || assignable(&shape, &widened_inner, self.resolver());
         if !inner_to_target
             && !target_to_inner
             && !target_to_widened
+            && !self.union_members_overlap(&inner_ty, &target_ty)
             && !self.union_members_overlap(&inner_ty, &shape)
         {
             let blockers = optional_vs_required_blockers(&inner_ty, &shape, self.resolver());
@@ -12847,26 +15248,26 @@ impl Inferer<'_> {
         let check = if inner_to_target {
             None
         } else {
-            let shape = self.reduce_enums_to_members(&shape);
-            if let Some(reason) =
-                unsupported_cast_target_reason(&shape, self.resolver(), &mut Vec::new())
-            {
-                let (message, help) = if reason == HOST_BACKED_TARGET {
-                    (
-                        format!("`as` can't produce a `{target_ty}`: {reason}"),
-                        HOST_BACKED_HELP,
-                    )
-                } else {
-                    (
-                        format!("`as` to `{target_ty}` is not yet supported: {reason}"),
-                        "supported targets: primitives (`number`, `string`, `boolean`, \
+            let shape = match self.as_check_shape(&target_ty) {
+                Ok(shape) => shape,
+                Err(reason) => {
+                    let (message, help) = if reason == HOST_BACKED_TARGET {
+                        (
+                            format!("`as` can't produce a `{target_ty}`: {reason}"),
+                            HOST_BACKED_HELP,
+                        )
+                    } else {
+                        (
+                            format!("`as` to `{target_ty}` is not yet supported: {reason}"),
+                            "supported targets: primitives (`number`, `string`, `boolean`, \
                          `null`), `bigint`, arrays, tuples, `Uint8Array`, object shapes \
                          (`{ a: T }`), interfaces, closures, `unknown`, and unions of these",
-                    )
-                };
-                self.error_with_help(span, message, vec![help.to_string()]);
-                return Ok((TypedExprKind::Null, Type::Error));
-            }
+                        )
+                    };
+                    self.error_with_help(span, message, vec![help.to_string()]);
+                    return Ok((TypedExprKind::Null, Type::Error));
+                }
+            };
             Some(Box::new(shape))
         };
         Ok((
@@ -13019,10 +15420,55 @@ impl Inferer<'_> {
     /// Explicit arguments are rejected however they are spelled: directly,
     /// through a namespace, or behind an alias. Accepting them would narrow a
     /// value to an instantiation the test never checked.
+    /// A class test names a class, which is a value, so lowering leaves a
+    /// local interface or alias there under its source name: a class of the
+    /// name wins. With no type of the name at module level, the local type in
+    /// scope is what the name means, renamed to its key.
+    fn local_class_test_target(&self, ty: &TypeAnnotation) -> Option<TypeAnnotation> {
+        let crate::TypeAnnotationKind::Name { name, args } = &ty.kind else {
+            return None;
+        };
+        if self.lookup_named_type(&name.name).is_some() {
+            return None;
+        }
+        let key = self.local_type_in_scope(name)?;
+        // The pass passes a local type its lifted parameters, the leading ones
+        // of its declaration, by their own names.
+        let generics = match &self.lookup_named_type(key)?.kind {
+            crate::TypeKind::Interface { generics, .. }
+            | crate::TypeKind::Alias { generics, .. } => generics.clone(),
+            _ => Default::default(),
+        };
+        let written = crate::lower_local_types::written_type_args(key, &generics).len();
+        let lifted = generics.len().saturating_sub(written);
+        let lifted_args = generics.iter().take(lifted).map(|param| TypeAnnotation {
+            kind: crate::TypeAnnotationKind::Name {
+                name: crate::Ident {
+                    name: param.clone(),
+                    span: name.span,
+                },
+                args: Vec::new(),
+            },
+            span: name.span,
+        });
+        Some(TypeAnnotation {
+            kind: crate::TypeAnnotationKind::Name {
+                name: crate::Ident {
+                    name: key.to_string(),
+                    span: name.span,
+                },
+                args: lifted_args.chain(args.iter().cloned()).collect(),
+            },
+            span: ty.span,
+        })
+    }
+
     pub(super) fn resolve_runtime_class_test(
         &mut self,
         ty: &TypeAnnotation,
     ) -> Result<Type, CompilerFailure> {
+        let local_target = self.local_class_test_target(ty);
+        let ty = local_target.as_ref().unwrap_or(ty);
         // The bare form is resolved first because `resolve_class_reference`
         // would reject its arity before this function saw it.
         if let Some((package, name, mangled, arity)) = self.bare_generic_class_target(ty) {
@@ -13254,9 +15700,12 @@ impl Inferer<'_> {
     /// `InterfaceRef` is rejected by `unsupported_cast_target_reason` when a
     /// runtime check is actually needed. An alias or interface keeps its name
     /// around its reduced body, so a failed check names the type the program
-    /// wrote.
+    /// wrote. A member naming an interface declared after its own (`k: keyof
+    /// B`) stays lazy while declarations bind, so it is evaluated here.
     fn reduce_cast_target(&self, ty: &Type) -> Type {
-        self.reduce_interfaces(ty, true)
+        let reduced = self.reduce_interfaces(ty, true);
+        self.type_limits
+            .type_or_error(super::utility_types::normalize(&reduced, self.resolver()))
     }
 
     fn reduce_interfaces(&self, ty: &Type, cast_target: bool) -> Type {
@@ -13304,7 +15753,9 @@ impl Inferer<'_> {
                 args,
             } => {
                 let data_shape = if seen.iter().any(|n| n == name)
-                    || (cast_target && assignable::is_host_backed_interface(interface))
+                    || (cast_target
+                        && (assignable::is_host_backed_interface(interface)
+                            || interface.is_regexp_match_array()))
                 {
                     None
                 } else {
@@ -13336,17 +15787,20 @@ impl Inferer<'_> {
                         ))
                     })
                     .collect::<Result<_, TypeTooLarge>>()?;
-                let index = self
+                let indexes = self
                     .resolver()
-                    .index_signature(ty)
+                    .index_signatures(ty)
+                    .iter()
                     .map(|i| {
-                        i.try_map_value(|value| {
+                        i.try_map_types(|value| {
                             self.reduce_interfaces_rec(value, cast_target, seen, child, budget)
                         })
                     })
-                    .transpose()?;
+                    .collect::<Result<_, TypeTooLarge>>()?;
                 seen.pop();
+                let (index, more_indexes) = crate::split_index_signatures(indexes);
                 let shape = Type::Object {
+                    more_indexes,
                     index,
                     fields: reduced,
                 };
@@ -13605,7 +16059,7 @@ fn named(
     )
 }
 
-/// Why a cast target holding a host-backed interface such as `fs.Stat` is
+/// Why a cast target holding a host-backed interface such as `http.Response` is
 /// rejected: `as` would have to accept an object of its shape, and reads of one
 /// need the host's backing struct.
 const HOST_BACKED_TARGET: &str = "only the standard library builds values of a host-backed \
@@ -13636,8 +16090,14 @@ fn unsupported_cast_target_reason(
     types: super::assignable::TypeResolver,
     seen: &mut Vec<Type>,
 ) -> Option<&'static str> {
+    // `Uppercase<string>` is a `string` the mapping leaves unchanged, a set no
+    // run-time string test describes.
+    if super::utility_types::symbolic_chain(target_ty).is_some() {
+        return Some("string mapping types have no run-time check");
+    }
     let peeled = target_ty.peel();
     match peeled {
+        Type::TemplateLiteral { .. } => None,
         Type::Number
         | Type::NumberLiteral(_)
         | Type::BigInt
@@ -13656,20 +16116,34 @@ fn unsupported_cast_target_reason(
             "bigint literal types aren't supported as `as` targets — cast to `bigint` \
              and compare the value",
         ),
-        Type::Object { fields, index } => fields
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => fields
             .values()
             .map(|f| &f.ty)
-            .chain(index.iter().map(|i| i.value.as_ref()))
+            .chain(crate::stored_index_signatures(index, more_indexes).map(|i| i.value.as_ref()))
             .find_map(|ty| unsupported_cast_target_reason(ty, types, seen)),
         Type::Array(elem) => unsupported_cast_target_reason(elem, types, seen),
         Type::Tuple(elems) => elems
+            .elements
             .iter()
-            .find_map(|e| unsupported_cast_target_reason(e, types, seen)),
+            .find_map(|e| unsupported_cast_target_reason(e, types, seen))
+            .or_else(|| {
+                let variadic = elems.variadic.as_ref()?;
+                match variadic.ty.peel() {
+                    Type::Array(elem) => unsupported_cast_target_reason(elem, types, seen),
+                    _ => Some("variadic tuple casts require an array spread element"),
+                }
+            }),
         Type::Union(members) => members
             .iter()
             .find_map(|m| unsupported_cast_target_reason(m, types, seen)),
         Type::InterfaceRef { mangled, name, .. } => {
-            if assignable::is_host_backed_interface(peeled) {
+            if peeled.is_regexp_match_array() {
+                None
+            } else if assignable::is_host_backed_interface(peeled) {
                 Some(HOST_BACKED_TARGET)
             } else if types.interface_has_methods(mangled, name) {
                 Some(
@@ -13684,6 +16158,13 @@ fn unsupported_cast_target_reason(
         // A recursion back-edge: expand the alias and check its body once.
         // `seen` breaks the cycle so a re-encounter is assumed supported,
         // matching the per-alias recursive validator codegen emits.
+        // A utility over a type parameter is erased like the parameter.
+        Type::AliasRef { mangled, args, .. }
+            if super::utility_types::utility(mangled).is_some()
+                && args.iter().any(super::utility_types::holds_type_parameter) =>
+        {
+            Some("generic type parameters are erased at runtime")
+        }
         Type::AliasRef { .. } => {
             if seen.iter().any(|s| s == peeled) {
                 return None;
@@ -13700,9 +16181,13 @@ fn unsupported_cast_target_reason(
         Type::NumberEnum { .. } | Type::StringEnum { .. } => {
             Some("enum targets need a per-variant value check at runtime")
         }
-        Type::TypeVar(_) | Type::GenericParam { .. } => {
-            Some("generic type parameters are erased at runtime")
-        }
+        Type::TypeVar(_)
+        | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. } => Some("generic type parameters are erased at runtime"),
+        Type::Intersection(_) => Some("intersection types have no run-time check"),
         Type::Never => Some("`never` has no runtime values"),
         Type::Error => None,
         Type::Alias { ty: underlying, .. }
@@ -13719,6 +16204,7 @@ pub(super) fn enum_variant_help<'a>(
     enum_name: &str,
     variant_names: impl Iterator<Item = &'a String>,
 ) -> Vec<String> {
+    let enum_name = display_type_name(enum_name);
     let list: Vec<String> = variant_names
         .map(|v| format!("`{enum_name}.{v}`"))
         .collect();
@@ -13752,7 +16238,11 @@ fn contextual_literal_type(
         return Ok(ty);
     };
     let (
-        Type::Object { index, mut fields },
+        Type::Object {
+            index,
+            more_indexes,
+            mut fields,
+        },
         Type::Object {
             fields: context_fields,
             ..
@@ -13773,7 +16263,11 @@ fn contextual_literal_type(
         };
         slot.ty = contextual_literal_type(ast, field.value, slot.ty.clone(), &context_field.ty)?;
     }
-    Ok(Type::Object { index, fields })
+    Ok(Type::Object {
+        index,
+        more_indexes,
+        fields,
+    })
 }
 
 /// Whether [`contextual_literal_type`] may put a literal type back into
@@ -13808,13 +16302,113 @@ fn admits_literal_of(context: &Type, literal: &Type) -> bool {
 /// (`"-1"`, `"1.5"`, `"NaN"`) any element, its number index.
 fn tuple_key_element(tuple: &crate::types::TupleType, slot: Option<usize>) -> Option<Type> {
     if let Some(slot) = slot {
-        return tuple.elements.get(slot).cloned();
+        return tuple.element_at(slot);
     }
-    let mut elements = tuple.elements.clone();
+    let mut elements = vec![tuple.element_union()];
     if tuple.optional > 0 {
         elements.push(Type::Undefined);
     }
     Some(Type::union(elements))
+}
+
+/// Whether an index read of `receiver` at `index` may find no element: any
+/// read of an array (alone or in a union with tuples), string or
+/// `Uint8Array`, and a regex match group other than the whole match `[0]`,
+/// whose group may not have taken part. A tuple's index is a literal the
+/// typechecker has already checked against its arity.
+fn index_read_may_miss(
+    ast: &crate::Ast,
+    receiver: &Type,
+    index: ExprId,
+) -> Result<bool, CompilerFailure> {
+    let receiver = receiver.peel();
+    if receiver.is_regexp_match_array() {
+        let whole_match = matches!(
+            ast.try_expr(peel_parens(ast, index)?).map_err(super::arena_failure)?.kind,
+            ExprKind::Number(n) if n == 0.0
+        );
+        return Ok(!whole_match);
+    }
+    Ok(match receiver {
+        Type::Array(_) | Type::Uint8Array => true,
+        Type::Union(members) => members.iter().any(|member| {
+            matches!(member.peel(), Type::Array(_))
+                || matches!(member.peel(), Type::Tuple(tuple) if tuple.is_variadic())
+        }),
+        Type::Tuple(tuple) if tuple.is_variadic() => {
+            let guaranteed_prefix = tuple.required_prefix_len();
+            !matches!(
+                ast.try_expr(peel_parens(ast, index)?)
+                    .map_err(super::arena_failure)?
+                    .kind,
+                ExprKind::Number(n)
+                    if n.is_finite()
+                        && n.fract() == 0.0
+                        && n >= 0.0
+                        && (n as usize) < guaranteed_prefix
+            )
+        }
+        Type::Tuple(_) => false,
+        other => other.is_string_shaped(),
+    })
+}
+
+/// Whether `receiver["<index>"]`, a numeric key read, may find no element,
+/// as [`index_read_may_miss`] decides for an index.
+fn numeric_key_may_miss(receiver: &Type, index: f64) -> bool {
+    match receiver.peel() {
+        ty if ty.is_regexp_match_array() => index != 0.0,
+        Type::Tuple(tuple) if tuple.is_variadic() => {
+            let guaranteed_prefix = tuple.required_prefix_len();
+            !(index.is_finite()
+                && index.fract() == 0.0
+                && index >= 0.0
+                && (index as usize) < guaranteed_prefix)
+        }
+        Type::Tuple(_) => false,
+        Type::Union(members) => members.iter().any(|member| {
+            matches!(member.peel(), Type::Array(_))
+                || matches!(member.peel(), Type::Tuple(tuple) if tuple.is_variadic())
+        }),
+        _ => true,
+    }
+}
+
+fn numeric_key_element(receiver_ty: &Type, index: f64) -> Option<Type> {
+    let slot = (index >= 0.0 && index.fract() == 0.0).then_some(index as usize);
+    let elem_ty = match receiver_ty.peel() {
+        // A match group reads as `string` too; see `index_read_may_miss`.
+        _ if receiver_ty.is_string_shaped() || receiver_ty.is_regexp_match_array() => Type::String,
+        Type::Array(elem) => (**elem).clone(),
+        Type::Uint8Array => Type::Number,
+        // A tuple has no element at a key that names no slot, as tsc
+        // reports.
+        Type::Tuple(tuple) => tuple.element_at(slot?)?,
+        // A union of arrays and tuples reads each member's element, as
+        // `infer_index_access` does with a numeric literal. With an
+        // array among them, a key that names no slot reads the number
+        // index every member has.
+        Type::Union(members) if receiver_ty.is_array_like_union() => {
+            if slot.is_none()
+                && !members
+                    .iter()
+                    .any(|member| matches!(member.peel(), Type::Array(_)))
+            {
+                return None;
+            }
+            let elements: Option<Vec<Type>> = members
+                .iter()
+                .map(|member| match member.peel() {
+                    Type::Array(elem) => Some((**elem).clone()),
+                    Type::Tuple(tuple) => tuple_key_element(tuple, slot),
+                    _ => None,
+                })
+                .collect();
+            Type::union(elements?)
+        }
+        _ => return None,
+    };
+    Some(elem_ty)
 }
 
 /// The number a numeric key names, as tsc reads one: a key that is a
@@ -13842,7 +16436,7 @@ pub(super) fn string_key_name(
 
 /// `o["m"](…)` calls method `m`, exactly as `o.m(…)` does: every call path in
 /// `infer_call` dispatches on a `FieldAccess` callee.
-fn string_key_callee_as_field(
+pub(super) fn string_key_callee_as_field(
     ast: &crate::Ast,
     callee: ExprId,
 ) -> Result<ExprKind, CompilerFailure> {
@@ -13974,6 +16568,7 @@ fn plain_object_fields(ty: &Type) -> Option<&ObjectFields> {
         Type::Object {
             fields,
             index: None,
+            ..
         } => Some(fields),
         _ => None,
     }
@@ -14016,7 +16611,7 @@ fn is_empty_object_literal(ast: &crate::Ast, expr: ExprId) -> Result<bool, Compi
 fn has_only_optional_fields(ty: &Type) -> bool {
     matches!(
         ty.peel(),
-        Type::Object { fields, index: None } if fields.values().all(|field| field.optional)
+        Type::Object { fields, index: None, .. } if fields.values().all(|field| field.optional)
     )
 }
 
@@ -14040,15 +16635,6 @@ fn empty_array_cast_hint(ty: &Type) -> Option<&Type> {
     }
 }
 
-/// How a mismatch message names the elements a later one failed to match.
-fn matched_elements(running_is_first: bool) -> &'static str {
-    if running_is_first {
-        "matching first element"
-    } else {
-        "matching the elements before it"
-    }
-}
-
 /// Where a function literal's context comes from (see
 /// [`Inferer::arrow_context`]).
 struct ArrowContext {
@@ -14062,19 +16648,34 @@ struct ArrowContext {
     own_expected: Option<Type>,
 }
 
+struct ContextualFunctionHint {
+    params: Vec<Type>,
+    /// Indices of trailing fixed parameters in `params` that the contextual
+    /// function signature marks optional.
+    optional_range: std::ops::Range<usize>,
+    ret: Type,
+}
+
+impl ContextualFunctionHint {
+    fn is_param_optional(&self, index: usize) -> bool {
+        self.optional_range.contains(&index)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ElementJoin {
-    /// Whether a later element may widen the element type to its own, or by
-    /// the `null`/`undefined` it adds.
+    /// Whether a later element may widen the element type: to its own, by the
+    /// `null`/`undefined` it adds, or to the union of both.
     widens: bool,
-    /// Whether elements that don't fit one another join as a union, which
-    /// the literal reduces and normalizes once every element is typed.
-    joins_as_union: bool,
+    /// Whether an element that reported an error still joins as a union with
+    /// elements it doesn't fit, as in an array of object literals or of arrays
+    /// of them, which settles its type once every element is typed.
+    joins_errored_element: bool,
 }
 
 /// A method `find_method` found: its signature, the receiver's type arguments,
 /// its interface and its dispatch.
-type FoundMethod = (
+pub(super) type FoundMethod = (
     MethodSig,
     BTreeMap<String, Type>,
     crate::MangledName,
@@ -14092,19 +16693,12 @@ struct StringOrArrayMethods {
 /// A method call's parts after its callee: what dispatch needs once the
 /// receiver is typed.
 #[derive(Clone)]
-struct MethodCallSite<'a> {
-    name: Ident,
-    type_args: Option<Vec<TypeAnnotation>>,
-    args: Vec<ExprId>,
-    expected: Option<&'a Type>,
-    span: Span,
-}
-
-#[derive(Clone, Copy)]
-struct ElementMismatch {
-    hint_pins_element_ty: bool,
-    running_is_first: bool,
-    already_errored: bool,
+pub(super) struct MethodCallSite<'a> {
+    pub(super) member: crate::Member,
+    pub(super) type_args: Option<Vec<TypeAnnotation>>,
+    pub(super) args: Vec<ExprId>,
+    pub(super) expected: Option<&'a Type>,
+    pub(super) span: Span,
 }
 
 /// For each member of an object literal, the names of the fields a later
@@ -14202,33 +16796,17 @@ pub(super) fn cannot_be_typed_alone(ast: &crate::Ast, id: ExprId) -> Result<bool
     )
 }
 
-/// The types a block body's returns contribute to its return type, as tsc
-/// infers it from their union. Literals of one primitive form their union
-/// (`if (b) return 1; return 2;` returns `1 | 2`), beside the `null` or
-/// `undefined` a path returns. Every other mix widens each fresh literal, as
-/// does a union that is a single literal type: `if (b) return 1; return 1;`
-/// returns `number`.
+/// Preserve primitive literals in a union of returns (`number | "neg"`),
+/// while a single fresh literal still widens. Object fields retain the
+/// widening determined when their expressions were inferred.
 fn returned_value_types(returned: Vec<super::ReturnedValue>) -> Vec<(Type, Span)> {
     let returned_union = Type::union(returned.iter().map(|value| value.ty.clone()).collect());
-    let is_nullish = |ty: &Type| matches!(ty.peel(), Type::Undefined | Type::Null | Type::Void);
-    let Some(first_value) = returned.iter().find(|value| !is_nullish(&value.ty)) else {
-        return widened_returns(returned);
-    };
-    let span = first_value.span;
-    let shared_literal_base = first_value.ty.literal_base();
-    let literals_of_one_primitive = shared_literal_base.is_some()
-        && returned
-            .iter()
-            .all(|value| is_nullish(&value.ty) || value.ty.literal_base() == shared_literal_base);
-    if returned_union.peel().is_literal_type() || !literals_of_one_primitive {
+    if returned_union.peel().is_literal_type() {
         return widened_returns(returned);
     }
-    let (nullish, values): (Vec<_>, Vec<_>) = returned
+    returned
         .into_iter()
-        .partition(|value| is_nullish(&value.ty));
-    let union = Type::union(values.into_iter().map(|value| value.ty).collect());
-    std::iter::once((union, span))
-        .chain(nullish.into_iter().map(|value| (value.ty, value.span)))
+        .map(|value| (value.ty, value.span))
         .collect()
 }
 
@@ -14245,7 +16823,12 @@ fn widened_returns(returned: Vec<super::ReturnedValue>) -> Vec<(Type, Span)> {
 /// field replaces, takes any value.
 fn spread_source_context(ty: &Type, overwritten: &std::collections::BTreeSet<String>) -> Type {
     match ty.peel() {
-        Type::Object { index, fields } => Type::Object {
+        Type::Object {
+            index,
+            more_indexes,
+            fields,
+        } => Type::Object {
+            more_indexes: more_indexes.clone(),
             index: index.clone(),
             fields: fields
                 .iter()
@@ -14374,7 +16957,7 @@ pub(super) fn literal_comparison_type(
     })
 }
 
-fn tuple_receiver_length_type(receiver: &Type) -> Option<Type> {
+pub(super) fn tuple_receiver_length_type(receiver: &Type) -> Option<Type> {
     match receiver.peel() {
         Type::Tuple(tuple) => Some(tuple_length_type(tuple)),
         Type::Union(members) => members
@@ -14390,6 +16973,9 @@ fn tuple_receiver_length_type(receiver: &Type) -> Option<Type> {
 }
 
 fn tuple_length_type(tuple: &crate::types::TupleType) -> Type {
+    if tuple.is_variadic() {
+        return Type::Number;
+    }
     Type::union(
         (tuple.required_len()..=tuple.len())
             .map(|length| Type::NumberLiteral(crate::types::LiteralF64(length as f64)))
@@ -14452,7 +17038,81 @@ fn append_tuple_literal_types(
     Ok(crate::types::TupleType {
         elements,
         optional: length.saturating_sub(required),
+        variadic: None,
     })
+}
+
+impl Inferer<'_> {
+    /// `ty`, a declaration's signature as a function type, with the
+    /// declaration's own type parameters. A name that shadows a type
+    /// parameter in scope is renamed, so the type keeps the bound-name
+    /// contract of `Type::Function`.
+    pub(super) fn with_function_generics(
+        &mut self,
+        ty: Type,
+        generics: &crate::GenericParameters,
+    ) -> Type {
+        if generics.is_empty() {
+            return ty;
+        }
+        let mut renames = BTreeMap::new();
+        let mut names = Vec::with_capacity(generics.len());
+        for name in &generics.names {
+            let fresh = self.fresh_function_type_parameter(name, &names);
+            if &fresh != name {
+                renames.insert(name.clone(), Type::TypeVar(fresh.clone()));
+            }
+            names.push(fresh);
+        }
+        let rename =
+            |ty: &Type| super::generic::substitute_or_record(ty, &renames, &self.type_limits);
+        let mut constraints = BTreeMap::new();
+        for (name, fresh) in generics.names.iter().zip(&names) {
+            if let Some(bound) = generics.constraints.get(name) {
+                constraints.insert(fresh.clone(), rename(bound));
+            }
+        }
+        rename(&ty).with_type_parameters(crate::GenericParameters {
+            names,
+            constraints: Box::new(constraints),
+        })
+    }
+
+    /// The name a function type's own type parameter `name` takes: itself,
+    /// unless it shadows a type parameter in scope or one of `taken`, then
+    /// `name_1`, `name_2`, …. This keeps the `Type::Function` bound-name
+    /// contract: a function type's type parameters differ from every type
+    /// parameter around it.
+    pub(super) fn fresh_function_type_parameter(&self, name: &str, taken: &[String]) -> String {
+        let mut fresh = name.to_string();
+        let mut suffix = 0u32;
+        while self.is_generic_in_scope(&fresh)
+            || self.lookup_body_gp(&fresh).is_some()
+            || taken.iter().any(|taken| taken == &fresh)
+        {
+            suffix = suffix.saturating_add(1);
+            fresh = format!("{name}_{suffix}");
+        }
+        fresh
+    }
+}
+
+/// The type of a top-level function read as a value. The rest flag comes from
+/// the signature, so a reference (`const f = sum;`) keeps its variadic shape
+/// for its callers.
+fn function_value_type(
+    params: &[crate::Param],
+    ret: &Type,
+    predicate: Option<&crate::TypePredicate>,
+) -> Type {
+    Type::Function {
+        generics: Default::default(),
+        params: params.iter().map(callable_parameter_type).collect(),
+        ret: Box::new(ret.clone()),
+        predicate: predicate.cloned().map(Box::new),
+        has_rest: params.last().is_some_and(|p| p.rest),
+        optional: crate::package_declaration::optional_parameter_count(params),
+    }
 }
 
 pub(super) fn callable_parameter_type(param: &crate::Param) -> Type {
@@ -14733,7 +17393,9 @@ fn interpolates_at_run_time(ty: &Type) -> bool {
             matches!(member.peel(), Type::Undefined | Type::Void)
                 || interpolates_at_run_time(member)
         }),
-        _ => false,
+        // `keyof T`, `T[K]` and a utility over `T` (`Exclude<keyof T, K>`)
+        // hold what an instantiation holds.
+        form => form.is_type_operator(),
     }
 }
 
@@ -14774,6 +17436,16 @@ fn has_to_string(ty: &Type) -> bool {
 }
 
 type ObjectFields = BTreeMap<String, crate::ObjectField>;
+
+/// The index signatures a spread source gives (see
+/// `Inferer::spread_source_signatures`).
+pub(super) struct SpreadSignatures {
+    /// The signatures the spread result keeps.
+    pub(super) kept: Vec<crate::IndexSignature>,
+    /// Every signature an alternative has: a key it admits may overwrite an
+    /// earlier field.
+    pub(super) all: Vec<crate::IndexSignature>,
+}
 
 /// The fields a spread copies. `by_name`: the source has no one layout, so each
 /// field is found by name at run time.
@@ -14864,19 +17536,21 @@ fn collect_union_members(ty: &Type, out: &mut Vec<Type>) {
     }
 }
 
-/// One object type a spread's source may be, with its string index
-/// signature's value type when it has one.
+/// One object type a spread's source may be, with its index signatures.
 #[derive(PartialEq)]
 struct SpreadAlternative {
     fields: ObjectFields,
-    index_value: Option<Type>,
+    indexes: Vec<crate::IndexSignature>,
 }
 
 /// The fields of a spread whose source is one of several object types: every
 /// field any of them has, optional where some lack it or have it optional. An
 /// alternative with an index signature can hold a field it doesn't name, so
 /// that field may also hold the index signature's value type.
-fn merge_spread_alternatives(alternatives: &[SpreadAlternative]) -> ObjectFields {
+fn merge_spread_alternatives(
+    alternatives: &[SpreadAlternative],
+    limits: &crate::type_size::TypeLimits,
+) -> ObjectFields {
     let names: std::collections::BTreeSet<&String> = alternatives
         .iter()
         .flat_map(|alternative| alternative.fields.keys())
@@ -14893,7 +17567,15 @@ fn merge_spread_alternatives(alternatives: &[SpreadAlternative]) -> ObjectFields
             let index_values = alternatives
                 .iter()
                 .filter(|alternative| !alternative.fields.contains_key(name))
-                .filter_map(|alternative| alternative.index_value.clone());
+                .flat_map(|alternative| {
+                    alternative
+                        .indexes
+                        .iter()
+                        .filter(|index| {
+                            crate::property_keys::matches_name(&index.key, name, limits)
+                        })
+                        .map(|index| (*index.value).clone())
+                });
             let ty = Type::union(
                 present
                     .iter()
@@ -14934,6 +17616,22 @@ fn unresolved_ref(ident: Ident) -> (TypedExprKind, Type) {
         },
         Type::Error,
     )
+}
+
+/// The arguments of a call site, passed on together.
+struct CallSiteArgs<'e> {
+    type_args: Option<Vec<crate::TypeAnnotation>>,
+    args: Vec<ExprId>,
+    expected: Option<&'e Type>,
+    span: Span,
+}
+
+/// The signature of `ty` when it is a generic function type.
+fn generic_value_signature(ty: &Type) -> Option<MethodSig> {
+    if !ty.is_generic_function() {
+        return None;
+    }
+    MethodSig::from_function_type(ty, false)
 }
 
 #[cfg(test)]
@@ -15036,55 +17734,76 @@ mod tests {
         run_with_packages(source, &[&session])
     }
 
-    /// Every `session.get` call in `ta`, as (has a structural `check`, the
-    /// inner call's `return_cast`).
-    fn session_get_shapes(ta: &TypedAst) -> Vec<(bool, Option<Type>)> {
+    /// Every `session.get` call in `ta`, as (is wrapped in a `Cast`, its type
+    /// arguments, its `return_cast`).
+    fn session_get_calls(ta: &TypedAst) -> Vec<(bool, Vec<Type>, Option<Type>)> {
+        let mut wrapped = std::collections::BTreeSet::new();
+        for i in 0..ta.exprs_len() {
+            if let TypedExprKind::Cast { value, .. } =
+                &ta.try_expr(crate::ExprId(i as u32)).unwrap().kind
+            {
+                wrapped.insert(*value);
+            }
+        }
         let mut out = Vec::new();
         for i in 0..ta.exprs_len() {
-            let expr = ta.try_expr(crate::ExprId(i as u32)).unwrap();
-            let TypedExprKind::Cast { value, check, .. } = &expr.kind else {
-                continue;
-            };
+            let id = crate::ExprId(i as u32);
+            let expr = ta.try_expr(id).unwrap();
             let TypedExprKind::GenericCall {
                 mangled,
+                type_args,
                 return_cast,
                 ..
-            } = &ta.try_expr(*value).unwrap().kind
+            } = &expr.kind
             else {
                 continue;
             };
             if crate::stdlib::session::declaration::is_checked_get(mangled) {
-                out.push((check.is_some(), return_cast.clone()));
+                out.push((
+                    wrapped.contains(&id),
+                    type_args.clone(),
+                    return_cast.clone(),
+                ));
             }
         }
         out
     }
 
-    /// The soundness invariant of the checked read: a `get<T>` must lower to a
-    /// `Cast` that carries a structural check, and the call it wraps must NOT
-    /// carry a `return_cast` — that is a `ref.cast`, a representation-only
-    /// narrow that verifies nothing and traps uncatchably on a stored `null`.
+    /// The soundness invariant of the checked read: a `get<T>` is a plain
+    /// generic call whose type argument is `T` — its descriptor's predicate is
+    /// what the host tests the stored value against — with no `Cast` around
+    /// it, since the host throws before a mismatch reaches the guest, and its
+    /// `return_cast` is the `T | undefined` slot the host returns into.
     #[test]
-    fn typed_session_get_is_a_checked_cast_and_never_a_return_cast() {
+    fn typed_session_get_passes_t_and_is_not_wrapped_in_a_cast() {
         let src = "import session from \"submilli:session\"; \
                    interface P { step: number; } \
                    function main(): void { const p = session.get<P>(\"k\"); }";
         let (ta, diags) = run_with_session(src);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
 
-        let shapes = session_get_shapes(&ta);
-        assert_eq!(shapes.len(), 1, "expected one wrapped get, got {shapes:?}");
-        assert!(shapes[0].0, "get<P> lost its structural check: {shapes:?}");
-        assert_eq!(
-            shapes[0].1, None,
-            "get<P> kept an unsound return_cast: {shapes:?}",
+        let shapes = session_get_calls(&ta);
+        assert_eq!(shapes.len(), 1, "expected one get, got {shapes:?}");
+        let (wrapped, type_args, return_cast) = &shapes[0];
+        assert!(
+            !wrapped,
+            "get<P> is verified by the host, not by a cast around it"
+        );
+        assert!(
+            matches!(type_args.as_slice(), [Type::InterfaceRef { name, .. }] if name == "P"),
+            "get<P> passes `P` as its one type argument: {type_args:?}",
+        );
+        assert!(
+            matches!(return_cast, Some(Type::Union(_))),
+            "get<P> returns into its `P | undefined` slot: {return_cast:?}",
         );
     }
 
-    /// No raw `GenericCall` on `session.get` may survive with a `return_cast`,
-    /// whichever import form produced it.
+    /// The same invariant across every import form: the gate matches the
+    /// package-export mangled name, so an alias, a named import, and a
+    /// namespace import all land on the checked path.
     #[test]
-    fn no_import_form_of_session_get_keeps_a_return_cast() {
+    fn every_import_form_of_session_get_is_a_checked_read() {
         let src = "import session from \"submilli:session\"; \
                    import kv from \"submilli:session\"; \
                    import { get } from \"submilli:session\"; \
@@ -15095,26 +17814,11 @@ mod tests {
                      const c = get<P>(\"k\"); }";
         let (ta, diags) = run_with_session(src);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
-        assert_eq!(
-            session_get_shapes(&ta),
-            vec![(true, None), (true, None), (true, None)],
-            "every import form must produce a checked, uncast get",
-        );
-
-        for i in 0..ta.exprs_len() {
-            let expr = ta.try_expr(crate::ExprId(i as u32)).unwrap();
-            if let TypedExprKind::GenericCall {
-                mangled,
-                return_cast,
-                ..
-            } = &expr.kind
-                && crate::stdlib::session::declaration::is_checked_get(mangled)
-            {
-                assert_eq!(
-                    *return_cast, None,
-                    "a session.get GenericCall kept a return_cast",
-                );
-            }
+        let shapes = session_get_calls(&ta);
+        assert_eq!(shapes.len(), 3, "{shapes:?}");
+        for (wrapped, type_args, _) in &shapes {
+            assert!(!wrapped, "{shapes:?}");
+            assert_eq!(type_args.len(), 1, "{shapes:?}");
         }
     }
 
@@ -15142,19 +17846,15 @@ mod tests {
         );
     }
 
-    /// A user generic parameter is erased, so it cannot be a check target.
+    /// A generic forwards its own `T`: the call passes the caller's descriptor,
+    /// whose predicate tests the type the caller named.
     #[test]
-    fn erased_type_parameter_is_rejected() {
+    fn a_generic_forwards_its_type_parameter_to_session_get() {
         let src = "import session from \"submilli:session\"; \
-                   function load<T>(k: string): T { return session.get<T>(k); } \
+                   function load<T>(k: string): T | undefined { return session.get<T>(k); } \
                    function main(): void { const n = load<number>(\"k\"); }";
         let (_, diags) = run_with_session(src);
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("erased at runtime")),
-            "expected the erasure rejection, got: {diags:?}",
-        );
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
     }
 
     /// The narrowing hint may only fire when dropping `null` actually makes the
@@ -15182,14 +17882,23 @@ mod tests {
     #[test]
     fn narrowing_hint_fires_when_a_guard_would_fix_the_operator() {
         let src = "function main(): void { \
-                   let v: string | null = \"a\"; \
-                   if (v !== null) { const f = (): string => v + \"!\"; v = null; } }";
+                   let v: number | null = 1; \
+                   if (v !== null) { const f = (): number => v + 1; v = null; } }";
         let (_, diags) = run(src);
         assert!(
             diags
                 .iter()
                 .any(|d| d.help.iter().any(|h| h.contains("closure boundary"))),
             "expected the narrowing hint, got: {diags:?}",
+        );
+    }
+
+    #[test]
+    fn nullable_string_concatenation_needs_no_guard_across_a_closure() {
+        run_clean(
+            "function main(): void { \
+             let v: string | null = \"a\"; \
+             if (v !== null) { const f = (): string => v + \"!\"; v = null; } }",
         );
     }
 
@@ -15378,42 +18087,13 @@ mod tests {
     }
 
     #[test]
-    fn string_plus_boolean_points_at_the_boolean_in_a_chain() {
-        let source = r#"
-            interface Entry { path: string; dir: boolean; }
-            function line(e: Entry): string { return e.path + " " + e.dir; }
-        "#;
-        let (_, diags) = run(source);
-        assert_eq!(diags.len(), 1, "{diags:?}");
-        assert_eq!(
-            diags[0].message,
-            "`+` not defined for `string` and `boolean`"
-        );
-        let span = diags[0].span;
-        assert_eq!(&source[span.start as usize..span.end as usize], "e.dir");
-        assert_eq!(
-            diags[0].help,
-            vec![
-                "`+` converts only a number or an `Error` onto a string; write `String(e.dir)` to concatenate"
-            ]
-        );
-    }
-
-    #[test]
-    fn string_plus_assign_boolean_names_the_fix() {
-        let (_, diags) =
-            run(r#"function f(s: string, flag: boolean): string { s += flag; return s; }"#);
-        assert_eq!(diags.len(), 1, "{diags:?}");
-        assert_eq!(
-            diags[0].message,
-            "`+=` not defined for `string` and `boolean`"
-        );
-        assert_eq!(
-            diags[0].help,
-            vec![
-                "`+` converts only a number or an `Error` onto a string; write `String(flag)` to concatenate"
-            ]
-        );
+    fn string_plus_boolean_and_compound_assignment() {
+        let (_, diags) = run(r#"function f(flag: boolean): string {
+            let s = "seen: " + flag;
+            s += flag;
+            return flag + s;
+        }"#);
+        assert!(diags.is_empty(), "{diags:?}");
     }
 
     #[test]
@@ -15434,6 +18114,52 @@ mod tests {
     }
 
     #[test]
+    fn array_spread_mismatch_keeps_the_source_type_and_span() {
+        for source_type in [
+            "string[]",
+            "readonly string[]",
+            "[string, string]",
+            "string[] | boolean[]",
+        ] {
+            let source =
+                format!("function f(source: {source_type}): number[] {{ return [...source]; }}");
+            let (_, diagnostics) = run(&source);
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert!(
+                diagnostics[0]
+                    .message
+                    .starts_with("expected `number[]`, got `"),
+                "{diagnostics:?}"
+            );
+            let span = diagnostics[0].span;
+            assert_eq!(&source[span.start as usize..span.end as usize], "source");
+        }
+    }
+
+    #[test]
+    fn array_spread_mismatch_names_the_structured_array_types() {
+        let (_, diagnostics) = run(
+            "function f(source: { value: string }[]): { value: number }[] { return [...source]; }",
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(
+            diagnostics[0].message,
+            "expected `{ value: number }[]`, got `{ value: string }[]`"
+        );
+        assert!(diagnostics[0].help.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn iterable_spread_mismatch_reports_the_element_type() {
+        let source = "function f(source: Set<string>): number[] { return [...source]; }";
+        let (_, diagnostics) = run(source);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].message, "expected `number`, got `string`");
+        let span = diagnostics[0].span;
+        assert_eq!(&source[span.start as usize..span.end as usize], "...source");
+    }
+
+    #[test]
     fn module_used_without_import_names_the_import_once() {
         let fs = crate::stdlib::fs::package_declaration();
         let (_, diags) = run_with_packages(
@@ -15444,7 +18170,7 @@ mod tests {
         assert_eq!(diags[0].message, "unresolved identifier `fs`");
         assert_eq!(
             diags[0].help,
-            vec!["`fs` is a module; import it first:\n  import * as fs from \"submilli:fs\";"]
+            vec!["`fs` is a module; import it first:\n  import fs from \"submilli:fs\";"]
         );
     }
 
@@ -15466,7 +18192,7 @@ mod tests {
             "function main(): boolean { const a = fs; const b = fs?.exists(\"/\"); return fs.exists(\"/\"); }",
             &[&fs],
         );
-        let import = "`fs` is a module; import it first:\n  import * as fs from \"submilli:fs\";";
+        let import = "`fs` is a module; import it first:\n  import fs from \"submilli:fs\";";
         assert_eq!(
             diags
                 .iter()
@@ -15529,7 +18255,7 @@ mod tests {
 
     #[test]
     fn unknown_where_a_type_is_expected_names_the_checked_cast() {
-        let (_, diags) = run("const arr: string[] = JSON.parse(\"[]\");");
+        let (_, diags) = run("function arr(): string[] { return JSON.parse(\"[]\"); }");
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert_eq!(diags[0].message, "expected `string[]`, got `unknown`");
         assert_eq!(
@@ -15537,6 +18263,90 @@ mod tests {
             Some(
                 "`JSON.parse(\"[]\")` returns `unknown`. Cast it to the type you expect, which checks the value at run time and throws a `TypeError` if it doesn't match: `JSON.parse(\"[]\") as string[]`"
             )
+        );
+    }
+
+    #[test]
+    fn annotated_json_parse_keeps_other_unknown_boundaries() {
+        for source in [
+            "const u = JSON.parse(\"[]\"); const xs: number[] = u;",
+            "function f(): number[] { return JSON.parse(\"[]\"); }",
+            "let xs: number[] = []; xs = JSON.parse(\"[]\");",
+            "function f(xs: number[]): void {} f(JSON.parse(\"[]\"));",
+            "function f(JSON: { parse: (s: string) => unknown }): void { const xs: number[] = JSON.parse(\"[]\"); }",
+            "function f(): unknown { return 1; } const xs: number[] = f();",
+        ] {
+            let (_, diagnostics) = run(source);
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.message == "expected `number[]`, got `unknown`"),
+                "{source}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn annotated_json_parse_preserves_shadowed_generic_context() {
+        run_clean(
+            "function f(JSON: { parse: <T>(s: string) => T }): number[] { const xs: number[] = JSON.parse(\"[]\"); return xs; }",
+        );
+    }
+
+    /// Reading a field on a parsed value, directly or through the `const` it
+    /// initialized, names the cast: to an array for `length`, to an object
+    /// declaring the field otherwise. A built-in method's name (`map`, `values`,
+    /// `toLowerCase`) could be a call or a key, so it keeps the narrowing
+    /// advice, as does any other `unknown`, including a `let` that a later
+    /// write could change.
+    #[test]
+    fn a_field_read_on_parsed_json_names_the_checked_cast() {
+        let long = "{\\\"a_key_long_enough_to_push_the_call_past_sixty_bytes\\\": 1}";
+        let (_, diags) = run(&format!(
+            "function main(): void {{ \
+                const body = JSON.parse(\"{{}}\"); \
+                const a: unknown = body.items; \
+                const b: unknown = JSON.parse(\"{{}}\").items; \
+                const c: unknown = body[\"content-type\"]; \
+                const d: unknown = body.length; \
+                const e: unknown = body.map((x: unknown): unknown => x); \
+                const f: unknown = body.values; \
+                const g: unknown = body.toLowerCase(); \
+                const h: unknown = JSON.parse(\"{long}\").items; \
+                let later = JSON.parse(\"{{}}\"); \
+                const i: unknown = later.items; \
+                const other: unknown = 1; \
+                const j: unknown = other.items; }}"
+        ));
+        let helps: Vec<&str> = diags
+            .iter()
+            .map(|d| d.help.first().map(String::as_str).unwrap_or_default())
+            .collect();
+        let cast = |call: &str, target: &str| {
+            format!(
+                "`{call}` returns `unknown`. Cast it to the type you expect, which checks \
+                 the value at run time and throws a `TypeError` if it doesn't match: \
+                 `{call} as {target}`"
+            )
+        };
+        let parse = "JSON.parse(\"{}\")";
+        let narrow = "narrow first with `typeof x === \"…\"`, `Array.isArray(x)`, `x === null`, \
+                      or a user-defined type guard before reading fields";
+        assert_eq!(
+            helps,
+            vec![
+                cast(parse, "{ items: … }").as_str(),
+                cast(parse, "{ items: … }").as_str(),
+                cast(parse, "{ \"content-type\": … }").as_str(),
+                cast(parse, "{ … }[]").as_str(),
+                narrow,
+                narrow,
+                narrow,
+                cast("JSON.parse(…)", "{ items: … }").as_str(),
+                narrow,
+                narrow,
+            ],
+            "{diags:?}"
         );
     }
 
@@ -15549,7 +18359,8 @@ mod tests {
             diags.iter().flat_map(|d| &d.help).any(|h| h.contains("`(c ? JSON.parse(\"[]\") : JSON.parse(\"[1]\")) as string[]`")),
             "{diags:?}"
         );
-        let (_, diags) = run("class Box { n: number = 0; } const b: Box = JSON.parse(\"{}\");");
+        let (_, diags) =
+            run("class Box { n: number = 0; } function b(): Box { return JSON.parse(\"{}\"); }");
         assert!(
             !diags[0].help.iter().any(|h| h.starts_with("cast it")),
             "{diags:?}"
@@ -15562,26 +18373,106 @@ mod tests {
         );
     }
 
+    /// `r.json()` takes `T` from the expected type, so assigning it to a
+    /// declared type is a checked read rather than an `unknown` mismatch; a
+    /// call with neither reads `unknown`.
     #[test]
-    fn response_json_names_the_checked_cast() {
+    fn response_json_takes_its_type_from_the_expected_type() {
         let http = crate::stdlib::http::package_declaration();
         let src = "import * as http from \"submilli:http\"; \
                    interface User { name: string; } \
                    function main(): void { \
                      const r = http.get(\"https://example.com\"); \
                      const u: User = r.json(); \
-                     const v: User[] = http.get(\"https://example.com/a/rather/long/path/that/is/long\").json(); }";
-        let (_, diags) = run_with_packages(src, &[&http]);
-        let casts: Vec<_> = diags
-            .iter()
-            .filter_map(|d| d.help.last())
-            .map(|h| h.rsplit(": ").next().unwrap_or_default())
-            .collect();
+                     const v: User[] = http.get(\"https://example.com/a\").json(); \
+                     const w = r.json(); \
+                     const x = r.json<User>(); }";
+        let (ta, diags) = run_with_packages(src, &[&http]);
+        assert!(diags.is_empty(), "{diags:?}");
+        let mut type_args = Vec::new();
+        for i in 0..ta.exprs_len() {
+            if let TypedExprKind::GenericMethodCall {
+                member,
+                type_args: args,
+                ..
+            } = &ta.try_expr(crate::ExprId(i as u32)).unwrap().kind
+                && member.is_named("json")
+            {
+                type_args.push(args.iter().map(ToString::to_string).collect::<Vec<_>>());
+            }
+        }
         assert_eq!(
-            casts,
-            vec!["`r.json() as User`", "`….json() as User[]`"],
+            type_args,
+            vec![vec!["User"], vec!["User[]"], vec!["unknown"], vec!["User"]],
+        );
+    }
+
+    #[test]
+    fn chain_calls_reject_type_arguments_on_non_generic_signatures() {
+        for source in [
+            "function f(r: number[] | null): void { r?.join<number>(); }",
+            "function f(r: { call: () => number } | null): void { r?.call<number>(); }",
+            "interface F { (): number; } function f(r: { call: F } | null): void { r?.call<number>(); }",
+            "function f(r: { call: (() => number) | (() => string) } | null): void { r?.call<number>(); }",
+        ] {
+            let (_, diagnostics) = run(source);
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.message.contains("expects 0 type argument")),
+                "{source}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn response_json_uses_ordinary_generic_type_arguments() {
+        let http = crate::stdlib::http::package_declaration();
+        let (_, diags) = run_with_packages(
+            r#"import * as http from "submilli:http";
+            class C { n: number = 0; }
+            function read<T>(r: http.Response | null): T | undefined { return r?.json<T>(); }
+            function main(): void {
+                const r = http.get("https://example.com");
+                r.json<unknown>(); r.json<C>();
+                const c: C = r.json();
+            }"#,
+            &[&http],
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    /// A schema call's `T` from the expected type gets the same note when the
+    /// schema gate rejects it.
+    #[test]
+    fn an_expected_type_a_schema_call_rejects_says_it_supplied_the_type() {
+        let src = "import llm from \"submilli:llm\"; \
+                   function main(): void { const c: llm.Completion<Uint8Array> = llm.call(\"m\", \"p\"); }";
+        let (_, diags) = run_with_llm(src);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(
+            diags[0]
+                .message
+                .starts_with("`llm.call<Uint8Array>` has no JSON Schema"),
             "{diags:?}"
         );
+        assert!(
+            diags[0].help.iter().any(|h| h.starts_with(
+                "no type argument is written, so the expected type supplies `Uint8Array`"
+            )),
+            "{diags:?}"
+        );
+    }
+
+    /// A program's own `Response` interface keeps its own `json` method: only
+    /// the http package's `Response#json` is the checked host method.
+    #[test]
+    fn a_user_response_interface_keeps_its_own_json_method() {
+        let (_, diags) = run("interface Response { json(): number; } \
+             function main(): void { \
+               const r: Response = { json: () => 7 }; \
+               const n: number = r.json(); }");
+        assert!(diags.is_empty(), "{diags:?}");
     }
 
     /// No cast is offered for a parsed value where it could never pass, or
@@ -15589,26 +18480,26 @@ mod tests {
     /// `submilli:` host type anywhere in the target.
     #[test]
     fn parsed_json_gets_no_cast_where_it_cannot_work() {
-        let fs = crate::stdlib::fs::package_declaration();
-        let src = "import * as fs from \"submilli:fs\"; \
+        let http = crate::stdlib::http::package_declaration();
+        let src = "import * as http from \"submilli:http\"; \
                    interface Box<T> { v: T; } \
-                   interface Holder { s: fs.Stat; } \
-                   interface Dir { [key: string]: fs.Stat; } \
+                   interface Holder { s: http.Response; } \
+                   interface Dir { [key: string]: http.Response; } \
                    interface Id { id: bigint; } \
                    function main(): void { \
                      const t = \"1\"; \
-                     const f: () => void = JSON.parse(t); \
-                     const b: bigint = JSON.parse(t); \
-                     const s: fs.Stat | null = JSON.parse(t); \
-                     const o: { s?: fs.Stat } = JSON.parse(t); \
-                     const h: Holder = JSON.parse(t); \
-                     const g: { a: Box<number>; b: Box<fs.Stat> } = JSON.parse(t); \
-                     const d: Dir = JSON.parse(t); \
-                     const i: Id = JSON.parse(t); \
-                     const n: Box<number> | undefined = JSON.parse(t); \
-                     const e: ErrorOptions = JSON.parse(t); \
-                     const x: number = JSON.parse(\"a very long piece of text to parse, longer than the limit\"); }";
-        let (_, diags) = run_with_packages(src, &[&fs]);
+                     function f(): () => void { return JSON.parse(t); } \
+                     function b(): bigint { return JSON.parse(t); } \
+                     function s(): http.Response | null { return JSON.parse(t); } \
+                     function o(): { s?: http.Response } { return JSON.parse(t); } \
+                     function h(): Holder { return JSON.parse(t); } \
+                     function g(): { a: Box<number>; b: Box<http.Response> } { return JSON.parse(t); } \
+                     function d(): Dir { return JSON.parse(t); } \
+                     function i(): Id { return JSON.parse(t); } \
+                     function n(): Box<number> | undefined { return JSON.parse(t); } \
+                     function e(): ErrorOptions { return JSON.parse(t); } \
+                     function x(): number { return JSON.parse(\"a very long piece of text to parse, longer than the limit\"); } }";
+        let (_, diags) = run_with_packages(src, &[&http]);
         let offered: Vec<_> = diags
             .iter()
             .filter(|d| d.help.iter().any(|h| h.contains("returns `unknown`")))
@@ -15628,14 +18519,18 @@ mod tests {
             any_cast, 3,
             "a withheld cast came back in other words: {diags:?}"
         );
-        assert_eq!(
-            offered[0].0,
-            "expected `Box<number> | undefined`, got `unknown`"
-        );
+        assert!(offered.iter().any(|(message, _)| *message == "expected `Box<number> | undefined`, got `unknown`"), "{offered:?}");
         // A prelude data interface is no host type: a parsed object serves it.
-        assert_eq!(offered[1].0, "expected `ErrorOptions`, got `unknown`");
         assert!(
-            offered[2].1.ends_with("`JSON.parse(…) as number`"),
+            offered
+                .iter()
+                .any(|(message, _)| *message == "expected `ErrorOptions`, got `unknown`"),
+            "{offered:?}"
+        );
+        assert!(
+            offered
+                .iter()
+                .any(|(_, help)| help.ends_with("`JSON.parse(…) as number`")),
             "{offered:?}"
         );
     }
@@ -15864,6 +18759,7 @@ mod tests {
         fields.insert("x".to_string(), crate::ObjectField::required(Type::Number));
         fields.insert("y".to_string(), crate::ObjectField::required(Type::Number));
         Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields,
         }
@@ -15956,13 +18852,17 @@ mod tests {
     }
 
     #[test]
-    fn array_literal_unification_failure_diagnoses() {
-        let (_, d) = run(r#"function main(): void { let xs = [1, "two"]; }"#);
-        assert!(
-            d.iter()
-                .any(|x| x.message.contains("matching first element")),
-            "expected unification diag, got: {d:?}"
-        );
+    fn array_literal_of_mixed_elements_infers_their_union() {
+        let ta = run_clean(r#"function main(): void { let xs = [1, "two"]; }"#);
+        let body = ta.functions[0].body;
+        let TypedStmtKind::Block(stmts) = &ta.try_stmt(body).unwrap().kind else {
+            panic!("expected Block");
+        };
+        let TypedStmtKind::Let { ty, .. } = &ta.try_stmt(stmts[0]).unwrap().kind else {
+            panic!("expected Let");
+        };
+        let element = Type::union(vec![Type::Number, Type::String]);
+        assert_eq!(*ty, Type::Array(Box::new(element)));
     }
 
     #[test]
@@ -15972,14 +18872,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_array_that_grows_without_hint_diagnoses() {
-        let (_, d) = run("function main(): void { let xs = []; xs.push(1); }");
-        assert!(
-            d.iter().any(|x| x
-                .message
-                .contains("cannot infer the element type of `xs` from an empty array")),
-            "expected empty-array diag, got: {d:?}"
-        );
+    fn empty_array_that_grows_infers_its_element_type() {
+        let (_, d) =
+            run("function main(): void { let xs = []; xs.push(1); const value: number = xs[0]; }");
+        assert!(d.is_empty(), "unexpected diagnostics: {d:?}");
     }
 
     #[test]
@@ -16037,7 +18933,43 @@ mod tests {
         let TypedStmtKind::Let { ty, .. } = &ta.try_stmt(stmts[1]).unwrap().kind else {
             panic!("expected Let");
         };
-        assert_eq!(*ty, Type::Number);
+        // The read is `number`. The local holds it maybe missing, so it is
+        // stored as `number | undefined` (see `missing_reads`).
+        assert_eq!(*ty, Type::union(vec![Type::Number, Type::Undefined]));
+    }
+
+    #[test]
+    fn index_reads_are_typed_as_their_element_and_a_check_joins_the_default() {
+        let ta = run_clean(
+            "function main(): void {
+                const r: Record<string, number> = {};
+                const k: string = 'a';
+                const joined = r[k] ?? 'd';
+                const element: number = r[k];
+                const dotted: number = r.key;
+                const m = /(a)/.exec('a');
+                if (m !== null) { const group: string = m[1]; }
+            }",
+        );
+        let const_ty = |wanted: &str| {
+            (0..ta.stmts_len())
+                .find_map(
+                    |i| match &ta.try_stmt(crate::StmtId(i as u32)).unwrap().kind {
+                        TypedStmtKind::Const { name, ty, .. } if name.name == wanted => {
+                            Some(ty.clone())
+                        }
+                        _ => None,
+                    },
+                )
+                .unwrap_or_else(|| panic!("no const `{wanted}`"))
+        };
+        assert_eq!(
+            const_ty("joined"),
+            Type::union(vec![Type::Number, Type::StringLiteral("d".into())])
+        );
+        assert_eq!(const_ty("element"), Type::Number);
+        assert_eq!(const_ty("dotted"), Type::Number);
+        assert_eq!(const_ty("group"), Type::String);
     }
 
     #[test]
@@ -16097,16 +19029,13 @@ function main(): void { if (result < 10) { } }
         );
     }
 
-    // `Number(boolean)` now goes through the standard
-    // call-signature dispatch — the union parameter `string | bigint`
-    // rejects `boolean` via the standard assignability diagnostic.
+    // `null` remains outside Number's accepted argument union, even though
+    // JavaScript also converts it to a number.
     #[test]
     fn number_call_with_wrong_type_diagnoses() {
-        let (_, diags) = run("function main(): void { let n = Number(true); }");
-        assert!(
-            !diags.is_empty(),
-            "expected an assignability diagnostic for Number(boolean), got none"
-        );
+        let (_, diags) = run("function main(): void { let n = Number(null); }");
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(diags[0].message.contains("got `null`"), "{diags:?}");
     }
 
     #[test]
@@ -16149,25 +19078,23 @@ function main(): void { if (result < 10) { } }
         let TypedStmtKind::Expr(call_id) = &ta.try_stmt(stmts[0]).unwrap().kind else {
             panic!("expected expression statement");
         };
-        let TypedExprKind::GenericMethodCall { name, args, .. } =
-            &ta.try_expr(*call_id).unwrap().kind
+        let TypedExprKind::MethodCall { member, args, .. } = &ta.try_expr(*call_id).unwrap().kind
         else {
             panic!(
-                "expected GenericMethodCall, got {:?}",
+                "expected MethodCall, got {:?}",
                 ta.try_expr(*call_id).unwrap().kind,
             );
         };
-        assert_eq!(name.name, "log");
-        assert_eq!(args.len(), 2);
-        assert!(args[0].is_generic);
-        let rest = args[1].expr;
+        assert!(member.is_named("log"));
+        assert_eq!(args.len(), 1);
+        let rest = args[0];
         let TypedExprKind::ArrayLiteral { elements, .. } = &ta.try_expr(rest).unwrap().kind else {
             panic!(
                 "expected packed rest ArrayLiteral, got {:?}",
                 ta.try_expr(rest).unwrap().kind
             );
         };
-        assert!(elements.is_empty());
+        assert_eq!(elements.len(), 1);
     }
 
     #[test]
@@ -16181,18 +19108,16 @@ function main(): void { if (result < 10) { } }
         let TypedStmtKind::Expr(call_id) = &ta.try_stmt(stmts[0]).unwrap().kind else {
             panic!("expected expression statement");
         };
-        let TypedExprKind::GenericMethodCall { name, args, .. } =
-            &ta.try_expr(*call_id).unwrap().kind
+        let TypedExprKind::MethodCall { member, args, .. } = &ta.try_expr(*call_id).unwrap().kind
         else {
             panic!(
-                "expected GenericMethodCall, got {:?}",
+                "expected MethodCall, got {:?}",
                 ta.try_expr(*call_id).unwrap().kind,
             );
         };
-        assert_eq!(name.name, "log");
-        assert_eq!(args.len(), 2);
-        assert!(args[0].is_generic);
-        let rest = args[1].expr;
+        assert!(member.is_named("log"));
+        assert_eq!(args.len(), 1);
+        let rest = args[0];
         let TypedExprKind::ArrayLiteral {
             elements,
             element_ty,
@@ -16203,19 +19128,14 @@ function main(): void { if (result < 10) { } }
                 ta.try_expr(rest).unwrap().kind
             );
         };
-        assert_eq!(elements.len(), 2);
+        assert_eq!(elements.len(), 3);
         assert_eq!(*element_ty, Type::Unknown);
     }
 
     #[test]
-    fn console_log_rejects_zero_args() {
+    fn console_log_accepts_zero_args() {
         let (_, diags) = run("function main(): void { console.log(); }");
-        assert!(
-            diags.iter().any(|d| d
-                .message
-                .contains("method `log` expects 1+ argument(s), got 0")),
-            "expected zero-arg console.log diagnostic, got {diags:?}"
-        );
+        assert!(diags.is_empty(), "expected clean typecheck, got {diags:?}");
     }
 
     // ----------------------- Equality -----------------------
@@ -16300,21 +19220,14 @@ function main(): void { if (result < 10) { } }
     }
 
     #[test]
-    fn arrow_block_body_conflicting_returns_errors() {
-        let (_, diags) = run(
+    fn arrow_block_body_unrelated_returns_infer_union() {
+        let ta = run_clean(
             r#"function main(): void { let f = (x: number) => { if (x > 0) { return x; } return "y"; }; }"#,
         );
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("conflicts with earlier return")),
-            "expected conflicting-return diagnostic, got: {diags:?}"
-        );
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("annotate the closure's return type")),
-            "expected a fix in the diagnostic, got: {diags:?}"
+        let (_params, ret, _body) = closure_in_main_let(&ta);
+        assert_eq!(
+            ret,
+            Type::union(vec![Type::Number, Type::StringLiteral("y".into())])
         );
     }
 
@@ -16614,8 +19527,8 @@ function main(): void { if (result < 10) { } }
     fn collect_to_string_calls(ta: &TypedAst, id: crate::ExprId) -> Vec<crate::ExprId> {
         fn walk(ta: &TypedAst, id: crate::ExprId, out: &mut Vec<crate::ExprId>) {
             let e = ta.try_expr(id).unwrap();
-            if let TypedExprKind::MethodCall { name, .. } = &e.kind
-                && name.name == "toString"
+            if let TypedExprKind::MethodCall { member, .. } = &e.kind
+                && member.is_named("toString")
             {
                 out.push(id);
             }
@@ -16757,8 +19670,8 @@ function main(): void { if (result < 10) { } }
         // The top expression is the toString MethodCall itself
         // (no Binary wrapping with empty-string operands).
         match &ta.try_expr(*value).unwrap().kind {
-            TypedExprKind::MethodCall { name, .. } => {
-                assert_eq!(name.name, "toString");
+            TypedExprKind::MethodCall { member, .. } => {
+                assert!(member.is_named("toString"));
             }
             other => panic!("expected lone MethodCall, got {other:?}"),
         }
@@ -16857,7 +19770,8 @@ function main(): void { if (result < 10) { } }
                 mangled_name: crate::mangle::package_symbol("test:ns", name),
                 declaration_span: Span::at(crate::FileId(0)),
                 kind: ValueKind::Function {
-                    generics,
+                    overloads: Vec::new(),
+                    generics: crate::GenericParameters::unconstrained(generics),
                     params,
                     ret,
                     type_predicate: None,
@@ -16975,61 +19889,99 @@ function main(): void { if (result < 10) { } }
         run_with_packages(source, &[&llm])
     }
 
-    /// Every `llm.call`/`llm.batch` in `ta` that was wrapped in a `Cast`, as
-    /// (has a structural `check`, the inner call's `return_cast`). Mirrors
-    /// `session_get_shapes`.
-    fn llm_call_shapes(ta: &TypedAst) -> Vec<(bool, Option<Type>)> {
+    /// Every `llm.call`/`llm.batch` in `ta`, as (it passes one type argument,
+    /// the call's `return_cast`). Mirrors `session_get_calls`.
+    fn llm_calls(ta: &TypedAst) -> Vec<(bool, Option<Type>)> {
         let mut out = Vec::new();
         for i in 0..ta.exprs_len() {
             let expr = ta.try_expr(crate::ExprId(i as u32)).unwrap();
-            let TypedExprKind::Cast { value, check, .. } = &expr.kind else {
-                continue;
-            };
             let TypedExprKind::GenericCall {
                 mangled,
+                type_args,
                 return_cast,
                 ..
-            } = &ta.try_expr(*value).unwrap().kind
+            } = &expr.kind
             else {
                 continue;
             };
-            if crate::stdlib::llm::declaration::is_checked_call(mangled) {
-                out.push((check.is_some(), return_cast.clone()));
+            if !is_llm_call(mangled) {
+                continue;
+            }
+            out.push((type_args.len() == 1, return_cast.clone()));
+        }
+        out
+    }
+
+    /// How many llm calls sit directly under a `Cast`: the old lowering,
+    /// which the envelope made unnecessary.
+    fn llm_calls_wrapped_in_cast(ta: &TypedAst) -> usize {
+        let mut count = 0;
+        for i in 0..ta.exprs_len() {
+            let expr = ta.try_expr(crate::ExprId(i as u32)).unwrap();
+            let TypedExprKind::Cast { value, .. } = &expr.kind else {
+                continue;
+            };
+            if let TypedExprKind::GenericCall { mangled, .. } = &ta.try_expr(*value).unwrap().kind
+                && is_llm_call(mangled)
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// A typed llm call: the declared `call`/`batch`.
+    fn is_llm_call(mangled: &crate::MangledName) -> bool {
+        crate::stdlib::llm::declaration::is_checked_call(mangled)
+            || crate::stdlib::llm::declaration::is_checked_batch(mangled)
+    }
+
+    /// The argument count of every typed llm call, in call order: the public
+    /// parameters are all a call carries.
+    fn llm_argument_counts(ta: &TypedAst) -> Vec<usize> {
+        let mut out = Vec::new();
+        for i in 0..ta.exprs_len() {
+            let expr = ta.try_expr(crate::ExprId(i as u32)).unwrap();
+            if let TypedExprKind::GenericCall { mangled, args, .. } = &expr.kind
+                && is_llm_call(mangled)
+            {
+                out.push(args.len());
             }
         }
         out
     }
 
-    /// Every schema string that reached an `llm.call`/`llm.batch` argument
-    /// list, in call order. The schema rides in the trailing `schema` slot,
-    /// which the untyped form leaves as the `null` default.
+    /// The schema each `llm.call`/`llm.batch` in `ta` sends, in call order:
+    /// the one recorded for its `T`, which every descriptor of that type
+    /// carries.
     fn llm_schemas(ta: &TypedAst) -> Vec<Option<String>> {
         let mut out = Vec::new();
         for i in 0..ta.exprs_len() {
             let expr = ta.try_expr(crate::ExprId(i as u32)).unwrap();
-            let TypedExprKind::GenericCall { mangled, args, .. } = &expr.kind else {
+            let TypedExprKind::GenericCall {
+                mangled, type_args, ..
+            } = &expr.kind
+            else {
                 continue;
             };
-            if !crate::stdlib::llm::declaration::is_checked_call(mangled) {
+            if !is_llm_call(mangled) {
                 continue;
             }
-            let schema = args
-                .last()
-                .and_then(|a| match &ta.try_expr(a.expr).unwrap().kind {
-                    TypedExprKind::String(s) => Some(s.clone()),
-                    _ => None,
-                });
-            out.push(schema);
+            out.push(
+                type_args
+                    .first()
+                    .and_then(|ty| crate::codegen::descriptor_schema::schema_of(ta, ty)),
+            );
         }
         out
     }
 
     const SEVERITY: &str = "interface Severity { level: string; score: number; }";
 
-    /// R5: a typed call emits a structural test, and the schema for `T` reaches
-    /// the argument list as a compile-time constant.
+    /// R5: a typed call passes `T`, and the schema codegen emits for `T` is a
+    /// fully inlined compile-time constant.
     #[test]
-    fn typed_llm_call_emits_a_structural_test_and_a_schema() {
+    fn typed_llm_call_passes_t_and_its_type_has_a_schema() {
         let src = format!(
             "import llm from \"submilli:llm\"; {SEVERITY} \
              function main(): void {{ const s = llm.call<Severity>(\"m\", \"p\"); }}"
@@ -17037,9 +19989,9 @@ function main(): void { if (result < 10) { } }
         let (ta, diags) = run_with_llm(&src);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
 
-        let shapes = llm_call_shapes(&ta);
-        assert_eq!(shapes.len(), 1, "expected one wrapped call, got {shapes:?}");
-        assert!(shapes[0].0, "call<Severity> lost its structural check");
+        let shapes = llm_calls(&ta);
+        assert_eq!(shapes.len(), 1, "expected one call, got {shapes:?}");
+        assert!(shapes[0].0, "call<Severity> passes its type argument");
 
         let schemas = llm_schemas(&ta);
         assert_eq!(schemas.len(), 1, "expected one call, got {schemas:?}");
@@ -17086,20 +20038,19 @@ function main(): void { if (result < 10) { } }
             "an optional field must not be required: {schema}",
         );
 
-        // And the check walks the same nested shape rather than stopping at the
-        // outer object.
-        let shapes = llm_call_shapes(&ta);
+        let shapes = llm_calls(&ta);
         assert_eq!(shapes, vec![(true, None)], "shapes: {shapes:?}");
     }
 
     /// The soundness invariant, and the one most at risk of silently
-    /// regressing: a `call<T>` must lower to a `Cast` carrying a structural
-    /// check, and the call it wraps must NOT carry a `return_cast` — that is a
-    /// `ref.cast`, a representation-only narrow that verifies nothing and traps
-    /// uncatchably on a null response. A shape mismatch throws either way, so
-    /// only this assertion distinguishes them.
+    /// regressing: a `call<T>` keeps the declared `call` as its callee with
+    /// exactly the written arguments — the descriptor is the call's environment,
+    /// never a parameter — the call must NOT carry a `return_cast` (a
+    /// `ref.cast`, a representation-only narrow that verifies nothing), and
+    /// no `Cast` wraps the call, since the host stores in `value` only what
+    /// the descriptor accepted.
     #[test]
-    fn typed_llm_call_is_a_checked_cast_and_never_a_return_cast() {
+    fn typed_llm_call_keeps_its_declared_arguments_and_never_a_return_cast() {
         let src = format!(
             "import llm from \"submilli:llm\"; {SEVERITY} \
              function main(): void {{ const s = llm.call<Severity>(\"m\", \"p\"); }}"
@@ -17107,16 +20058,26 @@ function main(): void { if (result < 10) { } }
         let (ta, diags) = run_with_llm(&src);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
 
-        let shapes = llm_call_shapes(&ta);
-        assert_eq!(shapes.len(), 1, "expected one wrapped call, got {shapes:?}");
-        assert!(shapes[0].0, "call<Severity> lost its structural check");
+        let shapes = llm_calls(&ta);
+        assert_eq!(shapes.len(), 1, "expected one checked call, got {shapes:?}");
+        assert!(shapes[0].0, "call<Severity> passes its type argument");
         assert_eq!(
             shapes[0].1, None,
             "call<Severity> kept an unsound return_cast: {shapes:?}",
         );
+        assert_eq!(
+            llm_argument_counts(&ta),
+            vec![3],
+            "a typed call carries only the model, the prompt and the defaulted files"
+        );
+        assert_eq!(
+            llm_calls_wrapped_in_cast(&ta),
+            0,
+            "an envelope call needs no cast around it"
+        );
     }
 
-    /// The same invariant across every import form. Interception matches the
+    /// The same invariant across every import form. The gate matches the
     /// package-export mangled name, so an alias, a named import, and a
     /// namespace import must all land on the checked path identically —
     /// mirroring `fixtures/imports/session_*`.
@@ -17136,7 +20097,7 @@ function main(): void { if (result < 10) { } }
         let (ta, diags) = run_with_llm(&src);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
         assert_eq!(
-            llm_call_shapes(&ta),
+            llm_calls(&ta),
             vec![(true, None), (true, None), (true, None), (true, None)],
             "every import form must produce a checked, uncast call",
         );
@@ -17150,14 +20111,14 @@ function main(): void { if (result < 10) { } }
                 return_cast,
                 ..
             } = &expr.kind
-                && crate::stdlib::llm::declaration::is_checked_call(mangled)
+                && is_llm_call(mangled)
             {
                 assert_eq!(*return_cast, None, "an llm call kept a return_cast");
             }
         }
     }
 
-    /// Every import form also emits the same schema — the interception is not
+    /// Every import form also records the same schema — the gate is not
     /// keyed on the receiver, so an aliased or namespace import must not
     /// silently fall through to the untyped path.
     #[test]
@@ -17188,51 +20149,167 @@ function main(): void { if (result < 10) { } }
         }
     }
 
-    /// `batch<T[]>` takes the same path: a checked cast, no `return_cast`, and
-    /// a schema for the whole result.
+    /// `batch<T>` takes the same path: `T` passed, no `return_cast`, and a
+    /// schema for one response rather than for the array.
     #[test]
-    fn typed_llm_batch_is_a_checked_cast_too() {
+    fn typed_llm_batch_passes_t_and_sends_one_response_schema() {
         let src = format!(
             "import llm from \"submilli:llm\"; {SEVERITY} \
-             function main(): void {{ const s = llm.batch<Severity[]>(\"m\", [\"p\"]); }}"
+             function main(): void {{ const s = llm.batch<Severity>(\"m\", [\"p\"]); }}"
         );
         let (ta, diags) = run_with_llm(&src);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
-        assert_eq!(llm_call_shapes(&ta), vec![(true, None)]);
+        assert_eq!(llm_calls(&ta), vec![(true, None)]);
+        assert_eq!(llm_calls_wrapped_in_cast(&ta), 0);
 
         let schema = llm_schemas(&ta)[0].clone().expect("schema emitted");
         let parsed: serde_json::Value = serde_json::from_str(&schema).expect("schema is JSON");
-        assert_eq!(parsed["type"], "array", "schema: {schema}");
-        assert_eq!(parsed["items"]["properties"]["level"]["type"], "string");
+        assert_eq!(parsed["type"], "object", "schema: {schema}");
+        assert_eq!(parsed["properties"]["level"]["type"], "string");
     }
 
-    /// R7, and the distinction the `type_args_written` flag exists for: a bare
-    /// `call(...)` is not an error — it keeps its pre-generic meaning and
-    /// returns the `Completion` envelope, unwrapped and unschema'd.
+    /// `T` has no default. With nothing to supply it, the call is an error
+    /// whose help names the text form, rather than a silent `unknown`.
     #[test]
-    fn untyped_llm_call_returns_the_completion_envelope_without_erroring() {
+    fn an_llm_call_without_its_type_argument_is_an_error_naming_the_text_form() {
         let src = "import llm from \"submilli:llm\"; \
-                   function main(): void { const c = llm.call(\"m\", \"p\"); \
-                                           const t = c.text; }";
+                   function main(): void { const c = llm.call(\"m\", \"p\"); }";
+        let (ta, diags) = run_with_llm(src);
+        let d = diags
+            .iter()
+            .find(|d| d.message.contains("`llm.call` needs its type argument"))
+            .unwrap_or_else(|| panic!("expected the missing-T error, got: {diags:?}"));
+        assert!(
+            d.help.iter().any(|h| h.contains("llm.text(model, prompt)")),
+            "{:?}",
+            d.help
+        );
+        assert!(llm_schemas(&ta).is_empty(), "the call is not built");
+    }
+
+    /// `llm.batch` names itself and its own text form, `llm.texts`.
+    #[test]
+    fn an_llm_batch_without_its_type_argument_names_texts() {
+        let src = "import llm from \"submilli:llm\"; \
+                   function main(): void { const c = llm.batch(\"m\", [\"p\"]); }";
+        let (_, diags) = run_with_llm(src);
+        let d = diags
+            .iter()
+            .find(|d| d.message.contains("`llm.batch` needs its type argument"))
+            .unwrap_or_else(|| panic!("expected the missing-T error, got: {diags:?}"));
+        assert!(
+            d.help
+                .iter()
+                .any(|h| h.contains("llm.texts(model, prompts)")),
+            "{:?}",
+            d.help
+        );
+    }
+
+    /// A call already reported for its arguments is not reported again for
+    /// its type argument.
+    #[test]
+    fn a_wrong_argument_count_is_the_only_diagnostic() {
+        let src = "import llm from \"submilli:llm\"; \
+                   function main(): void { const c = llm.call(\"m\"); }";
+        let (_, diags) = run_with_llm(src);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(diags[0].message.contains("argument(s)"), "{diags:?}");
+    }
+
+    /// `Completion<T>` is a generic alias: a binding expected as
+    /// `Completion<V>` supplies `T = V` argument to argument, so `call` is
+    /// typed the way `batch` is under `Completion<V>[]`.
+    #[test]
+    fn a_completion_annotation_supplies_the_type_argument_of_call() {
+        let src = "import llm from \"submilli:llm\"; \
+                   interface V { label: string; } \
+                   function main(): void { \
+                     const c: llm.Completion<V> = llm.call(\"m\", \"p\"); }";
         let (ta, diags) = run_with_llm(src);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+        let schema = llm_schemas(&ta)[0]
+            .clone()
+            .expect("the annotation supplies `T` and the call sends its schema");
+        assert!(schema.contains("\"label\""), "{schema}");
+    }
+
+    /// A union flattens the alias into its members, so an optional binding,
+    /// `Completion<V> | undefined`, does not supply `T`: the program writes it.
+    #[test]
+    fn an_optional_completion_annotation_needs_a_written_type_argument() {
+        let src = "import llm from \"submilli:llm\"; \
+                   interface V { label: string; } \
+                   function main(): void { \
+                     let c: llm.Completion<V> | undefined = llm.call(\"m\", \"p\"); \
+                     let d: llm.Completion<V> | undefined = llm.call<V>(\"m\", \"p\"); }";
+        let (_, diags) = run_with_llm(src);
+        assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(
-            llm_call_shapes(&ta).is_empty(),
-            "an untyped call must not be wrapped in a checked cast",
-        );
-        assert_eq!(
-            llm_schemas(&ta),
-            vec![None],
-            "an untyped call must send no schema",
+            diags[0].message.contains("needs its type argument"),
+            "{diags:?}"
         );
     }
 
-    /// The untyped `batch` likewise keeps its `Completion[]` envelope, so a
-    /// per-element `ok` is still readable.
+    /// An expected type supplies `T` whatever it is, `string` included: a
+    /// call whose result is expected as `Completion<string>` is the typed
+    /// `call<string>`, asking for a JSON string. The text is `llm.text`.
     #[test]
-    fn untyped_llm_batch_returns_completion_array() {
+    fn an_expected_string_type_argument_is_still_a_typed_call() {
         let src = "import llm from \"submilli:llm\"; \
-                   function main(): void { const r = llm.batch(\"m\", [\"p\"]); \
+                   function main(): void { \
+                     const xs: llm.Completion<string>[] = llm.batch(\"m\", [\"p\"]); }";
+        let (ta, diags) = run_with_llm(src);
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+        assert_eq!(
+            llm_schemas(&ta),
+            vec![Some("{\"type\":\"string\"}".to_string())]
+        );
+    }
+
+    /// An expected type that supplies `T` makes the call typed: the schema of
+    /// `V` is recorded and sent, and each response is checked against it.
+    /// Array element unification is what lets `batch` take `T` from the
+    /// binding's annotation.
+    #[test]
+    fn a_type_argument_supplied_by_the_expected_type_is_a_typed_call() {
+        let src = "import llm from \"submilli:llm\"; \
+                   interface V { label: string; } \
+                   function main(): void { \
+                     const arr: llm.Completion<V>[] = llm.batch(\"m\", [\"p\"]); }";
+        let (ta, diags) = run_with_llm(src);
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+        let schema = llm_schemas(&ta)[0]
+            .clone()
+            .expect("the pinned `T` sends a schema");
+        let parsed: serde_json::Value = serde_json::from_str(&schema).expect("schema is JSON");
+        assert_eq!(parsed["properties"]["label"]["type"], "string", "{schema}");
+    }
+
+    /// The schema is a function of the type: `call<string>` records the
+    /// schema of a JSON string under `string`, and the text form records
+    /// nothing at all.
+    #[test]
+    fn the_text_form_records_no_descriptor_and_call_string_asks_for_json() {
+        let src = "import llm from \"submilli:llm\"; \
+                   function main(): void { const a = llm.text(\"m\", \"p\"); \
+                                           const b = llm.call<string>(\"m\", \"p\"); \
+                                           if (a.ok) { const t: string = a.value; } }";
+        let (ta, diags) = run_with_llm(src);
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+        assert_eq!(
+            llm_schemas(&ta),
+            vec![Some("{\"type\":\"string\"}".to_string())],
+            "only the typed call is a generic call with a schema",
+        );
+    }
+
+    /// `texts` returns `Completion<string>[]`, so a per-element `ok` is
+    /// readable.
+    #[test]
+    fn llm_texts_returns_completion_array() {
+        let src = "import llm from \"submilli:llm\"; \
+                   function main(): void { const r = llm.texts(\"m\", [\"p\"]); \
                                            const ok = r[0].ok; }";
         let (_, diags) = run_with_llm(src);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
@@ -17261,30 +20338,48 @@ function main(): void { if (result < 10) { } }
         );
     }
 
-    /// R7: `call<T>` inside a user generic. The reason is
-    /// `unsupported_cast_target_reason`'s erasure arm verbatim — the same text
-    /// `as` and MCP produce — and the `help:` names the fix.
+    /// A generic forwards its own `T` into `llm.call<T>` and `llm.batch<T>`:
+    /// the schema is the caller's type's, carried by the descriptor the caller
+    /// built, so nothing is gated here.
     #[test]
-    fn type_argument_erased_by_a_user_generic_is_rejected() {
+    fn a_generic_forwards_its_type_parameter_to_llm_calls() {
         let src = "import llm from \"submilli:llm\"; \
-                   function pick<T>(): T { return llm.call<T>(\"m\", \"p\"); } \
-                   function main(): void { const n = pick<number>(); }";
+                   function classify<T>(p: string): llm.Completion<T> { return llm.call<T>(\"m\", p); } \
+                   function each<T>(ps: string[]): llm.Completion<T>[] { return llm.batch<T>(\"m\", ps); } \
+                   interface V { label: string; } \
+                   function main(): void { const c = classify<V>(\"p\"); const d = each<V>([\"p\"]); }";
+        let (_, diags) = run_with_llm(src);
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+    }
+
+    /// `session.get` needs only a predicate, and a descriptor built from a
+    /// forwarded parameter tests through it, so `session.get<T[]>` inside a
+    /// generic checks against the array of whatever its caller names.
+    #[test]
+    fn session_get_accepts_a_type_built_from_a_type_parameter() {
+        let src = "import session from \"submilli:session\"; \
+                   function loadAll<T>(k: string): T[] | undefined { return session.get<T[]>(k); } \
+                   function main(): void { const n = loadAll<number>(\"k\"); }";
+        let (_, diags) = run_with_session(src);
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+    }
+
+    /// A type built from a type parameter has no schema anywhere: its
+    /// descriptor is assembled where the parameter is unknown. The error says
+    /// to forward the parameter itself.
+    #[test]
+    fn a_type_built_from_a_type_parameter_is_rejected() {
+        let src = "import llm from \"submilli:llm\"; \
+                   function many<T>(p: string): llm.Completion<T[]> { return llm.call<T[]>(\"m\", p); } \
+                   function main(): void { const c = many<number>(\"p\"); }";
         let (_, diags) = run_with_llm(src);
         let d = diags
             .iter()
-            .find(|d| d.message.contains("cannot be verified at runtime"))
-            .unwrap_or_else(|| panic!("expected an erasure rejection, got: {diags:?}"));
+            .find(|d| d.message.contains("built from a type parameter"))
+            .unwrap_or_else(|| panic!("expected the open-type rejection, got: {diags:?}"));
         assert!(
-            d.message
-                .contains("generic type parameters are erased at runtime"),
-            "must reuse the shared erasure reason verbatim: {}",
-            d.message,
-        );
-        assert!(
-            d.help
-                .iter()
-                .any(|h| h.contains("emitted at compile time") && h.contains("llm.call<Severity>")),
-            "help must explain the erasure and name the fix: {:?}",
+            d.help.iter().any(|h| h.contains("`llm.call<T>`")),
+            "help names the forwarding form: {:?}",
             d.help,
         );
     }
@@ -17344,6 +20439,45 @@ function main(): void { if (result < 10) { } }
     /// `cascading` and must stay silent rather than blame the same mistake
     /// twice.
     #[test]
+    fn declared_builtins_do_not_change_the_checker() {
+        let (_, diags) = run("let f: Function = (() => 1);");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("unknown type `Function`")),
+            "{diags:?}"
+        );
+        let (_, diags) = run("const x = JSON;");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("compiler intrinsic")),
+            "{diags:?}"
+        );
+        for source in [
+            "function main(): string { return \"ab\"[0]; }",
+            "function main(): number { const b = Uint8Array.fromArray([1]); return b[0]; }",
+            "function main(): unknown { return JSON.parse(\"{}\"); }",
+            "function main(): void { assert(true); }",
+            "function main(): number { const f = (a: number, b: number) => a; return f.length; }",
+            "function main(): bigint { return BigInt.fromString(\"1\"); }",
+        ] {
+            let (_, diags) = run(source);
+            assert!(diags.is_empty(), "{source}\n{diags:?}");
+        }
+        // The declarations must not leak into mapped types, heritage, or the
+        // constructor's structural members.
+        for source in [
+            "type P = Partial<String>; function f(p: P): string { return p[0]; }",
+            "interface S extends String {} function f(s: S): string { return s[0]; }",
+            "function f(k: keyof BigIntConstructor): void {} function main(): void { f(\"fromString\"); }",
+        ] {
+            let (_, diags) = run(source);
+            assert!(!diags.is_empty(), "still rejected:\n{source}\n{diags:?}");
+        }
+    }
+
+    #[test]
     fn a_cascading_schema_reject_emits_no_second_diagnostic() {
         let src = "import llm from \"submilli:llm\"; \
                    function main(): void { const x = llm.call<NoSuchType>(\"m\", \"p\"); }";
@@ -17392,7 +20526,7 @@ fn has_error_component(ty: &Type) -> bool {
     match ty.peel() {
         Type::Error => true,
         Type::Array(inner) => has_error_component(inner),
-        Type::Tuple(members) => members.iter().any(has_error_component),
+        Type::Tuple(members) => members.all_types().any(has_error_component),
         Type::Union(members) => members.iter().any(has_error_component),
         _ => false,
     }

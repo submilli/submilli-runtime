@@ -1,17 +1,8 @@
 use crate::arena::{self, ArenaError, ArenaKind};
 use crate::{DocComment, Span};
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ExprId(pub u32);
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct StmtId(pub u32);
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Ident {
-    pub name: String,
-    pub span: Span,
-}
+pub use submilli_front_end::syntax::{
+    BinOp, BindingKind, ExprId, Ident, PostfixOp, StmtId, UnOp, Visibility,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
@@ -63,6 +54,9 @@ pub enum ExprKind {
         function: ExprId,
     },
     Arrow {
+        /// Own type parameters: `<T>(x: T) => x`, a generic object-literal
+        /// method or `function<T>(…) {}`.
+        generics: Vec<TypeParameterAnnotation>,
         params: Vec<ParamDecl>,
         return_type: Option<TypeAnnotation>,
         type_predicate: Option<TypePredicateAnnotation>,
@@ -142,14 +136,6 @@ pub enum ExprKind {
         source: String,
         flags: String,
     },
-}
-
-/// Postfix only — prefix `++x`/`--x` is not supported.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PostfixOp {
-    Inc,
-    Dec,
-    NonNullAssert,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -269,62 +255,6 @@ impl ArrayLiteralElement {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum BinOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Rem,
-    /// `a ** b` — right-associative exponentiation.
-    Pow,
-    BitAnd,
-    BitOr,
-    BitXor,
-    Shl,
-    Shr,
-    UnsignedShr,
-    Eq,
-    NotEq,
-    Lt,
-    Gt,
-    Le,
-    Ge,
-    And,
-    Or,
-    In,
-    /// `a ?? b` — nullish coalescing. Parser rejects mixing with `||`/`&&` without parentheses.
-    NullishCoalesce,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum UnOp {
-    Not,
-    BitNot,
-    Neg,
-    Pos,
-}
-
-impl BinOp {
-    pub(crate) fn bitwise_name(self) -> Option<&'static str> {
-        match self {
-            Self::BitAnd => Some("bitand"),
-            Self::BitOr => Some("bitor"),
-            Self::BitXor => Some("bitxor"),
-            Self::Shl => Some("shl"),
-            Self::Shr => Some("shr"),
-            Self::UnsignedShr => Some("ushr"),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum BindingKind {
-    Let,
-    Const,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stmt {
     pub kind: StmtKind,
@@ -369,7 +299,7 @@ pub enum StmtKind {
     },
     Function {
         name: Ident,
-        generics: Vec<Ident>,
+        generics: Vec<TypeParameterAnnotation>,
         params: Vec<ParamDecl>,
         /// `None` when a type predicate is declared; exactly one of `return_type` / `type_predicate` is `Some` after parse.
         return_type: Option<TypeAnnotation>,
@@ -478,7 +408,7 @@ pub enum StmtKind {
     /// Interface declaration. Single declaration site per name; no reopening.
     InterfaceDecl {
         name: Ident,
-        generics: Vec<Ident>,
+        generics: Vec<TypeParameterAnnotation>,
         extends: Vec<TypeAnnotation>,
         members: Vec<InterfaceMember>,
         doc: Option<DocComment>,
@@ -488,7 +418,7 @@ pub enum StmtKind {
     /// consumed downstream (classes.md non-goals).
     ClassDecl {
         name: Ident,
-        generics: Vec<Ident>,
+        generics: Vec<TypeParameterAnnotation>,
         extends: Option<TypeAnnotation>,
         implements: Vec<TypeAnnotation>,
         members: Vec<ClassMember>,
@@ -502,7 +432,7 @@ pub enum StmtKind {
     },
     TypeAliasDecl {
         name: Ident,
-        generics: Vec<Ident>,
+        generics: Vec<TypeParameterAnnotation>,
         ty: TypeAnnotation,
         doc: Option<DocComment>,
     },
@@ -531,6 +461,51 @@ pub enum ImportKind {
     Namespace {
         local_name: Ident,
     },
+    NamespaceAndNamed {
+        local_name: Ident,
+        specs: Vec<ImportSpecifier>,
+    },
+}
+
+impl ImportKind {
+    pub(crate) fn namespace(&self) -> Option<&Ident> {
+        match self {
+            Self::Named(_) => None,
+            Self::Namespace { local_name } | Self::NamespaceAndNamed { local_name, .. } => {
+                Some(local_name)
+            }
+        }
+    }
+
+    pub(crate) fn named(&self) -> &[ImportSpecifier] {
+        match self {
+            Self::Named(specs) | Self::NamespaceAndNamed { specs, .. } => specs,
+            Self::Namespace { .. } => &[],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeParameterAnnotation {
+    pub ident: Ident,
+    pub constraint: Option<TypeAnnotation>,
+}
+
+impl std::ops::Deref for TypeParameterAnnotation {
+    type Target = Ident;
+
+    fn deref(&self) -> &Ident {
+        &self.ident
+    }
+}
+
+impl From<Ident> for TypeParameterAnnotation {
+    fn from(ident: Ident) -> Self {
+        Self {
+            ident,
+            constraint: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -542,10 +517,26 @@ pub struct ImportSpecifier {
 #[derive(Clone, Debug, PartialEq)]
 pub enum InterfaceMember {
     IndexSignature(IndexSignatureAnnotation),
+    /// `(params): ret;`. `span` covers the whole member.
+    CallSignature {
+        params: Vec<ParamDecl>,
+        return_type: TypeAnnotation,
+        span: Span,
+        doc: Option<DocComment>,
+    },
+    /// `new (params): ret;` or `new <T>(params): ret;`. A quoted `"new"()` is a
+    /// method named `new`, as in TypeScript.
+    ConstructSignature {
+        generics: Vec<TypeParameterAnnotation>,
+        params: Vec<ParamDecl>,
+        return_type: TypeAnnotation,
+        span: Span,
+        doc: Option<DocComment>,
+    },
     Method {
         name: Ident,
         optional: bool,
-        generics: Vec<Ident>,
+        generics: Vec<TypeParameterAnnotation>,
         params: Vec<ParamDecl>,
         return_type: TypeAnnotation,
         span: Span,
@@ -561,20 +552,6 @@ pub enum InterfaceMember {
         span: Span,
         doc: Option<DocComment>,
     },
-}
-
-/// Member visibility. No `protected` — it is rejected at parse time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Visibility {
-    #[default]
-    Public,
-    Private,
-}
-
-impl Visibility {
-    pub fn is_public(&self) -> bool {
-        *self == Visibility::Public
-    }
 }
 
 /// Modifiers on a class field or method. `readonly`/`visibility_span` carry spans so
@@ -607,7 +584,7 @@ pub enum ClassMember {
         name: Ident,
         optional: bool,
         modifiers: ClassModifiers,
-        generics: Vec<Ident>,
+        generics: Vec<TypeParameterAnnotation>,
         params: Vec<ParamDecl>,
         return_type: TypeAnnotation,
         body: StmtId,
@@ -768,12 +745,25 @@ pub struct TypeAnnotation {
     pub span: Span,
 }
 
-/// Surface form of `<param> is <T>`. Only valid at a function return-type position.
+/// Surface form of `<param> is <T>`, `asserts <param> is <T>` or
+/// `asserts <param>`. Only valid at a function return-type position.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypePredicateAnnotation {
+    pub asserts: bool,
     pub param: Ident,
-    pub asserted: TypeAnnotation,
+    /// `None` only for `asserts <param>`.
+    pub asserted: Option<TypeAnnotation>,
     pub span: Span,
+}
+
+impl TypePredicateAnnotation {
+    pub fn kind(&self) -> crate::PredicateKind {
+        match (self.asserts, &self.asserted) {
+            (false, _) => crate::PredicateKind::Guard,
+            (true, Some(_)) => crate::PredicateKind::Asserts,
+            (true, None) => crate::PredicateKind::AssertsTruthy,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -789,6 +779,10 @@ pub enum TypeAnnotationKind {
         args: Vec<TypeAnnotation>,
     },
     StringLiteral(String),
+    TemplateLiteral {
+        parts: Vec<String>,
+        substitutions: Vec<TypeAnnotation>,
+    },
     /// Parser canonicalizes `-0.0` to `0.0`.
     NumberLiteral(crate::types::LiteralF64),
     /// Decimal digits with a leading `-` when negative, as in [`crate::Type::BigIntLiteral`].
@@ -805,21 +799,28 @@ pub enum TypeAnnotationKind {
     Readonly(Box<TypeAnnotation>),
     Object {
         fields: Vec<TypeAnnotationField>,
-        index: Option<Box<IndexSignatureAnnotation>>,
+        /// Every index signature, in source order.
+        indexes: Vec<IndexSignatureAnnotation>,
     },
     /// Function type annotation. Only the named-parameter form is accepted.
     Function {
+        /// Own type parameters: `<T>(x: T) => T`, a generic method signature.
+        generics: Vec<TypeParameterAnnotation>,
         params: Vec<TypeAnnotationField>,
         return_type: Box<TypeAnnotation>,
     },
     /// Always ≥2 members; single-element unions are unwrapped by the parser.
     Union(Vec<TypeAnnotation>),
     /// `keyof T` — the union of `T`'s member names as string literal types.
-    /// Resolved eagerly, so this never reaches the typed AST.
     KeyOf(Box<TypeAnnotation>),
+    /// `T[K]` — the type of `T`'s property `K`.
+    IndexedAccess {
+        object: Box<TypeAnnotation>,
+        index: Box<TypeAnnotation>,
+    },
     /// `typeof x` — the type of the *value* `x`, looked up in the value namespace
     /// rather than the type namespace. `path` is the dotted reference, one span per
-    /// segment (`typeof o.k` has two). Resolved eagerly, like [`KeyOf`](Self::KeyOf).
+    /// segment (`typeof o.k` has two). Resolved eagerly.
     TypeOf {
         path: Vec<Ident>,
     },
@@ -877,6 +878,11 @@ pub struct Ast {
     exprs: Vec<Expr>,
     stmts: Vec<Stmt>,
     pub top_level: Vec<StmtId>,
+    /// Call argument operands written with a leading `...`.
+    pub call_spread_args: std::collections::BTreeSet<ExprId>,
+    /// Synthetic annotated-initializer casts → original calls. Inference
+    /// bypasses these casts when a user binding shadows the JSON namespace.
+    pub(crate) implicit_json_casts: std::collections::BTreeMap<ExprId, ExprId>,
     /// Maps synthesized `IndexAccess` IDs → their source pattern (populated by `lower_patterns`).
     /// `BTreeMap` is precautionary: the compiler only ever looks entries up by `ExprId`, and
     /// the parser snapshots that render `Ast`'s `Debug` all run before `lower_patterns`
@@ -934,6 +940,22 @@ pub struct Ast {
     /// A top-level `function main` the parser reported and dropped, so the
     /// program is not also told it has no `main`.
     pub unparsed_main: bool,
+    /// What lifting block-local type declarations to module scope recorded
+    /// (`lower_local_types`); `None` before it runs. Inference registers named
+    /// types from the top level only, so it rejects an AST that declares a
+    /// type in a block without this.
+    pub lowered_local_types: Option<LoweredLocalTypes>,
+}
+
+/// What lifting block-local type declarations to module scope recorded.
+#[derive(Default, Clone, Debug)]
+pub struct LoweredLocalTypes {
+    /// Errors for local types that can't be lifted or clash with another name,
+    /// reported by inference.
+    pub diagnostics: Vec<crate::Diagnostic>,
+    /// The block, or a switch's arms from its first label, each lifted type is
+    /// visible in, by its key.
+    pub scopes: std::collections::BTreeMap<String, Span>,
 }
 
 impl Ast {
@@ -1132,6 +1154,7 @@ mod tests {
 /// A string index signature; the parameter name is documentation only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IndexSignatureAnnotation {
+    pub key: TypeAnnotation,
     pub value: TypeAnnotation,
     pub readonly: bool,
     pub span: Span,

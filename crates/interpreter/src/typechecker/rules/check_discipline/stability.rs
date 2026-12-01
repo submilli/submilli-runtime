@@ -10,7 +10,7 @@ pub(super) fn is_primitive(ty: &Type) -> bool {
         | Type::BigInt
         | Type::BigIntLiteral(_)
         | Type::String
-        | Type::StringLiteral(_)
+        | Type::StringLiteral(_) | Type::TemplateLiteral { .. }
         | Type::Boolean
         | Type::BooleanLiteral(_)
         | Type::Null
@@ -30,6 +30,12 @@ pub(super) fn is_primitive(ty: &Type) -> bool {
         | Type::Tuple(_)
         | Type::TypeVar(_)
         | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        // One with a primitive member peels to that primitive.
+        | Type::Intersection(_)
         | Type::InterfaceRef { .. }
         | Type::ClassRef { .. }
         | Type::AliasRef { .. }

@@ -2,7 +2,8 @@
 use wasmtime::{Caller, FuncType, HeapType, Linker, RefType, Val, ValType};
 
 use super::{
-    ctor_key, field_array, field_is_present, field_is_private, is_accessor_slot, shape_arrays,
+    ctor_key, field_array, field_is_present, field_is_private, is_accessor_slot, is_method_slot,
+    is_protocol_slot, shape_arrays,
 };
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
@@ -12,6 +13,18 @@ use crate::runtime::prelude::keep::KeptValues;
 use crate::runtime::prelude::vtable::read_string_units;
 use crate::runtime::prelude::{MODULE_NAME, declare_method};
 use crate::{PackageDeclaration, Param, Type};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Visibility {
+    PublicOnly,
+    IncludePrivate,
+}
+
+impl Visibility {
+    fn public_only(self) -> bool {
+        matches!(self, Self::PublicOnly)
+    }
+}
 
 struct Property {
     slot: u32,
@@ -24,6 +37,7 @@ fn find(
     object: &Val,
     key: &[u16],
     accessor: bool,
+    visibility: Visibility,
 ) -> wasmtime::Result<Option<Property>> {
     let Some((names, values)) = shape_arrays(caller, object)? else {
         return Err(crate::runtime::host::throw_host_error(
@@ -32,7 +46,9 @@ fn find(
         ));
     };
     let object = super::super::iterator::as_struct(caller, object, "property receiver")?;
-    let Some(slot) = super::index::lookup(caller, &object, key, accessor, true)? else {
+    let Some(slot) =
+        super::index::lookup(caller, &object, key, accessor, visibility.public_only())?
+    else {
         return Ok(None);
     };
     Ok(Some(Property {
@@ -61,28 +77,65 @@ pub(super) async fn get(
     object: &Val,
     name: &Val,
 ) -> wasmtime::Result<Val> {
+    get_property(caller, object, name, Visibility::PublicOnly).await
+}
+
+pub(super) async fn get_property(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    name: &Val,
+    visibility: Visibility,
+) -> wasmtime::Result<Val> {
     let key = read_string_units(caller, name, FIELD_NAME)?;
-    if let Some(property) = find(caller, object, &key, false)? {
-        if !field_is_present(caller, &property.name, &property.value)? {
-            return super::super::undefined::value(caller);
-        }
-        return checked_data_value(caller, object, property.slot, property.value).await;
+    // A generic `o[k]` whose `T` is a string, array or other built-in value.
+    if shape_arrays(caller, object)?.is_none() {
+        let name = String::from_utf16_lossy(&key);
+        return super::super::member::builtin_property(caller, object, &name)
+            .await
+            .map_err(|error| crate::runtime::host::throw_host_error(caller, error));
     }
-    if let Some(property) = find(caller, object, &accessor_key("get ", &key)?, true)? {
+    if let Some(property) = find(caller, object, &key, false, visibility)?
+        && field_is_present(caller, &property.name, &property.value)?
+    {
+        let mut had_effect = false;
+        return checked_data_value(
+            caller,
+            object,
+            property.slot,
+            property.value,
+            &mut had_effect,
+        )
+        .await;
+    }
+    if let Some(property) = find(
+        caller,
+        object,
+        &accessor_key("get ", &key)?,
+        true,
+        visibility,
+    )? {
         return super::super::closure::read(caller, &property.value, "property getter")?
             .call_with_receiver(caller, *object, &[])
             .await;
+    }
+    if key.iter().copied().eq("length".encode_utf16())
+        && super::super::value::is_callable(caller, object)?
+    {
+        return super::super::member::builtin_property(caller, object, "length").await;
     }
     super::super::undefined::value(caller)
 }
 
 /// Hidden payload rows retain concrete class validators across structural views.
-/// Insertion preserves one guard per named slot plus the row's generic context.
+/// Insertion preserves one guard per named slot plus the row's generic context
+/// (whose environment array also carries `(field_name, guard_closure)` pairs for
+/// abstract narrowed properties declared on that class).
 async fn checked_data_value(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
     slot: u32,
     mut value: Val,
+    had_effect: &mut bool,
 ) -> wasmtime::Result<Val> {
     let Some((names, fields)) = shape_arrays(caller, object)? else {
         return Err(crate::runtime::host::fatal_host_error(
@@ -102,15 +155,106 @@ async fn checked_data_value(
             "malformed class field guard rows",
         ));
     }
+    if hidden == 0 {
+        return Ok(value);
+    }
+    charge_or_settle_elem(caller, u64::from(hidden / width), *had_effect)?;
+    let mut slot_key: Option<Vec<u16>> = None;
     for row in (named_len..total).step_by(width as usize) {
         let guard = fields.get(&mut *caller, row + slot)?;
         if !matches!(guard, Val::AnyRef(None)) {
+            *had_effect = true;
             value = super::super::closure::read(caller, &guard, "class field guard")?
                 .call(caller, &[value])
                 .await?;
         }
+        let ctx_val = fields.get(&mut *caller, row + named_len)?;
+        value = check_row_abstract_guards(
+            caller,
+            &names,
+            slot,
+            &ctx_val,
+            &mut slot_key,
+            value,
+            had_effect,
+        )
+        .await?;
     }
     Ok(value)
+}
+
+async fn check_row_abstract_guards(
+    caller: &mut Caller<'_, StoreData>,
+    names: &wasmtime::Rooted<wasmtime::ArrayRef>,
+    slot: u32,
+    ctx_val: &Val,
+    slot_key: &mut Option<Vec<u16>>,
+    mut value: Val,
+    had_effect: &mut bool,
+) -> wasmtime::Result<Val> {
+    if matches!(ctx_val, Val::AnyRef(None)) {
+        return Ok(value);
+    }
+    let env_val = super::super::closure::read(caller, ctx_val, "class context")?.env();
+    let Val::AnyRef(Some(env_ref)) = env_val else {
+        return Ok(value);
+    };
+    let Some(env) = env_ref.as_array(&mut *caller)? else {
+        return Ok(value);
+    };
+    let env_len = env.len(&mut *caller)?;
+    charge_or_settle_elem(caller, u64::from(env_len), *had_effect)?;
+    let intr = super::intrinsic_types(&mut *caller)?;
+    let mut idx = 0;
+    while idx < env_len.saturating_sub(1) {
+        let entry = env.get(&mut *caller, idx)?;
+        if !super::super::collection::is_a(caller, &entry, &intr.string)? {
+            idx += 1;
+            continue;
+        }
+        let target_key = if let Some(key) = slot_key.as_ref() {
+            key.as_slice()
+        } else {
+            let slot_name = names.get(&mut *caller, slot)?;
+            let units = read_name_units(caller, &slot_name, *had_effect)?;
+            slot_key.insert(units).as_slice()
+        };
+        if read_name_units(caller, &entry, *had_effect)?.as_slice() == target_key {
+            let abs_guard = env.get(&mut *caller, idx + 1)?;
+            if !matches!(abs_guard, Val::AnyRef(None)) {
+                *had_effect = true;
+                value = super::super::closure::read(caller, &abs_guard, "class field guard")?
+                    .call(caller, &[value])
+                    .await?;
+            }
+        }
+        idx += 2;
+    }
+    Ok(value)
+}
+
+fn charge_or_settle_elem(
+    caller: &mut Caller<'_, StoreData>,
+    count: u64,
+    had_effect: bool,
+) -> wasmtime::Result<()> {
+    if had_effect {
+        fuel::settle(&mut *caller, fuel::ELEM, count)
+    } else {
+        fuel::charge(&mut *caller, fuel::ELEM, count)
+    }
+}
+
+fn read_name_units(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+    had_effect: bool,
+) -> wasmtime::Result<Vec<u16>> {
+    if had_effect {
+        fuel::settle_result(caller, |caller| read_string_units(caller, name, FIELD_NAME))
+    } else {
+        read_string_units(caller, name, FIELD_NAME)
+    }
 }
 
 pub(super) async fn set(
@@ -119,35 +263,93 @@ pub(super) async fn set(
     name: &Val,
     value: &Val,
 ) -> wasmtime::Result<()> {
+    set_property(caller, object, name, value, Visibility::PublicOnly).await
+}
+
+pub(super) async fn set_property(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    name: &Val,
+    value: &Val,
+    visibility: Visibility,
+) -> wasmtime::Result<()> {
     let key = read_string_units(caller, name, FIELD_NAME)?;
     if shape_arrays(caller, object)?.is_none() {
         return set_builtin_property(caller, object, &key, value);
     }
-    if let Some(property) = find(caller, object, &key, false)? {
-        let object = super::super::iterator::as_struct(caller, object, "property receiver")?;
-        let values = field_array(caller, &object, 2)?;
-        values.set(&mut *caller, property.slot, *value)?;
-        let marker = super::super::iterator::as_struct(caller, &property.name, "field name")?;
-        if marker.ty(&*caller)?.fields().count() > 3
-            && matches!(marker.field(&mut *caller, 3)?, Val::I32(0))
-        {
-            marker.set_field(&mut *caller, 3, Val::I32(1))?;
-        }
-        return Ok(());
+    let obj_struct = super::super::iterator::as_struct(caller, object, "property receiver")?;
+    let incoming_method = super::is_method_slot(caller, name)?;
+    let own_data =
+        super::index::lookup_own_data(caller, &obj_struct, &key, visibility.public_only())?;
+    if let Some((slot, true)) = own_data {
+        return write_own_slot(caller, &obj_struct, slot, value);
     }
-    if let Some(property) = find(caller, object, &accessor_key("set ", &key)?, true)? {
+    if let Some(property) = find(
+        caller,
+        object,
+        &accessor_key("set ", &key)?,
+        true,
+        visibility,
+    )? {
         super::super::closure::read(caller, &property.value, "property setter")?
             .call_with_receiver(caller, *object, &[*value])
             .await?;
         return Ok(());
     }
-    if find(caller, object, &accessor_key("get ", &key)?, true)?.is_some() {
+    if find(
+        caller,
+        object,
+        &accessor_key("get ", &key)?,
+        true,
+        visibility,
+    )?
+    .is_some()
+    {
         return Err(crate::runtime::host::throw_host_error(
             caller,
             crate::runtime::host::type_error("cannot write a getter-only property"),
         ));
     }
+    // A method-marked key copied by `Object.assign` must not resurrect an
+    // absent/deleted own data slot into a present enumerable property.
+    if !incoming_method && let Some((slot, false)) = own_data {
+        return write_own_slot(caller, &obj_struct, slot, value);
+    }
+    if let Some(property) = find(caller, object, &key, false, visibility)? {
+        if super::is_protocol_slot(caller, &property.name)? {
+            // Allocate the shadow marker before publishing either part of the write.
+            // It retains the inherited member for a later deletion of the own field.
+            let shadow = super::protocol::shadow(caller, &property.name, &property.value)?;
+            let values = field_array(caller, &obj_struct, 2)?;
+            let names = field_array(caller, &obj_struct, 1)?;
+            values.set(&mut *caller, property.slot, *value)?;
+            names.set(&mut *caller, property.slot, shadow)?;
+            return Ok(());
+        }
+        // `Object.assign` copies a source method slot using its method-marked
+        // name so a target method slot is updated in place; ordinary property
+        // writes pass an unmarked string and fall through to `insert_field` so
+        // they create an own data property without mutating the prototype slot.
+        if super::is_method_slot(caller, &property.name)? && incoming_method {
+            let values = field_array(caller, &obj_struct, 2)?;
+            values.set(&mut *caller, property.slot, *value)?;
+            return Ok(());
+        }
+    }
     super::insert_field(caller, object, name, value)
+}
+
+fn write_own_slot(
+    caller: &mut Caller<'_, StoreData>,
+    obj_struct: &wasmtime::Rooted<wasmtime::StructRef>,
+    slot: u32,
+    value: &Val,
+) -> wasmtime::Result<()> {
+    let values = field_array(caller, obj_struct, 2)?;
+    let names = field_array(caller, obj_struct, 1)?;
+    let slot_name = names.get(&mut *caller, slot)?;
+    values.set(&mut *caller, slot, *value)?;
+    super::mark_field_present(caller, &slot_name)
 }
 
 /// A write through a structural view of a built-in value: the properties the
@@ -162,7 +364,11 @@ fn set_builtin_property(
 ) -> wasmtime::Result<()> {
     let name = String::from_utf16_lossy(key);
     let intr = crate::runtime::intrinsic_types::intrinsic_types(&mut *caller)?;
-    let (array, regex) = (intr.array.clone(), intr.regex.clone());
+    let (array, uint8_array, regex) = (
+        intr.array.clone(),
+        intr.uint8_array.clone(),
+        intr.regex.clone(),
+    );
     let is_a = |caller: &mut Caller<'_, StoreData>, ty: &wasmtime::StructType| match object {
         Val::AnyRef(Some(any)) => match any.as_struct(&mut *caller)? {
             Some(st) => st.matches_ty(&*caller, ty),
@@ -170,7 +376,21 @@ fn set_builtin_property(
         },
         _ => Ok(false),
     };
-    let result = if name == "length" && is_a(caller, &array)? {
+    // `xs[i] = v` through a generic `o[k]`: in range only, as a static write.
+    // A number that is no index (`-1`, `1.5`, `NaN`) is out of range there too.
+    let number = name
+        .parse::<f64>()
+        .ok()
+        .filter(|number| crate::runtime::number::format_number_js(*number) == name);
+    let result = if let Some(index) = number
+        && is_a(caller, &array)?
+    {
+        set_array_element(caller, object, index, value)
+    } else if let Some(index) = number
+        && is_a(caller, &uint8_array)?
+    {
+        set_uint8_element(caller, object, index, value)
+    } else if name == "length" && is_a(caller, &array)? {
         let length = crate::runtime::host::read_boxed_number(caller, value, "Array#length")?;
         super::super::array::set_length(caller, object, length)
     } else if name == "lastIndex" && is_a(caller, &regex)? {
@@ -184,23 +404,136 @@ fn set_builtin_property(
     result.map_err(|error| crate::runtime::host::throw_host_error(caller, error))
 }
 
+fn set_array_element(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    index: f64,
+    value: &Val,
+) -> wasmtime::Result<()> {
+    let storage = crate::runtime::array_storage::ArrayStorage::read(caller, object)?;
+    storage.ensure_writable(caller)?;
+    let index = existing_element(index, storage.len, super::super::index::IndexAccess::Write)?;
+    fuel::charge(&mut *caller, fuel::ELEM, 1)?;
+    storage
+        .backing
+        .set(&mut *caller, index, *value)
+        .map_err(crate::runtime::host::fatal_host_error)
+}
+
+/// A byte written through a generic `o[k]` wraps as a static write does.
+fn set_uint8_element(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    index: f64,
+    value: &Val,
+) -> wasmtime::Result<()> {
+    let object = super::super::iterator::as_struct(caller, object, "Uint8Array")?;
+    let Val::AnyRef(Some(backing)) = object.field(&mut *caller, 1)? else {
+        return Err(crate::runtime::host::fatal_host_error(
+            "invalid Uint8Array backing",
+        ));
+    };
+    let backing = backing.unwrap_array(&mut *caller)?;
+    let len = backing.len(&mut *caller)?;
+    let index = existing_element(index, len, super::super::index::IndexAccess::FixedWrite)?;
+    let number = crate::runtime::host::read_boxed_number(caller, value, "Uint8Array element")?;
+    fuel::charge(&mut *caller, fuel::ELEM, 1)?;
+    backing
+        .set(
+            &mut *caller,
+            index,
+            Val::I32(i32::from(crate::runtime::number::to_uint8(number))),
+        )
+        .map_err(crate::runtime::host::fatal_host_error)
+}
+
+/// `index` as the position of an element below `len`, or the `RangeError` a
+/// static write past it throws.
+fn existing_element(
+    index: f64,
+    len: u32,
+    access: super::super::index::IndexAccess,
+) -> wasmtime::Result<u32> {
+    if index.fract() != 0.0 || index < 0.0 || index >= f64::from(len) {
+        return Err(crate::runtime::host::range_error(access.message(
+            index,
+            len as usize,
+            "",
+        )));
+    }
+    Ok(index as u32)
+}
+
 pub(super) fn has(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
     name: &Val,
 ) -> wasmtime::Result<bool> {
     let key = read_string_units(caller, name, FIELD_NAME)?;
-    if let Some(property) = find(caller, object, &key, false)? {
-        return field_is_present(caller, &property.name, &property.value);
+    if "length".encode_utf16().eq(key.iter().copied())
+        && super::super::value::is_callable(caller, object)?
+    {
+        // Function.prototype.length remains after removal of the own property.
+        return Ok(true);
     }
-    Ok(
-        find(caller, object, &accessor_key("get ", &key)?, true)?.is_some()
-            || find(caller, object, &accessor_key("set ", &key)?, true)?.is_some(),
-    )
+    let array = crate::runtime::intrinsic_types::intrinsic_types(&mut *caller)?
+        .array
+        .clone();
+    if super::super::collection::is_a(caller, object, &array)? {
+        let len = crate::runtime::array_storage::ArrayStorage::read(caller, object)?.len;
+        fuel::charge(&mut *caller, fuel::SCAN, key.len() as u64)?;
+        if super::integer_key(&key).is_some_and(|index| index < len)
+            || "length".encode_utf16().eq(key.iter().copied())
+        {
+            return Ok(true);
+        }
+        if super::super::array::has_template_raw(caller, object, &key)? {
+            return Ok(true);
+        }
+        let regex_match = crate::runtime::intrinsic_types::intrinsic_types(&mut *caller)?
+            .regex_match_box
+            .clone();
+        if super::super::collection::is_a(caller, object, &regex_match)? {
+            for name in ["index", "input", "groups"] {
+                if name.encode_utf16().eq(key.iter().copied()) {
+                    let object = super::super::iterator::as_struct(caller, object, "match array")?;
+                    return super::super::regex::match_metadata_present(caller, &object, name);
+                }
+            }
+        }
+        return super::super::member::has_builtin_member(
+            caller,
+            crate::mangle::prelude("Array").as_str(),
+            &key,
+        );
+    }
+    if let Some(property) = find(caller, object, &key, false, Visibility::IncludePrivate)?
+        && field_is_present(caller, &property.name, &property.value)?
+    {
+        return Ok(true);
+    }
+    Ok(find(
+        caller,
+        object,
+        &accessor_key("get ", &key)?,
+        true,
+        Visibility::IncludePrivate,
+    )?
+    .is_some()
+        || find(
+            caller,
+            object,
+            &accessor_key("set ", &key)?,
+            true,
+            Visibility::IncludePrivate,
+        )?
+        .is_some())
 }
 
 /// How a slot appears among a record's values; `None` when it has no entry
-/// (a private field, an absent optional field, or a setter alone).
+/// (a private field, a class method, an absent optional field, or a setter
+/// alone).
+#[derive(Clone, Copy)]
 enum RecordEntry {
     Getter,
     Data,
@@ -214,7 +547,10 @@ fn record_entry(
     name: &Val,
     value: &Val,
 ) -> wasmtime::Result<Option<RecordEntry>> {
-    if field_is_private(caller, name)? {
+    if field_is_private(caller, name)?
+        || is_method_slot(caller, name)?
+        || is_protocol_slot(caller, name)?
+    {
         return Ok(None);
     }
     if is_accessor_slot(caller, name)? {
@@ -224,33 +560,131 @@ fn record_entry(
     Ok(field_is_present(caller, name, value)?.then_some(RecordEntry::Data))
 }
 
-async fn values(caller: &mut Caller<'_, StoreData>, object: &Val) -> wasmtime::Result<Val> {
+fn key_matcher(caller: &mut Caller<'_, StoreData>, domain: &Val) -> wasmtime::Result<Type> {
+    let json = crate::runtime::host::read_string_arg(caller, domain, "key domain")?;
+    fuel::charge(&mut *caller, fuel::PARSE, json.len() as u64)?;
+    let key: Type = serde_json::from_str(&json).map_err(|error| {
+        crate::runtime::host::fatal_host_error(format!("invalid key domain: {error}"))
+    })?;
+    crate::type_size::check(&key)
+        .map_err(|error| crate::runtime::host::fatal_host_error(error.to_string()))?;
+    Ok(key)
+}
+
+fn match_key(
+    caller: &mut Caller<'_, StoreData>,
+    domain: &Type,
+    units: &[u16],
+) -> wasmtime::Result<bool> {
+    crate::property_keys::matches_units(domain, units, false, &mut |work| {
+        fuel::charge(&mut *caller, fuel::SCAN, work)
+    })
+    .map_err(|error| match error {
+        crate::property_keys::MatchError::Work(error) => error,
+        crate::property_keys::MatchError::Allocation => {
+            crate::runtime::host::fatal_host_error("could not allocate key matcher state")
+        }
+    })
+}
+
+fn matches_entry(
+    caller: &mut Caller<'_, StoreData>,
+    matcher: &Type,
+    name: &Val,
+    entry: &Option<RecordEntry>,
+    had_effect: bool,
+) -> wasmtime::Result<bool> {
+    if had_effect {
+        return fuel::settle_result(caller, |caller| {
+            matches_entry(caller, matcher, name, entry, false)
+        });
+    }
+    let Some(entry) = entry else {
+        return Ok(false);
+    };
+    let units = read_string_units(caller, name, FIELD_NAME)?;
+    let units = match entry {
+        RecordEntry::Getter => units
+            .get(GETTER_PREFIX.len()..)
+            .ok_or_else(|| crate::runtime::host::fatal_host_error("getter name prefix missing"))?,
+        RecordEntry::Data => &units,
+    };
+    match_key(caller, matcher, units)
+}
+
+fn getter_is_shadowed_by_own_data(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    getter_name: &Val,
+    had_effect: bool,
+) -> wasmtime::Result<bool> {
+    if had_effect {
+        return fuel::settle_result(caller, |caller| {
+            getter_is_shadowed_by_own_data(caller, object, getter_name, false)
+        });
+    }
+    let units = read_string_units(caller, getter_name, FIELD_NAME)?;
+    let Some(prop) = units.get(GETTER_PREFIX.len()..) else {
+        return Ok(false);
+    };
+    let obj_struct = super::super::iterator::as_struct(caller, object, "record receiver")?;
+    Ok(matches!(
+        super::index::lookup_own_data(caller, &obj_struct, prop, true)?,
+        Some((_, true))
+    ))
+}
+
+async fn values(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    domain: &Val,
+) -> wasmtime::Result<Val> {
     let Some((names, fields)) = shape_arrays(caller, object)? else {
         return Ok(Val::AnyRef(None));
     };
+    let matcher = key_matcher(caller, domain)?;
     let count = super::field_count(caller, object)?;
+    let mut had_effect = false;
     // A getter's result is held by nothing while the next getter runs.
     let mut result = KeptValues::with_capacity(caller, count as usize)?;
     for slot in 0..count {
         let name = names.get(&mut *caller, slot)?;
         let value = fields.get(&mut *caller, slot)?;
-        match record_entry(caller, &name, &value)? {
+        let entry = if had_effect {
+            fuel::settle_result(caller, |caller| record_entry(caller, &name, &value))?
+        } else {
+            record_entry(caller, &name, &value)?
+        };
+        if !matches_entry(caller, &matcher, &name, &entry, had_effect)? {
+            continue;
+        }
+        match entry {
             Some(RecordEntry::Getter) => {
+                if getter_is_shadowed_by_own_data(caller, object, &name, had_effect)? {
+                    continue;
+                }
+                had_effect = true;
                 let got = super::super::closure::read(caller, &value, "record getter")?
                     .call_with_receiver(caller, *object, &[])
                     .await?;
                 result.push(caller, got)?;
             }
             Some(RecordEntry::Data) => {
-                let checked = checked_data_value(caller, object, slot, value).await?;
+                let checked =
+                    checked_data_value(caller, object, slot, value, &mut had_effect).await?;
                 result.push(caller, checked)?;
             }
             None => {}
         }
     }
-    Ok(Val::AnyRef(Some(
-        write_submilli_array_struct(caller, result.values())?.to_anyref(),
-    )))
+    let array = if had_effect {
+        fuel::settle_result(caller, |caller| {
+            write_submilli_array_struct(caller, result.values())
+        })?
+    } else {
+        write_submilli_array_struct(caller, result.values())?
+    };
+    Ok(Val::AnyRef(Some(array.to_anyref())))
 }
 
 /// The JSON-quoted keys of the first `count` values `#recordValues` returned,
@@ -267,7 +701,9 @@ fn quoted_keys(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
     count: f64,
+    domain: &Val,
 ) -> wasmtime::Result<Val> {
+    let matcher = key_matcher(caller, domain)?;
     let Some((names, fields)) = shape_arrays(caller, object)? else {
         return Err(crate::runtime::host::fatal_host_error(
             "record keys of a value that is not an object",
@@ -288,6 +724,14 @@ fn quoted_keys(
         let Some(entry) = record_entry(caller, &name, &value)? else {
             continue;
         };
+        if !matches_entry(caller, &matcher, &name, &Some(entry), false)? {
+            continue;
+        }
+        if matches!(entry, RecordEntry::Getter)
+            && getter_is_shadowed_by_own_data(caller, object, &name, false)?
+        {
+            continue;
+        }
         let units = read_string_units(caller, &name, FIELD_NAME)?;
         let key = match entry {
             RecordEntry::Getter => units.get(GETTER_PREFIX.len()..).unwrap_or_default(),
@@ -313,9 +757,7 @@ pub(super) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     let string = ValType::Ref(RefType::new(false, HeapType::ConcreteStruct(intr.string)));
     for name in ["#getField", "#setField", "#recordValues"] {
         let mut params = vec![object.clone()];
-        if name != "#recordValues" {
-            params.push(string.clone());
-        }
+        params.push(string.clone());
         if name == "#setField" {
             params.push(object.clone());
         }
@@ -338,8 +780,8 @@ pub(super) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         ("#setField", [object, key, value], []) => {
                             set(caller, object, key, value).await?;
                         }
-                        ("#recordValues", [object], [result]) => {
-                            *result = values(caller, object).await?;
+                        ("#recordValues", [object, domain], [result]) => {
+                            *result = values(caller, object, domain).await?;
                         }
                         _ => {
                             return Err(crate::runtime::host::fatal_host_error(
@@ -356,14 +798,35 @@ pub(super) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         linker,
         MODULE_NAME,
         ctor_key("#quotedRecordKeys"),
-        FuncType::new(&engine, [object.clone(), ValType::F64], [object.clone()]),
+        FuncType::new(
+            &engine,
+            [object.clone(), ValType::F64, string.clone()],
+            [object.clone()],
+        ),
         |caller, params, results| {
-            let ([object, Val::F64(count)], [result]) = (params, results) else {
+            let ([object, Val::F64(count), domain], [result]) = (params, results) else {
                 return Err(crate::runtime::host::fatal_host_error(
                     "invalid record keys host ABI",
                 ));
             };
-            *result = quoted_keys(caller, object, f64::from_bits(*count))?;
+            *result = quoted_keys(caller, object, f64::from_bits(*count), domain)?;
+            Ok(())
+        },
+    )?;
+    register_host_fn(
+        linker,
+        MODULE_NAME,
+        ctor_key("#matchesKeyDomain"),
+        FuncType::new(&engine, [object.clone(), string.clone()], [ValType::I32]),
+        |caller, params, results| {
+            let ([value, domain], [result]) = (params, results) else {
+                return Err(crate::runtime::host::fatal_host_error(
+                    "invalid key matching host ABI",
+                ));
+            };
+            let matcher = key_matcher(caller, domain)?;
+            let units = read_string_units(caller, value, "template value")?;
+            *result = Val::I32(i32::from(match_key(caller, &matcher, &units)?));
             Ok(())
         },
     )?;
@@ -385,17 +848,21 @@ pub(super) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
 }
 
 pub(super) fn declare(defs: &mut PackageDeclaration) {
-    for name in ["#getField", "#setField", "#recordValues", "#hasField"] {
+    for name in [
+        "#getField",
+        "#setField",
+        "#recordValues",
+        "#hasField",
+        "#matchesKeyDomain",
+    ] {
         let mut params = vec![Param::new("object", Type::Unknown)];
-        if name != "#recordValues" {
-            params.push(Param::new("key", Type::String));
-        }
+        params.push(Param::new("key", Type::String));
         if name == "#setField" {
             params.push(Param::new("value", Type::Unknown));
         }
         let ret = match name {
             "#setField" => Type::Void,
-            "#hasField" => Type::Boolean,
+            "#hasField" | "#matchesKeyDomain" => Type::Boolean,
             _ => Type::Unknown,
         };
         declare_method(defs, name, ctor_key(name), params, ret);
@@ -407,6 +874,7 @@ pub(super) fn declare(defs: &mut PackageDeclaration) {
         vec![
             Param::new("object", Type::Unknown),
             Param::new("count", Type::Number),
+            Param::new("domain", Type::String),
         ],
         Type::Unknown,
     );

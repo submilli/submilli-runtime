@@ -23,6 +23,7 @@ pub struct CodegenAnalysis {
     pub mentioned_closure_sigs: Vec<ClosureSig>,
     pub extra_field_names: Vec<String>,
     adapter_seen: BTreeSet<crate::MangledName>,
+    static_value_bindings: BTreeSet<crate::MangledName>,
 }
 
 impl CodegenAnalysis {
@@ -39,6 +40,7 @@ impl CodegenAnalysis {
             mentioned_closure_sigs: Vec::new(),
             extra_field_names: Vec::new(),
             adapter_seen: BTreeSet::new(),
+            static_value_bindings: collect_static_value_bindings(dependencies),
         };
 
         // Generated serializers also cover dependency shapes discovered later,
@@ -50,6 +52,11 @@ impl CodegenAnalysis {
             ));
         }
 
+        // A use of a local holding a missing read throws this message.
+        for local in ta.maybe_missing_locals.values() {
+            analysis.string_pool.intern_text(&local.message);
+        }
+
         for (id, ty) in &ta.runtime_source_types {
             let span = ta
                 .try_expr(*id)
@@ -58,11 +65,12 @@ impl CodegenAnalysis {
             analysis
                 .visit_type(ty)
                 .map_err(|error| error.with_span(span))?;
+            analysis.note_shape_member_names(ty);
             analysis
                 .string_pool
                 .intern_text(&cast_check::error_prefix(ty));
         }
-        if !ta.runtime_source_types.is_empty() {
+        if !ta.runtime_source_types.is_empty() || !ta.runtime_chain_types.is_empty() {
             for text in cast_check::TYPE_TAG_STRINGS {
                 analysis.string_pool.intern_text(text);
             }
@@ -90,6 +98,7 @@ impl CodegenAnalysis {
             for ty in types {
                 let ty = crate::typechecker::infer::narrowing::strip_nullish(ty);
                 analysis.visit_type_at(&ty, span)?;
+                analysis.note_shape_member_names(&ty);
                 analysis
                     .string_pool
                     .intern_text(&cast_check::error_prefix(&ty));
@@ -104,8 +113,26 @@ impl CodegenAnalysis {
             }
             analysis.dependency_usage.note_shape(shape.clone());
         }
+        // A local interface's bases may be used only by validator planning;
+        // expressions and flattened primitive members don't retain that identity.
+        for decl in &ta.types {
+            if let crate::TypedTypeDecl::Interface(iface) = decl {
+                for base in &iface.extends {
+                    analysis.visit_type_at(base, iface.name.span)?;
+                }
+            }
+        }
         for g in &ta.globals {
             analysis.visit_type_at(&g.ty, g.span)?;
+        }
+        // The entry shim builds the descriptors of a generic `main`'s type
+        // arguments. No expression builds or tests a value of a bound's type,
+        // so nothing else notes its dependencies or interns its member names
+        // for the descriptor's test. The closure signature the descriptors
+        // need is noted with every generic function below.
+        for ty in &super::runtime_descriptors::main_type_arguments(ta) {
+            analysis.visit_type(ty)?;
+            analysis.note_shape_member_names(ty);
         }
         let guarded_bindings = super::init_guard::guarded_globals(ta)?
             .into_iter()
@@ -153,11 +180,11 @@ impl CodegenAnalysis {
         for expr_id in ta.class_field_initializers() {
             analysis.walk_expr(ta, expr_id)?;
         }
-        if !ta.runtime_class_fields.is_empty()
-            || ta
-                .runtime_class_parameters
-                .values()
-                .any(|params| !params.is_empty())
+        if ta.function_invoke.is_some()
+            || !ta.runtime_class_fields.is_empty()
+            || ta.types.iter().any(|declaration| {
+                matches!(declaration, crate::TypedTypeDecl::Class(class) if !class.generics.is_empty())
+            })
             || ta
                 .functions
                 .iter()
@@ -166,6 +193,13 @@ impl CodegenAnalysis {
                 .runtime_class_contexts
                 .values()
                 .any(|contexts| !contexts.is_empty())
+            || ta
+                .runtime_field_guards
+                .values()
+                .any(|guards| !guards.is_empty())
+            // A generic closure reached without type arguments binds poisoned
+            // descriptors, which test as `never`.
+            || super::generic_binding::binds_type_arguments(ta, dependencies)?
         {
             analysis
                 .mentioned_closure_sigs
@@ -173,6 +207,26 @@ impl CodegenAnalysis {
         }
         if let Some(argument) = &ta.finalizer_argument {
             analysis.note_cast(&argument.target, Some(&argument.check))?;
+        }
+        if let Some(plan) = &ta.function_invoke {
+            analysis.dependency_usage.note_value(crate::mangle::host(
+                crate::runtime::JSON_MODULE_NAME,
+                "decode",
+            ));
+            analysis.dependency_usage.collect_json_host_values();
+            analysis
+                .string_pool
+                .intern_text(super::function_emitter::json::FUNCTION_RETURN_NOT_JSON_MESSAGE);
+            for argument in &plan.arguments {
+                if let crate::FunctionArgumentCheck::Checked(check) = argument {
+                    analysis.note_cast(&check.target, Some(&check.check))?;
+                }
+            }
+        }
+        for guards in ta.runtime_field_guards.values() {
+            for guard in guards {
+                analysis.extra_field_names.push(guard.field.clone());
+            }
         }
         analysis.note_narrowing_checks(ta)?;
         analysis.note_inherited_conversions(ta, dependencies)?;
@@ -209,6 +263,10 @@ impl CodegenAnalysis {
             let crate::TypedTypeDecl::Class(class) = decl else {
                 continue;
             };
+            if !class.accessors.is_empty() {
+                self.string_pool
+                    .intern_text(throw::READ_ONLY_PROPERTY_MESSAGE);
+            }
             if class
                 .methods
                 .iter()
@@ -238,7 +296,7 @@ impl CodegenAnalysis {
             .types
             .iter()
             .filter_map(|decl| match decl {
-                crate::TypedTypeDecl::Class(class) => class.extends.as_ref(),
+                crate::TypedTypeDecl::Class(class) => class.parent(),
                 _ => None,
             })
             .collect();
@@ -272,6 +330,10 @@ impl CodegenAnalysis {
     }
 
     fn note_conversion_dispatch(&mut self) -> Result<(), crate::compiler_error::CompilerFailure> {
+        self.dependency_usage.note_member(crate::mangle::extend(
+            &crate::mangle::prelude("ObjectConstructor"),
+            "#getField",
+        ));
         self.string_pool.intern_text("Value is not callable");
         self.string_pool
             .intern_text("Unbound function has no this receiver");
@@ -326,11 +388,17 @@ impl CodegenAnalysis {
             }
             crate::FieldNarrowingTest::Interface(test) => {
                 let shape = Type::Object {
+                    more_indexes: test.more_indexes.clone(),
                     index: test.index.clone(),
                     fields: test.members.clone(),
                 };
                 self.visit_type(&shape)?;
                 self.note_shape_member_names(&shape);
+                for carrier in &test.non_shape_carriers {
+                    if let crate::InterfaceCarrier::Function(ty) = carrier {
+                        self.visit_type(ty)?;
+                    }
+                }
             }
             crate::FieldNarrowingTest::NonNull
             | crate::FieldNarrowingTest::Substituted
@@ -378,8 +446,12 @@ impl CodegenAnalysis {
     /// nesting arm in `emit_structural_test` needs one here too.
     fn note_shape_member_names(&mut self, ty: &Type) {
         match ty.peel() {
-            Type::Object { fields, index } => {
-                if let Some(index) = index {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     self.note_record_helpers();
                     self.note_shape_member_names(&index.value);
                 }
@@ -397,7 +469,7 @@ impl CodegenAnalysis {
             }
             Type::Array(elem) => self.note_shape_member_names(elem),
             Type::Tuple(elems) => {
-                for e in elems {
+                for e in elems.all_types() {
                     self.note_shape_member_names(e);
                 }
             }
@@ -429,11 +501,15 @@ impl CodegenAnalysis {
 
     fn visit_type(&mut self, ty: &Type) -> Result<(), crate::compiler_error::CompilerFailure> {
         if let Type::Object {
-            index: Some(index), ..
+            index,
+            more_indexes,
+            ..
         } = ty.peel()
         {
-            self.note_record_helpers();
-            self.visit_type(&index.value)?;
+            for index in crate::stored_index_signatures(index, more_indexes) {
+                self.note_record_helpers();
+                self.visit_type(&index.value)?;
+            }
         }
         self.dependency_usage.collect_type(ty);
         crate::codegen::closures::walk_type(ty, &mut self.mentioned_closure_sigs)?;
@@ -448,6 +524,23 @@ impl CodegenAnalysis {
                 helper,
             ));
         }
+    }
+
+    /// A read through a record's index signature throws, naming the key and
+    /// `receiver`, when the key is missing and the read is typed without room
+    /// for `undefined`. An index read notes it whatever its receiver, as it
+    /// notes `index_error`: only a record read uses it, and an unused import
+    /// costs nothing.
+    fn note_missing_key(&mut self, receiver: &str) {
+        self.dependency_usage
+            .note_value(crate::mangle::prelude("missing_key_error"));
+        // A read at a type parameter probes the key with `hasField`.
+        self.dependency_usage.note_member(crate::mangle::extend(
+            &crate::mangle::prelude("ObjectConstructor"),
+            "#hasField",
+        ));
+        self.string_pool.intern_text("");
+        self.string_pool.intern_text(receiver);
     }
 
     fn walk_stmt(
@@ -540,6 +633,9 @@ impl CodegenAnalysis {
                 self.walk_expr(ta, *receiver)?;
                 self.walk_expr(ta, *value)?;
             }
+            TypedStmtKind::SuperSet { value, .. } => {
+                self.walk_expr(ta, *value)?;
+            }
             TypedStmtKind::AssignIndex {
                 receiver,
                 index,
@@ -587,14 +683,30 @@ impl CodegenAnalysis {
             | TypedExprKind::SuperCtorCall { args, .. }
             | TypedExprKind::SuperMethodCall { args, .. }
             | TypedExprKind::IntrinsicCall { args, .. } => {
-                for &arg in args {
-                    self.walk_expr(ta, arg)?;
+                if args.is_empty() {
+                    self.walk_authored_call_arguments(ta, expr.span)?;
+                } else {
+                    for &arg in args {
+                        self.walk_expr(ta, arg)?;
+                    }
                 }
             }
-            TypedExprKind::CallClosure { callee, args } => {
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
                 self.walk_expr(ta, *callee)?;
-                for &arg in args {
-                    self.walk_expr(ta, arg)?;
+                if let Some(receiver) = receiver {
+                    self.walk_expr(ta, *receiver)?;
+                }
+                if args.is_empty() {
+                    self.walk_authored_call_arguments(ta, expr.span)?;
+                } else {
+                    for &arg in args {
+                        self.walk_expr(ta, arg)?;
+                    }
                 }
             }
             TypedExprKind::GenericCall {
@@ -605,8 +717,12 @@ impl CodegenAnalysis {
                 for ty in type_args {
                     self.visit_type(ty)?;
                 }
-                for arg in args {
-                    self.walk_expr(ta, arg.expr)?;
+                if args.is_empty() {
+                    self.walk_authored_call_arguments(ta, expr.span)?;
+                } else {
+                    for arg in args {
+                        self.walk_expr(ta, arg.expr)?;
+                    }
                 }
             }
             TypedExprKind::Closure { body, .. } => match *body {
@@ -630,19 +746,54 @@ impl CodegenAnalysis {
             TypedExprKind::Unary { operand, .. }
             | TypedExprKind::TypeofTag { value: operand, .. }
             | TypedExprKind::InstanceOf { value: operand, .. }
-            | TypedExprKind::NonNullAssert { value: operand } => {
+            | TypedExprKind::NonNullAssert { value: operand }
+            | TypedExprKind::InstantiateFunction { value: operand, .. } => {
                 self.walk_expr(ta, *operand)?;
             }
-            TypedExprKind::MethodCall { receiver, args, .. } => {
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member,
+                args,
+                ..
+            } => {
                 self.walk_expr(ta, *receiver)?;
-                for &arg in args {
-                    self.walk_expr(ta, arg)?;
+                if (args.is_empty()
+                    || (member.is_call_signature()
+                        && !self.is_static_value_binding(ta, *receiver)?)
+                    || method_dispatches_live(ta, *receiver, iface)?)
+                    && let Some(authored) = ta.authored_call_arguments(expr.span)
+                {
+                    for element in authored {
+                        self.walk_expr(ta, element.expr_id())?;
+                    }
+                } else {
+                    for &arg in args {
+                        self.walk_expr(ta, arg)?;
+                    }
                 }
             }
-            TypedExprKind::GenericMethodCall { receiver, args, .. } => {
+            TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                member,
+                args,
+                ..
+            } => {
                 self.walk_expr(ta, *receiver)?;
-                for arg in args {
-                    self.walk_expr(ta, arg.expr)?;
+                if (args.is_empty()
+                    || (member.is_call_signature()
+                        && !self.is_static_value_binding(ta, *receiver)?)
+                    || method_dispatches_live(ta, *receiver, iface)?)
+                    && let Some(authored) = ta.authored_call_arguments(expr.span)
+                {
+                    for element in authored {
+                        self.walk_expr(ta, element.expr_id())?;
+                    }
+                } else {
+                    for arg in args {
+                        self.walk_expr(ta, arg.expr)?;
+                    }
                 }
             }
             TypedExprKind::ObjectLiteral { members, .. } => {
@@ -663,6 +814,7 @@ impl CodegenAnalysis {
                 }
             }
             TypedExprKind::FieldAccess { receiver, .. }
+            | TypedExprKind::DeleteField { receiver, .. }
             | TypedExprKind::InterfacePropertyAccess { receiver, .. } => {
                 self.walk_expr(ta, *receiver)?;
             }
@@ -685,19 +837,54 @@ impl CodegenAnalysis {
             }
             TypedExprKind::OptionalChain { base, parts } => {
                 self.walk_expr(ta, *base)?;
+                let mut actual_receiver_ty = &ta
+                    .try_expr(*base)
+                    .map_err(crate::codegen::arena_failure)?
+                    .ty;
                 for part in parts {
                     match part {
                         TypedChainPart::Index { idx, .. } => self.walk_expr(ta, *idx)?,
-                        TypedChainPart::Call { args, .. }
-                        | TypedChainPart::MethodCall { args, .. } => {
-                            for &arg in args {
-                                self.walk_expr(ta, arg)?;
+                        TypedChainPart::Call { args, span, .. } => {
+                            if args.is_empty() {
+                                self.walk_authored_call_arguments(ta, *span)?;
+                            } else {
+                                for &arg in args {
+                                    self.walk_expr(ta, arg)?;
+                                }
+                            }
+                        }
+                        TypedChainPart::MethodCall {
+                            iface,
+                            member,
+                            args,
+                            span,
+                            ..
+                        } => {
+                            let walk_authored = args.is_empty()
+                                || !crate::codegen::is_host_package(iface.as_str())
+                                || (actual_receiver_ty == &Type::Unknown
+                                    && crate::codegen::runtime_values::dynamic_member_interface(
+                                        iface,
+                                    ))
+                                || member.is_call_signature();
+                            if walk_authored
+                                && let Some(authored) = ta.authored_call_arguments(*span)
+                            {
+                                for element in authored {
+                                    self.walk_expr(ta, element.expr_id())?;
+                                }
+                            } else {
+                                for &arg in args {
+                                    self.walk_expr(ta, arg)?;
+                                }
                             }
                         }
                         TypedChainPart::Field { .. }
                         | TypedChainPart::InterfaceProperty { .. }
-                        | TypedChainPart::NonNull { .. } => {}
+                        | TypedChainPart::NonNull { .. }
+                        | TypedChainPart::Constraint { .. } => {}
                     }
+                    actual_receiver_ty = part.result_ty();
                 }
             }
             TypedExprKind::PostfixUnary { target, .. } => match target {
@@ -719,10 +906,12 @@ impl CodegenAnalysis {
             | TypedExprKind::Undefined
             | TypedExprKind::This
             | TypedExprKind::Regex { .. }
+            | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
+            | TypedExprKind::SuperGet { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
         };
@@ -785,24 +974,35 @@ impl CodegenAnalysis {
                         &crate::mangle::property_setter(&name.name),
                     ));
                 }
-                if crate::codegen::may_hold_builtin_value(receiver_ty) {
+                if crate::codegen::may_hold_builtin_value(receiver_ty)
+                    || crate::codegen::field_write_needs_dynamic_receiver(receiver_ty)
+                {
                     self.note_record_helpers();
                 }
                 self.extra_field_names.push(name.name.clone());
                 self.note_shaped_property_access(receiver_ty, &name.name, AccessorKind::Set);
             }
+            TypedStmtKind::SuperSet { owner, .. } => {
+                self.dependency_usage.note_type(owner.clone());
+            }
             TypedStmtKind::AssignIndex {
                 receiver, elem_ty, ..
             } => {
-                if ta
+                let receiver_ty = ta
                     .source_type(*receiver)
-                    .map_err(crate::codegen::arena_failure)?
-                    .is_structural_object()
-                {
+                    .map_err(crate::codegen::arena_failure)?;
+                if receiver_ty.indexes_by_name() {
                     self.note_record_helpers();
+                } else if !matches!(receiver_ty.lowered(), Type::Uint8Array) {
+                    self.dependency_usage.note_member(crate::mangle::extend(
+                        &crate::mangle::prelude("Array"),
+                        "append",
+                    ));
+                    self.string_pool
+                        .intern_text(crate::runtime::array_storage::FROZEN_ARRAY_WRITE);
                 }
                 self.visit_type_at(elem_ty, stmt.span)?;
-                self.note_index_check();
+                self.note_index_check(ta, Some(*receiver))?;
             }
             TypedStmtKind::NarrowRegion { cast_info, .. } => {
                 self.visit_type_at(&cast_info.from_ty, stmt.span)?;
@@ -967,11 +1167,7 @@ impl CodegenAnalysis {
                         | BinOp::NullishCoalesce => {}
                     }
                 }
-                if ta
-                    .try_expr(*lhs)
-                    .map_err(crate::codegen::arena_failure)?
-                    .ty
-                    .is_bigint()
+                if may_be_bigint(&ta.try_expr(*lhs).map_err(crate::codegen::arena_failure)?.ty)
                     && matches!(
                         op,
                         BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
@@ -979,11 +1175,13 @@ impl CodegenAnalysis {
                 {
                     self.dependency_usage.collect_bigint_host_value("cmp");
                 }
+                let lhs = ta.try_expr(*lhs).map_err(crate::codegen::arena_failure)?;
+                let presence_key = match (&lhs.kind, lhs.ty.peel()) {
+                    (TypedExprKind::String(name), _) | (_, Type::StringLiteral(name)) => Some(name),
+                    _ => None,
+                };
                 if matches!(op, BinOp::In)
-                    && let TypedExprKind::String(name) = &ta
-                        .try_expr(*lhs)
-                        .map_err(crate::codegen::arena_failure)?
-                        .kind
+                    && let Some(name) = presence_key
                 {
                     self.extra_field_names.push(name.clone());
                     self.extra_field_names
@@ -1008,14 +1206,16 @@ impl CodegenAnalysis {
                     .map_err(crate::codegen::arena_failure)?
                     .ty
                     .peel();
-                if matches!(op, crate::UnOp::Neg) && operand_ty.is_bigint() {
+                if matches!(op, crate::UnOp::Neg) && may_be_bigint(operand_ty) {
                     self.dependency_usage.collect_bigint_host_value("neg");
                 }
-                if matches!(op, crate::UnOp::Pos)
-                    && (operand_ty.is_string_shaped()
-                        || matches!(operand_ty.primitive_behavior(), crate::Type::Union(_)))
-                {
-                    self.dependency_usage.collect_number_coercion_host_value();
+                if let Some(name) = match op {
+                    crate::UnOp::Pos => Some("pos"),
+                    crate::UnOp::Neg => Some("neg"),
+                    _ => None,
+                } {
+                    self.dependency_usage
+                        .note_value(crate::mangle::prelude(&format!("__value_{name}")));
                 }
             }
             TypedExprKind::Call { mangled, .. } | TypedExprKind::GenericCall { mangled, .. } => {
@@ -1031,8 +1231,14 @@ impl CodegenAnalysis {
                 }
             }
             TypedExprKind::IntrinsicCall { kind, .. } => match kind {
-                Intrinsic::JsonParse | Intrinsic::JsonStringify => {
+                Intrinsic::JsonParse => {
                     self.dependency_usage.collect_json_host_values();
+                }
+                Intrinsic::JsonStringify => {
+                    self.dependency_usage.collect_json_host_values();
+                    for message in super::function_emitter::json::NO_JSON_TEXT_MESSAGES {
+                        self.string_pool.intern_text(message);
+                    }
                 }
                 Intrinsic::BigIntFromString => {
                     self.dependency_usage
@@ -1053,38 +1259,38 @@ impl CodegenAnalysis {
             TypedExprKind::MethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 args,
                 ..
             } => {
-                self.note_method_call(
-                    ta.source_type(*receiver)
-                        .map_err(crate::codegen::arena_failure)?,
-                    iface,
-                    name,
-                    args.len(),
-                    &expr.ty,
-                )?;
+                self.note_method_call(ta, *receiver, iface, member, args.len(), &expr.ty)?;
             }
             TypedExprKind::GenericMethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 args,
                 ..
             } => {
-                self.note_method_call(
-                    ta.source_type(*receiver)
-                        .map_err(crate::codegen::arena_failure)?,
-                    iface,
-                    name,
-                    args.len(),
-                    &expr.ty,
-                )?;
+                self.note_method_call(ta, *receiver, iface, member, args.len(), &expr.ty)?;
             }
-            TypedExprKind::InterfacePropertyAccess { iface, name, .. } => {
+            TypedExprKind::InterfacePropertyAccess {
+                receiver,
+                iface,
+                name,
+            } => {
                 self.dependency_usage
                     .note_member(crate::mangle::extend(iface, &name.name));
+                let receiver_ty = ta
+                    .source_type(*receiver)
+                    .map_err(crate::codegen::arena_failure)?;
+                if crate::codegen::runtime_values::is_wrapper_interface_receiver(receiver_ty, iface)
+                {
+                    self.string_pool.intern_text(iface.as_str());
+                    self.string_pool.intern_text(&name.name);
+                    self.extra_field_names.push(name.name.clone());
+                    self.note_live_property_access();
+                }
             }
             TypedExprKind::ObjectLiteral { fields, members } => {
                 if members
@@ -1138,32 +1344,46 @@ impl CodegenAnalysis {
                     self.visit_type(ty)?;
                 }
             }
+            TypedExprKind::DeleteField { name, .. } => {
+                self.extra_field_names.push(name.name.clone());
+                self.dependency_usage.note_member(crate::mangle::extend(
+                    &crate::mangle::prelude("ObjectConstructor"),
+                    "#deleteField",
+                ));
+            }
             TypedExprKind::FieldAccess { receiver, name } => {
                 self.extra_field_names.push(name.name.clone());
-                self.note_shaped_property_access(
-                    ta.source_type(*receiver)
-                        .map_err(crate::codegen::arena_failure)?,
-                    &name.name,
-                    AccessorKind::Get,
-                );
+                let receiver_ty = ta
+                    .source_type(*receiver)
+                    .map_err(crate::codegen::arena_failure)?;
+                if ta.has_string_index(receiver_ty) {
+                    self.note_missing_key(&bounds::receiver_name(ta, *receiver)?);
+                }
+                self.note_shaped_property_access(receiver_ty, &name.name, AccessorKind::Get);
+                if !expr.ty.is_void() && !matches!(expr.ty.lowered(), Type::Unknown) {
+                    self.note_cast(&expr.ty, Some(&expr.ty))?;
+                }
             }
             TypedExprKind::IndexAccess { receiver, .. } => {
-                self.note_index_check();
+                self.note_index_check(ta, Some(*receiver))?;
+                self.note_missing_key(&bounds::receiver_name(ta, *receiver)?);
                 self.note_string_index(
                     ta.source_type(*receiver)
                         .map_err(crate::codegen::arena_failure)?,
+                    bounds::receiver_name(ta, *receiver)?,
                 );
             }
             TypedExprKind::Closure {
+                generics,
                 runtime_generics,
                 params,
                 captured,
                 body,
                 return_type,
-                ..
             } => {
                 self.closure_metas.push(ClosureMeta {
                     this_type: ta.closure_this.get(&id).cloned(),
+                    generics: generics.clone(),
                     self_name: ta.closure_names.get(&id).cloned(),
                     runtime_generics: runtime_generics.clone(),
                     expr_id: id,
@@ -1193,8 +1413,18 @@ impl CodegenAnalysis {
                     self.dependency_usage.note_value(mangled.clone());
                     self.note_postfix_target(&expr.ty)?;
                 }
-                PostfixTarget::Field { receiver, name, .. } => {
+                PostfixTarget::Field {
+                    receiver,
+                    name,
+                    target_ty,
+                } => {
                     self.note_postfix_target(&expr.ty)?;
+                    if !target_ty.is_void() && !matches!(target_ty.lowered(), Type::Unknown) {
+                        self.note_cast(target_ty, Some(target_ty))?;
+                    }
+                    self.note_missing_key(&bounds::receiver_name(ta, *receiver)?);
+                    self.string_pool.intern_text(&name.name);
+                    self.extra_field_names.push(name.name.clone());
                     let receiver_ty = ta
                         .source_type(*receiver)
                         .map_err(crate::codegen::arena_failure)?;
@@ -1209,13 +1439,27 @@ impl CodegenAnalysis {
                         ));
                     }
                 }
-                PostfixTarget::Index { elem_ty, .. } => {
+                PostfixTarget::Index {
+                    receiver, elem_ty, ..
+                } => {
                     self.note_postfix_target(elem_ty)?;
-                    self.note_index_check();
+                    self.string_pool
+                        .intern_text(crate::runtime::array_storage::FROZEN_ARRAY_WRITE);
+                    self.note_index_check(ta, Some(*receiver))?;
+                    self.note_missing_key(&bounds::receiver_name(ta, *receiver)?);
                 }
             },
             TypedExprKind::NonNullAssert { .. } => {
                 self.string_pool.intern_text(throw::NON_NULL_ASSERT_MESSAGE);
+            }
+            TypedExprKind::InstantiateFunction { type_args, .. } => {
+                if !type_args.is_empty() {
+                    self.mentioned_closure_sigs
+                        .push(super::field_guards::signature());
+                    for ty in type_args {
+                        self.visit_type(ty)?;
+                    }
+                }
             }
             TypedExprKind::Cast {
                 target_ty, check, ..
@@ -1223,6 +1467,20 @@ impl CodegenAnalysis {
             TypedExprKind::Regex { source, flags } => {
                 self.string_pool.intern_text(source);
                 self.string_pool.intern_text(flags);
+            }
+            TypedExprKind::TemplateObject { cooked, raw } => {
+                for text in cooked.iter().flatten().chain(raw) {
+                    self.string_pool.intern_text(text);
+                }
+            }
+            TypedExprKind::This => {
+                self.string_pool
+                    .intern_text("Unbound function has no this receiver");
+                self.string_pool
+                    .intern_text(&cast_check::error_prefix(&expr.ty));
+                for tag in cast_check::TYPE_TAG_STRINGS {
+                    self.string_pool.intern_text(tag);
+                }
             }
             TypedExprKind::CallClosure { callee, .. } => {
                 self.dependency_usage
@@ -1240,17 +1498,22 @@ impl CodegenAnalysis {
                 // imported class) pulled into the dependency set; `expr.ty` is just `boolean`.
                 self.visit_type(class)?;
             }
+            TypedExprKind::SuperMethodCall { owner, .. }
+            | TypedExprKind::SuperGet { owner, .. } => {
+                self.dependency_usage.note_type(owner.clone());
+                if !expr.ty.is_void() && !matches!(expr.ty.lowered(), Type::Unknown) {
+                    self.note_cast(&expr.ty, Some(&expr.ty))?;
+                }
+            }
             TypedExprKind::Number(_)
             | TypedExprKind::Boolean(_)
             | TypedExprKind::Null
             | TypedExprKind::Undefined
-            | TypedExprKind::This
             | TypedExprKind::EffectThen { .. }
             | TypedExprKind::Sequence { .. }
             | TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
             | TypedExprKind::SuperCtorCall { .. }
-            | TypedExprKind::SuperMethodCall { .. }
             | TypedExprKind::TypeofTag { .. }
             | TypedExprKind::Ternary { .. }
             | TypedExprKind::NullishCoalesce { .. } => {}
@@ -1262,21 +1525,61 @@ impl CodegenAnalysis {
     /// through an object shape, the sig that dispatch builds.
     fn note_method_call(
         &mut self,
-        receiver_ty: &Type,
+        ta: &TypedAst,
+        receiver: ExprId,
         iface: &crate::MangledName,
-        name: &crate::Ident,
+        member: &crate::Member,
         arity: usize,
         ret: &Type,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
-        self.dependency_usage
-            .note_member(crate::mangle::extend(iface, &name.name));
+        let receiver_ty = ta
+            .source_type(receiver)
+            .map_err(crate::codegen::arena_failure)?;
+        self.string_pool.intern_text(iface.as_str());
+        self.dependency_usage.note_member(member.symbol(iface));
         self.string_pool.intern_text("Value is not callable");
         self.string_pool
             .intern_text("Unbound function has no this receiver");
-        self.extra_field_names.push(name.name.clone());
+        if let Some(name) = member.as_named() {
+            self.string_pool.intern_text(&name.name);
+            self.extra_field_names.push(name.name.clone());
+        }
+        // A signature of anything but a prelude binding goes through the live
+        // value; a call signature casts the callee and its result.
+        if member.as_named().is_none() && !self.is_static_value_binding(ta, receiver)? {
+            self.note_live_member_call(crate::codegen::function_emitter::expr::live_member_helper(
+                member.key(),
+            ));
+            if member.is_call_signature() {
+                self.note_cast(receiver_ty, Some(receiver_ty))?;
+                if !ret.is_void() && !matches!(ret.lowered(), Type::Unknown) {
+                    self.note_cast(ret, Some(ret))?;
+                }
+            }
+        }
+        if crate::codegen::runtime_values::method_dispatches_live(receiver_ty, iface) {
+            self.note_live_member_call("__value_member");
+        }
         self.note_shape_dispatch(receiver_ty, arity, ret)?;
 
         Ok(())
+    }
+
+    /// The prelude helpers a call through `emit_live_member_call` calls:
+    /// the member `lookup` (see `live_member_helper`), then the
+    /// invocation.
+    fn note_live_member_call(&mut self, lookup: &'static str) {
+        for helper in [lookup, "__value_invoke"] {
+            self.dependency_usage
+                .note_value(crate::mangle::prelude(helper));
+        }
+    }
+
+    /// The prelude helper a property read through `emit_live_property`
+    /// calls.
+    fn note_live_property_access(&mut self) {
+        self.dependency_usage
+            .note_value(crate::mangle::prelude("__value_property"));
     }
 
     /// A method reached through an `$ObjectShape` receiver dispatches as a
@@ -1295,26 +1598,38 @@ impl CodegenAnalysis {
         arity: usize,
         ret: &Type,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        // A structural method can live on a constructor closure as well as
+        // an object shape. Its property lookup uses the live carrier.
+        self.dependency_usage.note_member(crate::mangle::extend(
+            &crate::mangle::prelude("ObjectConstructor"),
+            "#getField",
+        ));
+        if crate::typechecker::infer::narrowing::strip_nullish(receiver_ty)
+            .primitive_union_members()
+            .is_some()
+        {
+            self.note_live_member_call("__value_member");
+        }
         self.string_pool.intern_text("Value is not callable");
         self.string_pool
             .intern_text("Unbound function has no this receiver");
         // An optional chain dispatches on the non-null half of its receiver.
         let receiver_ty = crate::typechecker::infer::narrowing::strip_nullish(receiver_ty);
-        if !matches!(
-            receiver_ty.peel(),
-            Type::InterfaceRef { .. } | Type::ClassRef { .. }
-        ) {
+        if !may_dispatch_shape_method(&receiver_ty) {
             return Ok(());
         }
         self.mentioned_closure_sigs
             .push(ClosureSig::of(arity, ret)?);
+        if !ret.is_void() && !matches!(ret.lowered(), Type::Unknown) {
+            self.note_cast(ret, Some(ret))?;
+        }
 
         Ok(())
     }
 
     fn note_binding_cell(&mut self) {
         self.string_pool
-            .intern_text(super::function_emitter::binding_cells::UNINITIALIZED_PARAMETER_MESSAGE);
+            .intern_text(super::function_emitter::binding_cells::UNINITIALIZED_BINDING_MESSAGE);
     }
 
     /// Each step's receiver is the previous step's result, so a chain has to be
@@ -1330,10 +1645,15 @@ impl CodegenAnalysis {
         let mut receiver_ty = ta
             .source_type(base)
             .map_err(crate::codegen::arena_failure)?;
+        let mut actual_receiver_ty = &ta.try_expr(base).map_err(crate::codegen::arena_failure)?.ty;
         for (index, part) in parts.iter().enumerate() {
-            if let TypedChainPart::MethodCall { iface, name, .. }
-            | TypedChainPart::InterfaceProperty { iface, name, .. } = part
-            {
+            if let TypedChainPart::MethodCall { iface, member, .. } = part {
+                self.string_pool.intern_text(iface.as_str());
+                if let Some(name) = member.as_named() {
+                    self.string_pool.intern_text(&name.name);
+                }
+            }
+            if let TypedChainPart::InterfaceProperty { iface, name, .. } = part {
                 self.string_pool.intern_text(iface.as_str());
                 self.string_pool.intern_text(&name.name);
             }
@@ -1343,22 +1663,37 @@ impl CodegenAnalysis {
                 } => {
                     self.extra_field_names.push(name.name.clone());
                     self.visit_type(result_ty)?;
+                    if ta.has_string_index(receiver_ty) {
+                        self.note_missing_key(&bounds::chain_receiver_name(
+                            ta,
+                            base,
+                            &parts[..index],
+                        )?);
+                    }
                     self.note_shaped_property_access(receiver_ty, &name.name, AccessorKind::Get);
+                    if !result_ty.is_void() && !matches!(result_ty.lowered(), Type::Unknown) {
+                        self.note_cast(result_ty, Some(result_ty))?;
+                    }
                 }
                 TypedChainPart::InterfaceProperty {
                     iface,
                     name,
                     result_ty,
-                    span,
                     ..
                 } => {
-                    if ta.authored_call_arguments(*span).is_some()
-                        && !crate::codegen::is_host_package(iface.as_str())
+                    if (actual_receiver_ty == &Type::Unknown
+                        && crate::codegen::runtime_values::dynamic_member_interface(iface))
+                        || crate::codegen::runtime_values::is_wrapper_interface_receiver(
+                            receiver_ty,
+                            iface,
+                        )
+                        || crate::codegen::runtime_values::deletable_match_metadata(
+                            iface, &name.name,
+                        )
                     {
-                        for helper in ["__value_member", "__value_invoke"] {
-                            self.dependency_usage
-                                .note_value(crate::mangle::prelude(helper));
-                        }
+                        self.string_pool.intern_text(iface.as_str());
+                        self.string_pool.intern_text(&name.name);
+                        self.note_live_property_access();
                     }
                     self.extra_field_names.push(name.name.clone());
                     self.dependency_usage
@@ -1370,8 +1705,11 @@ impl CodegenAnalysis {
                     self.visit_type(result_ty)?;
                     // A chain index is bounds-checked like any other, so it
                     // needs the same message in the pool.
-                    self.note_index_check();
-                    self.note_string_index(receiver_ty);
+                    self.note_index_check(ta, None)?;
+                    let name = bounds::chain_receiver_name(ta, base, &parts[..index])?;
+                    self.string_pool.intern_text(&name);
+                    self.note_missing_key(&name);
+                    self.note_string_index(receiver_ty, name);
                 }
                 TypedChainPart::Call {
                     result_ty,
@@ -1385,34 +1723,63 @@ impl CodegenAnalysis {
                         self.visit_type(signature)?;
                     }
                 }
+                TypedChainPart::Constraint { result_ty, .. } => self.visit_type(result_ty)?,
                 TypedChainPart::NonNull { result_ty, .. } => {
                     self.visit_type(result_ty)?;
                     self.string_pool.intern_text(throw::NON_NULL_ASSERT_MESSAGE);
                 }
                 TypedChainPart::MethodCall {
                     iface,
-                    name,
+                    member,
                     args,
+                    type_args,
                     result_ty,
                     span,
                     ..
                 } => {
-                    if ta.authored_call_arguments(*span).is_some()
-                        && !crate::codegen::is_host_package(iface.as_str())
-                    {
-                        for helper in ["__value_member", "__value_invoke"] {
-                            self.dependency_usage
-                                .note_value(crate::mangle::prelude(helper));
+                    if !type_args.is_empty() {
+                        self.mentioned_closure_sigs
+                            .push(super::field_guards::signature());
+                        for ty in type_args {
+                            self.visit_type(ty)?;
                         }
                     }
-                    self.extra_field_names.push(name.name.clone());
-                    self.dependency_usage
-                        .note_member(crate::mangle::extend(iface, &name.name));
+                    if (ta.authored_call_arguments(*span).is_some()
+                        && !crate::codegen::is_host_package(iface.as_str()))
+                        || (actual_receiver_ty == &Type::Unknown
+                            && crate::codegen::runtime_values::dynamic_member_interface(iface))
+                        || member.is_call_signature()
+                    {
+                        self.note_live_member_call(
+                            crate::codegen::function_emitter::expr::live_member_helper(
+                                member.key(),
+                            ),
+                        );
+                        if !result_ty.is_void() && !matches!(result_ty.lowered(), Type::Unknown) {
+                            self.note_cast(result_ty, Some(result_ty))?;
+                        }
+                    }
+                    if let Some(name) = member.as_named() {
+                        self.extra_field_names.push(name.name.clone());
+                    }
+                    self.dependency_usage.note_member(member.symbol(iface));
                     self.visit_type(result_ty)?;
+                    if crate::codegen::runtime_values::method_dispatches_live(receiver_ty, iface) {
+                        self.string_pool.intern_text(iface.as_str());
+                        if let Some(name) = member.as_named() {
+                            self.string_pool.intern_text(&name.name);
+                        }
+                        self.note_live_member_call(
+                            crate::codegen::function_emitter::expr::live_member_helper(
+                                member.key(),
+                            ),
+                        );
+                    }
                     self.note_shape_dispatch(receiver_ty, args.len(), result_ty)?;
                 }
             }
             receiver_ty = source_types.map_or_else(|| part.result_ty(), |types| &types[index + 1]);
+            actual_receiver_ty = part.result_ty();
         }
         Ok(())
     }
@@ -1430,6 +1797,19 @@ impl CodegenAnalysis {
     /// whole-program fact, and a library that declares an interface and reads it
     /// never sees the consumer's accessor implementation.
     fn note_shaped_property_access(&mut self, receiver_ty: &Type, prop: &str, kind: AccessorKind) {
+        if matches!(kind, AccessorKind::Get) {
+            self.dependency_usage.note_member(crate::mangle::extend(
+                &crate::mangle::prelude("ObjectConstructor"),
+                "#getField",
+            ));
+        }
+        // An interface's optional length can be read from a plain closure.
+        if prop == "length" && matches!(kind, AccessorKind::Get) {
+            self.dependency_usage.note_member(crate::mangle::extend(
+                &crate::mangle::prelude("Function"),
+                "length",
+            ));
+        }
         if matches!(kind, AccessorKind::Set) {
             self.dependency_usage.note_member(crate::mangle::extend(
                 &crate::mangle::prelude("ObjectConstructor"),
@@ -1438,8 +1818,7 @@ impl CodegenAnalysis {
         }
         self.mentioned_closure_sigs
             .push(super::field_guards::signature());
-        if !is_shaped_receiver(receiver_ty) && !matches!(receiver_ty.peel(), Type::ClassRef { .. })
-        {
+        if !is_shaped_receiver(receiver_ty) {
             return;
         }
         self.string_pool.intern_text("Value is not callable");
@@ -1469,21 +1848,48 @@ impl CodegenAnalysis {
 
     /// `s[i]` reads through the prelude's string index helper. A chain step's
     /// receiver may still be typed nullable: `s?.[i]` reads the non-null part.
-    fn note_string_index(&mut self, receiver_ty: &Type) {
+    fn note_string_index(&mut self, receiver_ty: &Type, name: String) {
         if crate::typechecker::infer::narrowing::strip_nullish(receiver_ty).is_string_shaped() {
             self.dependency_usage
                 .note_value(crate::mangle::prelude("string_index"));
+            // These immutable string globals also hold diagnostic labels, so
+            // successful string reads need neither allocation nor label copies.
+            self.extra_field_names.push(name);
         }
     }
 
-    fn note_index_check(&mut self) {
-        self.string_pool.intern_text(bounds::INDEX_OOB_MESSAGE);
+    fn note_index_check(
+        &mut self,
+        ta: &TypedAst,
+        receiver: Option<ExprId>,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        let name = receiver
+            .map(|id| bounds::receiver_name(ta, id))
+            .transpose()?
+            .unwrap_or_default();
+        self.string_pool.intern_text(&name);
+        self.dependency_usage
+            .note_value(crate::mangle::prelude("index_error"));
         for ty in [Type::Array(Box::new(Type::Unknown)), Type::Uint8Array] {
             self.string_pool.intern_text(&cast_check::error_prefix(&ty));
         }
         for tag in cast_check::TYPE_TAG_STRINGS {
             self.string_pool.intern_text(tag);
         }
+        Ok(())
+    }
+
+    fn is_static_value_binding(
+        &self,
+        ta: &TypedAst,
+        id: ExprId,
+    ) -> Result<bool, crate::compiler_error::CompilerFailure> {
+        let expr = ta.try_expr(id).map_err(crate::codegen::arena_failure)?;
+        Ok(matches!(
+            &expr.kind,
+            TypedExprKind::GlobalRef { mangled, .. }
+                if self.static_value_bindings.contains(mangled)
+        ))
     }
 
     fn note_postfix_target(
@@ -1495,18 +1901,84 @@ impl CodegenAnalysis {
 
         Ok(())
     }
+
+    fn walk_authored_call_arguments(
+        &mut self,
+        ta: &TypedAst,
+        span: crate::Span,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        let Some(authored) = ta.authored_call_arguments(span) else {
+            return Ok(());
+        };
+        for element in authored {
+            self.walk_expr(ta, element.expr_id())?;
+        }
+        Ok(())
+    }
+}
+
+fn collect_static_value_bindings(
+    dependencies: &[&crate::PackageDeclaration],
+) -> BTreeSet<crate::MangledName> {
+    let mut bindings = BTreeSet::new();
+    for defs in dependencies {
+        defs.collect_static_value_bindings(&mut bindings);
+    }
+    bindings
+}
+
+/// Whether codegen emits this method call through the live member helpers,
+/// which take the authored arguments rather than the typed ones.
+fn method_dispatches_live(
+    ta: &TypedAst,
+    receiver: ExprId,
+    iface: &crate::MangledName,
+) -> Result<bool, crate::compiler_error::CompilerFailure> {
+    let receiver_ty = ta
+        .source_type(receiver)
+        .map_err(crate::codegen::arena_failure)?;
+    Ok(crate::codegen::runtime_values::method_dispatches_live(
+        receiver_ty,
+        iface,
+    ))
 }
 
 /// Whether a property access on this receiver lowers to the `$ObjectShape`
-/// field-name scan, which is what carries the accessor branch. `infer_field_access`
-/// admits a union of object shapes as well as a single one.
+/// field-name scan, which is what carries the accessor branch. Shares the
+/// shape-capable check with method dispatch so bounded generics, aliases, and
+/// nested unions/intersections intern accessor helpers consistently.
 fn is_shaped_receiver(ty: &Type) -> bool {
     let ty = crate::typechecker::infer::narrowing::strip_nullish(ty);
+    may_dispatch_shape_method(&ty)
+}
+
+/// Whether a property or method access on `ty` may dispatch through an
+/// `$ObjectShape` closure, accessor, or class own-property check (including
+/// bounded type parameters, deferred generic types, intersections, aliases,
+/// and unions containing class/interface members).
+fn may_dispatch_shape_method(ty: &Type) -> bool {
     match ty.peel() {
-        Type::InterfaceRef { .. } | Type::Object { .. } => true,
-        Type::Union(members) => members
-            .iter()
-            .any(|m| matches!(m.peel(), Type::InterfaceRef { .. } | Type::Object { .. })),
+        Type::InterfaceRef { .. }
+        | Type::ClassRef { .. }
+        | Type::Object { .. }
+        | Type::GenericParam { .. }
+        | Type::TypeVar(_)
+        | Type::AliasRef { .. }
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        | Type::Unknown
+        | Type::NonPrimitive => true,
+        Type::Union(members) | Type::Intersection(members) => {
+            members.iter().any(may_dispatch_shape_method)
+        }
         _ => false,
     }
+}
+
+/// Whether an operand may be a bigint, so its operator needs the bigint host
+/// operations. A value kept as a bare alias reference may name a bigint alias;
+/// its body is resolved only at emission, so it counts here.
+fn may_be_bigint(ty: &Type) -> bool {
+    ty.is_bigint() || matches!(ty.peel(), Type::AliasRef { .. })
 }

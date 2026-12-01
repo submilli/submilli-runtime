@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use interpreter::PhaseTimings;
-use interpreter::runtime::{HttpMetric, MetricsSink};
+use interpreter::runtime::{Approver, HttpMetric, MetricsSink, Unasked};
 use sentry::metrics::{counter, distribution};
 use sentry::protocol::Unit;
 
@@ -66,12 +66,11 @@ pub fn server_start() {
 }
 
 /// Per-phase compile latency for one successful `compile_script`. Emitted as a
-/// distribution per phase so each (`lex`, `parse`, `typecheck`, `capture`,
+/// distribution per phase so each (`parse`, `typecheck`, `capture`,
 /// `desugar`, `codegen`) is independently filterable by the `phase` attribute —
 /// the shape of LLM-generated programs flowing through `/v1/execute`.
 pub fn compile_phases(timings: &PhaseTimings) {
     let phases = [
-        ("lex", timings.lex),
         ("parse", timings.parse),
         ("typecheck", timings.typecheck),
         ("capture", timings.capture),
@@ -158,6 +157,16 @@ pub fn http_operation(metric: &HttpMetric) {
         .capture();
 }
 
+/// A call that needed an approval was denied without asking anyone. `approver`
+/// is `human` or `admin`; `why` is the bounded [`Unasked`] class. Blueprints name
+/// callers and capabilities, so neither is sent.
+pub fn approval_unasked(approver: Approver, why: Unasked) {
+    counter("submilli.server.approval.unasked", 1)
+        .attribute("approver", approver.as_str())
+        .attribute("why", why.as_str())
+        .capture();
+}
+
 /// Forwards interpreter runtime metrics to Sentry. Installed on every
 /// per-request `StoreData` so HTTP host operations are observable in production.
 pub struct SentryMetricsSink;
@@ -165,5 +174,9 @@ pub struct SentryMetricsSink;
 impl MetricsSink for SentryMetricsSink {
     fn http_operation(&self, metric: HttpMetric) {
         http_operation(&metric);
+    }
+
+    fn approval_unasked(&self, approver: Approver, why: Unasked) {
+        approval_unasked(approver, why);
     }
 }

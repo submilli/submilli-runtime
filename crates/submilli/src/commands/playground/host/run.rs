@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use interpreter::compile::compile_parsed_script;
 use interpreter::runtime::durable::RunId;
 use interpreter::runtime::limits::ExecutionUsage;
 use interpreter::runtime::session_finalizers::SessionFinalizers;
@@ -31,7 +32,7 @@ use interpreter::runtime::{
     SharedTokenBudget, StoreData, Vfs, VfsInfo, VfsMode, install_package_modules_async,
     install_runtime_host_functions, install_runtime_store_bound, install_tenant_limits,
 };
-use interpreter::{compile_parsed_script_timed, dispatch_main_async, instantiate_program_async};
+use interpreter::{dispatch_main_async, instantiate_program_async};
 use serde::Serialize;
 use submilli_blueprint::{Blueprint, HarnessSecretBindings, VarBindings, VfsConfig};
 use submilli_build::PackageStore;
@@ -58,7 +59,7 @@ mod console;
 mod packages;
 mod timeout;
 
-pub(crate) use compile::{ParsedExecute, on_compiler_thread, parse};
+pub(crate) use compile::{ParsedExecute, parse};
 pub(crate) use packages::{PackageCache, PreparedPackages, finalizer_package_versions};
 
 use compile::{
@@ -152,6 +153,10 @@ pub(crate) struct ExecuteResponse {
     /// `@mcp/<server>` discovery notices (dropped or degraded tools).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) discovery_warnings: Vec<String>,
+    /// What the run cost. Omitted when it made no model call and no package
+    /// reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<submilli_shared::cost::RunCost>,
 }
 
 /// A run's `{result, console, error}` with the full console: what its session
@@ -170,6 +175,9 @@ pub(crate) struct RunOutput {
     pub(crate) dispatched: bool,
     /// `None` when nothing reached the runner.
     pub(crate) last_run: Option<LastRun>,
+    /// The run's number, when it was recorded. [`RunHost::run`] sets it once the run
+    /// is done; [`RunHost::prepare_and_run`] can't know it.
+    pub(crate) run_number: Option<u64>,
 }
 
 /// What the runner itself produced.
@@ -181,6 +189,8 @@ pub(crate) struct RunOutcome {
     pub(crate) console_raw: String,
     pub(crate) error: Option<ExecuteError>,
     pub(crate) discovery_warnings: Vec<String>,
+    /// What the run cost; `None` when it made no model call and no package reported.
+    pub(crate) cost: Option<submilli_shared::cost::RunCost>,
 }
 
 impl RunOutcome {
@@ -274,6 +284,8 @@ pub(crate) struct FinishedRun {
     /// Console output, in full.
     pub(crate) console: String,
     pub(crate) usage: ExecutionUsage,
+    /// What the run cost; `None` for a run that never dispatched or cost nothing.
+    pub(crate) cost: Option<submilli_shared::cost::RunCost>,
     /// Decisions and calls. Empty for a run that never dispatched.
     pub(crate) log: DecisionLogOutput,
     /// The `@mcp/<server>` packages the program was compiled against; `None` when
@@ -299,6 +311,12 @@ pub(crate) trait RunRecorder: Send + Sync {
 
 /// One recorded run.
 pub(crate) trait RecordedRun: Send + Sync {
+    /// The number the developer knows the run by, as the playground's page and CLI
+    /// show it.
+    fn number(&self) -> Option<u64> {
+        None
+    }
+
     /// Caps for this run's decision and call records.
     fn log_config(&self) -> DecisionLogConfig {
         DecisionLogConfig::default()
@@ -369,6 +387,7 @@ fn without_log(dispatched: bool, error: ExecuteError, started: Instant) -> Finis
         result: None,
         console: String::new(),
         usage: ExecutionUsage::default(),
+        cost: None,
         log: DecisionLogOutput::default(),
         mcp_catalog: None,
         wall: started.elapsed(),
@@ -828,10 +847,11 @@ impl RunHost {
             }))
         });
         let (_registered, cancel_requested) = self.cancels.register(&execution_id);
-        let output = self
+        let mut output = self
             .prepare_and_run(&execution_id, request, recording.clone(), cancel_requested)
             .await;
         if let Some(recording) = &recording {
+            output.run_number = recording.shared.run.number();
             match (&output.response.error, output.dispatched) {
                 // The runner finishes a dispatched run itself; one that never got
                 // there is finished here.
@@ -870,6 +890,7 @@ impl RunHost {
             response: failure_response(execution_id, &session_id, kind, message),
             dispatched: false,
             last_run: None,
+            run_number: None,
         };
 
         let parsed = match parse(&code) {
@@ -1004,6 +1025,7 @@ impl RunHost {
                     self.embedding_limits,
                     embedding_budget,
                 )),
+                cost_blueprint: world.is_none().then(|| Arc::clone(&blueprint)),
                 cancel_requested,
             },
             recording,
@@ -1030,6 +1052,7 @@ impl RunHost {
             response,
             dispatched: true,
             last_run: Some(outcome.last_run()),
+            run_number: None,
         }
     }
 
@@ -1224,10 +1247,10 @@ impl RunHost {
         secrets: &Arc<HarnessSecretBindings>,
     ) -> Result<StoreData, String> {
         let (vfs, vfs_info) = self.session_vfs(session_id, blueprint, variables).await?;
-        let mut data = StoreData::with_vfs_and_cap(
+        let mut data = StoreData::with_vfs_and_config(
             RunId::generate().map_err(|error| error.to_string())?,
             vfs,
-            self.runtime.max_store_bytes,
+            &self.runtime,
         );
         data.vfs_info = vfs_info;
         data.git = submilli_shared::resolve_git(blueprint, variables)
@@ -1334,6 +1357,7 @@ fn failure_response(
         console: Vec::new(),
         error: Some(ExecuteError::new(kind, message)),
         discovery_warnings: Vec::new(),
+        cost: None,
     }
 }
 
@@ -1355,6 +1379,7 @@ fn into_response(execution_id: &str, session_id: &str, outcome: &RunOutcome) -> 
         console,
         error,
         discovery_warnings: outcome.discovery_warnings.clone(),
+        cost: outcome.cost.clone(),
     }
 }
 
@@ -1513,6 +1538,7 @@ async fn dispatch(
                 result: outcome.value.clone(),
                 console: outcome.console_raw.clone(),
                 usage: outcome.usage,
+                cost: outcome.cost.clone(),
                 log: log.finish(),
                 mcp_catalog: Some(Arc::clone(&owner_mcps)),
                 wall: owner_recording.started().elapsed(),
@@ -1551,6 +1577,10 @@ struct Inputs {
     llm_budget: Arc<ExecutionTokenBudget>,
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     embedding_budget: Arc<EmbeddingTokenBudget>,
+    /// The blueprint the run's model calls are priced against. `None` for a
+    /// test run (a stand-in world): its answers come mostly from a recording,
+    /// so test runs are never priced, even in live mode.
+    cost_blueprint: Option<Arc<submilli_blueprint::Blueprint>>,
     cancel_requested: tokio::sync::oneshot::Receiver<()>,
 }
 
@@ -1594,25 +1624,33 @@ async fn run_inner(
     if let Err(error) = register_package_sources(&mut parsed.sources, packages) {
         return RunOutcome::internal_failure(&error.to_string());
     }
-    let compiled = on_compiler_thread(|| {
-        compile_parsed_script_timed(
-            code,
-            FILENAME,
-            &parsed.parsed,
-            &packages.stdlib_declarations,
-            &package_refs,
-            &virtual_refs,
-        )
-    });
-    let compiled = match compiled {
-        Ok(Ok(out)) => out,
-        Ok(Err(diags)) => return compile_failure(&parsed.sources, &diags, discovery_warnings),
-        Err(error) => return RunOutcome::internal_failure(&error.to_string()),
+    let stdlib_refs: Vec<&interpreter::PackageDeclaration> =
+        packages.stdlib_declarations.iter().collect();
+    let request = interpreter::ScriptRequest {
+        dependencies: &package_refs,
+        mcp: &virtual_refs,
+        ..interpreter::script_request(&stdlib_refs)
+    };
+    let compiled = match compile_parsed_script(parsed.parsed, FILENAME, &request) {
+        Ok(compiled) => compiled,
+        // The compiler could not run: say nothing about the program.
+        Err(error) => {
+            if let Some(fatal) = error.unavailable() {
+                return RunOutcome::internal_failure(&fatal.to_string());
+            }
+            let mut diags = error.into_diagnostics(parsed.file);
+            if let Some(suggestions) = &packages.import_suggestions {
+                for error in suggestions.enrich(code, &mut diags) {
+                    tracing::warn!(%error, "import hint lookup failed");
+                }
+            }
+            return compile_failure(&parsed.sources, &diags, discovery_warnings);
+        }
     };
 
     let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
     // The file system is complete here: its filesystem is bound at construction.
-    let mut data = StoreData::with_vfs_and_cap(runtime.run_id, vfs, runtime.config.max_store_bytes);
+    let mut data = StoreData::with_vfs_and_config(runtime.run_id, vfs, runtime.config);
     data.git = git;
     data.vfs_info = vfs_info;
     data.auth_proxy = inputs.auth_proxy;
@@ -1709,6 +1747,7 @@ async fn run_inner(
     };
     // Only a sent cancel counts: the canceller is dropped, unsent, when the run ends.
     let cancel_requested = inputs.cancel_requested;
+    let cost_blueprint = inputs.cost_blueprint;
     let cancel_sent = async {
         if cancel_requested.await.is_ok() {
             return;
@@ -1725,12 +1764,18 @@ async fn run_inner(
     if let Err(error) = store.data_mut().blocking_work.finish().await {
         record_worker_cleanup_failure(&mut outcome, &error);
     }
+    let cost = cost_blueprint
+        .and_then(|blueprint| submilli_shared::cost::price_run(&blueprint, store.data()));
     match ExecutionUsage::capture(&store, runtime.config.fuel) {
         Ok(usage) => outcome.usage = usage,
         Err(error) => {
-            return RunOutcome::internal_failure(&format!("usage capture failed: {error}"));
+            let mut failure =
+                RunOutcome::internal_failure(&format!("usage capture failed: {error}"));
+            failure.cost = cost;
+            return failure;
         }
     }
+    outcome.cost = cost;
     outcome
 }
 

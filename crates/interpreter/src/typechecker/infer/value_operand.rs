@@ -43,7 +43,9 @@ pub(super) fn valueless_within_type_argument(ty: &Type) -> Option<&Type> {
         t @ Type::Never => Some(t),
         Type::Union(members) => members.iter().find_map(valueless_within_type_argument),
         Type::Array(element) => valueless_within_type_argument(element),
-        Type::Tuple(elements) => elements.iter().find_map(valueless_within_type_argument),
+        Type::Tuple(elements) => elements
+            .all_types()
+            .find_map(valueless_within_type_argument),
         Type::Function { params, .. } => params.iter().find_map(valueless_within_type_argument),
         Type::InterfaceRef { args, .. } | Type::ClassRef { args, .. } => {
             args.iter().find_map(valueless_within_type_argument)

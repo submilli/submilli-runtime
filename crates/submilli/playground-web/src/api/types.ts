@@ -20,6 +20,26 @@ export interface Status {
   model_keys?: ModelKey[];
   /** The variables the blueprint in force declares. */
   declared_variables: DeclaredVariable[];
+  /** Whether the developer's own Claude Code can answer chat, and who it bills; absent until first checked. */
+  claude_code?: ClaudeCodeStatus;
+}
+
+/** The developer's Claude Code, as the playground last found it. */
+export interface ClaudeCodeStatus {
+  state: "available" | "missing" | "too-old" | "signed-out" | "failed";
+  version?: string;
+  /** Who it bills, as `claude auth status` names it: `claude.ai`, `api_key`, … */
+  source?: string;
+  /** Where it sends requests, when `ANTHROPIC_BASE_URL` sets an address. */
+  base_url?: string;
+  /** Who it bills in plain words, with the address when one is set. */
+  billed?: string;
+  /** It bills the developer's Claude subscription, so nothing needs confirming. */
+  subscription: boolean;
+  /** What a message confirms, with `confirm_billing`, to bill anything else. */
+  confirmation?: string;
+  /** Why it can't answer, and what to do. */
+  reason?: string;
 }
 
 export interface SessionBlueprint {
@@ -92,6 +112,8 @@ export interface ChatSettings {
   effort?: string;
   max_output?: number;
   provider?: Record<string, unknown>;
+  /** Claude Code's spending limit for each message, in dollars. */
+  max_budget_usd?: number;
 }
 
 /** `GET /api/runs`. */
@@ -131,6 +153,26 @@ export interface Outcome {
   error?: string;
 }
 
+/** What a run cost: dollar amounts are exact decimal strings. */
+export interface RunCost {
+  total_usd: string;
+  /** False when some part has no price or a package report was dropped, so the total is a lower bound. */
+  complete: boolean;
+  entries: CostEntry[];
+  dropped_reports?: number;
+}
+
+export interface CostEntry {
+  source: "llm" | "embedding" | "package";
+  name: string;
+  /** A package's own label, such as the model it called: written by package code. */
+  label?: string;
+  usd: string | null;
+  complete?: boolean;
+  pricing?: "blueprint" | "builtin";
+  usage?: Record<string, number>;
+}
+
 /** `GET /api/runs/{run}?program=true`. */
 export interface Show {
   run: number;
@@ -140,6 +182,8 @@ export interface Show {
   source: string;
   started_at: string;
   wall_ms: number;
+  /** Absent when the run made no model call and no package reported a cost. */
+  cost?: RunCost;
   outcome: Outcome;
   denied: string[];
   session: string | null;

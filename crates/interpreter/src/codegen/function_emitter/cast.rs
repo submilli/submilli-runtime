@@ -124,6 +124,7 @@ pub fn emit_box(
         }
         Type::String
         | Type::StringLiteral(_)
+        | Type::TemplateLiteral { .. }
         | Type::BigInt
         | Type::BigIntLiteral(_)
         | Type::Object { .. }
@@ -135,6 +136,11 @@ pub fn emit_box(
         }
         Type::TypeVar(_)
         | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        | Type::Intersection(_)
         | Type::Unknown
         | Type::NonPrimitive
         | Type::Never => {
@@ -204,7 +210,10 @@ pub fn emit_coerce_to_slot(
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let source_val = ctx.symbols.value_type(source_ty)?;
     let target_val = ctx.symbols.value_type(target_ty)?;
-    if source_val == target_val {
+    let target_is_rest = crate::codegen::closure_coercions::is_rest_function(target_ty);
+    if source_val == target_val
+        && !crate::codegen::closure_coercions::packs_rest_arguments(source_ty, target_is_rest)
+    {
         return Ok(());
     }
     // Never: the call already threw, but the wasm validator still needs a
@@ -213,9 +222,7 @@ pub fn emit_coerce_to_slot(
         emit_cast_to(emitter, ctx, target_ty)?;
         return Ok(());
     }
-    emit_coerce_to_wasm_slot(emitter, ctx, source_ty, target_val)?;
-
-    Ok(())
+    emit_coerce_to_wasm_slot_with_rest(emitter, ctx, source_ty, target_val, target_is_rest)
 }
 
 /// Coerce a `source_ty`-typed value into an already-known Wasm slot type.
@@ -232,8 +239,22 @@ pub fn emit_coerce_to_wasm_slot(
     source_ty: &Type,
     target_val: ValType,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_coerce_to_wasm_slot_with_rest(emitter, ctx, source_ty, target_val, false)
+}
+
+/// [`emit_coerce_to_wasm_slot`] with an explicit flag for whether `target_val`
+/// holds a rest-parameter function type.
+pub fn emit_coerce_to_wasm_slot_with_rest(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    source_ty: &Type,
+    target_val: ValType,
+    target_is_rest: bool,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let source_val = ctx.symbols.value_type(source_ty)?;
-    if source_val == target_val {
+    let packs_same_arity_rest =
+        crate::codegen::closure_coercions::packs_rest_arguments(source_ty, target_is_rest);
+    if source_val == target_val && !packs_same_arity_rest {
         return Ok(());
     }
     // A `never`-typed argument comes from a call that always throws, so this
@@ -244,7 +265,13 @@ pub fn emit_coerce_to_wasm_slot(
         emitter.instruction(Instruction::Unreachable);
         return Ok(());
     }
-    if crate::codegen::closure_coercions::emit_coercion(emitter, ctx, source_ty, target_val)? {
+    if crate::codegen::closure_coercions::emit_coercion(
+        emitter,
+        ctx,
+        source_ty,
+        target_val,
+        target_is_rest,
+    )? {
         return Ok(());
     }
     if source_ty == &Type::Unknown && target_val == ctx.symbols.value_type(&Type::String)? {
@@ -269,6 +296,13 @@ pub fn emit_coerce_to_wasm_slot(
         }
         (ValType::Ref(_), ValType::I32) if matches!(source_ty, Type::Unknown) => {
             emit_condition_to_i32(emitter, ctx, source_ty)?;
+        }
+        // A boolean kept as a bare alias reference unboxes as a boolean.
+        (ValType::Ref(_), ValType::I32)
+            if alias_reference_body(ctx, source_ty)?
+                .is_some_and(|body| matches!(body.primitive_behavior(), Type::Boolean)) =>
+        {
+            emit_cast_to(emitter, ctx, &Type::Boolean)?;
         }
         (ValType::Ref(_), ValType::F64) => {
             emit_cast_to(emitter, ctx, &Type::Number)?;
@@ -299,6 +333,79 @@ pub fn emit_coerce_to_wasm_slot(
     Ok(())
 }
 
+/// The type a value kept as a bare alias reference stands for where an operator
+/// or a member call reads it: the alias body, through aliases of aliases, when
+/// that is a primitive or an array. A declaration may type a value by a
+/// reference to one of its aliases (`Type::AliasRef`, no inline body), which
+/// lowers to the reference's `(ref null $Object)` slot, while the primitive or
+/// array it names has a representation of its own. `None` for any other type,
+/// and for a body codegen has no declaration of.
+pub fn alias_reference_body(
+    ctx: &CodegenCtx<'_>,
+    ty: &Type,
+) -> Result<Option<Type>, crate::compiler_error::CompilerFailure> {
+    let peeled = ty.peel();
+    if !matches!(peeled, Type::AliasRef { .. }) {
+        return Ok(None);
+    }
+    let mut body = peeled.clone();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Type::AliasRef { mangled, .. } = &body {
+        if !seen.insert(mangled.clone()) {
+            return Ok(None);
+        }
+        let expanded = ctx.validator_bodies.expand_one(&body).map_err(|exceeded| {
+            exceeded.into_failure(crate::compiler_error::CompilerStage::Codegen, None)
+        })?;
+        if expanded == body {
+            return Ok(None);
+        }
+        body = expanded;
+    }
+    let has_own_representation = matches!(
+        body.primitive_behavior(),
+        Type::Number
+            | Type::NumberLiteral(_)
+            | Type::String
+            | Type::StringLiteral(_)
+            | Type::Boolean
+            | Type::BigInt
+            | Type::Array(_)
+    );
+    Ok(has_own_representation.then_some(body))
+}
+
+/// Convert the value on top of the stack, of static type `ty`, to its alias
+/// body's representation when it is kept as a bare alias reference (see
+/// [`alias_reference_body`]). Returns the type the value now has.
+pub fn emit_alias_reference_as_body(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    ty: &Type,
+) -> Result<Type, crate::compiler_error::CompilerFailure> {
+    let Some(body) = alias_reference_body(ctx, ty)? else {
+        return Ok(ty.clone());
+    };
+    emit_coerce_to_slot(emitter, ctx, ty, &body)?;
+    Ok(body)
+}
+
+/// Convert the value on top of the stack, read as `read_ty`, to the slot of
+/// `target_ty` when the read is kept as a bare alias reference (see
+/// [`alias_reference_body`]) — a call result typed by the declaration's
+/// reference, a discriminant compared as the alias body. A no-op otherwise.
+pub fn emit_alias_reference_to(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    read_ty: &Type,
+    target_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if alias_reference_body(ctx, read_ty)?.is_none() {
+        return Ok(());
+    }
+    emit_coerce_to_slot(emitter, ctx, read_ty, target_ty)
+}
+
 /// Coerce the returned value on top of the stack (static type `source_ty`) into
 /// the enclosing body's [`ReturnTarget`].
 ///
@@ -311,7 +418,9 @@ pub fn emit_coerce_to_return_slot(
     source_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     match emitter.return_target().clone() {
-        ReturnTarget::Slot(slot) => emit_coerce_to_wasm_slot(emitter, ctx, source_ty, slot)?,
+        ReturnTarget::Slot { val, rest_function } => {
+            emit_coerce_to_wasm_slot_with_rest(emitter, ctx, source_ty, val, rest_function)?;
+        }
         ReturnTarget::Declared(ret) => emit_coerce_to_slot(emitter, ctx, source_ty, &ret)?,
         ReturnTarget::NoResult => {}
     };
@@ -363,7 +472,10 @@ fn emit_ref_truthiness(
         .iter()
         .filter(|m| !matches!(m.lowered(), Type::Null))
         .map(|m| match m.lowered() {
-            Type::Void => Dynamic,
+            // Structural interfaces can hold boxed primitives. Their runtime
+            // truthiness follows the value, even when narrowing treats the
+            // interface as an object type.
+            Type::Void | Type::InterfaceRef { .. } => Dynamic,
             Type::Undefined => AlwaysFalsy,
             _ => truthiness_class(m),
         })
@@ -390,10 +502,17 @@ fn emit_ref_truthiness(
             || classes.contains(&Dynamic)
             || members.iter().any(|m| literal(m.lowered()))
     };
-    let test_string = needs(StringLike, |m| matches!(m, Type::StringLiteral(_)));
-    let test_number = needs(NumberLike, |m| matches!(m, Type::NumberLiteral(_)));
+    let test_string = needs(StringLike, |m| {
+        matches!(
+            m,
+            Type::StringLiteral(_) | Type::TemplateLiteral { .. } | Type::StringEnum { .. }
+        )
+    });
+    let test_number = needs(NumberLike, |m| {
+        matches!(m, Type::NumberLiteral(_) | Type::NumberEnum { .. })
+    });
     let test_boolean = needs(BooleanLike, |m| matches!(m, Type::BooleanLiteral(_)));
-    let test_bigint = needs(BigIntLike, |_| false);
+    let test_bigint = needs(BigIntLike, |m| matches!(m, Type::BigIntLiteral(_)));
     let test_undefined = classes.contains(&Dynamic)
         || members
             .iter()
@@ -524,6 +643,13 @@ pub fn emit_narrowing_cast(
     if from_val == to_val {
         return Ok(());
     }
+    // Enum members retain their boxed representation even when TypeScript
+    // narrows an unboxed number to one. Box before the reference downcast;
+    // CastKind describes the narrowing, not the source's Wasm representation.
+    if matches!(from_val, ValType::F64 | ValType::I32) {
+        emit_box(emitter, ctx, &cast_info.from_ty)?;
+        return emit_cast_to(emitter, ctx, &cast_info.to_ty);
+    }
     // Repr changes only in the nullable bit (same heap type, source nullable,
     // target non-null) — e.g. the false-branch of `!== null` on a union like
     // `number | string | null` narrows to a non-null union still lowered to
@@ -626,7 +752,7 @@ pub fn emit_cast_to(
                 field_index: 1,
             });
         }
-        Type::String | Type::StringLiteral(_) => {
+        Type::String | Type::StringLiteral(_) | Type::TemplateLiteral { .. } => {
             let idx = ctx
                 .symbols
                 .string_type_idx()
@@ -641,16 +767,13 @@ pub fn emit_cast_to(
             emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(idx)));
         }
         Type::Object { .. } => {
-            // `Type::Object` lowers to `(ref $ObjectShape)`,
-            // not the arity-specific subtype. The static arity does
-            // not pin runtime arity once width subtyping has erased
-            // it, so casting to a per-arity subtype here would trap
-            // for any widened value. Field reads/writes go through
-            // the per-shape getter/setter funcrefs on slots 2/3.
             let idx = ctx
                 .symbols
-                .object_shape_type_idx()
-                .ok_or_else(|| crate::codegen::internal_failure("$ObjectShape type registered"))?;
+                .intrinsic_type_indices()
+                .ok_or_else(|| {
+                    crate::codegen::internal_failure("intrinsics declared by codegen entry")
+                })?
+                .object;
             emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(idx)));
         }
         Type::Array(_) | Type::Tuple(_) => {
@@ -673,17 +796,23 @@ pub fn emit_cast_to(
         }
         Type::TypeVar(_)
         | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        | Type::Intersection(_)
         | Type::Unknown
         | Type::NonPrimitive
         | Type::Never => {
             // Never: the call always throws before producing a value; reuses
             // Unknown's (ref null $Object) lowering — see value_type.
         }
-        Type::Function { .. } => {
+        Type::Function { has_rest, .. } => {
             crate::codegen::closure_coercions::emit_erased_cast(
                 emitter,
                 ctx,
                 crate::codegen::closures::classify(ty)?,
+                *has_rest,
             )?;
         }
         Type::Null => {
@@ -799,6 +928,11 @@ pub fn target_allows_null(
             | Type::Never
             | Type::TypeVar(_)
             | Type::GenericParam { .. }
+            | Type::KeyOf(_)
+            | Type::IndexedAccess { .. }
+            | Type::Mapped { .. }
+            | Type::Conditional { .. }
+            | Type::Intersection(_)
             | Type::AliasRef { .. }
     ) || (matches!(ty, Type::Union(_)) && is_nullable_ref(ctx.symbols.value_type(ty)?)))
 }

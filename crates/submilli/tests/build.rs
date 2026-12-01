@@ -835,7 +835,7 @@ fn check_refreshes_generated_editor_declarations() {
         fs::read_to_string(project.join(".submilli/types/lib.submilli.d.ts")).expect("read lib");
     assert!(stdlib.contains("declare module \"submilli:uuid\" {"));
     assert!(stdlib.contains("declare module \"submilli:http\" {"));
-    assert!(lib.contains("namespace JSON {"));
+    assert!(lib.contains("declare const JSON: JSON;"));
     assert!(lib.contains("interface Array<"));
 }
 
@@ -1256,7 +1256,7 @@ fn build_test_reports_a_package_initializer_failure_with_its_statement() {
     let err = stderr(&out);
     assert!(
         err.contains(
-            "error: package `@pied-piper/util` failed to initialize: RangeError: index out of range\n  at <top level> (@pied-piper/util/lib:2:"
+            "error: package `@pied-piper/util` failed to initialize: MissingValueError: index 7 is out of range for `table` (length 1); use `table[7] ?? …` or `table.at(7)`\n  at <top level> (@pied-piper/util/lib:2:"
         ),
         "stderr: {err}"
     );
@@ -1404,6 +1404,51 @@ fn run_network_test(project: &Path, home: &Path, skip: bool, setting: Option<&st
         command.env("SUBMILLI_SKIP_HTTP_TESTS", setting);
     }
     command.output().expect("invoke build test")
+}
+
+#[test]
+fn build_test_supports_git_in_packages() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = tmp.path().join("project");
+    write_file(
+        &project.join("submilli.toml"),
+        r#"[[package]]
+name = "@pied-piper/util"
+version = "0.1.0"
+description = "Test package."
+"#,
+    );
+    write_file(
+        &project.join("src/lib.ts"),
+        r#"import { writeText } from "submilli:fs";
+import { Repository } from "submilli:git";
+
+/** @returns The author and address recorded in a local test commit. */
+export function commitAndReadAuthor(): string {
+    const repo = Repository.init("/test-repo");
+    writeText("/test-repo/note.txt", "local");
+    repo.add(["note.txt"]);
+    repo.commit("Test commit");
+    const commit = repo.log({ limit: 1 }).commits[0];
+    return commit.authorName + " <" + commit.authorEmail + ">";
+}
+"#,
+    );
+    write_file(
+        &project.join("tests/git.test.ts"),
+        r#"import { commitAndReadAuthor } from "@pied-piper/util";
+function main(): void {
+    assert(commitAndReadAuthor() === "Submilli Package Tests <package-tests@example.invalid>");
+}
+"#,
+    );
+    let out = build_test(&project, tmp.path(), &["--skip-network", "--deny-warnings"]);
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(&out),
+        stderr(&out)
+    );
 }
 
 #[test]
@@ -2668,6 +2713,9 @@ fn package_configuration_build_inputs_reach_runtime_and_documentation_checks() {
         "--config",
         "tag=\u{10fffe}\u{100000}",
     ];
+    let not_installed = build_subcommand("check", &project, tmp.path(), &[]);
+    assert!(!not_installed.status.success());
+    assert!(stderr(&not_installed).contains("missing required configuration parameter `baseUrl`"));
     for command in ["check", "test", "publish-local", "authority-map"] {
         let output = build_subcommand(command, &project, tmp.path(), &flags);
         assert!(output.status.success(), "{command}: {}", stderr(&output));
@@ -2677,6 +2725,18 @@ fn package_configuration_build_inputs_reach_runtime_and_documentation_checks() {
             "{command}: {capabilities}"
         );
     }
+    // A repository-wide build uses the installed overrides, as the error above suggests.
+    let repository_wide = build_subcommand("check", &project, tmp.path(), &[]);
+    assert!(
+        repository_wide.status.success(),
+        "{}",
+        stderr(&repository_wide)
+    );
+    let capabilities = fs::read_to_string(project.join("capabilities.yaml")).unwrap();
+    assert!(
+        capabilities.contains("host == \"configured.test\""),
+        "{capabilities}"
+    );
     let missing = build_subcommand("check", &project, tmp.path(), &["-p", "@pied-piper/search"]);
     assert!(!missing.status.success());
     assert!(stderr(&missing).contains("missing required configuration parameter `baseUrl`"));

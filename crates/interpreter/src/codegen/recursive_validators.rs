@@ -44,7 +44,8 @@ impl ValidatorBodies {
     pub fn collect<'a>(
         ta: &TypedAst,
         dependency_types: impl IntoIterator<Item = &'a DependencyType<'a>>,
-    ) -> Self {
+    ) -> Result<Self, TypeTooLarge> {
+        let limits = TypeLimits::default();
         let mut imported_aliases = BTreeMap::new();
         let mut imported_interfaces = BTreeMap::new();
         for dependency_type in dependency_types {
@@ -53,18 +54,18 @@ impl ValidatorBodies {
                 TypeKind::Alias { generics, ty, .. } => {
                     imported_aliases
                         .entry(sym.mangled_name.clone())
-                        .or_insert_with(|| (generics.clone(), ty.clone()));
+                        .or_insert_with(|| (generics.to_vec(), ty.clone()));
                 }
                 TypeKind::Interface {
                     generics,
                     methods,
                     properties,
                     ..
-                } if methods.is_empty() => {
+                } => {
                     imported_interfaces
                         .entry(sym.mangled_name.clone())
                         .or_insert_with(|| {
-                            let fields = properties
+                            let mut fields: BTreeMap<String, ObjectField> = properties
                                 .iter()
                                 .map(|(field, sig)| {
                                     (
@@ -78,38 +79,104 @@ impl ValidatorBodies {
                                     )
                                 })
                                 .collect();
-                            (generics.clone(), fields)
+                            for name in methods.keys() {
+                                fields.insert(name.clone(), inherited_method());
+                            }
+                            (generics.to_vec(), fields)
                         });
                 }
                 _ => {}
             }
         }
-        let mut local_aliases = BTreeMap::new();
+        let local_aliases = ta
+            .types
+            .iter()
+            .filter_map(|decl| match decl {
+                TypedTypeDecl::Alias(alias) => Some((
+                    alias.name.name.clone(),
+                    (alias.generics.to_vec(), alias.ty.clone()),
+                )),
+                _ => None,
+            })
+            .collect();
+        let mut pending: BTreeMap<_, _> = ta
+            .types
+            .iter()
+            .filter_map(|decl| match decl {
+                TypedTypeDecl::Interface(iface) => Some((iface.name.name.clone(), iface)),
+                _ => None,
+            })
+            .collect();
         let mut local_interfaces = BTreeMap::new();
-        for decl in &ta.types {
-            match decl {
-                TypedTypeDecl::Alias(alias) => {
-                    local_aliases.insert(
-                        alias.name.name.clone(),
-                        (alias.generics.clone(), alias.ty.clone()),
-                    );
+        // Resolve each declaration once, after its bases. Reusing flattened
+        // contracts avoids exponential walks through diamond inheritance.
+        while !pending.is_empty() {
+            let mut ready = None;
+            for (name, iface) in &pending {
+                if !limits.spend_work(1) {
+                    return Err(TypeTooLarge::Work);
                 }
-                TypedTypeDecl::Interface(iface) => {
-                    if let Some(fields) = data_only_fields(&iface.members) {
-                        local_interfaces
-                            .insert(iface.name.name.clone(), (iface.generics.clone(), fields));
-                    }
+                if let Some(fields) = inherited_fields(
+                    iface,
+                    &local_interfaces,
+                    &imported_interfaces,
+                    &ta.package_name,
+                    &limits,
+                )? {
+                    ready = Some((name.clone(), iface.generics.to_vec(), fields));
+                    break;
                 }
-                _ => {}
             }
+            let Some((name, generics, fields)) = ready else {
+                // Source binding rejects cycles; public TypedAst callers may
+                // still supply cyclic or unresolved heritage metadata.
+                return Err(TypeTooLarge::Depth);
+            };
+            pending.remove(&name);
+            local_interfaces.insert(name, (generics, fields));
         }
-        Self {
+        local_interfaces.retain(|_, (_, fields)| !fields.values().any(|field| field.method));
+        imported_interfaces.retain(|_, (_, fields)| !fields.values().any(|field| field.method));
+        Ok(Self {
             class_fields: ta.runtime_class_fields.clone(),
             imported_aliases,
             local_aliases,
             imported_interfaces,
             local_interfaces,
-            limits: TypeLimits::default(),
+            limits,
+        })
+    }
+
+    /// Record any remaining imported type aliases from `dependencies` so
+    /// codegen queries over pre-widening authored parameter types can still
+    /// expand an imported `Type::AliasRef` whose lowered parameter became
+    /// `Type::Unknown`.
+    pub fn register_imported_aliases(&mut self, dependencies: &[&crate::PackageDeclaration]) {
+        for package in dependencies {
+            for symbol in package.types.values().chain(package.runtime_types.values()) {
+                self.insert_imported_alias(symbol);
+            }
+            self.register_namespace_aliases(&package.namespaces);
+        }
+    }
+
+    fn register_namespace_aliases(
+        &mut self,
+        namespaces: &BTreeMap<String, crate::NamespaceSymbol>,
+    ) {
+        for namespace in namespaces.values() {
+            for symbol in namespace.types.values() {
+                self.insert_imported_alias(symbol);
+            }
+            self.register_namespace_aliases(&namespace.namespaces);
+        }
+    }
+
+    fn insert_imported_alias(&mut self, symbol: &crate::TypeSymbol) {
+        if let TypeKind::Alias { generics, ty, .. } = &symbol.kind {
+            self.imported_aliases
+                .entry(symbol.mangled_name.clone())
+                .or_insert_with(|| (generics.to_vec(), ty.clone()));
         }
     }
 
@@ -191,7 +258,8 @@ impl ValidatorBodies {
                 let expanded = if generics.is_empty() {
                     body.clone()
                 } else {
-                    TypeParamSubstitution::from_pairs(generics, args).apply(body, &self.limits)?
+                    TypeParamSubstitution::instantiation(generics, args)
+                        .apply(body, &self.limits)?
                 };
                 expanded.peel().clone()
             }
@@ -209,7 +277,7 @@ impl ValidatorBodies {
                     return Ok(ty.peel().clone());
                 };
                 let sub = (!generics.is_empty())
-                    .then(|| TypeParamSubstitution::from_pairs(generics, args));
+                    .then(|| TypeParamSubstitution::instantiation(generics, args));
                 let fields = fields
                     .iter()
                     .map(|(field, f)| {
@@ -230,6 +298,7 @@ impl ValidatorBodies {
                     .collect::<Result<_, TypeTooLarge>>()?;
                 Type::Object {
                     index: None,
+                    more_indexes: Vec::new(),
                     fields,
                 }
             }
@@ -238,33 +307,195 @@ impl ValidatorBodies {
     }
 }
 
-/// Property field map for a method-free interface, or `None` if any member is a
-/// method (a method-bearing interface has no plain-object representation).
-fn data_only_fields(members: &[TypedInterfaceMember]) -> Option<BTreeMap<String, ObjectField>> {
+/// Expand only heritage edges against already flattened contracts. Property
+/// types stay nominal so recursive fields remain validator back-edges.
+fn inherited_fields(
+    iface: &crate::TypedInterfaceDecl,
+    local: &BTreeMap<String, (Vec<String>, BTreeMap<String, ObjectField>)>,
+    imported: &BTreeMap<MangledName, (Vec<String>, BTreeMap<String, ObjectField>)>,
+    package: &str,
+    limits: &TypeLimits,
+) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
     let mut fields = BTreeMap::new();
-    for member in members {
-        match member {
-            TypedInterfaceMember::Method { .. } => return None,
+    let mut budget = limits.budget();
+    for base in &iface.extends {
+        let Some(inherited) = base_fields(base, local, imported, package, limits, &mut budget, 1)?
+        else {
+            return Ok(None);
+        };
+        fields.extend(inherited);
+    }
+    // Keep method markers until all overrides have been applied. A derived
+    // property can replace an inherited method (and vice versa).
+    for member in &iface.members {
+        budget.charge(1)?;
+        if let TypedInterfaceMember::Property { ty, .. } = member {
+            budget.charge_copy(ty, 2)?;
+        }
+        let (name, field) = match member {
+            // A signature is no field of the shape.
+            TypedInterfaceMember::CallSignature { .. }
+            | TypedInterfaceMember::ConstructSignature { .. } => continue,
+            TypedInterfaceMember::Method { name, .. } => (name, inherited_method()),
             TypedInterfaceMember::Property {
                 name,
                 ty,
                 optional,
                 readonly,
                 ..
-            } => {
-                fields.insert(
-                    name.name.clone(),
-                    ObjectField {
-                        ty: ty.clone(),
-                        optional: *optional,
-                        readonly: *readonly,
-                        method: false,
-                    },
-                );
+            } => (
+                name,
+                ObjectField {
+                    ty: ty.clone(),
+                    optional: *optional,
+                    readonly: *readonly,
+                    method: false,
+                },
+            ),
+        };
+        fields.insert(name.name.clone(), field);
+    }
+    crate::type_size::check(&Type::Object {
+        fields: fields.clone(),
+        index: None,
+        more_indexes: Vec::new(),
+    })?;
+    Ok(Some(fields))
+}
+
+/// Local references use cached contracts; recursion here follows only the
+/// finite type structure of an intersection, never the inheritance graph.
+#[allow(clippy::too_many_arguments)]
+fn base_fields(
+    ty: &Type,
+    local: &BTreeMap<String, (Vec<String>, BTreeMap<String, ObjectField>)>,
+    imported: &BTreeMap<MangledName, (Vec<String>, BTreeMap<String, ObjectField>)>,
+    package: &str,
+    limits: &TypeLimits,
+    budget: &mut crate::type_size::TypeBudget<'_>,
+    depth: u32,
+) -> Result<Option<BTreeMap<String, ObjectField>>, TypeTooLarge> {
+    budget.charge_copy(ty, depth)?;
+    match ty.peel() {
+        // Call signatures have no data fields for structural validation.
+        Type::Function { .. } => Ok(Some(BTreeMap::new())),
+        Type::Object { fields, .. } => Ok(Some(fields.clone())),
+        Type::InterfaceRef {
+            package: owner,
+            mangled,
+            name,
+            args,
+        } => {
+            let contract = imported.get(mangled).or_else(|| {
+                (owner.as_str() == package)
+                    .then(|| local.get(name))
+                    .flatten()
+            });
+            let Some((generics, fields)) = contract else {
+                return Ok(None);
+            };
+            let body = TypeParamSubstitution::instantiation(generics, args).apply(
+                &Type::Object {
+                    fields: fields.clone(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                },
+                limits,
+            )?;
+            base_fields(&body, local, imported, package, limits, budget, depth + 1)
+        }
+        Type::Intersection(bases) => {
+            let mut fields = BTreeMap::new();
+            for base in bases {
+                let Some(other) =
+                    base_fields(base, local, imported, package, limits, budget, depth + 1)?
+                else {
+                    return Ok(None);
+                };
+                intersect_fields(&mut fields, other, budget, depth + 1)?;
             }
+            Ok(Some(fields))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn intersect_fields(
+    fields: &mut BTreeMap<String, ObjectField>,
+    other: BTreeMap<String, ObjectField>,
+    budget: &mut crate::type_size::TypeBudget<'_>,
+    depth: u32,
+) -> Result<(), TypeTooLarge> {
+    for (name, field) in other {
+        if let Some(existing) = fields.get_mut(&name) {
+            existing.ty = intersect_field_types(&existing.ty, &field.ty, budget, depth)?;
+            existing.optional &= field.optional;
+            existing.readonly &= field.readonly;
+            existing.method |= field.method;
+        } else {
+            fields.insert(name, field);
         }
     }
-    Some(fields)
+    Ok(())
+}
+
+/// Meet the concrete data shapes carried by raw external heritage metadata.
+/// Named recursive properties stay finite references; equal ones deduplicate.
+fn intersect_field_types(
+    left: &Type,
+    right: &Type,
+    budget: &mut crate::type_size::TypeBudget<'_>,
+    depth: u32,
+) -> Result<Type, TypeTooLarge> {
+    budget.charge_copy(left, depth)?;
+    budget.charge_copy(right, depth)?;
+    if let Type::Union(members) = left.peel() {
+        return members
+            .iter()
+            .map(|member| intersect_field_types(member, right, budget, depth + 1))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Type::union);
+    }
+    if let Type::Union(members) = right.peel() {
+        return members
+            .iter()
+            .map(|member| intersect_field_types(left, member, budget, depth + 1))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Type::union);
+    }
+    if let (
+        Type::Object {
+            fields: left,
+            index: None,
+            ..
+        },
+        Type::Object {
+            fields: right,
+            index: None,
+            ..
+        },
+    ) = (left.peel(), right.peel())
+    {
+        let mut fields = left.clone();
+        intersect_fields(&mut fields, right.clone(), budget, depth + 1)?;
+        return Ok(Type::Object {
+            fields,
+            index: None,
+            more_indexes: Vec::new(),
+        });
+    }
+    Ok(Type::intersection(vec![left.clone(), right.clone()]))
+}
+
+/// Method types are irrelevant to data validation; the marker keeps override
+/// precedence without copying signatures that cannot be checked as plain data.
+fn inherited_method() -> ObjectField {
+    ObjectField {
+        ty: Type::Unknown,
+        optional: false,
+        readonly: false,
+        method: true,
+    }
 }
 
 /// One generated validator: the back-edge it keys on and the expanded body its
@@ -346,6 +577,13 @@ impl<'a> Discovery<'a> {
         if let Some(argument) = &ta.finalizer_argument {
             self.walk(&argument.check)?;
         }
+        if let Some(plan) = &ta.function_invoke {
+            for argument in &plan.arguments {
+                if let crate::FunctionArgumentCheck::Checked(check) = argument {
+                    self.walk(&check.check)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -357,7 +595,9 @@ impl<'a> Discovery<'a> {
             match test {
                 crate::FieldNarrowingTest::Shape(shape) => self.walk(shape)?,
                 crate::FieldNarrowingTest::Interface(interface) => {
-                    if let Some(index) = &interface.index {
+                    for index in
+                        crate::stored_index_signatures(&interface.index, &interface.more_indexes)
+                    {
                         self.walk(&index.value)?;
                     }
                     for member in interface.members.values() {
@@ -384,7 +624,9 @@ impl<'a> Discovery<'a> {
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
         for carrier in &interface.non_shape_carriers {
             match carrier {
-                crate::InterfaceCarrier::Array(ty) | crate::InterfaceCarrier::Set(ty) => {
+                crate::InterfaceCarrier::Array(ty)
+                | crate::InterfaceCarrier::Function(ty)
+                | crate::InterfaceCarrier::Set(ty) => {
                     self.walk(ty)?;
                 }
                 crate::InterfaceCarrier::Map(key, value) => {
@@ -456,11 +698,23 @@ impl<'a> Discovery<'a> {
             .collect::<Result<_, crate::compiler_error::CompilerFailure>>()?;
         let mut descriptor_types = self.descriptor_types;
         for plan in &plans {
+            // Generic validators store their environment in a predicate closure
+            // whose function is the unknown descriptor, even without source calls.
+            if !plan.rejects_polymorphic_edge
+                && !super::runtime_descriptors::parameters(&plan.key).is_empty()
+            {
+                descriptor_types.insert(Type::Unknown);
+            }
             collect_descriptor_arguments(&plan.body, &mut descriptor_types);
         }
         for shape in &self.shapes {
-            if let Shape::Object { fields, index } = shape {
-                if let Some(index) = index {
+            if let Shape::Object {
+                fields,
+                index,
+                more_indexes,
+            } = shape
+            {
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     collect_descriptor_arguments(&index.value, &mut descriptor_types);
                 }
                 for field in fields.values() {
@@ -482,10 +736,8 @@ fn interface_test_is_recursive(
     interface: &crate::InterfaceNarrowingTest,
 ) -> bool {
     let mut visited = BTreeSet::from([key.clone()]);
-    interface
-        .index
-        .as_ref()
-        .is_some_and(|index| type_reaches_interface(&index.value, key.peel(), ta, &mut visited))
+    crate::stored_index_signatures(&interface.index, &interface.more_indexes)
+        .any(|index| type_reaches_interface(&index.value, key.peel(), ta, &mut visited))
         || interface
             .members
             .values()
@@ -504,13 +756,19 @@ fn type_reaches_interface(
     }
     match ty {
         Type::Array(element) => type_reaches_interface(element, target, ta, visited),
-        Type::Tuple(crate::types::TupleType { elements, .. }) | Type::Union(elements) => elements
+        Type::Tuple(tuple) => tuple
+            .all_types()
+            .any(|element| type_reaches_interface(element, target, ta, visited)),
+        Type::Union(elements) => elements
             .iter()
             .any(|element| type_reaches_interface(element, target, ta, visited)),
-        Type::Object { fields, index } => {
-            index
-                .as_ref()
-                .is_some_and(|i| type_reaches_interface(&i.value, target, ta, visited))
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            crate::stored_index_signatures(index, more_indexes)
+                .any(|i| type_reaches_interface(&i.value, target, ta, visited))
                 || fields
                     .values()
                     .any(|field| type_reaches_interface(&field.ty, target, ta, visited))
@@ -591,15 +849,20 @@ impl<'a, 'b> Traversal<'a, 'b> {
     fn walk(&mut self, ty: &Type) -> Result<bool, crate::compiler_error::CompilerFailure> {
         let peeled = ty.peel();
         Ok(match peeled {
-            Type::Object { fields, index } => {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
                 if self.plain_objects.contains(peeled) {
                     return Ok(false);
                 }
                 let mut references = false;
-                if let Some(index) = index {
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     references |= self.walk(&index.value)?;
                 }
                 self.shapes.insert(Shape::Object {
+                    more_indexes: more_indexes.clone(),
                     index: index.clone(),
                     fields: fields.clone(),
                 });
@@ -612,7 +875,14 @@ impl<'a, 'b> Traversal<'a, 'b> {
                 references
             }
             Type::Array(element) => self.walk(element)?,
-            Type::Tuple(crate::types::TupleType { elements, .. }) | Type::Union(elements) => {
+            Type::Tuple(tuple) => {
+                let mut references = false;
+                for element in tuple.all_types() {
+                    references |= self.walk(element)?;
+                }
+                references
+            }
+            Type::Union(elements) | Type::Intersection(elements) => {
                 let mut references = false;
                 for element in elements {
                     references |= self.walk(element)?;
@@ -723,16 +993,22 @@ fn collect_descriptor_arguments(ty: &Type, out: &mut BTreeSet<Type>) {
             }
         }
         Type::Array(ty) => collect_descriptor_arguments(ty, out),
-        Type::Union(types)
-        | Type::Tuple(crate::types::TupleType {
-            elements: types, ..
-        }) => {
+        Type::Tuple(tuple) => {
+            for ty in tuple.all_types() {
+                collect_descriptor_arguments(ty, out);
+            }
+        }
+        Type::Union(types) | Type::Intersection(types) => {
             for ty in types {
                 collect_descriptor_arguments(ty, out);
             }
         }
-        Type::Object { fields, index } => {
-            if let Some(i) = index {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            for i in crate::stored_index_signatures(index, more_indexes) {
                 collect_descriptor_arguments(&i.value, out);
             }
             for field in fields.values() {
@@ -744,5 +1020,341 @@ fn collect_descriptor_arguments(ty: &Type, out: &mut BTreeSet<Type>) {
 }
 
 fn is_generic_interface_key(ty: &Type) -> bool {
-    matches!(ty, Type::InterfaceRef { args, .. } if !args.is_empty() && args.iter().all(|arg| matches!(arg, Type::TypeVar(_))))
+    let Type::InterfaceRef { args, .. } = ty else {
+        return false;
+    };
+    if args.is_empty() {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    args.iter()
+        .all(|arg| matches!(arg, Type::TypeVar(name) if seen.insert(name.as_str())))
+}
+
+#[cfg(test)]
+mod inheritance_tests {
+    use super::*;
+
+    fn reference(name: &str, args: Vec<Type>) -> Type {
+        Type::interface_ref(
+            crate::Package("main".into()),
+            name,
+            crate::mangle::package_symbol("main", name),
+            args,
+        )
+    }
+
+    fn declaration(name: &str, extends: Vec<Type>, ty: Type) -> crate::TypedInterfaceDecl {
+        crate::TypedInterfaceDecl {
+            name: crate::Ident {
+                name: name.into(),
+                span: crate::Span::at(crate::FileId(0)),
+            },
+            generics: crate::GenericParameters::unconstrained(vec!["T".into()]),
+            extends,
+            members: vec![TypedInterfaceMember::Property {
+                name: crate::Ident {
+                    name: "value".into(),
+                    span: crate::Span::at(crate::FileId(0)),
+                },
+                ty,
+                optional: false,
+                readonly: false,
+                doc: None,
+            }],
+            property_names: BTreeSet::from(["value".into()]),
+            index: None,
+            more_indexes: Vec::new(),
+            doc: None,
+        }
+    }
+
+    #[test]
+    fn inherited_validator_fields_substitute_generics_and_keep_own_overrides() {
+        let mut base = declaration("Base", vec![], Type::TypeVar("T".into()));
+        if let TypedInterfaceMember::Property {
+            name,
+            optional,
+            readonly,
+            ..
+        } = &mut base.members[0]
+        {
+            name.name = "inherited".into();
+            *optional = true;
+            *readonly = true;
+        }
+        let intermediate = declaration(
+            "Intermediate",
+            vec![reference("Base", vec![Type::TypeVar("T".into())])],
+            Type::String,
+        );
+        let derived = declaration(
+            "Derived",
+            vec![reference("Intermediate", vec![Type::TypeVar("T".into())])],
+            Type::Number,
+        );
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types = vec![
+            TypedTypeDecl::Interface(derived),
+            TypedTypeDecl::Interface(base),
+            TypedTypeDecl::Interface(intermediate),
+        ];
+        let bodies = ValidatorBodies::collect(&ast, []).unwrap();
+        let Type::Object { fields, .. } = bodies
+            .expand_one(&reference("Derived", vec![Type::Boolean]))
+            .unwrap()
+        else {
+            panic!("data object");
+        };
+        assert_eq!(fields["value"].ty, Type::Number);
+        assert_eq!(fields["inherited"].ty, Type::Boolean);
+        assert!(fields["inherited"].optional && fields["inherited"].readonly);
+    }
+
+    #[test]
+    fn inherited_validator_fields_preserve_recursive_property_edges() {
+        let base = declaration(
+            "Base",
+            vec![],
+            Type::union(vec![
+                Type::Null,
+                reference("Derived", vec![Type::TypeVar("T".into())]),
+            ]),
+        );
+        let mut derived = declaration(
+            "Derived",
+            vec![reference("Base", vec![Type::TypeVar("T".into())])],
+            Type::Number,
+        );
+        derived.members.clear();
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types = vec![
+            TypedTypeDecl::Interface(base),
+            TypedTypeDecl::Interface(derived),
+        ];
+        let bodies = ValidatorBodies::collect(&ast, []).unwrap();
+        let Type::Object { fields, .. } = bodies
+            .expand_one(&reference("Derived", vec![Type::String]))
+            .unwrap()
+        else {
+            panic!("data object");
+        };
+        assert_eq!(
+            fields["value"].ty,
+            Type::union(vec![Type::Null, reference("Derived", vec![Type::String])])
+        );
+    }
+
+    #[test]
+    fn diamond_heritage_reuses_flattened_contracts() {
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        for i in 0usize..30 {
+            let bases = (i.saturating_sub(2)..i)
+                .map(|base| reference(&format!("I{base}"), vec![Type::Number]))
+                .collect();
+            let mut decl = declaration(&format!("I{i}"), bases, Type::Number);
+            if i > 0 {
+                decl.members.clear();
+            }
+            ast.types.push(TypedTypeDecl::Interface(decl));
+        }
+        let bodies = ValidatorBodies::collect(&ast, []).unwrap();
+        let Type::Object { fields, .. } = bodies
+            .expand_one(&reference("I29", vec![Type::Number]))
+            .unwrap()
+        else {
+            panic!("data object");
+        };
+        assert_eq!(fields["value"].ty, Type::Number);
+    }
+
+    #[test]
+    fn property_override_removes_inherited_method_marker() {
+        let mut base = declaration("Base", vec![], Type::Number);
+        base.members = vec![TypedInterfaceMember::Method {
+            name: crate::Ident {
+                name: "value".into(),
+                span: crate::Span::at(crate::FileId(0)),
+            },
+            generics: Default::default(),
+            params: vec![],
+            return_type: Type::Number,
+            doc: None,
+        }];
+        let function = Type::Function {
+            generics: Default::default(),
+            params: vec![],
+            ret: Box::new(Type::Number),
+            has_rest: false,
+            optional: 0,
+            predicate: None,
+        };
+        let derived = declaration(
+            "Derived",
+            vec![reference("Base", vec![Type::Number])],
+            function.clone(),
+        );
+        let mut method_child = declaration(
+            "Methods",
+            vec![reference("Base", vec![Type::Number])],
+            Type::Number,
+        );
+        method_child.members.clear();
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types = vec![
+            TypedTypeDecl::Interface(base),
+            TypedTypeDecl::Interface(derived),
+            TypedTypeDecl::Interface(method_child),
+        ];
+        let bodies = ValidatorBodies::collect(&ast, []).unwrap();
+        let Type::Object { fields, .. } = bodies
+            .expand_one(&reference("Derived", vec![Type::Number]))
+            .unwrap()
+        else {
+            panic!("data object");
+        };
+        assert_eq!(fields["value"].ty, function);
+        assert!(matches!(
+            bodies
+                .expand_one(&reference("Methods", vec![Type::Number]))
+                .unwrap(),
+            Type::InterfaceRef { .. }
+        ));
+    }
+
+    #[test]
+    fn heritage_only_dependency_is_selected_for_local_validator() {
+        let mut dependency = crate::PackageDeclaration::with_package("@test/base");
+        let mangled = crate::mangle::package_symbol("@test/base", "Base");
+        dependency.types.insert(
+            "Base".into(),
+            crate::TypeSymbol {
+                name: "Base".into(),
+                mangled_name: mangled.clone(),
+                declaration_span: crate::Span::at(crate::FileId(0)),
+                kind: TypeKind::Interface {
+                    extends: vec![],
+                    generics: Default::default(),
+                    methods: BTreeMap::new(),
+                    properties: BTreeMap::from([(
+                        "inherited".into(),
+                        crate::PropertySig {
+                            ty: Type::String,
+                            optional: false,
+                            readonly: false,
+                            intrinsic: false,
+                            doc: None,
+                        },
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    call: None,
+                    construct: None,
+                    dispatch: crate::Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+        let imported =
+            Type::interface_ref(crate::Package("@test/base".into()), "Base", mangled, vec![]);
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types.push(TypedTypeDecl::Interface(declaration(
+            "Derived",
+            vec![imported],
+            Type::Number,
+        )));
+        let analysis =
+            crate::codegen::analysis::CodegenAnalysis::collect(&ast, &[&dependency]).unwrap();
+        let usage = analysis.dependency_usage.finish(&[&dependency]);
+        let dependencies = [&dependency];
+        let selected = usage.dependency_types(&dependencies);
+        let bodies = ValidatorBodies::collect(&ast, &selected).unwrap();
+        let Type::Object { fields, .. } = bodies
+            .expand_one(&reference("Derived", vec![Type::Number]))
+            .unwrap()
+        else {
+            panic!("data object");
+        };
+        assert_eq!(fields["inherited"].ty, Type::String);
+    }
+
+    #[test]
+    fn inherited_generic_arguments_with_crossing_names_are_simultaneous() {
+        let mut base = declaration("Base", vec![], Type::TypeVar("T".into()));
+        base.generics = crate::GenericParameters::unconstrained(vec!["T".into(), "U".into()]);
+        let mut derived = declaration(
+            "Derived",
+            vec![reference(
+                "Base",
+                vec![Type::TypeVar("U".into()), Type::Number],
+            )],
+            Type::Boolean,
+        );
+        derived.generics = crate::GenericParameters::unconstrained(vec!["U".into()]);
+        derived.members.clear();
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types = vec![
+            TypedTypeDecl::Interface(base),
+            TypedTypeDecl::Interface(derived),
+        ];
+        let bodies = ValidatorBodies::collect(&ast, []).unwrap();
+        let Type::Object { fields, .. } = bodies
+            .expand_one(&reference("Derived", vec![Type::String]))
+            .unwrap()
+        else {
+            panic!("data object");
+        };
+        assert_eq!(fields["value"].ty, Type::String);
+    }
+
+    #[test]
+    fn raw_intersection_heritage_meets_overlapping_property_types() {
+        let mut derived = declaration(
+            "Derived",
+            vec![Type::intersection(
+                [Type::Number, Type::union(vec![Type::Number, Type::String])]
+                    .into_iter()
+                    .map(|ty| Type::Object {
+                        fields: BTreeMap::from([("x".into(), ObjectField::required(ty))]),
+                        index: None,
+                        more_indexes: Vec::new(),
+                    })
+                    .collect(),
+            )],
+            Type::Boolean,
+        );
+        derived.members.clear();
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types.push(TypedTypeDecl::Interface(derived));
+        let bodies = ValidatorBodies::collect(&ast, []).unwrap();
+        let Type::Object { fields, .. } = bodies
+            .expand_one(&reference("Derived", vec![Type::Number]))
+            .unwrap()
+        else {
+            panic!("data object");
+        };
+        assert_eq!(fields["x"].ty, Type::Number);
+    }
+
+    #[test]
+    fn cyclic_heritage_metadata_returns_a_limit_error() {
+        let mut ast = TypedAst::new();
+        ast.package_name = "main".into();
+        ast.types.push(TypedTypeDecl::Interface(declaration(
+            "Cycle",
+            vec![reference("Cycle", vec![Type::TypeVar("T".into())])],
+            Type::Number,
+        )));
+        assert!(matches!(
+            ValidatorBodies::collect(&ast, []),
+            Err(TypeTooLarge::Depth)
+        ));
+    }
 }

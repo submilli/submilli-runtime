@@ -1,6 +1,7 @@
 //! Signature pass: resolve and register top-level function and interface declarations.
 
 use crate::compiler_error::CompilerFailure;
+use crate::lower_local_types::display_type_name;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +14,7 @@ use super::{Inferer, ValueEntry};
 impl<'a> Inferer<'a> {
     pub(super) fn signatures(&mut self) -> Result<bool, CompilerFailure> {
         self.pending_index_checks = Some(Vec::new());
+        self.pending_constraint_checks = Some(Vec::new());
         // Enums first — their bodies are value initializers, never type
         // references, so they have no forward-reference concern and
         // their names must be visible before any other body resolves.
@@ -59,7 +61,9 @@ impl<'a> Inferer<'a> {
                     continue;
                 }
                 let span = name.span;
-                self.bind_class(name, generics, extends, implements, members, doc)?;
+                self.with_binding(name.name.clone(), |this| {
+                    this.bind_class(name, generics, extends, implements, members, doc)
+                })?;
                 self.type_size_checkpoint(Some(span))?;
             }
         }
@@ -95,14 +99,13 @@ impl<'a> Inferer<'a> {
                     continue;
                 }
                 // Push generics for name visibility only — no body instantiation.
-                let generic_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
-                self.push_signature_generics(generic_names.clone());
+                let generic_names = self.push_declared_generics(&generics)?;
                 let resolved_params: Vec<Param> = self.resolve_params(&params)?;
                 let (resolved_return, resolved_predicate) = match (&return_type, &type_predicate) {
                     (Some(annot), _) => (self.resolve_type(annot)?, None),
                     (None, Some(pred)) => {
                         let resolved = self.resolve_type_predicate(pred, &resolved_params)?;
-                        (Type::Boolean, resolved)
+                        (pred.kind().return_type(), resolved)
                     }
                     (None, None) => {
                         return Err(super::inference_failure(
@@ -115,6 +118,7 @@ impl<'a> Inferer<'a> {
                 self.bind_top(
                     &name,
                     ValueKind::Function {
+                        overloads: Vec::new(),
                         generics: generic_names,
                         params: resolved_params,
                         ret: resolved_return,
@@ -133,7 +137,14 @@ impl<'a> Inferer<'a> {
             self.resolve_alias_body(&name)?;
         }
         self.validate_bound_interfaces(&top_level, &skip)?;
+        // Lazy member forms exist only where forward forms were kept.
+        let kept_lazy = !self.forward_forms.is_empty();
+        self.check_forward_forms()?;
+        if kept_lazy {
+            self.settle_member_types()?;
+        }
         self.check_pending_indexes();
+        self.check_pending_constraints()?;
         Ok(true)
     }
 
@@ -158,19 +169,23 @@ impl<'a> Inferer<'a> {
                 .clone();
             match stmt.kind {
                 StmtKind::InterfaceDecl { name, generics, .. } => {
-                    if self.types.contains(&name.name) {
+                    if self.types.blocking_type(&name.name).is_some() {
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Error,
                             span: name.span,
-                            message: format!("duplicate declaration of interface `{}`", name.name,),
+                            message: format!(
+                                "duplicate declaration of interface `{}`",
+                                display_type_name(&name.name)
+                            ),
                             help: Vec::new(),
                             notes: Vec::new(),
                         });
                         skip.insert(name.name.clone());
                         continue;
                     }
-                    let generic_names: Vec<String> =
-                        generics.iter().map(|g| g.name.clone()).collect();
+                    let generic_names = crate::GenericParameters::unconstrained(
+                        generics.iter().map(|g| g.name.clone()).collect(),
+                    );
                     let mangled = self.mangle_top_symbol(&name.name)?;
                     self.types.insert(
                         name.name.clone(),
@@ -180,18 +195,23 @@ impl<'a> Inferer<'a> {
                             mangled_name: mangled,
                             declaration_span: name.span,
                             kind: TypeKind::Interface {
+                                extends: Vec::new(),
                                 index: None,
+                                more_indexes: Vec::new(),
                                 generics: generic_names,
                                 methods: BTreeMap::new(),
                                 properties: BTreeMap::new(),
+                                call: None,
+                                construct: None,
                                 dispatch: crate::Dispatch::VTable,
                                 doc: None,
                             },
                         },
                     );
+                    self.unbound_types.insert(name.name.clone());
                 }
                 StmtKind::ClassDecl { name, generics, .. } => {
-                    if self.types.contains(&name.name) {
+                    if self.types.blocking_type(&name.name).is_some() {
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Error,
                             span: name.span,
@@ -202,8 +222,9 @@ impl<'a> Inferer<'a> {
                         skip.insert(name.name.clone());
                         continue;
                     }
-                    let generic_names: Vec<String> =
-                        generics.iter().map(|g| g.name.clone()).collect();
+                    let generic_names = crate::GenericParameters::unconstrained(
+                        generics.iter().map(|g| g.name.clone()).collect(),
+                    );
                     let mangled = self.mangle_top_symbol(&name.name)?;
                     self.types.insert(
                         name.name.clone(),
@@ -230,6 +251,7 @@ impl<'a> Inferer<'a> {
                             },
                         },
                     );
+                    self.unbound_types.insert(name.name.clone());
                 }
                 StmtKind::TypeAliasDecl {
                     name,
@@ -241,20 +263,24 @@ impl<'a> Inferer<'a> {
                         skip.insert(name.name.clone());
                         continue;
                     }
-                    if let Some(prev) = self.types.lookup(&name.name) {
+                    if let Some(prev) = self.types.blocking_type(&name.name) {
                         let prev_span = prev.declaration_span;
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Error,
                             span: name.span,
-                            message: format!("duplicate declaration of type `{}`", name.name,),
+                            message: format!(
+                                "duplicate declaration of type `{}`",
+                                display_type_name(&name.name)
+                            ),
                             help: Vec::new(),
                             notes: vec![(prev_span, "previously declared here".into())],
                         });
                         skip.insert(name.name.clone());
                         continue;
                     }
-                    let generic_names: Vec<String> =
-                        generics.iter().map(|g| g.name.clone()).collect();
+                    let generic_names = crate::GenericParameters::unconstrained(
+                        generics.iter().map(|g| g.name.clone()).collect(),
+                    );
                     let mangled = self.mangle_top_symbol(&name.name)?;
                     self.types.insert(
                         name.name.clone(),
@@ -276,7 +302,7 @@ impl<'a> Inferer<'a> {
                         name.name.clone(),
                         super::PendingAlias {
                             name,
-                            generics: generic_names,
+                            generics,
                             annotation: ty,
                             doc,
                         },
@@ -366,7 +392,7 @@ impl<'a> Inferer<'a> {
     pub(super) fn bind_interface(
         &mut self,
         name: Ident,
-        generics: Vec<Ident>,
+        generics: Vec<crate::TypeParameterAnnotation>,
         members: Vec<InterfaceMember>,
         extends: Vec<crate::TypeAnnotation>,
         doc: Option<crate::DocComment>,
@@ -374,26 +400,116 @@ impl<'a> Inferer<'a> {
         // Duplicate detection happened in `pre_register_type_names`;
         // this binder is only reached for a non-duplicate name and
         // overwrites that name's forward-declared placeholder.
-        let generic_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
-        self.push_signature_generics(generic_names.clone());
+        let generic_names = self.push_declared_generics(&generics)?;
         let mut method_sigs: BTreeMap<String, MethodSig> = BTreeMap::new();
         let mut property_sigs: BTreeMap<String, PropertySig> = BTreeMap::new();
         let mut typed_members: Vec<crate::TypedInterfaceMember> = Vec::new();
-        let mut index = None;
+        let mut inherited = Vec::new();
+        let mut signatures = super::records::InheritedSignatures::default();
+        let mut bases = Vec::new();
         for base in extends {
-            self.inherit_interface(&base, &mut method_sigs, &mut property_sigs, &mut index)?;
+            bases.extend(self.inherit_interface(
+                &base,
+                &mut method_sigs,
+                &mut signatures,
+                &mut property_sigs,
+                &mut inherited,
+            )?);
         }
+        let own_indexes: Vec<_> = members
+            .iter()
+            .filter_map(|member| match member {
+                InterfaceMember::IndexSignature(annotation) => Some(annotation.clone()),
+                _ => None,
+            })
+            .collect();
+        let own_indexes = self.resolve_index_signatures(&own_indexes)?;
+        // An own signature replaces an inherited one of the same key.
+        inherited.retain(|base: &crate::IndexSignature| {
+            !own_indexes
+                .iter()
+                .any(|own| own.key.peel() == base.key.peel())
+        });
+        inherited.extend(own_indexes);
+        let (index, more_indexes) = crate::split_index_signatures(inherited);
         let mut own_names = BTreeSet::new();
-        let mut own_index = false;
+        let (mut own_call, mut own_construct) = (None, None);
         for member in members {
             match member {
-                InterfaceMember::IndexSignature(annotation) => {
-                    let resolved = self.resolve_index_signature(&annotation)?;
-                    if own_index {
-                        self.error(annotation.span, "duplicate string index signature".into());
+                InterfaceMember::IndexSignature(_) => {}
+                InterfaceMember::CallSignature {
+                    params,
+                    return_type,
+                    span,
+                    doc: s_doc,
+                } => {
+                    if own_call.is_some() {
+                        self.error(
+                            span,
+                            format!(
+                                "duplicate call signature on interface `{}`",
+                                display_type_name(&name.name)
+                            ),
+                        );
+                        continue;
                     }
-                    own_index = true;
-                    index = Some(resolved);
+                    let (_, resolved_params, resolved_ret) =
+                        self.resolve_method_signature(&[], &params, Some(&return_type))?;
+                    typed_members.push(crate::TypedInterfaceMember::CallSignature {
+                        span,
+                        generics: Default::default(),
+                        params: typed_interface_params(&params, &resolved_params),
+                        return_type: resolved_ret.clone(),
+                        doc: s_doc.clone(),
+                    });
+                    own_call = Some(MethodSig {
+                        overloads: Vec::new(),
+                        optional: false,
+                        generics: Default::default(),
+                        params: resolved_params,
+                        ret: resolved_ret,
+                        predicate: None,
+                        doc: s_doc,
+                    });
+                }
+                InterfaceMember::ConstructSignature {
+                    generics: s_generics,
+                    params,
+                    return_type,
+                    span,
+                    doc: s_doc,
+                } => {
+                    if own_construct.is_some() {
+                        self.error(
+                            span,
+                            format!(
+                                "duplicate construct signature on interface `{}`",
+                                display_type_name(&name.name)
+                            ),
+                        );
+                        continue;
+                    }
+                    if self.reject_shadowing_method_generics(&s_generics, &generic_names) {
+                        continue;
+                    }
+                    let (s_generic_names, resolved_params, resolved_ret) =
+                        self.resolve_method_signature(&s_generics, &params, Some(&return_type))?;
+                    typed_members.push(crate::TypedInterfaceMember::ConstructSignature {
+                        span,
+                        generics: s_generic_names.clone(),
+                        params: typed_interface_params(&params, &resolved_params),
+                        return_type: resolved_ret.clone(),
+                        doc: s_doc.clone(),
+                    });
+                    own_construct = Some(MethodSig {
+                        overloads: Vec::new(),
+                        optional: false,
+                        generics: s_generic_names,
+                        params: resolved_params,
+                        ret: resolved_ret,
+                        predicate: None,
+                        doc: s_doc,
+                    });
                 }
                 InterfaceMember::Method {
                     name: m_name,
@@ -405,51 +521,23 @@ impl<'a> Inferer<'a> {
                     doc: m_doc,
                 } => {
                     if !own_names.insert(m_name.name.clone()) {
-                        // `@call` is the call-signature sentinel — give it a distinct duplicate message.
-                        let message = if m_name.name == "@call" {
-                            format!("duplicate call signature on interface `{}`", name.name,)
-                        } else {
+                        self.error(
+                            m_name.span,
                             format!(
                                 "duplicate member `{}` on interface `{}`",
-                                m_name.name, name.name,
-                            )
-                        };
-                        self.diagnostics.push(Diagnostic {
-                            severity: Severity::Error,
-                            span: m_name.span,
-                            message,
-                            help: Vec::new(),
-                            notes: Vec::new(),
-                        });
+                                m_name.name,
+                                display_type_name(&name.name),
+                            ),
+                        );
                         continue;
                     }
-                    // Method generics shadowing interface generics are rejected: methods have
-                    // no body to walk, so no unique body-form IDs are available for substitution.
-                    let mut shadow_rejected = false;
-                    for g in &m_generics {
-                        if generic_names.iter().any(|i| i == &g.name) {
-                            self.diagnostics.push(Diagnostic {
-                                severity: Severity::Error,
-                                span: g.span,
-                                message: format!(
-                                    "method generic `{}` shadows interface generic `{}`",
-                                    g.name, g.name,
-                                ),
-                                help: Vec::new(),
-                                notes: Vec::new(),
-                            });
-                            shadow_rejected = true;
-                        }
-                    }
-                    let m_generic_names: Vec<String> =
-                        m_generics.iter().map(|g| g.name.clone()).collect();
+                    let shadow_rejected =
+                        self.reject_shadowing_method_generics(&m_generics, &generic_names);
                     // Even on shadow rejection, keep resolving the
                     // sig so any downstream type errors surface in
                     // one pass.
-                    self.push_signature_generics(m_generic_names.clone());
-                    let resolved_params: Vec<Param> = self.resolve_params(&params)?;
-                    let resolved_ret = self.resolve_type(&return_type)?;
-                    self.pop_signature_generics();
+                    let (m_generic_names, resolved_params, resolved_ret) =
+                        self.resolve_method_signature(&m_generics, &params, Some(&return_type))?;
                     if shadow_rejected {
                         continue;
                     }
@@ -460,22 +548,10 @@ impl<'a> Inferer<'a> {
                         &m_generic_names,
                         &resolved_ret,
                     );
-                    let typed_params: Vec<crate::TypedParam> = params
-                        .iter()
-                        .zip(resolved_params.iter())
-                        .map(|(p, rp)| crate::TypedParam {
-                            name: p.name.clone(),
-                            ty: rp.ty.clone(),
-                            boxed: false,
-                            rest: rp.rest,
-                            optional: rp.optional,
-                            default: rp.default.clone(),
-                        })
-                        .collect();
                     typed_members.push(crate::TypedInterfaceMember::Method {
                         name: m_name.clone(),
                         generics: m_generic_names.clone(),
-                        params: typed_params,
+                        params: typed_interface_params(&params, &resolved_params),
                         return_type: resolved_ret.clone(),
                         doc: m_doc.clone(),
                     });
@@ -483,6 +559,7 @@ impl<'a> Inferer<'a> {
                     method_sigs.insert(
                         m_name.name,
                         MethodSig {
+                            overloads: Vec::new(),
                             optional,
                             generics: m_generic_names,
                             params: resolved_params,
@@ -506,7 +583,8 @@ impl<'a> Inferer<'a> {
                             span: p_name.span,
                             message: format!(
                                 "duplicate member `{}` on interface `{}`",
-                                p_name.name, name.name,
+                                p_name.name,
+                                display_type_name(&name.name),
                             ),
                             help: Vec::new(),
                             notes: Vec::new(),
@@ -538,9 +616,11 @@ impl<'a> Inferer<'a> {
         }
         self.pop_signature_generics();
         let typed_decl = crate::TypedTypeDecl::Interface(crate::TypedInterfaceDecl {
+            more_indexes: more_indexes.clone(),
             property_names: property_sigs.keys().cloned().collect(),
             name: name.clone(),
             generics: generic_names.clone(),
+            extends: bases.clone(),
             members: typed_members,
             index: index.clone(),
             doc: doc.clone(),
@@ -551,10 +631,14 @@ impl<'a> Inferer<'a> {
             mangled_name: mangled,
             declaration_span: name.span,
             kind: TypeKind::Interface {
+                extends: bases,
+                more_indexes,
                 index,
                 generics: generic_names,
                 methods: method_sigs,
                 properties: property_sigs,
+                call: own_call.or(signatures.call),
+                construct: own_construct.or(signatures.construct),
                 // User-declared interfaces use vtable dispatch; the prelude opts into direct/static dispatch.
                 dispatch: crate::Dispatch::VTable,
                 doc,
@@ -565,6 +649,30 @@ impl<'a> Inferer<'a> {
             .insert(name.name.clone(), self.package_name.to_string(), symbol);
 
         Ok(())
+    }
+
+    /// Reports each of a method's or construct signature's type parameters
+    /// that shadows one of the interface's: a declaration has no body to walk,
+    /// so no unique body-form IDs are available for substitution.
+    fn reject_shadowing_method_generics(
+        &mut self,
+        generics: &[crate::TypeParameterAnnotation],
+        interface_generics: &crate::GenericParameters,
+    ) -> bool {
+        let mut rejected = false;
+        for g in generics {
+            if interface_generics.iter().any(|i| i == &g.name) {
+                self.error(
+                    g.span,
+                    format!(
+                        "method generic `{}` shadows interface generic `{}`",
+                        g.name, g.name,
+                    ),
+                );
+                rejected = true;
+            }
+        }
+        rejected
     }
 
     pub(super) fn reject_intrinsic_name(&mut self, name: &Ident) -> bool {
@@ -582,21 +690,46 @@ impl<'a> Inferer<'a> {
         }
     }
 
+    /// A method's generics, parameters and return type, resolved
+    /// [`with_method_signature`](Self::with_method_signature).
+    pub(super) fn resolve_method_signature(
+        &mut self,
+        generics: &[crate::TypeParameterAnnotation],
+        params: &[crate::ParamDecl],
+        return_type: Option<&crate::TypeAnnotation>,
+    ) -> Result<(crate::GenericParameters, Vec<Param>, Type), CompilerFailure> {
+        let names = self.with_method_signature(|this| this.push_declared_generics(generics))?;
+        let resolved = self.with_method_signature(|this| {
+            let params = this.resolve_params(params)?;
+            let ret = match return_type {
+                Some(annotation) => this.resolve_type(annotation)?,
+                None => Type::Void,
+            };
+            Ok((params, ret))
+        });
+        self.pop_signature_generics();
+        let (params, ret) = resolved?;
+        Ok((names, params, ret))
+    }
+
+    /// Run `resolve` with [`Inferer::resolving_method_signature`] set: a
+    /// reference there to the type being bound (`patch(changes:
+    /// Partial<User>)`) is no cycle.
+    pub(super) fn with_method_signature<T>(
+        &mut self,
+        resolve: impl FnOnce(&mut Self) -> Result<T, CompilerFailure>,
+    ) -> Result<T, CompilerFailure> {
+        self.resolving_method_signature = true;
+        let result = resolve(self);
+        self.resolving_method_signature = false;
+        result
+    }
+
     /// Resolves a whole parameter list. The list is resolved together because a
     /// default value has to know the *sibling* parameter names: a default is
     /// evaluated in the function's own scope, so an identifier naming a
     /// parameter refers to that parameter, never to a global of the same name.
     pub(super) fn resolve_params(
-        &mut self,
-        params: &[crate::ParamDecl],
-    ) -> Result<Vec<Param>, CompilerFailure> {
-        self.check_parameter_arity(params)?;
-        self.resolve_parameter_types(params)
-    }
-
-    /// Resolve slot types/defaults without imposing a callable ABI. Constructors
-    /// use this directly because they have no closure slot of their own.
-    pub(super) fn resolve_parameter_types(
         &mut self,
         params: &[crate::ParamDecl],
     ) -> Result<Vec<Param>, CompilerFailure> {
@@ -688,14 +821,11 @@ impl<'a> Inferer<'a> {
             if self.top_symbols.contains_key(&name.name) {
                 continue;
             }
-            let names = generics
-                .iter()
-                .map(|generic| generic.name.clone())
-                .collect::<Vec<_>>();
-            self.push_signature_generics(names.clone());
+            let names = self.push_declared_generics(generics)?;
             let signature = self
-                .seed_signature_parts(params, return_type.as_ref(), type_predicate.is_some())
+                .seed_signature_parts(params, return_type.as_ref(), type_predicate.as_ref())
                 .map(|(params, ret)| ValueKind::Function {
+                    overloads: Vec::new(),
                     generics: names,
                     params,
                     ret,
@@ -716,7 +846,7 @@ impl<'a> Inferer<'a> {
         &mut self,
         params: &[crate::ParamDecl],
         return_type: Option<&crate::TypeAnnotation>,
-        has_type_predicate: bool,
+        type_predicate: Option<&crate::TypePredicateAnnotation>,
     ) -> Result<(Vec<Param>, Type), CompilerFailure> {
         let params = params
             .iter()
@@ -742,8 +872,7 @@ impl<'a> Inferer<'a> {
             .collect::<Result<Vec<_>, CompilerFailure>>()?;
         let ret = match return_type {
             Some(ret) => self.resolve_type(ret)?,
-            None if has_type_predicate => Type::Boolean,
-            None => Type::Error,
+            None => type_predicate.map_or(Type::Error, |pred| pred.kind().return_type()),
         };
         Ok((params, ret))
     }
@@ -977,6 +1106,25 @@ fn mentions_generic_param(ty: &crate::Type) -> bool {
         crate::Type::Union(members) => members.iter().any(mentions_generic_param),
         _ => false,
     }
+}
+
+/// The typed form of an interface member's parameters.
+fn typed_interface_params(
+    params: &[crate::ParamDecl],
+    resolved: &[Param],
+) -> Vec<crate::TypedParam> {
+    params
+        .iter()
+        .zip(resolved)
+        .map(|(p, rp)| crate::TypedParam {
+            name: p.name.clone(),
+            ty: rp.ty.clone(),
+            boxed: false,
+            rest: rp.rest,
+            optional: rp.optional,
+            default: rp.default.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

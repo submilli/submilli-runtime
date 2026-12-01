@@ -20,6 +20,17 @@ pub(super) async fn assign(
 ) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
     let target_array = is_a(caller, target, &intr.array)?;
+    let hybrid;
+    let target = if is_a(caller, target, &intr.closure)? {
+        // Properties assigned onto a function make a hybrid: an object shape
+        // that holds the function. Unlike JavaScript, which adds them to the
+        // function itself, the result is a new value and the function is left
+        // as it was: a closure has no room for properties.
+        hybrid = new_hybrid(caller, target)?;
+        &hybrid
+    } else {
+        target
+    };
     if !target_array && super::shape_arrays(caller, target)?.is_none() {
         return Err(type_error(
             "Object.assign target must be an object; primitive wrappers are unsupported",
@@ -41,14 +52,81 @@ pub(super) async fn assign(
                 continue;
             };
             kept_value.set(caller, value)?;
+            if skips_method_copy(caller, target, target_array, &key)? {
+                continue;
+            }
             if target_array {
                 set_array(caller, target, &key, value).await?;
             } else {
-                super::dynamic::set(caller, target, &key, &value).await?;
+                super::dynamic::set_property(
+                    caller,
+                    target,
+                    &key,
+                    &value,
+                    super::dynamic::Visibility::IncludePrivate,
+                )
+                .await?;
             }
         }
     }
     Ok(*target)
+}
+
+/// An empty `$CallableShape` holding `function`.
+fn new_hybrid(caller: &mut Caller<'_, StoreData>, function: &Val) -> wasmtime::Result<Val> {
+    use wasmtime::{ArrayRef, ArrayRefPre, StructRef, StructRefPre};
+    let intr = intrinsic_types(&mut *caller)?;
+    let names_pre = ArrayRefPre::new(&mut *caller, intr.field_names.clone());
+    let values_pre = ArrayRefPre::new(&mut *caller, intr.object_fields.clone());
+    let names = ArrayRef::new_fixed(&mut *caller, &names_pre, &[])?;
+    let values = ArrayRef::new_fixed(&mut *caller, &values_pre, &[])?;
+    let vtable = crate::runtime::host::host_closure_vtable(caller)?;
+    let pre = StructRefPre::new(&mut *caller, intr.callable_shape.clone());
+    let hybrid = StructRef::new(
+        &mut *caller,
+        &pre,
+        &[
+            vtable,
+            Val::AnyRef(Some(names.to_anyref())),
+            Val::AnyRef(Some(values.to_anyref())),
+            Val::AnyRef(None),
+            *function,
+        ],
+    )?;
+    Ok(Val::AnyRef(Some(hybrid.to_anyref())))
+}
+
+/// Whether to leave the source's `key` uncopied: it is a method, and the
+/// target is an array or declares a data field or accessor of that name.
+/// JavaScript doesn't copy a method at all. Otherwise it is copied, keeping
+/// its marked name: it adds the name or replaces a target method, because the
+/// result's static type may name it.
+fn skips_method_copy(
+    caller: &mut Caller<'_, StoreData>,
+    target: &Val,
+    target_array: bool,
+    key: &Val,
+) -> wasmtime::Result<bool> {
+    if !super::is_method_slot(caller, key)? {
+        return Ok(false);
+    }
+    if target_array {
+        return Ok(true);
+    }
+    let units = read_string_units(caller, key, "Object.assign source key")?;
+    // `assign` has rejected a target that is neither an array nor a shape.
+    let Some((names, _)) = super::shape_arrays(caller, target)? else {
+        return Ok(true);
+    };
+    let target_struct = super::as_struct(caller, target, "Object.assign target")?;
+    if super::index::lookup_own_data(caller, &target_struct, &units, false)?.is_some() {
+        return Ok(true);
+    }
+    if let Some(slot) = super::find_data_slot(caller, target, &units)? {
+        let name = names.get(&mut *caller, slot)?;
+        return Ok(!super::is_method_slot(caller, &name)?);
+    }
+    super::dynamic::has(caller, target, key)
 }
 
 /// Retain the native key vector's reservation while guest setters run. The
@@ -97,15 +175,26 @@ fn own_keys(caller: &mut Caller<'_, StoreData>, source: &Val) -> wasmtime::Resul
     fuel::charge(&mut *caller, fuel::ELEM, u64::from(count))?;
     let mut keys = OwnKeys::new(caller, count as usize)?;
     let hidden = super::super::error::non_enumerable_slots(caller, source)?;
+    let source_struct = super::super::iterator::as_struct(caller, source, "Object.assign source")?;
     for slot in 0..count {
         let name = names.get(&mut *caller, slot)?;
         let value = values.get(&mut *caller, slot)?;
+        let is_method = super::is_method_slot(caller, &name)?;
         if hidden.as_ref().is_some_and(|hidden| hidden.hides(slot))
-            || super::field_is_private(caller, &name)?
+            || (is_method && super::field_is_private(caller, &name)?)
             || super::is_accessor_slot(caller, &name)?
+            || super::is_protocol_slot(caller, &name)?
             || !super::field_is_present(caller, &name, &value)?
         {
             continue;
+        }
+        if is_method {
+            let units = read_string_units(caller, &name, "Object.assign source key")?;
+            if let Some((_, true)) =
+                super::index::lookup_own_data(caller, &source_struct, &units, false)?
+            {
+                continue;
+            }
         }
         keys.push(caller, name)?;
     }
@@ -194,7 +283,14 @@ async fn source_value(
     if !super::dynamic::has(caller, source, key)? {
         return Ok(None);
     }
-    super::dynamic::get(caller, source, key).await.map(Some)
+    super::dynamic::get_property(
+        caller,
+        source,
+        key,
+        super::dynamic::Visibility::IncludePrivate,
+    )
+    .await
+    .map(Some)
 }
 
 async fn set_array(
@@ -205,6 +301,8 @@ async fn set_array(
 ) -> wasmtime::Result<()> {
     let units = read_string_units(caller, key, "array target key")?;
     let mut storage = ArrayStorage::read(caller, target)?;
+    // Every property of a frozen array is read-only, `length` included.
+    storage.ensure_writable(caller)?;
     if let Some(index) = super::integer_key(&units) {
         if index < storage.len {
             return storage.backing.set(&mut *caller, index, value);

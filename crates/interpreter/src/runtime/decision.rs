@@ -28,14 +28,15 @@ use super::StoreData;
 use super::call_log::{self, CallOutcome, CallRecord, ModelUsage, Payload, Side};
 use super::security::{AuditDecision, CheckOutcome, SecurityCheck};
 
-/// What the policy decided. `AskHuman` is a denial today (the approval flow is deferred),
-/// kept distinct so a record can say "deferred".
+/// What the policy decided. A record of an asked call keeps `AskHuman` or `AskAdmin`,
+/// and its `allowed` says what the approver decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DecisionAction {
     Allow,
     Deny,
     AskHuman,
+    AskAdmin,
 }
 
 /// A rule located by caller block and zero-based position.
@@ -177,6 +178,23 @@ pub trait DecisionRecorder: Send + Sync {
     /// A new host call. `origin` is where in the program, and in a package, it came
     /// from, when known.
     fn begin_call(&self, caller: &str, capability: &str, origin: CallOrigin) -> CallTicket;
+    /// Begins a host operation whose policy gates, if any, run separately (`submilli:code`
+    /// through `fs.*`, `submilli:git` on its worker). Opens a [`CallRecord`] without
+    /// counting a `(caller, capability)` policy pair.
+    fn begin_operation(&self, caller: &str, capability: &str, origin: CallOrigin) -> CallTicket {
+        self.begin_call(caller, capability, origin)
+    }
+    /// Stamps a decision made inside `call` with its sequence number for
+    /// `(caller, capability)`, keeping `call`'s index and source line without opening
+    /// another [`CallRecord`]. Default keeps `call` with `seq = 0`.
+    fn decision_in_call(&self, call: CallTicket, _caller: &str, _capability: &str) -> CallTicket {
+        CallTicket {
+            call_index: call.call_index,
+            seq: 0,
+            at_micros: call.at_micros,
+            line: call.line,
+        }
+    }
     /// Marks the latest call's record as a denial the host function treated as a filter.
     fn mark_last_filtered(&self);
     /// Whether the next call's source line would be kept. Callers check it before paying
@@ -185,6 +203,11 @@ pub trait DecisionRecorder: Send + Sync {
     /// frame budget is exceeded. Other truncation (a payload drop, the pair cap) does not
     /// turn it off.
     fn wants_line(&self) -> bool;
+    /// [`wants_line`](Self::wants_line) for an operation that keeps only a [`CallRecord`],
+    /// so no backtrace is captured once the call cap is reached.
+    fn wants_operation_line(&self) -> bool {
+        self.wants_line()
+    }
     /// Counts the frames of a backtrace captured for a line. Past the recorder's frame
     /// budget it marks the run truncated and stops further captures.
     fn note_line_capture(&self, frames: usize);
@@ -340,15 +363,9 @@ const MAX_CONTEXT_DEPTH: usize = 8;
 const MAX_CONTEXT_ENTRIES: usize = 64;
 
 #[derive(Default)]
-struct PairState {
-    count: u64,
-    last: Option<CallTicket>,
-}
-
-#[derive(Default)]
 struct LogState {
     records: Vec<DecisionRecord>,
-    pairs: HashMap<(String, String), PairState>,
+    pairs: HashMap<(String, String), u64>,
     next_call_index: u64,
     last_call_index: Option<u64>,
     truncated: bool,
@@ -360,6 +377,10 @@ struct LogState {
     /// A record was dropped whole for want of bytes: no new lines are captured. A smaller
     /// later record may still be kept, without a line.
     bytes_exhausted: bool,
+    /// A call record was dropped whole for want of bytes: no new operation lines are
+    /// captured. Kept separate from `bytes_exhausted` so decision line capture follows its
+    /// own budget.
+    call_bytes_exhausted: bool,
     calls: Vec<CallRecord>,
     /// Position in `calls` of each call still running, in call order.
     open_calls: Vec<(u64, usize)>,
@@ -501,6 +522,20 @@ impl DecisionLog {
             && state.charged.saturating_add(RECORD_BASE_BYTES) <= self.config.max_recorder_bytes
     }
 
+    fn next_seq(&self, state: &mut LogState, caller: &str, capability: &str) -> u64 {
+        let key = (caller.to_owned(), capability.to_owned());
+        if !state.pairs.contains_key(&key) {
+            let cost = (caller.len() + capability.len()) as u64 + PAIR_OVERHEAD_BYTES;
+            if state.pairs.len() >= MAX_TRACKED_PAIRS || !self.charge(state, cost) {
+                state.truncated = true;
+                return 0;
+            }
+        }
+        let count = state.pairs.entry(key).or_default();
+        *count = count.saturating_add(1);
+        *count
+    }
+
     fn begin(
         &self,
         state: &mut LogState,
@@ -511,29 +546,13 @@ impl DecisionLog {
         let call_index = state.next_call_index;
         state.next_call_index = state.next_call_index.saturating_add(1);
         state.last_call_index = Some(call_index);
-        let key = (caller.to_owned(), capability.to_owned());
-        if !state.pairs.contains_key(&key) {
-            let cost = (caller.len() + capability.len()) as u64 + PAIR_OVERHEAD_BYTES;
-            if state.pairs.len() >= MAX_TRACKED_PAIRS || !self.charge(state, cost) {
-                state.truncated = true;
-                return CallTicket {
-                    call_index,
-                    seq: 0,
-                    at_micros: self.now_micros(),
-                    line,
-                };
-            }
-        }
-        let pair = state.pairs.entry(key).or_default();
-        pair.count = pair.count.saturating_add(1);
-        let ticket = CallTicket {
+        let seq = self.next_seq(state, caller, capability);
+        CallTicket {
             call_index,
-            seq: pair.count,
+            seq,
             at_micros: self.now_micros(),
             line,
-        };
-        pair.last = Some(ticket);
-        ticket
+        }
     }
 
     /// Stores what the audit saw. Called from the decorator's `audit`.
@@ -597,11 +616,16 @@ impl DecisionLog {
                 .saturating_add(capability.len())
                 .saturating_add(package_bytes) as u64,
         );
-        if state.calls.len() >= self.config.max_calls
-            || state.calls.try_reserve(1).is_err()
+        if state.calls.len() >= self.config.max_calls {
+            state.truncated = true;
+            state.calls_dropped = state.calls_dropped.saturating_add(1);
+            return None;
+        }
+        if state.calls.try_reserve(1).is_err()
             || state.open_calls.try_reserve(1).is_err()
             || !self.charge(state, cost)
         {
+            state.call_bytes_exhausted = true;
             state.truncated = true;
             state.calls_dropped = state.calls_dropped.saturating_add(1);
             return None;
@@ -724,6 +748,36 @@ impl DecisionRecorder for DecisionLog {
         ticket
     }
 
+    fn begin_operation(&self, caller: &str, capability: &str, origin: CallOrigin) -> CallTicket {
+        let mut state = self.lock();
+        let call_index = state.next_call_index;
+        state.next_call_index = state.next_call_index.saturating_add(1);
+        state.last_call_index = Some(call_index);
+        let ticket = CallTicket {
+            call_index,
+            seq: 0,
+            at_micros: self.now_micros(),
+            line: origin.line,
+        };
+        let opened = self.open_call(&mut state, caller, capability, ticket, origin.package);
+        drop(state);
+        if let (Some(observer), Some(call)) = (&self.observer, opened) {
+            observer.call_started(&call);
+        }
+        ticket
+    }
+
+    fn decision_in_call(&self, call: CallTicket, caller: &str, capability: &str) -> CallTicket {
+        let mut state = self.lock();
+        let seq = self.next_seq(&mut state, caller, capability);
+        CallTicket {
+            call_index: call.call_index,
+            seq,
+            at_micros: self.now_micros(),
+            line: call.line,
+        }
+    }
+
     fn enter_host_call(&self) -> u64 {
         self.lock().next_call_index
     }
@@ -826,6 +880,15 @@ impl DecisionRecorder for DecisionLog {
         !state.lines_exhausted && !state.bytes_exhausted && self.can_keep_another(&state)
     }
 
+    fn wants_operation_line(&self) -> bool {
+        let state = self.lock();
+        !state.lines_exhausted
+            && !state.bytes_exhausted
+            && !state.call_bytes_exhausted
+            && state.calls.len() < self.config.max_calls
+            && state.charged.saturating_add(CALL_BASE_BYTES) <= self.config.max_recorder_bytes
+    }
+
     fn note_line_capture(&self, frames: usize) {
         let mut state = self.lock();
         state.line_frames = state.line_frames.saturating_add(frames as u64);
@@ -851,18 +914,18 @@ impl DecisionRecorder for DecisionLog {
     }
 }
 
-/// The action the enforcement path took; the explanation only refines a denial into
-/// `AskHuman`, so a disagreeing explanation cannot change what is recorded as allowed.
+/// The action the enforcement path took. The explanation only refines it into an ask,
+/// so a disagreeing explanation cannot change what is recorded as allowed.
 fn enforced_action(allowed: bool, explained: Option<DecisionAction>) -> DecisionAction {
     match (allowed, explained) {
+        (_, Some(asked @ (DecisionAction::AskHuman | DecisionAction::AskAdmin))) => asked,
         (true, _) => DecisionAction::Allow,
-        (false, Some(DecisionAction::AskHuman)) => DecisionAction::AskHuman,
         (false, _) => DecisionAction::Deny,
     }
 }
 
 fn fallback_cause(decision: &AuditDecision<'_>) -> DecisionCause {
-    if decision.source == "policy" {
+    if matches!(decision.source, "policy" | "human" | "admin") {
         return DecisionCause::Unexplained;
     }
     DecisionCause::RuntimeInvariant {
@@ -1367,6 +1430,29 @@ mod tests {
         let output = log.finish();
         assert_eq!(output.dropped, 1);
         assert!(output.records.is_empty());
+    }
+
+    #[test]
+    fn a_whole_call_drop_stops_operation_lines_though_a_bare_call_would_fit() {
+        let (data, log) = log_with(DecisionLogConfig {
+            // A bare call fits, while `main` + `code.diffText` pushes `cost` past the cap.
+            max_recorder_bytes: CALL_BASE_BYTES + 2,
+            ..DecisionLogConfig::default()
+        });
+        let recorder = data.security_check.recorder().unwrap();
+        assert!(
+            recorder.wants_operation_line(),
+            "a bare call fits before any operation"
+        );
+        recorder.begin_operation("main", "code.diffText", CallOrigin::default());
+        assert!(
+            !recorder.wants_operation_line(),
+            "the whole-call byte drop turns operation lines off"
+        );
+        let output = log.finish();
+        assert_eq!(output.calls_dropped, 1);
+        assert!(output.calls.is_empty());
+        assert!(output.truncated);
     }
 
     #[test]

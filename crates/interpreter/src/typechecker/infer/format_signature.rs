@@ -1,3 +1,4 @@
+use crate::lower_local_types::display_type_name;
 use crate::rendering::{RenderError, RenderLimits, Writer};
 use crate::type_rendering::write_type;
 
@@ -13,7 +14,7 @@ pub(super) enum SignatureKind<'a> {
     },
     Function {
         name: &'a str,
-        generics: &'a [String],
+        generics: &'a crate::GenericParameters,
         params: &'a [Param],
         ret: &'a Type,
         doc: Option<&'a crate::DocComment>,
@@ -21,7 +22,7 @@ pub(super) enum SignatureKind<'a> {
     },
     Method {
         receiver_ty: &'a Type,
-        name: &'a str,
+        member: crate::MemberKey<'a>,
         sig: &'a MethodSig,
     },
     Anon {
@@ -76,12 +77,16 @@ pub(super) fn format_signature(
         }
         SignatureKind::Method {
             receiver_ty,
-            name,
+            member,
             sig,
         } => {
+            use crate::MemberKey;
             validate_predicate(&sig.params, sig.predicate.as_ref())?;
             if let Some(doc) = &sig.doc {
                 super::format_definition::write_doc_block(out, "", doc)?;
+            }
+            if member == MemberKey::Construct {
+                out.push("new ")?;
             }
             // A union receiver reads as one type only in parentheses.
             if matches!(receiver_ty, Type::Union(_)) {
@@ -91,7 +96,9 @@ pub(super) fn format_signature(
             } else {
                 write_type(out, receiver_ty)?;
             }
-            out.format(format_args!(".{name}"))?;
+            if let MemberKey::Named(name) = member {
+                out.format(format_args!(".{name}"))?;
+            }
             if sig.optional {
                 out.push("?")?;
             }
@@ -146,7 +153,7 @@ pub(super) fn substituted(
     limits: &CopyBudget,
 ) -> Result<Type, RenderError> {
     // Validate before substitution can clone a malformed, over-deep input.
-    limits.check_substitution(ty, sub)?;
+    limits.check_substitution(ty, |name| sub.get(name))?;
     sub.apply(ty, &limits.types)
         .map_err(|_| RenderError::Truncated)
 }
@@ -227,7 +234,9 @@ pub(super) fn write_default_value(
         DefaultValue::Number(n) | DefaultValue::OmittedNumber { omitted: n, .. } => {
             out.push(&crate::runtime::number::format_number_js(*n))
         }
-        DefaultValue::String(s) => out.format(format_args!("{s:?}")),
+        DefaultValue::String(s) | DefaultValue::OmittedString(s) => {
+            out.format(format_args!("{s:?}"))
+        }
         DefaultValue::Boolean(b) => out.format(format_args!("{b}")),
         DefaultValue::Undefined => out.push("undefined"),
         DefaultValue::Null => out.push("null"),
@@ -240,7 +249,7 @@ pub(super) fn write_default_value(
             ..
         } => out.format(format_args!(
             "{}.{variant}",
-            short_symbol(enum_mangled.as_str())
+            display_type_name(short_symbol(enum_mangled.as_str()))
         )),
     }
 }
@@ -264,8 +273,20 @@ fn write_return(
                 .ok_or(RenderError::InvalidMetadata(
                     "predicate parameter is absent",
                 ))?;
-        out.format(format_args!("{} is ", param.name))?;
-        return write_type(out, &substituted(&predicate.asserted_type, sub, limits)?);
+        let asserted = match predicate.kind {
+            crate::PredicateKind::Guard => {
+                out.format(format_args!("{} is ", param.name))?;
+                &predicate.asserted_type
+            }
+            crate::PredicateKind::Asserts => {
+                out.format(format_args!("asserts {} is ", param.name))?;
+                &predicate.asserted_type
+            }
+            crate::PredicateKind::AssertsTruthy => {
+                return out.format(format_args!("asserts {}", param.name));
+            }
+        };
+        return write_type(out, &substituted(asserted, sub, limits)?);
     }
     write_type(out, &substituted(ret, sub, limits)?)
 }
@@ -308,7 +329,7 @@ pub(super) fn write_synthetic_params(
 fn write_intrinsic(out: &mut Writer, kind: Intrinsic) -> Result<(), RenderError> {
     if matches!(kind, Intrinsic::JsonStringify) {
         return out.push(
-            "JSON.stringify<T>(value: T, replacer?: null, space?: number | string | null): string | undefined",
+            "JSON.stringify<T>(value: T, replacer?: null, space?: number | string | null): string",
         );
     }
     if matches!(kind, Intrinsic::JsonParse) {
@@ -326,7 +347,10 @@ fn write_intrinsic(out: &mut Writer, kind: Intrinsic) -> Result<(), RenderError>
     write_type(out, &kind.ret())
 }
 
-pub(super) fn write_generic_list(out: &mut Writer, generics: &[String]) -> Result<(), RenderError> {
+pub(super) fn write_generic_list(
+    out: &mut Writer,
+    generics: &crate::GenericParameters,
+) -> Result<(), RenderError> {
     if generics.is_empty() {
         return Ok(());
     }
@@ -336,6 +360,10 @@ pub(super) fn write_generic_list(out: &mut Writer, generics: &[String]) -> Resul
             out.push(", ")?;
         }
         out.push(generic)?;
+        if let Some(constraint) = generics.constraints.get(generic) {
+            out.push(" extends ")?;
+            write_type(out, constraint)?;
+        }
     }
     out.push(">")
 }
@@ -352,12 +380,13 @@ mod tests {
         let predicate = crate::TypePredicate {
             parameter_index: 9,
             asserted_type: Type::String,
+            kind: crate::PredicateKind::Guard,
         };
         let name = "f".repeat(100_000);
         let result = super::format_signature(
             SignatureKind::Function {
                 name: &name,
-                generics: &[],
+                generics: &Default::default(),
                 params: &[],
                 ret: &Type::Boolean,
                 doc: None,
@@ -373,7 +402,7 @@ mod tests {
         let out = format_signature(
             SignatureKind::Function {
                 name: "main",
-                generics: &[],
+                generics: &Default::default(),
                 params: &[],
                 ret: &Type::Void,
                 doc: None,
@@ -389,7 +418,7 @@ mod tests {
         let out = format_signature(
             SignatureKind::Function {
                 name: "id",
-                generics: &["T".to_string()],
+                generics: &crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 params: &[Param::new("x", Type::TypeVar("T".to_string()))],
                 ret: &Type::TypeVar("T".to_string()),
                 doc: None,
@@ -405,7 +434,10 @@ mod tests {
         let out = format_signature(
             SignatureKind::Function {
                 name: "pair",
-                generics: &["T".to_string(), "U".to_string()],
+                generics: &crate::GenericParameters::unconstrained(vec![
+                    "T".to_string(),
+                    "U".to_string(),
+                ]),
                 params: &[
                     Param::new("a", Type::TypeVar("T".to_string())),
                     Param::new("b", Type::TypeVar("U".to_string())),
@@ -424,7 +456,7 @@ mod tests {
         let out = format_signature(
             SignatureKind::Function {
                 name: "string_concat",
-                generics: &[],
+                generics: &Default::default(),
                 params: &[Param::anon(Type::String), Param::anon(Type::String)],
                 ret: &Type::String,
                 doc: None,
@@ -468,8 +500,9 @@ mod tests {
     #[test]
     fn method_no_generics() {
         let sig = MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![],
             ret: Type::String,
             predicate: None,
@@ -479,7 +512,7 @@ mod tests {
         let out = format_signature(
             SignatureKind::Method {
                 receiver_ty: &Type::Number,
-                name: "toString",
+                member: crate::MemberKey::Named("toString"),
                 sig: &sig,
             },
             &sub,
@@ -490,8 +523,9 @@ mod tests {
     #[test]
     fn method_on_union_receiver_parenthesizes_it() {
         let sig = MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![],
             ret: Type::String,
             predicate: None,
@@ -505,7 +539,7 @@ mod tests {
         let out = format_signature(
             SignatureKind::Method {
                 receiver_ty: &receiver,
-                name: "join",
+                member: crate::MemberKey::Named("join"),
                 sig: &sig,
             },
             &sub,
@@ -516,11 +550,13 @@ mod tests {
     #[test]
     fn method_substitutes_interface_generic_with_named_param() {
         let sig = MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec!["U".to_string()],
+            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
             params: vec![Param::new(
                 "fn",
                 Type::Function {
+                    generics: Default::default(),
                     params: vec![Type::TypeVar("T".to_string())],
                     ret: Box::new(Type::TypeVar("U".to_string())),
                     predicate: None,
@@ -536,7 +572,7 @@ mod tests {
         let out = format_signature(
             SignatureKind::Method {
                 receiver_ty: &Type::Array(Box::new(Type::Number)),
-                name: "map",
+                member: crate::MemberKey::Named("map"),
                 sig: &sig,
             },
             &sub,
@@ -547,8 +583,9 @@ mod tests {
     #[test]
     fn method_on_interface_ref_multi_arg_with_named_param() {
         let sig = MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![Param::new("key", Type::TypeVar("K".to_string()))],
             ret: Type::TypeVar("V".to_string()),
             predicate: None,
@@ -567,7 +604,7 @@ mod tests {
         let out = format_signature(
             SignatureKind::Method {
                 receiver_ty: &receiver,
-                name: "get",
+                member: crate::MemberKey::Named("get"),
                 sig: &sig,
             },
             &sub,
@@ -578,8 +615,9 @@ mod tests {
     #[test]
     fn method_falls_back_to_positional_when_names_empty() {
         let sig = MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![Param::anon(Type::TypeVar("K".to_string()))],
             ret: Type::TypeVar("V".to_string()),
             predicate: None,
@@ -598,7 +636,7 @@ mod tests {
         let out = format_signature(
             SignatureKind::Method {
                 receiver_ty: &receiver,
-                name: "get",
+                member: crate::MemberKey::Named("get"),
                 sig: &sig,
             },
             &sub,

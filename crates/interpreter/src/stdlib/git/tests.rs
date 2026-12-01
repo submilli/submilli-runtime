@@ -115,6 +115,211 @@ async fn local_repository_round_trip() {
 }
 
 #[tokio::test]
+async fn empty_commits_need_allow_empty() {
+    let source = r#"
+        import { Repository } from "submilli:git";
+        import { writeText } from "submilli:fs";
+        function refusal(commit: () => string): string {
+            try { commit(); } catch (e: Error) { return e.message; }
+            return "";
+        }
+        function main(): void {
+            const repo = Repository.init("/repo");
+            assert(refusal(() => repo.commit("root")).includes("no staged changes"));
+            assert(refusal(() => repo.commit("root", {})).includes("no staged changes"));
+            assert(refusal(() => repo.commit("root", { allowEmpty: undefined })).includes("no staged changes"));
+            assert(repo.log().commits.length === 0);
+            const root = repo.commit("root", { allowEmpty: true });
+            assert(repo.ls("HEAD").length === 0);
+            writeText("/repo/notes.md", "notes\n");
+            repo.add(["notes.md"]);
+            const notes = repo.commit("notes", { allowEmpty: false });
+            assert(refusal(() => repo.commit("unchanged", { allowEmpty: false })).includes("no staged changes"));
+            assert(refusal(() => repo.commit("  ", { allowEmpty: true })).includes("message must not be empty"));
+            writeText("/repo/notes.md", "unstaged\n");
+            const decision = repo.commit("decision: keep notes", { allowEmpty: true });
+            assert(!repo.status().clean);
+            assert(new TextDecoder().decode(repo.show("HEAD", "notes.md")) === "notes\n");
+            const log = repo.log().commits;
+            assert(log.length === 3);
+            assert(log[0].id === decision && log[0].message === "decision: keep notes");
+            assert(log[1].id === notes && log[2].id === root);
+            assert(repo.diff({ mode: "refs", from: notes, to: decision }).patch === "");
+        }
+    "#;
+    let vfs = Vfs::tempdir().unwrap();
+    run_source(source, test_data(vfs.clone())).await;
+    let root = vfs.root().join("repo");
+    let tree = |revision: &str| native(&root, &["rev-parse", &format!("{revision}^{{tree}}")]);
+    assert_eq!(tree("HEAD"), tree("HEAD~1"));
+    assert_eq!(
+        tree("HEAD~2"),
+        native(&root, &["hash-object", "-t", "tree", "/dev/null"])
+    );
+    assert_eq!(
+        native(&root, &["rev-list", "--max-parents=0", "HEAD"]),
+        native(&root, &["rev-parse", "HEAD~2"])
+    );
+    native(&root, &["fsck", "--full"]);
+}
+
+#[test]
+fn allow_empty_reads_only_a_boolean() {
+    use serde_json::json;
+    assert!(!super::allow_empty(&Value::Null).unwrap());
+    assert!(!super::allow_empty(&json!({})).unwrap());
+    assert!(!super::allow_empty(&json!({ "allowEmpty": null })).unwrap());
+    assert!(!super::allow_empty(&json!({ "allowEmpty": false })).unwrap());
+    assert!(super::allow_empty(&json!({ "allowEmpty": true })).unwrap());
+    let error = super::allow_empty(&json!({ "allowEmpty": "yes" })).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "git.commit: options.allowEmpty must be a boolean"
+    );
+}
+
+#[tokio::test]
+async fn allow_empty_commits_still_need_the_commit_grant() {
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.security_check = Arc::new(GitGrants {
+        allowed: &["git.init", "git.open", "git.read", "git.write"],
+    });
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.init("/repo");
+            let denied = "";
+            try { repo.commit("root", { allowEmpty: true }); }
+            catch (e: PermissionDeniedError) { denied = e.capability + "|" + e.reason; }
+            assert(denied === "git.commit|not granted");
+            assert(repo.log().commits.length === 0);
+        }
+    "#,
+        data,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn list_and_file_history_use_the_commit_not_the_worktree() {
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import { mkdir, remove, writeText } from "submilli:fs";
+        function paths(entries: { path: string; kind: string }[]): string {
+            return entries.map((entry) => entry.kind + ":" + entry.path).join(",");
+        }
+        function main(): void {
+            const repo = Repository.init("/repo");
+            mkdir("/repo/notes");
+            writeText("/repo/notes/a.md", "one\n");
+            writeText("/repo/notes/b.md", "keep\n");
+            writeText("/repo/other.txt", "other\n");
+            repo.add(["."]);
+            const first = repo.commit("first");
+            writeText("/repo/notes/a.md", "two\n");
+            repo.add(["notes/a.md"]);
+            const second = repo.commit("second");
+            writeText("/repo/other.txt", "changed\n");
+            repo.add(["other.txt"]);
+            repo.commit("third");
+            remove("/repo/notes/a.md");
+            repo.add(["notes/a.md"]);
+            repo.commit("delete a");
+            writeText("/repo/notes/staged.md", "staged\n");
+            repo.add(["notes/staged.md"]);
+            writeText("/repo/notes/dirty.md", "dirty\n");
+
+            assert(paths(repo.ls(first, "notes")) === "file:notes/a.md,file:notes/b.md");
+            assert(paths(repo.ls(first)) === "directory:notes,file:other.txt");
+            assert(new TextDecoder().decode(repo.show(first, "notes/a.md")) === "one\n");
+            assert(paths(repo.ls("HEAD", "notes")) === "file:notes/b.md", "deleted, staged, and dirty files stay out");
+            const atHead = repo.log({ path: "notes/a.md", limit: 1 }).commits[0].message;
+            assert(atHead === "delete a");
+            assert(repo.log({ path: "notes/a.md", ref: second, limit: 1 }).commits[0].id === second);
+            assert(repo.log({ path: "notes/a.md", ref: first, limit: 1 }).commits[0].id === first);
+            const filtered = repo.log({ path: "notes/a.md" }).commits.map((commit) => commit.message).join(",");
+            assert(filtered === "delete a,second,first");
+            assert(repo.log().commits[0].message === "delete a");
+            assert(repo.log({ limit: 1, offset: 1 }).commits[0].message === "third");
+        }
+        "#,
+        test_data(Vfs::tempdir().unwrap()),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn path_filtered_log_skips_a_merge_that_did_not_change_the_file() {
+    let vfs = Vfs::tempdir().unwrap();
+    let repo = vfs.root().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    native(&repo, &["init", "-b", "main"]);
+    native(&repo, &["config", "user.name", "Agent"]);
+    native(&repo, &["config", "user.email", "agent@example.com"]);
+    std::fs::create_dir(repo.join("notes")).unwrap();
+    std::fs::write(repo.join("notes/a.md"), "one\n").unwrap();
+    std::fs::write(repo.join("notes/b.md"), "keep\n").unwrap();
+    native(&repo, &["add", "."]);
+    native(&repo, &["commit", "-m", "first"]);
+    std::fs::write(repo.join("notes/a.md"), "two\n").unwrap();
+    native(&repo, &["commit", "-am", "second"]);
+    native(&repo, &["checkout", "-b", "side", "HEAD~1"]);
+    std::fs::write(repo.join("notes/b.md"), "side\n").unwrap();
+    native(&repo, &["commit", "-am", "side"]);
+    native(&repo, &["checkout", "main"]);
+    native(&repo, &["merge", "--no-ff", "side", "-m", "merge"]);
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function messages(path: string): string {
+            return Repository.open("/repo").log({ path, limit: 10 }).commits.map((commit) => commit.message).join(",");
+        }
+        function main(): void {
+            assert(messages("notes/a.md") === "second\n,first\n");
+            assert(messages("notes/b.md") === "side\n,first\n");
+            assert(Repository.open("/repo").log({ path: "notes/a.md", limit: 1 }).commits[0].message === "second\n");
+        }
+        "#,
+        test_data(vfs),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn file_history_keeps_a_shallow_boundary_and_an_explicit_ref_without_head() {
+    let vfs = Vfs::tempdir().unwrap();
+    let repo = vfs.root().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    native(&repo, &["init", "-b", "main"]);
+    native(&repo, &["config", "user.name", "Agent"]);
+    native(&repo, &["config", "user.email", "agent@example.com"]);
+    std::fs::write(repo.join("README"), "notes\n").unwrap();
+    native(&repo, &["add", "."]);
+    native(&repo, &["commit", "-m", "notes"]);
+    let id = String::from_utf8(native(&repo, &["rev-parse", "HEAD"])).unwrap();
+    std::fs::write(repo.join(".git/shallow"), &id).unwrap();
+    native(&repo, &["checkout", "--orphan", "temp"]);
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.open("/repo");
+            assert(repo.log().commits.length === 0, "the orphan branch has no commits");
+            const kept = repo.log({ path: "README", ref: "main", limit: 1 });
+            assert(kept.commits.length === 1);
+            assert(kept.commits[0].message === "notes\n");
+            assert(repo.ls("main").length === 1);
+        }
+        "#,
+        test_data(vfs),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn undefined_method_completion_and_optional_options() {
     run_source(
         r#"
@@ -174,8 +379,8 @@ async fn repository_class_construction_and_dispatch() {
             let rejected = false;
             try { new Repository("/missing"); } catch (error) { rejected = true; }
             assert(rejected);
-            assert(JSON.stringify(created) === "{}", "host repository omits private path");
-            assert(JSON.stringify(created) === JSON.stringify(checkout), "guest subclass preserves privacy");
+            assert(JSON.stringify(created) === '{"path":"/repo"}', "host repository serializes own path field");
+            assert(JSON.stringify(created) === JSON.stringify(checkout), "guest subclass matches host serialization");
             const restored: unknown = JSON.parse(JSON.stringify(created));
             assert(!(restored instanceof Repository));
             const forged: unknown = { path: "/repo" };
@@ -266,7 +471,7 @@ async fn ignored_files_and_metadata_protection() {
             try { fs.writeText("/repo/.git/HEAD", "corrupt"); } catch (e: Error) { refused = true; }
             assert(refused);
             refused = false;
-            try { fs.remove("/repo", true); } catch (e: Error) { refused = true; }
+            try { fs.remove("/repo", { recursive: true }); } catch (e: Error) { refused = true; }
             assert(refused);
             repo.createBranch("topic");
             refused = false;
@@ -524,8 +729,8 @@ async fn smart_http_clone_and_fast_forward_pull() {
     let vfs = Vfs::tempdir().unwrap();
     let mut data = test_data(vfs.clone());
     data.http_client = http.clone();
-    data.security_check = Arc::new(GitOnly {
-        capability: "git.clone",
+    data.security_check = Arc::new(GitGrants {
+        allowed: &["git.clone", "git.read"],
     });
     run_source(
         r#"
@@ -544,8 +749,8 @@ async fn smart_http_clone_and_fast_forward_pull() {
     native(upstream.path(), &["commit", "-am", "two"]);
     let mut data = test_data(vfs.clone());
     data.http_client = http;
-    data.security_check = Arc::new(GitOnly {
-        capability: "git.fetch",
+    data.security_check = Arc::new(GitGrants {
+        allowed: &["git.fetch", "git.open", "git.read"],
     });
     run_source(
         r#"
@@ -586,13 +791,13 @@ impl SecretProvider for Token {
     }
 }
 
-struct GitOnly {
-    capability: &'static str,
+struct GitGrants {
+    allowed: &'static [&'static str],
 }
-impl SecurityCheck for GitOnly {
+impl SecurityCheck for GitGrants {
     fn check(&self, caller: &str, capability: &str, context: &Value) -> CheckOutcome {
         assert_eq!(caller, "main");
-        if capability == self.capability && context["path"] == "/repo" {
+        if self.allowed.contains(&capability) && context["path"] == "/repo" {
             CheckOutcome::Allow { rule: None }
         } else {
             CheckOutcome::Deny {
@@ -624,8 +829,8 @@ async fn clone_grant_includes_authentication_without_other_grants() {
     let mut data = test_data(Vfs::tempdir().unwrap());
     data.http_client = http.clone();
     data.secret_provider = secret.clone();
-    data.security_check = Arc::new(GitOnly {
-        capability: "git.fetch",
+    data.security_check = Arc::new(GitGrants {
+        allowed: &["git.fetch"],
     });
     let denied_vfs = data.vfs.clone();
     run_source(
@@ -646,16 +851,21 @@ async fn clone_grant_includes_authentication_without_other_grants() {
     let mut data = test_data(Vfs::tempdir().unwrap());
     data.http_client = http;
     data.secret_provider = secret.clone();
-    data.security_check = Arc::new(GitOnly {
-        capability: "git.clone",
+    data.security_check = Arc::new(GitGrants {
+        allowed: &["git.clone"],
     });
+    let cloned = data.vfs.clone();
     run_source(
         r#"
         import { Repository } from "submilli:git";
         function main(): void {
             const repo = Repository.clone("https://example.com/repo.git", "/repo");
-            assert(repo.status().clean);
-            assert(repo.log().commits.length === 1);
+            let readDenied = "";
+            try { repo.status(); }
+            catch (e: PermissionDeniedError) {
+                readDenied = e.caller + "|" + e.capability + "|" + e.reason;
+            }
+            if (readDenied !== "main|git.read|not granted") throw new Error("read after clone: " + readDenied);
             let fetchDenied = false;
             try { repo.fetch(); }
             catch (e: PermissionDeniedError) { fetchDenied = true; }
@@ -669,15 +879,19 @@ async fn clone_grant_includes_authentication_without_other_grants() {
         data,
     )
     .await;
+    assert_eq!(
+        std::fs::read_to_string(cloned.root().join("repo/hello")).unwrap(),
+        "one"
+    );
     assert!(secret.0.load(Ordering::Relaxed) > 0);
 }
 
 #[tokio::test]
-async fn init_and_commit_grants_leave_local_work_ungated() {
+async fn init_and_commit_remain_separate_from_repository_access() {
     let vfs = Vfs::tempdir().unwrap();
     let mut data = test_data(vfs.clone());
-    data.security_check = Arc::new(GitOnly {
-        capability: "git.init",
+    data.security_check = Arc::new(GitGrants {
+        allowed: &["git.init"],
     });
     run_source(
         r#"
@@ -701,7 +915,9 @@ async fn init_and_commit_grants_leave_local_work_ungated() {
     native(&root, &["add", "."]);
     native(&root, &["commit", "-m", "one"]);
     let mut data = test_data(vfs.clone());
-    data.security_check = Arc::new(GitOnly { capability: "" });
+    data.security_check = Arc::new(GitGrants {
+        allowed: &["git.open", "git.read", "git.write"],
+    });
     run_source(
         r#"
         import { Repository } from "submilli:git";
@@ -711,6 +927,7 @@ async fn init_and_commit_grants_leave_local_work_ungated() {
             assert(repo.log().commits.length === 1);
             repo.diff();
             repo.show("HEAD", "hello");
+            repo.ls("HEAD", "");
             repo.createBranch("topic");
             repo.switchBranch("topic");
             assert(repo.branches().length === 2);
@@ -728,23 +945,214 @@ async fn init_and_commit_grants_leave_local_work_ungated() {
     )
     .await;
     std::fs::write(root.join("hello"), "two").unwrap();
-    let mut data = test_data(vfs);
-    data.security_check = Arc::new(GitOnly {
-        capability: "git.commit",
+    native(&root, &["add", "hello"]);
+    let mut data = test_data(vfs.clone());
+    data.security_check = Arc::new(GitGrants {
+        allowed: &["git.open", "git.commit"],
     });
     run_source(
         r#"
         import { Repository } from "submilli:git";
         function main(): void {
             const repo = Repository.open("/repo");
-            repo.add(["hello"]);
+            let writeDenied = "";
+            try { repo.add(["hello"]); }
+            catch (e: PermissionDeniedError) {
+                writeDenied = e.caller + "|" + e.capability + "|" + e.reason;
+            }
+            if (writeDenied !== "main|git.write|not granted") throw new Error("stage before commit: " + writeDenied);
             repo.commit("two");
-            assert(repo.log().commits[0].message === "two");
         }
     "#,
         data,
     )
     .await;
+    let committed = String::from_utf8(native(&root, &["log", "-1", "--format=%s"])).unwrap();
+    assert_eq!(committed.trim(), "two");
+}
+
+const MEMORY_PACKAGE: &str = "@submilli/memory";
+
+struct MemoryPolicy;
+
+impl SecurityCheck for MemoryPolicy {
+    fn check(&self, caller: &str, capability: &str, context: &Value) -> CheckOutcome {
+        let path = context.get("path").and_then(Value::as_str).unwrap_or("");
+        let allowed = caller == MEMORY_PACKAGE
+            && path == "/memory"
+            && matches!(
+                capability,
+                "git.open" | "git.read" | "git.write" | "git.init" | "git.commit"
+            );
+        if allowed {
+            CheckOutcome::Allow { rule: None }
+        } else {
+            CheckOutcome::Deny {
+                rule: None,
+                reason: "not granted".into(),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn repository_access_follows_the_current_caller_and_path() {
+    let vfs = Vfs::tempdir().unwrap();
+    let memory = vfs.root().join("memory");
+    std::fs::create_dir(&memory).unwrap();
+    native(&memory, &["init", "-q", "-b", "main"]);
+    native(&memory, &["config", "user.name", "Native"]);
+    native(&memory, &["config", "user.email", "native@example.com"]);
+    std::fs::write(memory.join("hello"), "one").unwrap();
+    native(&memory, &["add", "."]);
+    native(&memory, &["commit", "-m", "one"]);
+
+    let package = crate::compile_package(
+        MEMORY_PACKAGE,
+        crate::ModulePath::from("lib"),
+        &[crate::PackageSourceModule {
+            path: crate::ModulePath::from("lib"),
+            source: r#"
+                import { Repository } from "submilli:git";
+                export function open(path: string): Repository {
+                    return Repository.open(path);
+                }
+                export function deniedOpen(path: string): string {
+                    try { Repository.open(path); return "allowed"; }
+                    catch (error: PermissionDeniedError) {
+                        return error.caller + "|" + error.capability + "|" + error.reason + "|" + error.message;
+                    }
+                }
+                export function inspect(repo: Repository): string {
+                    const status = repo.status();
+                    const history = repo.log({ limit: 1 });
+                    const diff = repo.diff();
+                    const shown = new TextDecoder().decode(repo.show("HEAD", "hello"));
+                    const listed = repo.ls("HEAD", "");
+                    return status.clean + ":" + history.commits.length + ":" + diff.patch.length
+                        + ":" + shown + ":" + listed.length + ":" + repo.branches().length
+                        + ":" + repo.remotes().length;
+                }
+                export function change(repo: Repository): void {
+                    repo.add(["hello"]);
+                    repo.createBranch("topic");
+                    repo.switchBranch("topic");
+                    repo.addRemote("origin", "https://example.com/repo.git");
+                    repo.setRemoteUrl("origin", "https://example.com/other.git");
+                }
+                export function branchCount(repo: Repository): number {
+                    return repo.branches().length;
+                }
+            "#,
+        }],
+        &[],
+    )
+    .unwrap_or_else(|error| panic!("{error:#?}"));
+
+    let mut data = test_data(vfs.clone());
+    data.security_check = Arc::new(MemoryPolicy);
+    run_with_package(
+        r#"
+        import { Repository } from "submilli:git";
+        import { open, deniedOpen, inspect, change, branchCount } from "@submilli/memory";
+        function denial(path: string): string {
+            try { Repository.open(path); return "allowed"; }
+            catch (error: PermissionDeniedError) {
+                return error.caller + "|" + error.capability + "|" + error.reason + "|" + error.message;
+            }
+        }
+        function main(): void {
+            const missing = denial("/missing");
+            const existing = denial("/memory");
+            let constructed = "";
+            try { new Repository("/memory"); constructed = "allowed"; }
+            catch (error: PermissionDeniedError) {
+                constructed = error.caller + "|" + error.capability + "|" + error.reason + "|" + error.message;
+            }
+            let constructedMissing = "";
+            try { new Repository("/absent"); constructedMissing = "allowed"; }
+            catch (error: PermissionDeniedError) {
+                constructedMissing = error.caller + "|" + error.capability + "|" + error.reason + "|" + error.message;
+            }
+            if (missing !== existing) throw new Error("open errors differ: [" + missing + "] [" + existing + "]");
+            if (constructed !== existing) throw new Error("constructor error differs: [" + constructed + "]");
+            if (constructedMissing !== missing) throw new Error("absent constructor differs: [" + constructedMissing + "]");
+            if (missing.indexOf("main|git.open|not granted|") !== 0) throw new Error("main denial: " + missing);
+            if (missing.indexOf("not found") >= 0 || missing.indexOf("does not exist") >= 0) {
+                throw new Error("denial reveals existence: " + missing);
+            }
+
+            const packageMissing = deniedOpen("/missing");
+            if (packageMissing.indexOf("@submilli/memory|git.open|not granted|") !== 0) throw new Error("package denial: " + packageMissing);
+            if (packageMissing !== deniedOpen("/other")) throw new Error("package path errors differ: " + deniedOpen("/other"));
+
+            const repo = open("/memory");
+            assert(open("memory") instanceof Repository);
+            function denied(capability: string, call: () => void): void {
+                try { call(); throw new Error("allowed " + capability); }
+                catch (error: PermissionDeniedError) {
+                    const actual = error.caller + "|" + error.capability + "|" + error.reason;
+                    if (actual !== "main|" + capability + "|not granted") throw new Error(capability + ": " + actual);
+                }
+            }
+            denied("git.read", () => { repo.status(); });
+            denied("git.read", () => { repo.log(); });
+            denied("git.read", () => { repo.diff(); });
+            denied("git.read", () => { repo.show("HEAD", "hello"); });
+            denied("git.read", () => { repo.ls("HEAD", ""); });
+            denied("git.read", () => { repo.branches(); });
+            denied("git.read", () => { repo.remotes(); });
+            denied("git.write", () => { repo.add(["hello"]); });
+            denied("git.write", () => { repo.createBranch("smuggled"); });
+            denied("git.write", () => { repo.switchBranch("topic"); });
+            denied("git.write", () => { repo.addRemote("origin", "https://example.com/repo.git"); });
+            denied("git.write", () => { repo.setRemoteUrl("origin", "https://example.com/other.git"); });
+
+            const report = inspect(repo);
+            if (report !== "true:1:0:one:1:1:0") throw new Error("inspect: " + report);
+            change(repo);
+            if (branchCount(repo) !== 2) throw new Error("branches: " + branchCount(repo));
+        }
+        "#,
+        &package,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("missing").exists());
+    assert!(!vfs.root().join("absent").exists());
+    assert!(!vfs.root().join("other").exists());
+    native(&memory, &["rev-parse", "--verify", "topic"]);
+}
+
+async fn run_with_package(source: &str, package: &crate::CompiledPackage, mut data: StoreData) {
+    let compiled = crate::compile_script(
+        source,
+        "git.ts",
+        crate::FileId(0),
+        &[&package.declaration],
+        &[],
+    )
+    .unwrap_or_else(|error| panic!("{error:#?}"));
+    let cfg = RuntimeConfig::default();
+    let engine = cfg.engine().unwrap();
+    data.install_type_info(compiled.type_info.clone());
+    let mut store = cfg.store(&engine, data).unwrap();
+    let script = wasmtime::Module::new(&engine, &compiled.wasm).unwrap();
+    let package_module = wasmtime::Module::new(&engine, &package.wasm).unwrap();
+    let mut linker = Linker::new(&engine);
+    install_runtime_async(&mut linker, &mut store)
+        .await
+        .unwrap();
+    let linked = [crate::runtime::LinkedPackageModule {
+        module: &package_module,
+        declaration: &package.declaration,
+        type_info: &package.type_info,
+    }];
+    crate::runtime::install_package_modules_async(&mut linker, &mut store, &linked)
+        .await
+        .unwrap();
+    let instance = linker.instantiate_async(&mut store, &script).await.unwrap();
+    dispatch_main_async(&mut store, &instance).await.unwrap();
 }
 
 #[test]
@@ -819,63 +1227,6 @@ fn metadata_writes_through_aliases_and_hardlinks_are_refused() {
 }
 
 #[tokio::test]
-async fn expired_deadline_does_not_start_ready_work() {
-    let polled = AtomicBool::new(false);
-    let result = before_deadline(tokio::time::Instant::now(), async {
-        polled.store(true, Ordering::Relaxed);
-    })
-    .await;
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("operation timed out")
-    );
-    assert!(!polled.load(Ordering::Relaxed));
-}
-
-#[tokio::test]
-async fn timeout_waits_for_worker_cleanup_and_resource_release() {
-    let vfs = Vfs::tempdir().unwrap();
-    let data = test_data(vfs.clone());
-    let budget = WorkingBudget::reserve(&data.tenant_limits, "status").unwrap();
-    let cancelled = AtomicBool::new(false);
-    let (started, ready) = tokio::sync::oneshot::channel();
-    let (finish, cleanup) = std::sync::mpsc::channel();
-    let mut workers = crate::runtime::blocking::BlockingWork::default();
-    let mut worker = Box::pin(workers.spawn(move || {
-        started.send(()).unwrap();
-        // Hold resources until the test permits cleanup, even after timeout.
-        cleanup
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        Ok(((), budget))
-    }));
-    tokio::select! {
-        _ = &mut worker => panic!("worker finished before cleanup"),
-        result = ready => result.unwrap(),
-    }
-
-    let worker = async { worker.await.map_err(blocking_worker_failure)? };
-    let result = finish_worker(worker, &cancelled, tokio::time::Instant::now());
-    tokio::pin!(result);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), &mut result)
-            .await
-            .is_err(),
-        "the timeout must not return before worker cleanup"
-    );
-    assert!(cancelled.load(Ordering::Relaxed));
-    assert!(data.tenant_limits.host_attached_bytes() > 0);
-    finish.send(()).unwrap();
-    let Err(error) = result.await else {
-        panic!("expected timeout");
-    };
-    assert!(error.to_string().contains("operation timed out"));
-    assert_eq!(data.tenant_limits.host_attached_bytes(), 0);
-}
-
-#[tokio::test]
 async fn cancellation_keeps_resources_until_worker_cleanup() {
     let vfs = Vfs::tempdir().unwrap();
     let root = vfs.root().to_owned();
@@ -928,10 +1279,15 @@ fn repository_docs_expose_class_factories_and_capabilities() {
         "static open(",
         "static init(",
         "static clone(",
+        "@capability git.open",
+        "@capability git.read",
+        "@capability git.write",
         "@capability git.init",
         "@capability git.clone",
         "@capability git.fetch",
+        "@capability git.push",
         "@capability git.commit",
+        "push(",
     ] {
         assert!(
             docs.declarations.contains(declaration),
@@ -1040,32 +1396,6 @@ async fn fetch_fuel_follows_what_the_pack_inflates_to() {
 }
 
 #[tokio::test]
-async fn timeout_drains_worker_and_preserves_invariant_trap() {
-    let cancelled = AtomicBool::new(false);
-    let cleaned = AtomicBool::new(false);
-    let worker = async {
-        tokio::task::yield_now().await;
-        cleaned.store(true, Ordering::Relaxed);
-        Err::<(), _>(crate::runtime::host::invariant_trap(
-            "git: injected worker invariant",
-        ))
-    };
-    let error = finish_worker(worker, &cancelled, tokio::time::Instant::now())
-        .await
-        .unwrap_err();
-    assert!(error.is::<wasmtime::Trap>());
-    assert!(cancelled.load(Ordering::Relaxed));
-    assert!(cleaned.load(Ordering::Relaxed));
-    finish_worker(
-        async { Ok(()) },
-        &AtomicBool::new(false),
-        tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-    )
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
 async fn worker_panic_bypasses_guest_catch_and_allows_same_store_follow_up() {
     use crate::runtime::security::{CheckOutcome, SecurityCheck};
     struct PanicOnce(AtomicBool);
@@ -1124,45 +1454,6 @@ async fn worker_panic_bypasses_guest_catch_and_allows_same_store_follow_up() {
 }
 
 #[tokio::test]
-async fn worker_panic_after_deadline_remains_fatal() {
-    let mut workers = crate::runtime::blocking::BlockingWork::default();
-    let (started, ready) = tokio::sync::oneshot::channel();
-    let (release, gate) = std::sync::mpsc::channel();
-    let mut worker = Box::pin(async {
-        workers
-            .spawn(move || -> Result<()> {
-                started.send(()).unwrap();
-                gate.recv_timeout(std::time::Duration::from_secs(5))
-                    .unwrap();
-                panic!("worker failed during timeout cleanup");
-            })
-            .await
-            .map_err(blocking_worker_failure)?
-    });
-    tokio::select! {
-        _ = &mut worker => panic!("worker ended early"),
-        result = ready => result.unwrap(),
-    }
-    let cancelled = AtomicBool::new(false);
-    let mut result = Box::pin(finish_worker(
-        worker,
-        &cancelled,
-        tokio::time::Instant::now(),
-    ));
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), &mut result)
-            .await
-            .is_err()
-    );
-    assert!(cancelled.load(Ordering::Relaxed));
-    release.send(()).unwrap();
-    let error = result.await.unwrap_err();
-    assert!(crate::runtime::host::ends_the_run(&error));
-    assert!(error.is::<crate::runtime::blocking::BlockingWorkError>());
-    assert_eq!(workers.spawn(|| 42).await.unwrap(), 42);
-}
-
-#[tokio::test]
 async fn failed_remote_conversion_can_exhaust_fuel_after_worker_settlement() {
     let vfs = Vfs::tempdir().unwrap();
     let repo = vfs.root().join("repo");
@@ -1187,7 +1478,11 @@ async fn failed_remote_conversion_can_exhaust_fuel_after_worker_settlement() {
         data.http_client = http.clone();
         errors.push(run_source_fuel(source, data, fuel).await.unwrap_err());
     }
-    assert!(errors[0].to_string().contains("IO error"), "{}", errors[0]);
+    assert!(
+        errors[0].to_string().contains("Transport handshake failed"),
+        "{}",
+        errors[0]
+    );
     // Exception construction is outside the effect and uses normal fuel checks.
     assert_eq!(
         errors[1].downcast_ref::<wasmtime::Trap>(),
@@ -1201,4 +1496,2413 @@ async fn failed_remote_conversion_can_exhaust_fuel_after_worker_settlement() {
         test_data(vfs),
     )
     .await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PushAuthMode {
+    None,
+    Always,
+    PostOnly,
+}
+
+struct PushServer {
+    repo: std::path::PathBuf,
+    auth: PushAuthMode,
+    get_count: std::sync::atomic::AtomicUsize,
+    post_count: std::sync::atomic::AtomicUsize,
+    post_401_count: std::sync::atomic::AtomicUsize,
+}
+
+impl PushServer {
+    fn new(repo: std::path::PathBuf, auth: PushAuthMode) -> Self {
+        Self {
+            repo,
+            auth,
+            get_count: std::sync::atomic::AtomicUsize::new(0),
+            post_count: std::sync::atomic::AtomicUsize::new(0),
+            post_401_count: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpClient for PushServer {
+    async fn send(
+        &self,
+        _: &crate::stdlib::http::transport::HttpRequest,
+    ) -> std::result::Result<
+        crate::stdlib::http::transport::HttpResponse,
+        crate::stdlib::http::transport::HttpError,
+    > {
+        panic!("Git must not use a redirect-following transport")
+    }
+
+    async fn send_without_redirects_to(
+        &self,
+        request: &crate::stdlib::http::transport::HttpRequest,
+        body_out: &mut (dyn std::io::Write + Send),
+    ) -> std::result::Result<
+        crate::stdlib::http::transport::HttpResponse,
+        crate::stdlib::http::transport::HttpError,
+    > {
+        use std::io::Write;
+        let is_post = request.method == "POST";
+        let needs_auth = match self.auth {
+            PushAuthMode::None => false,
+            PushAuthMode::Always => true,
+            PushAuthMode::PostOnly => is_post,
+        };
+        if needs_auth {
+            let auth = request
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"));
+            if let Some((_, value)) = auth {
+                assert_eq!(value, "Basic YWdlbnQ6aG9zdC1vbmx5LXRva2Vu");
+            } else {
+                if is_post {
+                    self.post_401_count.fetch_add(1, Ordering::SeqCst);
+                }
+                return Ok(crate::stdlib::http::transport::HttpResponse {
+                    status: 401,
+                    status_text: "Unauthorized".into(),
+                    headers: vec![("www-authenticate".into(), "Basic realm=git".into())],
+                    body: vec![],
+                    final_url: request.url.clone(),
+                });
+            }
+        }
+        let is_receive = request.url.contains("git-receive-pack");
+        let (service, subcmd, advertise_prefix) = if is_receive {
+            (
+                "git-receive-pack",
+                "receive-pack",
+                b"001f# service=git-receive-pack\n0000".as_slice(),
+            )
+        } else {
+            (
+                "git-upload-pack",
+                "upload-pack",
+                b"001e# service=git-upload-pack\n0000".as_slice(),
+            )
+        };
+        let (body, content_type) = if request.method == "GET" {
+            self.get_count.fetch_add(1, Ordering::SeqCst);
+            let mut body = advertise_prefix.to_vec();
+            body.extend(native(
+                &self.repo,
+                &[subcmd, "--stateless-rpc", "--advertise-refs", "."],
+            ));
+            (body, format!("application/x-{service}-advertisement"))
+        } else {
+            self.post_count.fetch_add(1, Ordering::SeqCst);
+            let mut child = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args([subcmd, "--stateless-rpc", "."])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&request.body)
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            (output.stdout, format!("application/x-{service}-result"))
+        };
+        body_out.write_all(&body).unwrap();
+        Ok(crate::stdlib::http::transport::HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            headers: vec![("content-type".into(), content_type)],
+            body: Vec::new(),
+            final_url: request.url.clone(),
+        })
+    }
+
+    async fn download(
+        &self,
+        _: &crate::stdlib::http::transport::HttpRequest,
+        _: &mut (dyn std::io::Write + Send),
+    ) -> std::result::Result<
+        crate::stdlib::http::transport::DownloadMeta,
+        crate::stdlib::http::transport::HttpError,
+    > {
+        unreachable!()
+    }
+}
+
+fn bare_upstream() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    native(dir.path(), &["init", "--bare", "-b", "main"]);
+    native(dir.path(), &["config", "http.receivepack", "true"]);
+    dir
+}
+
+#[tokio::test]
+async fn smart_http_push_create_fast_forward_up_to_date_and_explicit_branch() {
+    let upstream = bare_upstream();
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const repo = Repository.init("/repo");
+            repo.addRemote("origin", "https://example.com/repo.git");
+            fs.writeText("/repo/a.txt", "one\n");
+            repo.add(["a.txt"]);
+            const c1 = repo.commit("first");
+
+            // 1. Create main on empty bare remote.
+            const r1 = repo.push();
+            assert(r1.branch === "main");
+            assert(r1.previous === undefined);
+            assert(r1.current === c1);
+            assert(r1.upToDate === false);
+
+            // 2. Push again: upToDate, no POST.
+            const r2 = repo.push();
+            assert(r2.branch === "main");
+            assert(r2.previous === c1);
+            assert(r2.current === c1);
+            assert(r2.upToDate === true);
+
+            // 3. Fast-forward update.
+            fs.writeText("/repo/b.txt", "two\n");
+            repo.add(["b.txt"]);
+            const c2 = repo.commit("second");
+            const r3 = repo.push("origin", "main");
+            assert(r3.branch === "main");
+            assert(r3.previous === c1);
+            assert(r3.current === c2);
+            assert(r3.upToDate === false);
+
+            // 4. Push an explicit non-current branch.
+            repo.createBranch("feature");
+            repo.switchBranch("feature");
+            fs.writeText("/repo/feat.txt", "feat\n");
+            repo.add(["feat.txt"]);
+            const c3 = repo.commit("feature commit");
+            repo.switchBranch("main");
+            const r4 = repo.push("origin", "feature");
+            assert(r4.branch === "feature");
+            assert(r4.previous === undefined);
+            assert(r4.current === c3);
+            assert(r4.upToDate === false);
+        }
+    "#,
+        data,
+    )
+    .await;
+
+    // 4 GETs (one per push), 3 POSTs (upToDate skipped POST).
+    assert_eq!(http.get_count.load(Ordering::SeqCst), 4);
+    assert_eq!(http.post_count.load(Ordering::SeqCst), 3);
+
+    native(upstream.path(), &["fsck", "--full", "--strict"]);
+    let local_repo = vfs.root().join("repo");
+    let main_id =
+        String::from_utf8(native(&local_repo, &["rev-parse", "refs/heads/main"])).unwrap();
+    let feat_id =
+        String::from_utf8(native(&local_repo, &["rev-parse", "refs/heads/feature"])).unwrap();
+    assert_eq!(
+        String::from_utf8(native(upstream.path(), &["rev-parse", "refs/heads/main"])).unwrap(),
+        main_id
+    );
+    assert_eq!(
+        String::from_utf8(native(
+            upstream.path(),
+            &["rev-parse", "refs/heads/feature"]
+        ))
+        .unwrap(),
+        feat_id
+    );
+    // Remote-tracking refs updated locally.
+    assert_eq!(
+        String::from_utf8(native(
+            &local_repo,
+            &["rev-parse", "refs/remotes/origin/main"]
+        ))
+        .unwrap(),
+        main_id
+    );
+    assert_eq!(
+        String::from_utf8(native(
+            &local_repo,
+            &["rev-parse", "refs/remotes/origin/feature"]
+        ))
+        .unwrap(),
+        feat_id
+    );
+}
+
+#[tokio::test]
+async fn push_authorization_is_scoped_and_checked_before_network_or_secrets() {
+    struct ScopedPushGrant;
+    impl SecurityCheck for ScopedPushGrant {
+        fn check(&self, caller: &str, capability: &str, context: &Value) -> CheckOutcome {
+            assert_eq!(caller, "main");
+            if matches!(
+                capability,
+                "git.init"
+                    | "git.open"
+                    | "git.read"
+                    | "git.write"
+                    | "git.commit"
+                    | "git.fetch"
+                    | "fs.write"
+            ) {
+                return CheckOutcome::Allow { rule: None };
+            }
+            if capability == "git.push"
+                && context["path"] == "/repo"
+                && context["remoteName"] == "origin"
+                && context["remote"] == "https://example.com/repo.git"
+                && context["branch"] == "allowed"
+            {
+                return CheckOutcome::Allow { rule: None };
+            }
+            CheckOutcome::Deny {
+                rule: None,
+                reason: "branch push denied".into(),
+            }
+        }
+    }
+
+    let upstream = bare_upstream();
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::Always,
+    ));
+    let secret = Arc::new(Token(std::sync::atomic::AtomicU64::new(0)));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    data.secret_provider = secret.clone();
+    data.security_check = Arc::new(ScopedPushGrant);
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const repo = Repository.init("/repo");
+            repo.addRemote("origin", "https://example.com/repo.git");
+            fs.writeText("/repo/f.txt", "hello\n");
+            repo.add(["f.txt"]);
+            repo.commit("init");
+            let denied = "";
+            try { repo.push(); }
+            catch (e: PermissionDeniedError) {
+                denied = e.capability + "|" + e.reason;
+            }
+            assert(denied === "git.push|branch push denied");
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http.get_count.load(Ordering::SeqCst), 0);
+    assert_eq!(http.post_count.load(Ordering::SeqCst), 0);
+    assert_eq!(secret.0.load(Ordering::Relaxed), 0);
+
+    // Allowed branch succeeds.
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    data.secret_provider = secret.clone();
+    data.security_check = Arc::new(ScopedPushGrant);
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.open("/repo");
+            repo.createBranch("allowed");
+            const res = repo.push("origin", "allowed");
+            assert(res.branch === "allowed");
+            assert(res.upToDate === false);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http.get_count.load(Ordering::SeqCst), 1);
+    assert_eq!(http.post_count.load(Ordering::SeqCst), 1);
+    // GET authenticated once on 401; POST sent auth on first attempt (no duplicate pack upload).
+    assert_eq!(http.post_401_count.load(Ordering::SeqCst), 0);
+    assert!(secret.0.load(Ordering::Relaxed) >= 1);
+}
+
+#[tokio::test]
+async fn push_handles_post_only_authentication_challenge() {
+    let upstream = bare_upstream();
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::PostOnly,
+    ));
+    let secret = Arc::new(Token(std::sync::atomic::AtomicU64::new(0)));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    data.secret_provider = secret.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const repo = Repository.init("/repo");
+            repo.addRemote("origin", "https://example.com/repo.git");
+            fs.writeText("/repo/f.txt", "post-auth\n");
+            repo.add(["f.txt"]);
+            repo.commit("init");
+            const res = repo.push();
+            assert(res.branch === "main");
+            assert(res.upToDate === false);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http.get_count.load(Ordering::SeqCst), 1);
+    assert_eq!(http.post_401_count.load(Ordering::SeqCst), 1);
+    assert_eq!(http.post_count.load(Ordering::SeqCst), 1);
+    assert_eq!(secret.0.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn push_refuses_non_fast_forward_unborn_detached_symbolic_alias_and_hook_rejection() {
+    let upstream = bare_upstream();
+    // Seed upstream with an initial commit from a separate working tree.
+    let other = tempfile::tempdir().unwrap();
+    native(other.path(), &["init", "-b", "main"]);
+    native(other.path(), &["config", "user.name", "Other"]);
+    native(other.path(), &["config", "user.email", "other@example.com"]);
+    std::fs::write(other.path().join("base.txt"), "base\n").unwrap();
+    native(other.path(), &["add", "."]);
+    native(other.path(), &["commit", "-m", "base"]);
+    native(
+        other.path(),
+        &["remote", "add", "origin", upstream.path().to_str().unwrap()],
+    );
+    native(other.path(), &["push", "origin", "main"]);
+
+    // 1. Diverged local history: refused locally before POST.
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const repo = Repository.init("/repo");
+            repo.addRemote("origin", "https://example.com/repo.git");
+            fs.writeText("/repo/local.txt", "diverged\n");
+            repo.add(["local.txt"]);
+            repo.commit("diverged");
+            let msg = "";
+            try { repo.push(); }
+            catch (e) { msg = String(e); }
+            assert(msg.includes("non-fast-forward"));
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http.get_count.load(Ordering::SeqCst), 1);
+    assert_eq!(http.post_count.load(Ordering::SeqCst), 0);
+
+    // 2. Unborn branch: refused before any HTTP request.
+    let http_unborn = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let mut data = test_data(Vfs::tempdir().unwrap());
+    data.http_client = http_unborn.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.init("/empty");
+            repo.addRemote("origin", "https://example.com/repo.git");
+            let failed = false;
+            try { repo.push(); } catch (e) { failed = true; }
+            assert(failed);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http_unborn.get_count.load(Ordering::SeqCst), 0);
+    assert_eq!(http_unborn.post_count.load(Ordering::SeqCst), 0);
+
+    // 3. Detached HEAD: refused before any HTTP request.
+    let vfs_detached = Vfs::tempdir().unwrap();
+    let detached_dir = vfs_detached.root().join("repo");
+    std::fs::create_dir(&detached_dir).unwrap();
+    native(&detached_dir, &["init", "-b", "main"]);
+    native(&detached_dir, &["config", "user.name", "Detached"]);
+    native(
+        &detached_dir,
+        &["config", "user.email", "detached@example.com"],
+    );
+    native(
+        &detached_dir,
+        &["remote", "add", "origin", "https://example.com/repo.git"],
+    );
+    std::fs::write(detached_dir.join("a"), "a").unwrap();
+    native(&detached_dir, &["add", "."]);
+    native(&detached_dir, &["commit", "-m", "init"]);
+    let head = String::from_utf8(native(&detached_dir, &["rev-parse", "HEAD"])).unwrap();
+    native(&detached_dir, &["checkout", "--detach", head.trim()]);
+    let http_detached = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let mut data = test_data(vfs_detached);
+    data.http_client = http_detached.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let msg = "";
+            try { Repository.open("/repo").push(); }
+            catch (e) { msg = String(e); }
+            assert(msg.includes("detached HEAD"));
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http_detached.get_count.load(Ordering::SeqCst), 0);
+
+    // 3b. Symbolic local branch alias: refused before any HTTP request.
+    let vfs_sym = Vfs::tempdir().unwrap();
+    let sym_dir = vfs_sym.root().join("repo");
+    std::fs::create_dir(&sym_dir).unwrap();
+    native(&sym_dir, &["init", "-b", "main"]);
+    native(&sym_dir, &["config", "user.name", "Sym"]);
+    native(&sym_dir, &["config", "user.email", "sym@example.com"]);
+    native(
+        &sym_dir,
+        &["remote", "add", "origin", "https://example.com/repo.git"],
+    );
+    std::fs::write(sym_dir.join("a"), "a").unwrap();
+    native(&sym_dir, &["add", "."]);
+    native(&sym_dir, &["commit", "-m", "init"]);
+    native(
+        &sym_dir,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/main"],
+    );
+    let http_sym = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let mut data = test_data(vfs_sym);
+    data.http_client = http_sym.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let msg = "";
+            try { Repository.open("/repo").push("origin", "alias"); }
+            catch (e) { msg = String(e); }
+            assert(msg.includes("symbolic local branch aliases"));
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http_sym.get_count.load(Ordering::SeqCst), 0);
+
+    // 4. Server-side pre-receive hook rejection: returns error and leaves local tracking ref untouched.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook_upstream = bare_upstream();
+        let hook = hook_upstream.path().join("hooks/pre-receive");
+        std::fs::write(&hook, "#!/bin/sh\necho 'hook blocked' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let http_hook = Arc::new(PushServer::new(
+            hook_upstream.path().to_owned(),
+            PushAuthMode::None,
+        ));
+        let vfs_hook = Vfs::tempdir().unwrap();
+        let mut data = test_data(vfs_hook.clone());
+        data.http_client = http_hook;
+        run_source(
+            r#"
+            import { Repository } from "submilli:git";
+            import * as fs from "submilli:fs";
+            function main(): void {
+                const repo = Repository.init("/repo");
+                repo.addRemote("origin", "https://example.com/repo.git");
+                fs.writeText("/repo/x.txt", "x\n");
+                repo.add(["x.txt"]);
+                repo.commit("blocked");
+                let msg = "";
+                try { repo.push(); }
+                catch (e) { msg = String(e); }
+                assert(msg.includes("remote rejected"));
+            }
+        "#,
+            data,
+        )
+        .await;
+        assert!(
+            !vfs_hook
+                .root()
+                .join("repo/.git/refs/remotes/origin/main")
+                .exists(),
+            "rejected push must not create remote-tracking ref"
+        );
+    }
+}
+
+#[tokio::test]
+async fn push_fuel_exhaustion_aborts_before_post() {
+    let upstream = bare_upstream();
+    let vfs = Vfs::tempdir().unwrap();
+    let repo_dir = vfs.root().join("repo");
+    std::fs::create_dir(&repo_dir).unwrap();
+    native(&repo_dir, &["init", "-q", "-b", "main"]);
+    native(&repo_dir, &["config", "user.name", "Fuel"]);
+    native(&repo_dir, &["config", "user.email", "fuel@example.com"]);
+    native(
+        &repo_dir,
+        &["remote", "add", "origin", "https://example.com/repo.git"],
+    );
+    // Write a 1 MB payload so pack generation charges substantial fuel.
+    std::fs::write(repo_dir.join("big.bin"), vec![b'z'; 1_000_000]).unwrap();
+    native(&repo_dir, &["add", "."]);
+    native(&repo_dir, &["commit", "-q", "-m", "big"]);
+
+    let source = r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            Repository.open("/repo").push();
+        }
+    "#;
+
+    // Measure fuel on a disposable upstream.
+    let measure_upstream = bare_upstream();
+    let mut measure_data = test_data(vfs.clone());
+    measure_data.http_client = Arc::new(PushServer::new(
+        measure_upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let needed = host_fuel_of(source, measure_data).await;
+
+    // Run against fresh upstream with a quarter of the required fuel: must trap OutOfFuel before POST.
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let mut data = test_data(vfs);
+    data.http_client = http.clone();
+    let (outcome, host_fuel) = run_program(source, data, needed / 4).await;
+    assert_eq!(
+        outcome.unwrap_err().downcast_ref::<wasmtime::Trap>(),
+        Some(&wasmtime::Trap::OutOfFuel)
+    );
+    assert!(host_fuel <= needed / 4, "{host_fuel} vs {}", needed / 4);
+    assert_eq!(
+        http.post_count.load(Ordering::SeqCst),
+        0,
+        "fuel exhaustion must abort before POST /git-receive-pack"
+    );
+}
+
+#[tokio::test]
+async fn push_slash_branches_and_tracking_ref_df_conflicts_are_caught_before_network() {
+    let upstream = bare_upstream();
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+
+    // 1. Pushing a slash branch `feature/foo` succeeds.
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const repo = Repository.init("/repo");
+            repo.addRemote("origin", "https://example.com/repo.git");
+            fs.writeText("/repo/a.txt", "a\n");
+            repo.add(["a.txt"]);
+            repo.commit("init");
+            repo.createBranch("feature/foo");
+            const r = repo.push("origin", "feature/foo");
+            assert(r.branch === "feature/foo");
+            assert(r.previous === undefined);
+            assert(!r.upToDate);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http.get_count.load(Ordering::SeqCst), 1);
+    assert_eq!(http.post_count.load(Ordering::SeqCst), 1);
+
+    // 2. Pushing `feature` when loose `refs/remotes/origin/feature/foo` exists fails BEFORE network.
+    // Remove the local `feature/foo` branch so local `refs/heads/feature` can be created while
+    // `refs/remotes/origin/feature/foo` remains as a loose remote-tracking ref.
+    let local_repo = vfs.root().join("repo");
+    native(&local_repo, &["branch", "-D", "feature/foo"]);
+    let http_df_loose = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let mut data = test_data(vfs.clone());
+    data.http_client = http_df_loose.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.open("/repo");
+            repo.createBranch("feature");
+            let msg = "";
+            try { repo.push("origin", "feature"); }
+            catch (e) { msg = String(e); }
+            assert(msg.includes("cannot update remote-tracking branch"));
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http_df_loose.get_count.load(Ordering::SeqCst), 0);
+    assert_eq!(http_df_loose.post_count.load(Ordering::SeqCst), 0);
+
+    // 3. Pushing `topic/sub` when packed `refs/remotes/origin/topic` exists fails BEFORE network.
+    let head = String::from_utf8(native(&local_repo, &["rev-parse", "HEAD"])).unwrap();
+    native(
+        &local_repo,
+        &["update-ref", "refs/remotes/origin/topic", head.trim()],
+    );
+    native(&local_repo, &["pack-refs", "--all"]);
+    let http_df_packed = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let mut data = test_data(vfs.clone());
+    data.http_client = http_df_packed.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.open("/repo");
+            repo.createBranch("topic/sub");
+            let msg = "";
+            try { repo.push("origin", "topic/sub"); }
+            catch (e) { msg = String(e); }
+            assert(msg.includes("cannot update remote-tracking branch"));
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http_df_packed.get_count.load(Ordering::SeqCst), 0);
+    assert_eq!(http_df_packed.post_count.load(Ordering::SeqCst), 0);
+
+    // 4. Pushing `main` to a remote `other` when packed `refs/remotes/other` exists fails BEFORE network.
+    native(
+        &local_repo,
+        &["remote", "add", "other", "https://example.com/other.git"],
+    );
+    native(
+        &local_repo,
+        &["update-ref", "refs/remotes/other", head.trim()],
+    );
+    native(&local_repo, &["pack-refs", "--all"]);
+    let http_df_remote = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let mut data = test_data(vfs);
+    data.http_client = http_df_remote.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let msg = "";
+            try { Repository.open("/repo").push("other", "main"); }
+            catch (e) { msg = String(e); }
+            assert(msg.includes("cannot update remote-tracking branch"));
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http_df_remote.get_count.load(Ordering::SeqCst), 0);
+    assert_eq!(http_df_remote.post_count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn push_refuses_remote_without_report_status_before_post() {
+    struct NoReportStatusServer {
+        post_count: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl HttpClient for NoReportStatusServer {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            if request.method == "POST" {
+                self.post_count.fetch_add(1, Ordering::SeqCst);
+                panic!("POST must not be sent when remote lacks report-status");
+            }
+            // Valid empty-repo receive-pack advertisement omitting `report-status`.
+            let line = b"0000000000000000000000000000000000000000 capabilities^{}\0side-band-64k\n";
+            let mut adv = b"001f# service=git-receive-pack\n0000".to_vec();
+            adv.extend_from_slice(format!("{:04x}", line.len() + 4).as_bytes());
+            adv.extend_from_slice(line);
+            adv.extend_from_slice(b"0000");
+            body_out.write_all(&adv).unwrap();
+            Ok(crate::stdlib::http::transport::HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![(
+                    "content-type".into(),
+                    "application/x-git-receive-pack-advertisement".into(),
+                )],
+                body: Vec::new(),
+                final_url: request.url.clone(),
+            })
+        }
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    let http = Arc::new(NoReportStatusServer {
+        post_count: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs);
+    data.http_client = http.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const repo = Repository.init("/repo");
+            repo.addRemote("origin", "https://example.com/repo.git");
+            fs.writeText("/repo/a.txt", "a\n");
+            repo.add(["a.txt"]);
+            repo.commit("init");
+            let msg = "";
+            try { repo.push(); }
+            catch (e) { msg = String(e); }
+            assert(msg.includes("report-status"));
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http.post_count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn push_with_read_only_token_fails_cleanly_on_post_401_without_retrying() {
+    struct ReadOnlyTokenServer {
+        repo: std::path::PathBuf,
+        get_attempts: std::sync::atomic::AtomicUsize,
+        post_attempts: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl HttpClient for ReadOnlyTokenServer {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            let has_auth = request
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+            if request.method == "GET" {
+                self.get_attempts.fetch_add(1, Ordering::SeqCst);
+                if !has_auth {
+                    return Ok(crate::stdlib::http::transport::HttpResponse {
+                        status: 401,
+                        status_text: "Unauthorized".into(),
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                        final_url: request.url.clone(),
+                    });
+                }
+                let mut body = b"001f# service=git-receive-pack\n0000".to_vec();
+                body.extend(native(
+                    &self.repo,
+                    &["receive-pack", "--stateless-rpc", "--advertise-refs", "."],
+                ));
+                body_out.write_all(&body).unwrap();
+                return Ok(crate::stdlib::http::transport::HttpResponse {
+                    status: 200,
+                    status_text: "OK".into(),
+                    headers: vec![(
+                        "content-type".into(),
+                        "application/x-git-receive-pack-advertisement".into(),
+                    )],
+                    body: Vec::new(),
+                    final_url: request.url.clone(),
+                });
+            }
+            self.post_attempts.fetch_add(1, Ordering::SeqCst);
+            assert!(
+                has_auth,
+                "POST should carry pre-authenticated header after GET 401 retry"
+            );
+            Ok(crate::stdlib::http::transport::HttpResponse {
+                status: 401,
+                status_text: "Unauthorized".into(),
+                headers: Vec::new(),
+                body: Vec::new(),
+                final_url: request.url.clone(),
+            })
+        }
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    let upstream = bare_upstream();
+    let http = Arc::new(ReadOnlyTokenServer {
+        repo: upstream.path().to_owned(),
+        get_attempts: std::sync::atomic::AtomicUsize::new(0),
+        post_attempts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let secret = Arc::new(Token(std::sync::atomic::AtomicU64::new(0)));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    data.secret_provider = secret;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const repo = Repository.init("/repo");
+            repo.addRemote("origin", "https://example.com/repo.git");
+            fs.writeText("/repo/a.txt", "a\n");
+            repo.add(["a.txt"]);
+            repo.commit("init");
+            let msg = "";
+            try { repo.push(); }
+            catch (e) { msg = String(e); }
+            assert(msg.includes("401"));
+            assert(!msg.includes("host-only-token"));
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(http.get_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(http.post_attempts.load(Ordering::SeqCst), 1);
+    assert!(
+        !vfs.root()
+            .join("repo/.git/refs/remotes/origin/main")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn push_settles_result_when_fuel_runs_out_after_post() {
+    let upstream = bare_upstream();
+    let vfs = Vfs::tempdir().unwrap();
+    let repo_dir = vfs.root().join("repo");
+    std::fs::create_dir(&repo_dir).unwrap();
+    native(&repo_dir, &["init", "-q", "-b", "main"]);
+    native(&repo_dir, &["config", "user.name", "Fuel"]);
+    native(&repo_dir, &["config", "user.email", "fuel@example.com"]);
+    native(
+        &repo_dir,
+        &["remote", "add", "origin", "https://example.com/repo.git"],
+    );
+    std::fs::write(repo_dir.join("small.txt"), "hello\n").unwrap();
+    native(&repo_dir, &["add", "."]);
+    native(&repo_dir, &["commit", "-q", "-m", "small"]);
+
+    // Probe total fuel for `push()` on a fresh upstream, then give slightly less
+    // than total so pack build succeeds (before_effect runs) while publish/encoding
+    // drains the store to 0; the push must still succeed and return its value
+    // (or trap only at the next guest instruction after push() returns).
+    let source = r#"
+        import { Repository } from "submilli:git";
+        function main(): string {
+            const res = Repository.open("/repo").push();
+            return res.branch + ":" + String(res.upToDate);
+        }
+    "#;
+    let probe_upstream = bare_upstream();
+    let mut probe_data = test_data(vfs.clone());
+    probe_data.http_client = Arc::new(PushServer::new(
+        probe_upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let total = host_fuel_of(source, probe_data).await;
+
+    // Trim just enough fuel (~200 fuel) so `encode_json` hits 0 remaining fuel
+    // after `POST` + `publish` settle. `fuel::settle_result` lets `push()` finish
+    // marshalling without discarding the remote push; the run then traps on the
+    // following guest bytecode (`res.branch + ...`).
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    let (outcome, _) = run_program(source, data, total.saturating_sub(200)).await;
+    assert_eq!(http.post_count.load(Ordering::SeqCst), 1);
+    assert!(
+        vfs.root()
+            .join("repo/.git/refs/remotes/origin/main")
+            .exists(),
+        "local tracking ref must be published once POST succeeded"
+    );
+    // Remote received the commit; run either returned cleanly or trapped only after push().
+    assert!(
+        outcome.is_ok()
+            || outcome
+                .as_ref()
+                .unwrap_err()
+                .downcast_ref::<wasmtime::Trap>()
+                == Some(&wasmtime::Trap::OutOfFuel)
+    );
+}
+
+fn run_fast_import(repo: &std::path::Path, script: &str) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .arg("fast-import")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "fast-import failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn bare_upstream_with_commits(count: usize) -> tempfile::TempDir {
+    let dir = bare_upstream();
+    let mut script = String::new();
+    for i in 1..=count {
+        let msg = format!("c{i}\n");
+        let body = format!("v{i}\n");
+        script.push_str(&format!(
+            "commit refs/heads/main\nmark :{i}\ncommitter Upstream <upstream@example.com> {} +0000\ndata {}\n{msg}",
+            1_700_000_000 + i,
+            msg.len(),
+        ));
+        if i > 1 {
+            script.push_str(&format!("from :{}\n", i - 1));
+        }
+        script.push_str(&format!(
+            "M 100644 inline count.txt\ndata {}\n{body}",
+            body.len(),
+        ));
+    }
+    run_fast_import(dir.path(), &script);
+    dir
+}
+
+fn append_upstream_commits(bare: &std::path::Path, extra: usize) {
+    let parent = String::from_utf8(native(bare, &["rev-parse", "refs/heads/main"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let mut script = String::new();
+    for i in 1..=extra {
+        let msg = format!("extra-{i}\n");
+        let body = format!("extra-v{i}\n");
+        script.push_str(&format!(
+            "commit refs/heads/main\nmark :{i}\ncommitter Upstream <upstream@example.com> {} +0000\ndata {}\n{msg}",
+            1_700_010_000 + i,
+            msg.len(),
+        ));
+        if i == 1 {
+            script.push_str(&format!("from {parent}\n"));
+        } else {
+            script.push_str(&format!("from :{}\n", i - 1));
+        }
+        script.push_str(&format!(
+            "M 100644 inline count.txt\ndata {}\n{body}",
+            body.len(),
+        ));
+    }
+    run_fast_import(bare, &script);
+}
+
+#[tokio::test]
+async fn shallow_clone_fetch_pull_unshallow_and_push() {
+    let upstream = bare_upstream_with_commits(60);
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+
+    // 1. Default clone uses depth 50; `{ depth: 5 }` caps to 5; `{ full: true }` fetches all 60.
+    // 2. `fetch(..., { full: true })` unshallows an existing shallow clone even with no new commits.
+    // 3. `fetch(..., { depth: 15 })` deepens a shallow clone from 5 to 15.
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const defRepo = Repository.clone("https://example.com/repo.git", "/default");
+            assert(defRepo.log({ limit: 100 }).commits.length === 50);
+            assert(defRepo.log({ limit: 1 }).commits[0].message === "c60\n");
+
+            defRepo.fetch("origin", "main", { full: true });
+            assert(defRepo.log({ limit: 100 }).commits.length === 60);
+
+            const small = Repository.clone("https://example.com/repo.git", "/small", { depth: 5 });
+            assert(small.log({ limit: 100 }).commits.length === 5);
+            small.fetch("origin", "main", { depth: 15 });
+            assert(small.log({ limit: 100 }).commits.length === 15);
+
+            const full = Repository.clone("https://example.com/repo.git", "/full", { full: true });
+            assert(full.log({ limit: 100 }).commits.length === 60);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(
+        !vfs.root().join("default/.git/shallow").exists(),
+        "unshallow must remove .git/shallow"
+    );
+    assert!(
+        vfs.root().join("small/.git/shallow").exists(),
+        "shallow clone must retain .git/shallow"
+    );
+    assert!(
+        !vfs.root().join("full/.git/shallow").exists(),
+        "non-shallow clone must not create .git/shallow"
+    );
+
+    // 4. Advance upstream by 2 commits, pull into shallow `/small`, then commit & push from shallow clone.
+    append_upstream_commits(upstream.path(), 2);
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+        function main(): void {
+            const small = Repository.open("/small");
+            const pulled = small.pull("origin", "main", { depth: 15 });
+            assert(pulled.previous !== pulled.current);
+            assert(small.log({ limit: 1 }).commits[0].message === "extra-2\n");
+
+            fs.writeText("/small/count.txt", "from-shallow\n");
+            small.add(["count.txt"]);
+            const pushedId = small.commit("shallow push");
+            const pushed = small.push("origin", "main");
+            assert(pushed.current === pushedId);
+            assert(!pushed.upToDate);
+        }
+    "#,
+        data,
+    )
+    .await;
+    let tip_msg = String::from_utf8(native(
+        upstream.path(),
+        &["log", "-1", "--format=%s", "refs/heads/main"],
+    ))
+    .unwrap();
+    assert_eq!(tip_msg.trim(), "shallow push");
+    native(&vfs.root().join("default"), &["fsck", "--full"]);
+    native(&vfs.root().join("full"), &["fsck", "--full"]);
+}
+
+#[tokio::test]
+async fn shallow_pull_across_boundary_suggests_deeper_or_non_shallow_fetch() {
+    let upstream = bare_upstream_with_commits(10);
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/repo", { depth: 2 });
+            assert(repo.log({ limit: 20 }).commits.length === 2);
+        }
+    "#,
+        data,
+    )
+    .await;
+
+    // Advance upstream further than `depth: 2` so pulling with `depth: 2` disconnects history.
+    append_upstream_commits(upstream.path(), 5);
+    let mut data = test_data(vfs.clone());
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.open("/repo");
+            let caught = "";
+            try {
+                repo.pull("origin", "main", { depth: 2 });
+            } catch (e) {
+                caught = (e as Error).message;
+            }
+            assert(caught.includes("shallow boundary"));
+            assert(caught.includes("full: true"));
+
+            const pulled = repo.pull("origin", "main", { depth: 10 });
+            assert(pulled.previous !== pulled.current);
+            assert(repo.log({ limit: 1 }).commits[0].message === "extra-5\n");
+        }
+    "#,
+        data,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn shallow_and_depth_options_validate_inputs() {
+    assert_eq!(
+        fetch_depth("clone", &serde_json::json!({})).unwrap(),
+        FetchDepth::Default
+    );
+    assert_eq!(
+        fetch_depth("clone", &serde_json::json!({"full": false})).unwrap(),
+        FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
+    );
+    assert_eq!(
+        fetch_depth("clone", &serde_json::json!({"full": false, "depth": 3})).unwrap(),
+        FetchDepth::Shallow(std::num::NonZeroU32::new(3).unwrap())
+    );
+    assert_eq!(
+        fetch_depth("clone", &serde_json::json!({"depth": 50.0})).unwrap(),
+        FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
+    );
+    assert_eq!(
+        fetch_depth("fetch", &serde_json::json!({"full": true})).unwrap(),
+        FetchDepth::Full
+    );
+    for invalid in [
+        serde_json::json!({"depth": 0}),
+        serde_json::json!({"depth": -1}),
+        serde_json::json!({"depth": 1.5}),
+        serde_json::json!({"depth": i32::MAX}),
+        serde_json::json!({"depth": null}),
+        serde_json::json!({"full": true, "depth": 5}),
+        serde_json::json!({"full": "true"}),
+        serde_json::json!({"full": null}),
+        serde_json::json!(42),
+    ] {
+        assert!(
+            fetch_depth("clone", &invalid).is_err(),
+            "expected error for {invalid}"
+        );
+    }
+    assert!(clone_single_branch(&serde_json::json!({}), "", FetchDepth::Default).unwrap());
+    assert!(
+        clone_single_branch(
+            &serde_json::json!({}),
+            "",
+            FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH)
+        )
+        .unwrap()
+    );
+    assert!(!clone_single_branch(&serde_json::json!({}), "", FetchDepth::Full).unwrap());
+    assert!(clone_single_branch(&serde_json::json!({}), "main", FetchDepth::Full).unwrap());
+    assert!(
+        !clone_single_branch(
+            &serde_json::json!({"singleBranch": false}),
+            "feature",
+            FetchDepth::Default
+        )
+        .unwrap()
+    );
+    assert!(
+        !clone_single_branch(
+            &serde_json::json!({"singleBranch": false}),
+            "",
+            FetchDepth::Default
+        )
+        .unwrap()
+    );
+    assert!(
+        clone_single_branch(
+            &serde_json::json!({"singleBranch": true}),
+            "",
+            FetchDepth::Full
+        )
+        .unwrap()
+    );
+    for invalid in [
+        serde_json::json!({"singleBranch": "false"}),
+        serde_json::json!({"singleBranch": null}),
+    ] {
+        assert!(
+            clone_single_branch(&invalid, "", FetchDepth::Default).is_err(),
+            "expected error for {invalid}"
+        );
+    }
+    assert_eq!(
+        clone_meta(
+            "/repo",
+            &CloneArguments {
+                url: "https://example.com/repo.git".into(),
+                options: serde_json::json!({
+                    "branch": "feature",
+                    "full": true,
+                    "singleBranch": false,
+                    "shallow": false,
+                }),
+            },
+        ),
+        serde_json::json!({
+            "path": "/repo",
+            "url": "https://example.com/repo.git",
+            "options": {
+                "branch": "feature",
+                "full": true,
+                "singleBranch": false,
+            }
+        })
+    );
+
+    // Invalid clone options (including JS non-finite numbers) fail before creating destination.
+    let vfs = Vfs::tempdir().unwrap();
+    let data = test_data(vfs.clone());
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            for (const bad of [{ depth: 0 }, { depth: Infinity }, { depth: NaN }, { depth: 1.5 }]) {
+                let err = "";
+                try {
+                    Repository.clone("https://example.com/repo.git", "/bad", bad);
+                } catch (e) {
+                    err = (e as Error).message;
+                }
+                assert(err.includes("options.depth"), err);
+            }
+
+            let err2 = "";
+            try {
+                Repository.clone("https://example.com/repo.git", "/bad", { full: true, depth: 5 });
+            } catch (e) {
+                err2 = (e as Error).message;
+            }
+            assert(err2.includes("cannot be combined"), err2);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(
+        !vfs.root().join("bad").exists(),
+        "invalid clone options must fail before creating destination directory"
+    );
+}
+
+#[tokio::test]
+async fn default_fetch_and_pull_preserve_existing_repo_history_mode() {
+    let upstream = bare_upstream_with_commits(60);
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http.clone();
+
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            // Full clone + plain fetch stays full.
+            const full = Repository.clone("https://example.com/repo.git", "/full", { full: true });
+            assert(full.log({ limit: 100 }).commits.length === 60);
+            full.fetch();
+            assert(full.log({ limit: 100 }).commits.length === 60);
+
+            // Empty init + plain fetch uses default shallow depth (50).
+            const empty = Repository.init("/empty");
+            empty.addRemote("origin", "https://example.com/repo.git");
+            empty.fetch();
+            assert(empty.log({ ref: "refs/remotes/origin/main", limit: 100 }).commits.length === 50);
+
+            // Explicit shallow clone with depth 5.
+            const shallow = Repository.clone("https://example.com/repo.git", "/shallow", { depth: 5 });
+            assert(shallow.log({ limit: 100 }).commits.length === 5);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("full/.git/shallow").exists());
+    assert!(vfs.root().join("empty/.git/shallow").exists());
+    assert!(vfs.root().join("shallow/.git/shallow").exists());
+
+    // Advance upstream by 10 commits: plain pull on full stays full, and plain pull on shallow
+    // preserves the existing shallow boundary so fast-forward succeeds without cutting history.
+    append_upstream_commits(upstream.path(), 10);
+    let mut data = test_data(vfs.clone());
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const full = Repository.open("/full");
+            full.pull();
+            assert(full.log({ limit: 100 }).commits.length === 70);
+
+            const shallow = Repository.open("/shallow");
+            const pulled = shallow.pull();
+            assert(pulled.previous !== pulled.current);
+            assert(shallow.log({ limit: 100 }).commits.length === 15);
+            assert(shallow.log({ limit: 1 }).commits[0].message === "extra-10\n");
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("full/.git/shallow").exists());
+    assert!(vfs.root().join("shallow/.git/shallow").exists());
+    native(&vfs.root().join("full"), &["fsck", "--full"]);
+}
+
+#[tokio::test]
+async fn multi_branch_shallow_clone_fetch_deepen_and_unshallow() {
+    let upstream = bare_upstream_with_commits(12);
+    // Add a second branch diverging from main~4 with 4 commits of its own.
+    let base = String::from_utf8(native(upstream.path(), &["rev-parse", "refs/heads/main~4"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let mut script = String::new();
+    for i in 1..=4 {
+        let msg = format!("feat-{i}\n");
+        let body = format!("feat-v{i}\n");
+        script.push_str(&format!(
+            "commit refs/heads/feature\nmark :{i}\ncommitter Upstream <upstream@example.com> {} +0000\ndata {}\n{msg}",
+            1_700_020_000 + i,
+            msg.len(),
+        ));
+        if i == 1 {
+            script.push_str(&format!("from {base}\n"));
+        } else {
+            script.push_str(&format!("from :{}\n", i - 1));
+        }
+        script.push_str(&format!(
+            "M 100644 inline feat.txt\ndata {}\n{body}",
+            body.len(),
+        ));
+    }
+    run_fast_import(upstream.path(), &script);
+
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            // Shallow clone defaults to single-branch (remote HEAD target only).
+            const single = Repository.clone("https://example.com/repo.git", "/single", { depth: 2 });
+            assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
+            let missingFeature = false;
+            try {
+                single.log({ ref: "refs/remotes/origin/feature", limit: 20 });
+            } catch (_e) {
+                missingFeature = true;
+            }
+            assert(missingFeature, "default shallow clone must not fetch non-default branches");
+
+            // Explicit fetch without branch still fetches all remote branches and deepens/unshallows.
+            single.fetch("origin", undefined, { depth: 5 });
+            assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 5);
+            assert(single.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 5);
+
+            single.fetch("origin", undefined, { full: true });
+            assert(single.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
+            assert(single.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
+
+            // Explicit singleBranch: false on a shallow clone fetches all branches at the requested depth.
+            const multi = Repository.clone("https://example.com/repo.git", "/multi", { depth: 2, singleBranch: false });
+            assert(multi.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
+            assert(multi.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 2);
+
+            // Full clone without explicit branch fetches all branches, while
+            // explicit branch or singleBranch: true restricts it to one branch.
+            const full = Repository.clone("https://example.com/repo.git", "/full", { full: true });
+            assert(full.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
+            assert(full.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
+
+            const fullSingle = Repository.clone("https://example.com/repo.git", "/full-single", { full: true, singleBranch: true });
+            assert(fullSingle.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 12);
+            let missingFullSingleFeature = false;
+            try {
+                fullSingle.log({ ref: "refs/remotes/origin/feature", limit: 20 });
+            } catch (_e) {
+                missingFullSingleFeature = true;
+            }
+            assert(missingFullSingleFeature, "singleBranch: true full clone must fetch only default branch");
+
+            const fullBranch = Repository.clone("https://example.com/repo.git", "/full-branch", { full: true, branch: "feature" });
+            assert(fullBranch.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 12);
+            let missingFullBranchMain = false;
+            try {
+                fullBranch.log({ ref: "refs/remotes/origin/main", limit: 20 });
+            } catch (_e) {
+                missingFullBranchMain = true;
+            }
+            assert(missingFullBranchMain, "explicit non-default branch implies singleBranch: true");
+
+            const branchMulti = Repository.clone("https://example.com/repo.git", "/branch-multi", { depth: 2, branch: "feature", singleBranch: false });
+            assert(branchMulti.status().branch === "feature");
+            assert(branchMulti.log({ ref: "refs/remotes/origin/feature", limit: 20 }).commits.length === 2);
+            assert(branchMulti.log({ ref: "refs/remotes/origin/main", limit: 20 }).commits.length === 2);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("single/.git/shallow").exists());
+    assert!(vfs.root().join("multi/.git/shallow").exists());
+    assert!(!vfs.root().join("full/.git/shallow").exists());
+    assert!(!vfs.root().join("full-single/.git/shallow").exists());
+    assert!(!vfs.root().join("full-branch/.git/shallow").exists());
+    assert!(vfs.root().join("branch-multi/.git/shallow").exists());
+    native(&vfs.root().join("single"), &["fsck", "--full"]);
+    native(&vfs.root().join("multi"), &["fsck", "--full"]);
+    native(&vfs.root().join("full"), &["fsck", "--full"]);
+    native(&vfs.root().join("full-single"), &["fsck", "--full"]);
+    native(&vfs.root().join("full-branch"), &["fsck", "--full"]);
+    native(&vfs.root().join("branch-multi"), &["fsck", "--full"]);
+}
+
+#[tokio::test]
+async fn default_shallow_clone_caches_info_refs_get_across_unauthenticated_and_401_flows() {
+    struct StaticToken;
+    impl crate::runtime::SecretProvider for StaticToken {
+        fn get<'a>(
+            &'a self,
+            name: &'a str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = std::result::Result<Option<String>, String>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async move { Ok((name == "GIT_TOKEN").then(|| "host-only-token".to_owned())) })
+        }
+    }
+
+    let upstream = bare_upstream_with_commits(4);
+    // 1. Unauthenticated default shallow clone: 1 GET /info/refs + 1 POST /git-upload-pack.
+    let unauth = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = unauth.clone();
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/unauth", { depth: 1 });
+            assert(repo.log({ limit: 10 }).commits.length === 1);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(
+        unauth.get_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        unauth.post_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+
+    // 2. 401-challenged default shallow clone: 1 authenticated 200 GET (reused from cache
+    // without a second GET) and 1 pre-authenticated POST (no POST 401 retry).
+    let authed = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::Always,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = authed.clone();
+    data.secret_provider = Arc::new(StaticToken);
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/authed", { depth: 1 });
+            assert(repo.log({ limit: 10 }).commits.length === 1);
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert_eq!(
+        authed.get_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        authed.post_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        authed
+            .post_401_count
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[tokio::test]
+async fn shallow_fetch_surfaces_actionable_error_when_remote_lacks_shallow_capability() {
+    struct NoShallowServer {
+        repo: std::path::PathBuf,
+    }
+    #[async_trait::async_trait]
+    impl HttpClient for NoShallowServer {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            use std::io::Write as _;
+            let (body, content_type) = if request.method == "GET" {
+                let raw = native(
+                    &self.repo,
+                    &["upload-pack", "--stateless-rpc", "--advertise-refs", "."],
+                );
+                // Strip `shallow` and `deepen*` capability tokens from the first ref pkt-line.
+                let mut cursor = std::io::Cursor::new(raw.as_slice());
+                let mut rebuilt = b"001e# service=git-upload-pack\n0000".to_vec();
+                let mut first = true;
+                loop {
+                    let mut len_buf = [0u8; 4];
+                    if std::io::Read::read_exact(&mut cursor, &mut len_buf).is_err() {
+                        break;
+                    }
+                    let len =
+                        usize::from_str_radix(std::str::from_utf8(&len_buf).unwrap(), 16).unwrap();
+                    if len == 0 {
+                        rebuilt.extend_from_slice(b"0000");
+                        continue;
+                    }
+                    let mut payload = vec![0u8; len - 4];
+                    std::io::Read::read_exact(&mut cursor, &mut payload).unwrap();
+                    if first {
+                        first = false;
+                        if let Some(nul) = payload.iter().position(|&b| b == 0) {
+                            let head = &payload[..=nul];
+                            let caps = payload[nul + 1..]
+                                .strip_suffix(b"\n")
+                                .unwrap_or(&payload[nul + 1..]);
+                            let filtered: Vec<&[u8]> = caps
+                                .split(|&b| b == b' ')
+                                .filter(|cap| *cap != b"shallow" && !cap.starts_with(b"deepen"))
+                                .collect();
+                            let mut line = head.to_vec();
+                            line.extend_from_slice(&filtered.join(&b' '));
+                            line.push(b'\n');
+                            payload = line;
+                        }
+                    }
+                    rebuilt.extend_from_slice(format!("{:04x}", payload.len() + 4).as_bytes());
+                    rebuilt.extend_from_slice(&payload);
+                }
+                (rebuilt, "application/x-git-upload-pack-advertisement")
+            } else {
+                let mut child = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&self.repo)
+                    .args(["upload-pack", "--stateless-rpc", "."])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(&request.body)
+                    .unwrap();
+                let output = child.wait_with_output().unwrap();
+                assert!(output.status.success());
+                (output.stdout, "application/x-git-upload-pack-result")
+            };
+            body_out.write_all(&body).unwrap();
+            Ok(crate::stdlib::http::transport::HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![("content-type".into(), content_type.into())],
+                body: Vec::new(),
+                final_url: request.url.clone(),
+            })
+        }
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    let upstream = bare_upstream_with_commits(3);
+    let http = Arc::new(NoShallowServer {
+        repo: upstream.path().to_owned(),
+    });
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs);
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let caught = "";
+            try {
+                Repository.clone("https://example.com/repo.git", "/repo");
+            } catch (e) {
+                caught = (e as Error).message;
+            }
+            assert(caught.includes("does not support shallow fetch"), caught);
+            assert(caught.includes("full: true"), caught);
+
+            const repo = Repository.clone("https://example.com/repo.git", "/repo", { full: true });
+            assert(repo.log({ limit: 10 }).commits.length === 3);
+        }
+    "#,
+        data,
+    )
+    .await;
+
+    // An already-shallow repo fetching from a remote without `shallow` support must NOT
+    // suggest `{ full: true }` (which fails the same way).
+    let shallow_vfs = Vfs::tempdir().unwrap();
+    let mut shallow_data = test_data(shallow_vfs.clone());
+    shallow_data.http_client = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            Repository.clone("https://example.com/repo.git", "/repo", { depth: 1 });
+        }
+    "#,
+        shallow_data,
+    )
+    .await;
+    let mut no_shallow_data = test_data(shallow_vfs);
+    no_shallow_data.http_client = Arc::new(NoShallowServer {
+        repo: upstream.path().to_owned(),
+    });
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let caught = "";
+            try {
+                Repository.open("/repo").fetch("origin", "main", { full: true });
+            } catch (e) {
+                caught = (e as Error).message;
+            }
+            assert(caught.includes("does not support shallow repositories"), caught);
+            assert(!caught.includes("retry with { full: true }"), caught);
+        }
+    "#,
+        no_shallow_data,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn shallow_clone_of_empty_bare_remote_fails_cleanly() {
+    let upstream = bare_upstream();
+    let http = Arc::new(PushServer::new(
+        upstream.path().to_owned(),
+        PushAuthMode::None,
+    ));
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs.clone());
+    data.http_client = http;
+    run_source(
+        r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            let caught = "";
+            try {
+                Repository.clone("https://example.com/repo.git", "/empty");
+            } catch (e) {
+                caught = (e as Error).message;
+            }
+            assert(
+                caught.includes("remote HEAD does not identify a branch"),
+                caught
+            );
+        }
+    "#,
+        data,
+    )
+    .await;
+    assert!(!vfs.root().join("empty/.git").exists());
+}
+
+#[test]
+fn default_fetch_arguments_preserve_legacy_serialization_shape() {
+    let default_args = serde_json::to_value(FetchArguments {
+        remote: "origin".into(),
+        branch: "main".into(),
+        depth: FetchDepth::Default,
+    })
+    .unwrap();
+    assert_eq!(default_args, json!({"remote": "origin", "branch": "main"}));
+
+    let shallow_args = serde_json::to_value(FetchArguments {
+        remote: "origin".into(),
+        branch: "main".into(),
+        depth: FetchDepth::Shallow(DEFAULT_SHALLOW_DEPTH),
+    })
+    .unwrap();
+    assert_eq!(
+        shallow_args,
+        json!({"remote": "origin", "branch": "main", "depth": {"Shallow": 50}})
+    );
+
+    let full_args = serde_json::to_value(FetchArguments {
+        remote: "origin".into(),
+        branch: "main".into(),
+        depth: FetchDepth::Full,
+    })
+    .unwrap();
+    assert_eq!(
+        full_args,
+        json!({"remote": "origin", "branch": "main", "depth": "Full"})
+    );
+}
+
+#[test]
+fn shallow_commits_rejects_blank_lines_and_directory_shallow_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    native(repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join(".git/shallow"), "\n").unwrap();
+    let snapshot = storage::Snapshot::open_unmetered(
+        &location::Location::at(repo),
+        Arc::new(AtomicBool::new(false)),
+        storage::MAX_WORKING_BYTES,
+        false,
+    )
+    .unwrap();
+    assert!(snapshot.shallow_commits().is_err());
+
+    std::fs::remove_file(repo.join(".git/shallow")).unwrap();
+    std::fs::create_dir(repo.join(".git/shallow")).unwrap();
+    assert!(
+        snapshot
+            .shallow_commits()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid shallow file")
+    );
+}
+
+#[tokio::test]
+async fn git_operations_record_call_log_results_without_effects_or_secrets() {
+    use crate::runtime::{BodyCopy, CallOutcome, DecisionLog, DecisionLogConfig, EntryPath};
+
+    struct AllowExceptDeniedPath;
+    impl SecurityCheck for AllowExceptDeniedPath {
+        fn check(&self, caller: &str, capability: &str, context: &Value) -> CheckOutcome {
+            assert_eq!(caller, "main");
+            if context.get("path").and_then(Value::as_str) == Some("/denied") {
+                return CheckOutcome::Deny {
+                    rule: Some(0),
+                    reason: format!("denied {capability}"),
+                };
+            }
+            CheckOutcome::Allow { rule: None }
+        }
+    }
+
+    type WireExchange = (
+        String,
+        String,
+        Vec<u8>,
+        crate::stdlib::http::transport::HttpResponse,
+        Vec<u8>,
+    );
+    struct RecordGitHttp {
+        inner: PushServer,
+        exchanges: Arc<Mutex<Vec<WireExchange>>>,
+    }
+    struct ReplayGitHttp {
+        exchanges: Arc<Mutex<Vec<WireExchange>>>,
+        cursor: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for RecordGitHttp {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            panic!("Git must not use a redirect-following transport")
+        }
+
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            let mut captured = Vec::new();
+            let response = self
+                .inner
+                .send_without_redirects_to(request, &mut captured)
+                .await?;
+            body_out.write_all(&captured).unwrap();
+            self.exchanges.lock().unwrap().push((
+                request.method.clone(),
+                request.url.clone(),
+                request.body.clone(),
+                response.clone(),
+                captured,
+            ));
+            Ok(response)
+        }
+
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for ReplayGitHttp {
+        async fn send(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            panic!("Git must not use a redirect-following transport")
+        }
+
+        async fn send_without_redirects_to(
+            &self,
+            request: &crate::stdlib::http::transport::HttpRequest,
+            body_out: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::HttpResponse,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            let index = self.cursor.fetch_add(1, Ordering::SeqCst);
+            let entries = self.exchanges.lock().unwrap();
+            let (method, url, req_body, response, body) = &entries[index];
+            assert_eq!(
+                (&request.method, &request.url, &request.body),
+                (method, url, req_body)
+            );
+            body_out.write_all(body).unwrap();
+            Ok(response.clone())
+        }
+
+        async fn download(
+            &self,
+            _: &crate::stdlib::http::transport::HttpRequest,
+            _: &mut (dyn std::io::Write + Send),
+        ) -> std::result::Result<
+            crate::stdlib::http::transport::DownloadMeta,
+            crate::stdlib::http::transport::HttpError,
+        > {
+            unreachable!()
+        }
+    }
+
+    let script = r#"
+        import { Repository } from "submilli:git";
+        import * as fs from "submilli:fs";
+
+        function main(): void {
+            const initOpts = { branch: "main", extraSecret: "undeclared-opt-secret" };
+            const seed = Repository.init("/seed", initOpts);
+            seed.addRemote("origin", "https://example.com/temp.git");
+            seed.setRemoteUrl("origin", "https://example.com/repo.git");
+            fs.writeText("/seed/notes.txt", "x".repeat(16384));
+            fs.write("/seed/bin.dat", new Uint8Array([0xff, 0x00, 0xfe]));
+            seed.add(["notes.txt", "bin.dat"]);
+            const firstId = seed.commit("seed commit");
+            assert(firstId.length === 40);
+            seed.createBranch("topic");
+            seed.switchBranch("topic");
+            seed.switchBranch("main");
+            const firstPush = seed.push("origin", "main");
+            assert(!firstPush.upToDate);
+
+            const cloneOpts = { branch: "main", depth: 5, extraSecret: "undeclared-opt-secret" };
+            const cloned = Repository.clone("https://example.com/repo.git", "/clone", cloneOpts);
+            assert(cloned.status().clean);
+
+            fs.writeText("/seed/notes.txt", "y".repeat(16384));
+            seed.add(["notes.txt"]);
+            seed.commit("second commit");
+            seed.push("origin", "main");
+
+            const repo = Repository.open("/clone");
+            const fetched = repo.fetch("origin", "main", { depth: 5 });
+            assert(fetched.branches.length === 1);
+            const pulled = repo.pull("origin", "main", { full: true });
+            assert(pulled.previous !== pulled.current);
+            assert(repo.status().clean);
+            const logOpts = { limit: 2, extraSecret: "undeclared-opt-secret" };
+            assert(repo.log(logOpts).commits.length === 2);
+            fs.writeText("/clone/local.txt", "working\n");
+            const diffOpts = { mode: "working", extraSecret: "undeclared-opt-secret" };
+            assert(repo.diff(diffOpts).patch.length === 0);
+            fs.remove("/clone/local.txt");
+            assert(repo.ls("HEAD").length === 2);
+            assert(repo.show("HEAD", "notes.txt").length === 16384);
+            assert(repo.show("HEAD", "bin.dat").length === 3);
+            assert(repo.branches().length >= 1);
+            assert(repo.remotes()[0].url === "https://example.com/repo.git");
+
+            for (const attempt of [
+                () => { Repository.clone("https://user:url-secret@example.com/repo.git?token=query-secret", "/bad"); },
+                () => { Repository.clone("oauth2:glpat-url-secret@gitlab.com/org/repo.git", "/bad"); },
+                () => { repo.addRemote("bad", "https://user:url-secret@example.com/repo.git?token=query-secret"); },
+                () => { repo.addRemote("bad", "user:url-secret@github.com:org/repo.git"); },
+                () => { repo.setRemoteUrl("origin", "https://user:url-secret@example.com/repo.git?token=query-secret"); },
+                () => { Repository.open("/denied"); },
+            ]) {
+                let caught = false;
+                try { attempt(); } catch (e: Error) { caught = true; }
+                assert(caught);
+            }
+        }
+    "#;
+
+    let run_workflow = |config: Option<DecisionLogConfig>| async move {
+        let upstream = bare_upstream();
+        let http = Arc::new(PushServer::new(
+            upstream.path().to_owned(),
+            PushAuthMode::Always,
+        ));
+        let tokens = Arc::new(Token(std::sync::atomic::AtomicU64::new(0)));
+        let vfs = Vfs::tempdir().unwrap();
+        let mut data = test_data(vfs);
+        assert!(data.effects.is_none());
+        data.http_client = http;
+        data.secret_provider = tokens.clone();
+        data.security_check = Arc::new(AllowExceptDeniedPath);
+        let log = config.map(|cfg| DecisionLog::install(&mut data, cfg));
+        let fuel = host_fuel_of(script, data).await;
+        assert!(tokens.0.load(Ordering::Relaxed) > 0);
+        (fuel, log.map(|log| log.finish()))
+    };
+
+    let (_, log) = run_workflow(Some(DecisionLogConfig::default())).await;
+    let (_, capped_log) = run_workflow(Some(DecisionLogConfig {
+        max_payload_bytes: 32,
+        ..DecisionLogConfig::default()
+    }))
+    .await;
+
+    // `git upload-pack` sideband progress and multi-threaded pack compression vary wire
+    // byte counts across subprocess spawns under CI load; record the first run's wire
+    // exchanges and replay those exact bytes so fuel parity isolates `DecisionLog`.
+    let parity_upstream = tempfile::tempdir().unwrap();
+    native(parity_upstream.path(), &["init", "-b", "main"]);
+    native(parity_upstream.path(), &["config", "user.name", "Upstream"]);
+    native(
+        parity_upstream.path(),
+        &["config", "user.email", "upstream@example.com"],
+    );
+    std::fs::write(parity_upstream.path().join("notes.txt"), "deterministic\n").unwrap();
+    native(parity_upstream.path(), &["add", "."]);
+    native(parity_upstream.path(), &["commit", "-m", "fixed"]);
+    let parity_script = r#"
+        import { Repository } from "submilli:git";
+        function main(): void {
+            const repo = Repository.clone("https://example.com/repo.git", "/repo");
+            repo.fetch("origin", "main");
+            assert(repo.status().clean);
+            assert(repo.log().commits.length === 1);
+            assert(repo.diff().patch.length === 0);
+            assert(repo.ls("HEAD").length === 1);
+            assert(repo.show("HEAD", "notes.txt").length === 14);
+            assert(repo.branches().length === 1);
+            assert(repo.remotes().length === 1);
+        }
+    "#;
+    let exchanges = Arc::new(Mutex::new(Vec::new()));
+    let mut unrecorded_data = test_data(Vfs::tempdir().unwrap());
+    unrecorded_data.http_client = Arc::new(RecordGitHttp {
+        inner: PushServer::new(parity_upstream.path().to_owned(), PushAuthMode::None),
+        exchanges: Arc::clone(&exchanges),
+    });
+    unrecorded_data.security_check = Arc::new(AllowExceptDeniedPath);
+    let unrecorded_fuel = host_fuel_of(parity_script, unrecorded_data).await;
+
+    let replay_http = Arc::new(ReplayGitHttp {
+        exchanges: Arc::clone(&exchanges),
+        cursor: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut recorded_data = test_data(Vfs::tempdir().unwrap());
+    recorded_data.http_client = replay_http.clone();
+    recorded_data.security_check = Arc::new(AllowExceptDeniedPath);
+    let _ = DecisionLog::install(&mut recorded_data, DecisionLogConfig::default());
+    let recorded_fuel = host_fuel_of(parity_script, recorded_data).await;
+    assert_eq!(
+        replay_http.cursor.load(Ordering::SeqCst),
+        exchanges.lock().unwrap().len()
+    );
+    assert_eq!(recorded_fuel, unrecorded_fuel);
+
+    let log = log.expect("recorded output");
+    let capped_log = capped_log.expect("capped output");
+
+    let serialized_calls = serde_json::to_string(&log.calls).unwrap();
+    let serialized_decisions = serde_json::to_string(&log.records).unwrap();
+    for secret in [
+        "host-only-token",
+        "url-secret",
+        "glpat-url-secret",
+        "query-secret",
+        "undeclared-opt-secret",
+    ] {
+        assert!(
+            !serialized_calls.contains(secret),
+            "{secret} leaked in calls"
+        );
+        assert!(
+            !serialized_decisions.contains(secret),
+            "{secret} leaked in decisions"
+        );
+    }
+    assert!(
+        serialized_calls.contains("https://[masked]@example.com/repo.git?token=[masked]"),
+        "{serialized_calls}"
+    );
+
+    let git_calls: Vec<_> = log
+        .calls
+        .iter()
+        .filter(|call| call.capability.starts_with("git."))
+        .collect();
+    assert!(
+        !git_calls
+            .iter()
+            .any(|call| matches!(call.capability.as_str(), "git.read" | "git.write")),
+        "worker policy gates must attach to their high-level git.<op> call: {git_calls:#?}"
+    );
+
+    for expected in [
+        "git.init",
+        "git.addRemote",
+        "git.setRemoteUrl",
+        "git.add",
+        "git.commit",
+        "git.createBranch",
+        "git.switchBranch",
+        "git.push",
+        "git.clone",
+        "git.open",
+        "git.fetch",
+        "git.pull",
+        "git.status",
+        "git.log",
+        "git.diff",
+        "git.ls",
+        "git.show",
+        "git.branches",
+        "git.remotes",
+    ] {
+        assert!(
+            git_calls
+                .iter()
+                .any(|call| call.capability == expected
+                    && call.outcome == Some(CallOutcome::Returned)),
+            "missing completed {expected}: {git_calls:#?}"
+        );
+    }
+
+    // Clone, fetch, and pull record only their small guest summary JSON, never packfile bytes.
+    for summary_op in ["git.clone", "git.fetch", "git.pull"] {
+        let call = git_calls
+            .iter()
+            .find(|call| {
+                call.capability == summary_op && call.outcome == Some(CallOutcome::Returned)
+            })
+            .unwrap();
+        let response = call.response.as_ref().expect("summary response");
+        assert!(
+            response.bytes > 0 && response.bytes < 256,
+            "{summary_op} recorded {} bytes: {response:?}",
+            response.bytes
+        );
+    }
+
+    let shows: Vec<_> = git_calls
+        .iter()
+        .filter(|call| call.capability == "git.show")
+        .collect();
+    assert_eq!(shows.len(), 2);
+    let text_show = shows[0].response.as_ref().unwrap();
+    assert_eq!(text_show.bytes, 16_384);
+    assert!(matches!(&text_show.body, Some(BodyCopy::Text(text)) if text.len() == 16_384));
+    let binary_show = shows[1].response.as_ref().unwrap();
+    assert_eq!(binary_show.bytes, 3);
+    assert!(matches!(&binary_show.body, Some(BodyCopy::Base64(_))));
+
+    let capped_show = capped_log
+        .calls
+        .iter()
+        .find(|call| call.capability == "git.show")
+        .unwrap()
+        .response
+        .as_ref()
+        .unwrap();
+    assert!(capped_show.truncated);
+    assert_eq!(capped_show.bytes, 16_384);
+    assert!(matches!(&capped_show.body, Some(BodyCopy::Text(text)) if text.len() == 32));
+
+    let commits: Vec<_> = git_calls
+        .iter()
+        .filter(|call| call.capability == "git.commit")
+        .collect();
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].response.as_ref().unwrap().bytes, 40);
+
+    // Every Git decision carries EntryPath::Git, increments seq from 1 per capability,
+    // and points at its owning high-level CallRecord.
+    let git_decisions: Vec<_> = log
+        .records
+        .iter()
+        .filter(|record| record.capability.starts_with("git."))
+        .collect();
+    assert!(git_decisions.iter().all(|r| r.entry_path == EntryPath::Git));
+    let read_seqs: Vec<u64> = git_decisions
+        .iter()
+        .filter(|r| r.capability == "git.read")
+        .map(|r| r.seq)
+        .collect();
+    assert_eq!(read_seqs, (1..=read_seqs.len() as u64).collect::<Vec<_>>());
+    for decision in &git_decisions {
+        assert!(
+            git_calls
+                .iter()
+                .any(|call| call.call_index == decision.call_index),
+            "decision not linked to a git call: {decision:#?}"
+        );
+    }
+    let denied_open = git_calls
+        .iter()
+        .rfind(|call| call.capability == "git.open")
+        .unwrap();
+    assert_eq!(denied_open.outcome, Some(CallOutcome::Failed));
+    assert!(denied_open.response.is_none());
+
+    let fetch_call = git_calls
+        .iter()
+        .find(|call| call.capability == "git.fetch")
+        .unwrap();
+    assert_eq!(
+        fetch_call.request.as_ref().unwrap().meta,
+        serde_json::json!({ "path": "/clone", "remote": "origin", "branch": "main", "depth": 5 })
+    );
+    let pull_call = git_calls
+        .iter()
+        .find(|call| call.capability == "git.pull")
+        .unwrap();
+    assert_eq!(
+        pull_call.request.as_ref().unwrap().meta,
+        serde_json::json!({ "path": "/clone", "remote": "origin", "branch": "main", "full": true })
+    );
+}
+
+#[tokio::test]
+async fn git_call_log_preserves_package_attribution_and_lines_past_decision_cap() {
+    use crate::runtime::call_log::CallOutcome;
+    use crate::runtime::decision::{DecisionLog, DecisionLogConfig};
+
+    let package = crate::compile_package(
+        "@submilli/git-helper",
+        crate::ModulePath::from("lib"),
+        &[crate::PackageSourceModule {
+            path: crate::ModulePath::from("lib"),
+            source: r#"
+                import { Repository } from "submilli:git";
+                export function createAndCheck(path: string): boolean {
+                    const repo = Repository.init(path);
+                    return repo.status().clean;
+                }
+            "#,
+        }],
+        &[],
+    )
+    .unwrap();
+
+    let vfs = Vfs::tempdir().unwrap();
+    let mut data = test_data(vfs);
+    // Only the first decision fits, while every CallRecord still fits `max_calls`.
+    let log = DecisionLog::install(
+        &mut data,
+        DecisionLogConfig {
+            max_decisions: 1,
+            max_calls: 10,
+            ..DecisionLogConfig::default()
+        },
+    );
+    run_with_package(
+        r#"
+        import { createAndCheck } from "@submilli/git-helper";
+        function main(): void {
+            assert(createAndCheck("/pkg-repo"));
+        }
+        "#,
+        &package,
+        data,
+    )
+    .await;
+    let output = log.finish();
+    assert_eq!(output.records.len(), 1);
+    assert_eq!(output.dropped, 1);
+    assert_eq!(output.calls.len(), 2);
+    for (call, expected_cap) in output.calls.iter().zip(["git.init", "git.status"]) {
+        assert_eq!(call.caller, "@submilli/git-helper");
+        assert_eq!(call.capability, expected_cap);
+        assert_eq!(call.outcome, Some(CallOutcome::Returned));
+        assert!(
+            call.line.is_some(),
+            "kept {expected_cap} call lost program line: {call:#?}"
+        );
+        let pkg = call
+            .package_line
+            .as_ref()
+            .expect("kept git call should carry package_line");
+        assert_eq!(pkg.package, "@submilli/git-helper");
+    }
 }

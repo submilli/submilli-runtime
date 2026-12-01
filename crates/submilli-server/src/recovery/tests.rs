@@ -77,7 +77,7 @@ async fn accept_with_blueprint(
             vfs_source: execute::VfsSource::Rest,
             run_entry: "session",
             idempotency_key: key,
-            tools: None,
+            suspension: None,
         },
     )
     .await
@@ -551,7 +551,7 @@ async fn retirement_does_not_recreate_a_deleted_working_directory() {
         )
         .unwrap(),
     );
-    let source = r#"import { remove } from "submilli:fs"; function main(): void { remove("/work", false); }"#;
+    let source = r#"import { remove } from "submilli:fs"; function main(): void { remove("/work", { recursive: false }); }"#;
     let id = accept_with_blueprint(&state, "s", source, None, blueprint).await;
     state.boot().await.unwrap();
     let result = until(&state, &id, "completed").await;
@@ -638,10 +638,10 @@ async fn completion_failure_rolls_back_result_and_expiry_keeps_run_identity() {
         sqlx::query("CREATE TRIGGER reject_completion BEFORE UPDATE ON runs WHEN NEW.state='completed' BEGIN SELECT RAISE(FAIL,'injected'); END").execute(connection).await?;
         Ok(())
     })).await.unwrap();
-    let resolution = RunResolution::Completed(RunOutput {
+    let resolution = RunResolution::Completed(Box::new(RunOutput {
         result: Some("exact result\n".into()),
         ..Default::default()
-    });
+    }));
     let resolve = ResolveRun::new(state.units());
     assert!(
         resolve

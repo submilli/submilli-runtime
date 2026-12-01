@@ -103,10 +103,10 @@ fn job(vfs: &Vfs, op: &str) -> Job {
             username: None,
         },
         security: data.security_check.clone(),
+        metrics: data.metrics.clone(),
         secrets: data.secret_provider.clone(),
         http: data.http_client.clone(),
         runtime: tokio::runtime::Handle::current(),
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
         cancelled: Arc::new(AtomicBool::new(false)),
         max_bytes: storage::MAX_WORKING_BYTES,
         transferred: Arc::new(AtomicU64::new(0)),
@@ -115,7 +115,7 @@ fn job(vfs: &Vfs, op: &str) -> Job {
         denial: Arc::new(Mutex::new(None)),
         history_cache: (op == "log")
             .then(|| Arc::new(super::log_cache::Cache::new(&data.tenant_limits).unwrap())),
-        origin: Default::default(),
+        call_ticket: None,
     }
 }
 
@@ -193,7 +193,7 @@ impl crate::runtime::SecurityCheck for RemotePrefix {
         context: &serde_json::Value,
     ) -> crate::runtime::security::CheckOutcome {
         use crate::runtime::security::CheckOutcome;
-        if matches!(capability, "git.clone" | "git.fetch")
+        if matches!(capability, "git.clone" | "git.fetch" | "git.push")
             && !context["remote"]
                 .as_str()
                 .is_some_and(|url| url.starts_with("https://example.com/allowed/"))
@@ -227,7 +227,7 @@ async fn remote_grants_check_canonical_paths_before_creation_or_network() {
         request.security = Arc::new(RemotePrefix);
         // Configuring a URL does not authorize contacting it.
         worker::run(&vfs, &request, configure, &[json!("origin"), json!(url)]).unwrap();
-        for op in ["fetch", "clone"] {
+        for op in ["fetch", "push", "clone"] {
             let mut request = job(&vfs, op);
             request.security = Arc::new(RemotePrefix);
             let args = if op == "clone" {
@@ -294,6 +294,41 @@ async fn commit_rejects_symbolic_branch_alias_and_nonbranch_head() {
         );
         assert_eq!(native(root.path(), &["rev-parse", target]), original);
     }
+}
+
+#[tokio::test]
+async fn dangling_multi_hop_head_alias_is_not_treated_as_unborn() {
+    let root = repository();
+    native(
+        root.path(),
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/missing"],
+    );
+    native(root.path(), &["symbolic-ref", "HEAD", "refs/heads/alias"]);
+    let vfs = Vfs::external(root.path().to_owned()).unwrap();
+    assert!(
+        worker::run(&vfs, &job(&vfs, "log"), "log", &[json!({})]).is_err(),
+        "log must fail on a dangling symbolic branch alias"
+    );
+    assert!(
+        worker::run(
+            &vfs,
+            &job(&vfs, "diff"),
+            "diff",
+            &[json!({"mode": "staged"})]
+        )
+        .is_err(),
+        "staged diff must fail on a dangling symbolic branch alias"
+    );
+    assert!(
+        worker::run(
+            &vfs,
+            &job(&vfs, "switchBranch"),
+            "switchBranch",
+            &[json!("main")]
+        )
+        .is_err(),
+        "switchBranch must fail when HEAD targets a dangling symbolic alias"
+    );
 }
 
 struct OnlyAliasBranch;
@@ -769,6 +804,12 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
         &[json!(["note.txt"])],
     )
     .unwrap();
+    native(volume.path(), &["config", "user.name", "Agent"]);
+    native(
+        volume.path(),
+        &["config", "user.email", "agent@example.com"],
+    );
+    native(volume.path(), &["commit", "-m", "note"]);
     std::fs::write(volume.path().join("other.txt"), "other").unwrap();
     let before = storage::read_files(
         &Dir::open_ambient_dir(volume.path(), cap_std::ambient_authority()).unwrap(),
@@ -785,6 +826,7 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
     for (op, args) in [
         ("add", vec![json!(["other.txt"])]),
         ("commit", vec![json!("message")]),
+        ("push", vec![json!("origin"), json!("")]),
     ] {
         let error = worker::run(&vfs, &job_at(&vfs, op, "/memory"), op, &args)
             .err()
@@ -809,6 +851,20 @@ async fn mount_read_only_refuses_repository_changes_but_not_reads() {
     );
     assert!(!volume.path().join("nested").exists());
     worker::run(&vfs, &job_at(&vfs, "status", "/memory"), "status", &[]).unwrap();
+    worker::run(
+        &vfs,
+        &job_at(&vfs, "ls", "/memory"),
+        "ls",
+        &[json!("HEAD"), json!("")],
+    )
+    .unwrap();
+    worker::run(
+        &vfs,
+        &job_at(&vfs, "log", "/memory"),
+        "log",
+        &[json!({"path": "note.txt", "ref": "HEAD", "limit": 1})],
+    )
+    .unwrap();
     let after = storage::read_files(
         &Dir::open_ambient_dir(volume.path(), cap_std::ambient_authority()).unwrap(),
         true,
@@ -999,7 +1055,7 @@ fn a_switch_renames_a_file_that_differs_only_in_case() {
 fn shallow_is_staged_and_published() {
     let root = repository();
     let state = snapshot(root.path());
-    let shallow = state.repo.shallow_file();
+    let shallow = state.repo.shallow_file().unwrap();
     assert!(
         !shallow.starts_with(root.path().join(".git")),
         "{shallow:?} is in .git"
@@ -1009,14 +1065,14 @@ fn shallow_is_staged_and_published() {
     drop(state);
     assert!(!root.path().join(".git/shallow").exists());
     let state = snapshot(root.path());
-    std::fs::write(state.repo.shallow_file(), &head).unwrap();
+    std::fs::write(state.repo.shallow_file().unwrap(), &head).unwrap();
     state.publish().unwrap();
     assert_eq!(
         std::fs::read(root.path().join(".git/shallow")).unwrap(),
         head
     );
     let state = snapshot(root.path());
-    std::fs::remove_file(state.repo.shallow_file()).unwrap();
+    std::fs::remove_file(state.repo.shallow_file().unwrap()).unwrap();
     state.publish().unwrap();
     assert!(!root.path().join(".git/shallow").exists());
 }
@@ -1086,7 +1142,11 @@ fn a_publication_that_cannot_be_undone_needs_host_recovery() {
         .unwrap();
     *created.pending_worktree.borrow_mut() = Some(super::stage::WorktreeChange {
         remove: Vec::new(),
-        place: vec!["notes.txt".into()],
+        place: vec![super::stage::StagedWorktreeFile::new(
+            "notes.txt".into(),
+            0o100644,
+            b"notes".len(),
+        )],
     });
     super::stage::FAIL_AFTER.with(|after| after.set(Some(1)));
     super::stage::FAIL_UNDO.with(|undo| undo.set(true));

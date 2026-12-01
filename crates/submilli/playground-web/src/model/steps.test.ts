@@ -123,6 +123,37 @@ describe("the step list", () => {
     ]);
     expect(steps.map((s) => (s.kind === "tool" ? s.args : null))).toEqual([{ query: "charges" }, { query: "refunds", limit: 5 }]);
   });
+
+  it("keeps every blueprint check made inside a multi-decision call, preferring a refusal for the summary check", () => {
+    let seq = 0;
+    const at = (body: unknown, decision?: number): StoredEvent =>
+      ({
+        format: 1,
+        session_seq: ++seq,
+        event_id: "e" + seq,
+        position: { at_micros: seq, run: 1, call_index: 0, rank: seq },
+        run: 1,
+        ...(decision === undefined ? {} : { decision }),
+        body,
+      }) as unknown as StoredEvent;
+    const allowed = readSession([
+      at({ event: { schema: 1, at_micros: 1, kind: "call-started", call_index: 0, caller: "main", capability: "git.fetch", line: { line: 6, column: 3 } } }),
+      at({ event: { schema: 1, at_micros: 2, kind: "decision", record: { call_index: 0, caller: "main", capability: "git.fetch", action: "allow" } } }, 1),
+      at({ event: { schema: 1, at_micros: 3, kind: "decision", record: { call_index: 0, caller: "main", capability: "git.fetch", action: "allow" } } }, 2),
+      at({ event: { schema: 1, at_micros: 4, kind: "call-finished", call_index: 0, outcome: "returned", result_bytes: 48 } }),
+    ]);
+    expect(allowed.calls[1][0].checks.map((k) => k.ref)).toEqual(["1.1", "1.2"]);
+    expect(allowed.calls[1][0].check?.ref).toBe("1.1");
+
+    const denied = readSession([
+      at({ event: { schema: 1, at_micros: 1, kind: "call-started", call_index: 0, caller: "main", capability: "git.clone", line: { line: 9, column: 3 } } }),
+      at({ event: { schema: 1, at_micros: 2, kind: "decision", record: { call_index: 0, caller: "main", capability: "git.clone", action: "allow" } } }, 1),
+      at({ event: { schema: 1, at_micros: 3, kind: "decision", record: { call_index: 0, caller: "main", capability: "git.clone", action: "deny" } } }, 2),
+      at({ event: { schema: 1, at_micros: 4, kind: "call-finished", call_index: 0, outcome: "failed", result_bytes: 0 } }),
+    ]);
+    expect(denied.calls[1][0].checks.map((k) => k.ref)).toEqual(["1.1", "1.2"]);
+    expect(denied.calls[1][0].check).toMatchObject({ ref: "1.2", allowed: false });
+  });
 });
 
 describe("the cursor", () => {

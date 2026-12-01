@@ -50,7 +50,7 @@ async fn search_lists_all_and_filters_by_symbol() {
     // models declared, and `submilli:secrets` and `submilli:variables`, whose
     // reads the runtime refuses to programs.
     let listed = all["results"].as_array().unwrap();
-    assert_eq!(listed.len(), 7, "got: {all}");
+    assert_eq!(listed.len(), 8, "got: {all}");
     assert!(
         !listed
             .iter()
@@ -72,6 +72,12 @@ async fn docs_host_unknown_and_mcp() {
     let (status, doc) = get("/packages/docs?name=submilli:http").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(doc["source"], "host");
+    assert!(
+        !doc["declarations"]
+            .as_str()
+            .unwrap()
+            .contains("@capability")
+    );
     assert!(
         doc["declarations"]
             .as_str()
@@ -98,6 +104,25 @@ async fn docs_host_unknown_and_mcp() {
     let (status, body) = get("/packages/docs?name=@mcp/linear").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"], "unknown_mcp_server");
+}
+
+#[tokio::test]
+async fn docs_omit_capability_tags_but_keep_restriction_notes() {
+    for action in ["allow", "ask-human"] {
+        let (status, doc) = get_with(
+            &format!(
+                "name: restricted\npermissions:\n  main:\n    - capability: fs.read\n      filter: 'path == \"/notes.txt\"'\n      action: {action}\n"
+            ),
+            "/packages/docs?name=submilli:fs",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{doc}");
+        let declarations = doc["declarations"].as_str().unwrap();
+        assert!(declarations.contains("function readText("), "{doc}");
+        assert!(!declarations.contains("function writeText("), "{doc}");
+        assert!(declarations.contains("/notes.txt"), "{doc}");
+        assert!(!declarations.contains("@capability"), "{doc}");
+    }
 }
 
 #[tokio::test]
@@ -538,7 +563,8 @@ mod blueprint_scoped {
             ("", "allow", false),
             (config, "deny", false),
             (config, "allow", true),
-            (config, "ask-human", true),
+            // A deprecated spelling of `deny`.
+            (config, "ask-human", false),
         ] {
             let blueprint = submilli_blueprint::parse(&format!(
                 "name: scoped\ndefault: {default}\n{configuration}"
@@ -597,7 +623,8 @@ mod blueprint_scoped {
             ("", "allow", false),
             (config, "deny", false),
             (config, "allow", true),
-            (config, "ask-human", true),
+            // A deprecated spelling of `deny`.
+            (config, "ask-human", false),
         ] {
             let blueprint = submilli_blueprint::parse(&format!(
                 "name: scoped\ndefault: {default}\n{configuration}"
@@ -849,5 +876,163 @@ mod blueprint_scoped {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("function ping("), "got: {body}");
+    }
+}
+
+#[tokio::test]
+async fn batch_docs_preserve_order_and_report_missing_names() {
+    let blueprint = submilli_blueprint::parse("name: open\ndefault: allow\n").unwrap();
+    let state = AppState::new(ServerConfig {
+        blueprints: Some(std::sync::Arc::new(
+            submilli_server::blueprint::InMemoryBlueprintStore::seed([blueprint]).unwrap(),
+        )),
+        ..in_memory_config::config()
+    })
+    .await
+    .unwrap();
+    let router = app(state);
+    for (name, names, expected) in [
+        (
+            "open",
+            serde_json::json!(["fs", "nope", "fs"]),
+            StatusCode::OK,
+        ),
+        ("open", serde_json::json!([]), StatusCode::OK),
+        ("missing", serde_json::json!([]), StatusCode::NOT_FOUND),
+    ] {
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(
+                names
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| ("names[]", name.as_str().unwrap())),
+            )
+            .finish();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/blueprints/{name}/packages/docs?{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        if expected != StatusCode::OK {
+            continue;
+        }
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results.len(), names.as_array().unwrap().len());
+        for (entry, requested) in results.iter().zip(names.as_array().unwrap()) {
+            assert_eq!(&entry["name"], requested);
+            assert_eq!(entry["found"], requested != "nope");
+            assert!(!entry["text"].as_str().unwrap().is_empty());
+        }
+        if !results.is_empty() {
+            assert_eq!(results[0], results[2]);
+        }
+    }
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/blueprints/open/packages/docs")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"names":["Map"]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn docs_query_rejects_ambiguous_names_and_preserves_decoded_names() {
+    for query in [
+        "name=Map&names%5B%5D=Array",
+        "name=Map&name=Array",
+        "names=Map",
+    ] {
+        let (status, _) = get(&format!("/packages/docs?{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+    }
+    let names = ["submilli:fs", "@scope/a+b & c/δ", "Map", "submilli:fs"];
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(names.iter().map(|name| ("names[]", *name)))
+        .finish();
+    let (status, body) = get(&format!("/packages/docs?{query}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let actual: Vec<_> = body["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(actual, names);
+    assert_eq!(body["results"][1]["found"], false);
+}
+
+#[tokio::test]
+async fn function_docs_batch_and_default_compatibility() {
+    let (_, original) = get("/packages/docs?name=submilli:crypto").await;
+    let (_, explicit) = get("/packages/docs?name=submilli:crypto&view=full").await;
+    assert_eq!(original, explicit);
+    let (status, index) =
+        get("/packages/docs?names[]=submilli:crypto&names[]=submilli:http&view=index").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(index["results"].as_array().unwrap().len(), 2);
+    let text = index["results"][0]["text"].as_str().unwrap();
+    assert!(text.contains("sha256:"), "{text}");
+    assert!(!text.contains("function sha256("));
+    let requests = serde_json::json!([
+        {"name":"submilli:crypto", "functions":["sha256"]},
+        {"name":"submilli:http", "functions":["get"]},
+        {"name":"submilli:crypto", "functions":["sha25"]}
+    ]);
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("requests", &requests.to_string())
+        .finish();
+    let (status, result) = get(&format!("/packages/functions?{query}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["results"][0]["found"], true, "{result}");
+    assert_eq!(result["results"][1]["found"], true, "{result}");
+    assert_eq!(result["results"][2]["found"], false);
+    assert!(
+        result["results"][2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("sha256")
+    );
+    assert!(
+        !result["results"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("function sha512")
+    );
+    let (_, prompt) = get("/prompt").await;
+    let (_, enabled) = get("/prompt?function_docs=true").await;
+    assert!(prompt["tools"].get("functions").is_none());
+    assert!(
+        !prompt["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("packages__functions")
+    );
+    assert!(
+        enabled["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("packages__functions")
+    );
+    for query in ["", "requests=[]", "requests=invalid"] {
+        assert_eq!(
+            get(&format!("/packages/functions?{query}")).await.0,
+            StatusCode::BAD_REQUEST
+        );
     }
 }

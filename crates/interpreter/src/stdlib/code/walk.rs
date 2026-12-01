@@ -20,7 +20,6 @@ use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 use std::{collections::BinaryHeap, path::Path, time::UNIX_EPOCH};
 use wasmtime::{Caller, Result, Val, bail};
-const MAX_RESULTS: usize = 1000;
 const MAX_ENTRIES: usize = 20_000;
 
 struct Entry {
@@ -95,13 +94,7 @@ impl PendingDirectories {
         tree: bool,
     ) -> Result<()> {
         if tree {
-            let log = u64::from((self.ordered.len() as u64 + 1).max(2).ilog2()) + 1;
-            fuel::charge_host_fuel(
-                &mut *caller,
-                fuel::ELEM
-                    .cost(log)
-                    .saturating_add(fuel::SCAN.cost((dir.path.len() as u64).saturating_mul(log))),
-            )?;
+            charge_heap_step(caller, self.ordered.len(), dir.path.len())?;
             self.ordered
                 .try_reserve(1)
                 .map_err(crate::runtime::host::fatal_host_error)?;
@@ -132,14 +125,27 @@ impl PendingDirectories {
     }
 }
 
-#[derive(Default)]
+/// Collects walked entries. For `tree`, `lowest` keeps the lexicographically
+/// smallest prefix that fits in `max_bytes` plus one overflowing sentinel entry
+/// when truncated, so `cutoff()` can prune later subtrees and `listing()` still
+/// observes `values.len() < entries.len()`.
 struct WalkEntries {
     all: Vec<Entry>,
     lowest: BinaryHeap<OrderedEntry>,
+    lowest_bytes: u128,
+    max_bytes: u128,
 }
 impl WalkEntries {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            all: Vec::new(),
+            lowest: BinaryHeap::new(),
+            lowest_bytes: OutputBudget::OVERHEAD as u128,
+            max_bytes: max_bytes as u128,
+        }
+    }
     fn cutoff(&self) -> Option<&str> {
-        (self.lowest.len() > MAX_RESULTS)
+        (self.lowest_bytes > self.max_bytes)
             .then(|| self.lowest.peek().map(|entry| entry.0.path.as_str()))
             .flatten()
     }
@@ -151,25 +157,44 @@ impl WalkEntries {
             self.all.push(entry);
             return Ok(());
         }
-        let log = u64::from((self.lowest.len() as u64 + 1).max(2).ilog2()) + 1;
-        fuel::charge_host_fuel(
-            &mut *caller,
-            fuel::ELEM
-                .cost(log)
-                .saturating_add(fuel::SCAN.cost((entry.path.len() as u64).saturating_mul(log))),
-        )?;
-        if self.lowest.len() > MAX_RESULTS {
-            let mut largest = self.lowest.peek_mut().ok_or_else(|| {
-                crate::runtime::host::fatal_host_error("code.tree: missing cutoff entry")
-            })?;
-            if entry.path < largest.0.path {
-                *largest = OrderedEntry(entry);
+        if self.lowest_bytes > self.max_bytes {
+            fuel::charge_host_fuel(
+                &mut *caller,
+                fuel::ELEM
+                    .cost(1)
+                    .saturating_add(fuel::SCAN.cost(entry.path.len() as u64)),
+            )?;
+            if self
+                .lowest
+                .peek()
+                .is_some_and(|largest| entry.path >= largest.0.path)
+            {
+                return Ok(());
             }
-        } else {
-            self.lowest
-                .try_reserve(1)
-                .map_err(crate::runtime::host::fatal_host_error)?;
-            self.lowest.push(OrderedEntry(entry));
+        }
+        let entry_bytes = OutputBudget::line_bytes(&entry.path) as u128;
+        charge_heap_step(caller, self.lowest.len(), entry.path.len())?;
+        self.lowest
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        self.lowest.push(OrderedEntry(entry));
+        self.lowest_bytes += entry_bytes;
+        // Evict the largest entry while the remaining prefix still exceeds max_bytes,
+        // keeping at least one entry so `listing()` reports `truncated: true`.
+        while self.lowest.len() > 1 {
+            let Some(top) = self.lowest.peek() else {
+                break;
+            };
+            let top_bytes = OutputBudget::line_bytes(&top.0.path) as u128;
+            if self.lowest_bytes.saturating_sub(top_bytes) <= self.max_bytes {
+                break;
+            }
+            let top_path_len = top.0.path.len();
+            charge_heap_step(caller, self.lowest.len(), top_path_len)?;
+            if self.lowest.pop().is_none() {
+                break;
+            }
+            self.lowest_bytes = self.lowest_bytes.saturating_sub(top_bytes);
         }
         Ok(())
     }
@@ -184,6 +209,16 @@ impl WalkEntries {
         entries.extend(self.lowest.into_vec().into_iter().map(|entry| entry.0));
         Ok(entries)
     }
+}
+
+fn charge_heap_step(caller: &mut Caller<'_, StoreData>, len: usize, path_len: usize) -> Result<()> {
+    let log = u64::from((len as u64 + 1).max(2).ilog2()) + 1;
+    fuel::charge_host_fuel(
+        caller,
+        fuel::ELEM
+            .cost(log)
+            .saturating_add(fuel::SCAN.cost((path_len as u64).saturating_mul(log))),
+    )
 }
 pub(super) async fn tree(
     caller: &mut Caller<'_, StoreData>,
@@ -444,7 +479,9 @@ impl<'a> SearchResults<'a> {
         bytes: usize,
     ) -> Result<bool> {
         let count = self.matches.len() + self.files.len() + self.counts.len();
-        if count == self.options.limit || !self.output.reserve(caller, budget, bytes)? {
+        if self.options.limit.is_some_and(|limit| count == limit)
+            || !self.output.reserve(caller, budget, bytes)?
+        {
             self.truncated = true;
             return Ok(false);
         }
@@ -470,7 +507,7 @@ async fn walk(
         return Ok(Vec::new());
     }
     let tree = op == "tree";
-    let mut entries = WalkEntries::default();
+    let mut entries = WalkEntries::new(budget.max_bytes);
     let mut rules = IgnoreRules::default();
     let Some(inherited) =
         ancestor_ignores(caller, budget, root, op, start.origin, &mut rules).await?
@@ -815,7 +852,7 @@ pub(super) struct Options {
     exclude: Vec<String>,
     sensitive: bool,
     context: usize,
-    limit: usize,
+    limit: Option<usize>,
     mode: SearchMode,
 }
 impl Options {
@@ -845,8 +882,8 @@ impl Options {
             Some(v) => unbox_bool(caller, &v)?,
             None => true,
         };
-        let context = option_number(caller, val, "context", 0, 0, 1000)?;
-        let limit = option_number(caller, val, "limit", MAX_RESULTS, 1, MAX_RESULTS)?;
+        let context = option_number(caller, val, "context", 0, 1000)?.unwrap_or(0);
+        let limit = option_number(caller, val, "limit", 1, u32::MAX as usize)?;
         Ok(Self {
             path,
             mode,
@@ -855,6 +892,24 @@ impl Options {
             limit,
             include: patterns(caller, budget, val, "include")?,
             exclude: patterns(caller, budget, val, "exclude")?,
+        })
+    }
+
+    pub(super) fn request_meta(&self, pattern: &str) -> Value {
+        let mode = match self.mode {
+            SearchMode::Matches => "matches",
+            SearchMode::Files => "files",
+            SearchMode::Counts => "counts",
+        };
+        json!({
+            "pattern": pattern,
+            "path": self.path,
+            "mode": mode,
+            "caseSensitive": self.sensitive,
+            "context": self.context,
+            "limit": self.limit,
+            "include": self.include,
+            "exclude": self.exclude,
         })
     }
 }
@@ -871,18 +926,17 @@ fn option_number(
     caller: &mut Caller<'_, StoreData>,
     obj: &Val,
     name: &str,
-    default: usize,
     min: usize,
     max: usize,
-) -> Result<usize> {
+) -> Result<Option<usize>> {
     let Some(v) = present(caller, obj, name)? else {
-        return Ok(default);
+        return Ok(None);
     };
     let n = read_boxed_number(caller, &v, name)?;
     if !n.is_finite() || n.fract() != 0.0 || n < min as f64 || n > max as f64 {
         bail!("code.search: {name} must be an integer between {min} and {max}");
     }
-    Ok(n as usize)
+    Ok(Some(n as usize))
 }
 fn patterns(
     caller: &mut Caller<'_, StoreData>,
@@ -913,7 +967,7 @@ fn listing(
 ) -> Result<Value> {
     let mut output = OutputBudget::new();
     let mut values = Vec::new();
-    for entry in entries.iter().take(MAX_RESULTS) {
+    for entry in entries {
         if !output.reserve(caller, budget, OutputBudget::line_bytes(&entry.path))? {
             break;
         }

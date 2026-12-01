@@ -39,6 +39,7 @@ pub struct ClassGuardLayout {
 #[derive(Default, Clone, Debug)]
 pub struct SymbolTable {
     pub(crate) field_lookup_function: Option<u32>,
+    pub(crate) number_remainder_function: Option<u32>,
     pub(crate) resultless_functions: BTreeSet<u32>,
     /// Declared defaults of a host function's Wasm parameters, by position.
     host_parameter_defaults: BTreeMap<u32, Vec<Option<crate::DefaultValue>>>,
@@ -46,7 +47,14 @@ pub struct SymbolTable {
     pub runtime_generic_functions: BTreeSet<MangledName>,
     pub field_guard_targets: BTreeMap<u32, Type>,
     pub type_descriptor_functions: BTreeMap<Type, u32>,
+    pub type_descriptor_decoders: BTreeMap<Type, u32>,
     pub type_descriptor_globals: BTreeMap<Type, u32>,
+    /// The global caching each tagged template site's template object, keyed
+    /// by its `TemplateObject` node (`codegen::template_objects`).
+    pub template_object_globals: BTreeMap<ExprId, u32>,
+    /// The JSON Schema each descriptor type carries, for the types that have
+    /// one (`codegen::descriptor_schema`).
+    pub descriptor_schemas: BTreeMap<Type, String>,
     types: BTreeMap<MangledName, u32>,
     funcs: BTreeMap<MangledName, u32>,
     globals: BTreeMap<MangledName, u32>,
@@ -56,8 +64,13 @@ pub struct SymbolTable {
     /// their declaration precedes.
     class_declaration_flags: BTreeMap<usize, Vec<u32>>,
     intrinsic_type_indices: Option<IntrinsicTypeIndices>,
+    pub(crate) null_receiver_type: Option<u32>,
     pub(crate) this_environment_type: Option<u32>,
     pub(crate) call_metadata_type: Option<u32>,
+    /// `$generic_environment`, the wrapper a generic closure's environment
+    /// carries its per-call descriptors in (`generic_binding`).
+    pub(crate) generic_environment_type: Option<u32>,
+    pub(crate) generic_rebind: Option<crate::codegen::generic_binding::RebindHelper>,
     pub(crate) function_argument_metadata: BTreeMap<MangledName, String>,
     // Per-class WasmGC artifacts, keyed by the class's mangled name. Classes are
     // nominal (one struct type each), unlike arity-shared object subtypes.
@@ -74,13 +87,14 @@ pub struct SymbolTable {
     /// Wasm fn index of a class method's closure-ABI adapter, for the per-instance
     /// method closures placed in the object-fields payload (interface-typed dispatch).
     class_method_adapter_func_idx: BTreeMap<(MangledName, String), u32>,
+    /// Wasm fn index of an adapting thunk placed in an inherited vtable slot
+    /// whose calling convention differs from the overriding method's own.
+    class_vtable_thunk_func_idx: BTreeMap<VtableThunkKey, u32>,
     /// Vtable slot index (4 + declaration position) of a class method, for static
     /// `call_ref` dispatch; keyed for every class in the method's inheritance chain.
     class_method_slot: BTreeMap<(MangledName, String), u32>,
     /// Methods whose current callable value lives in the mutable instance payload.
     class_payload_methods: BTreeSet<(MangledName, String)>,
-    /// Member names this module may write through a structural alias.
-    rewritable_members: crate::codegen::classes::RewritableMembers,
     /// Wasm fn-type index of a class method's signature, for the `call_ref`.
     class_method_sig: BTreeMap<(MangledName, String), u32>,
     /// Physical Wasm signature of a class method's vtable slot, keyed for every
@@ -92,6 +106,11 @@ pub struct SymbolTable {
     /// Struct slot index (4 + declaration position) of a class field, for
     /// `struct.get`/`struct.set` on a class-typed receiver.
     class_field_slot: BTreeMap<(MangledName, String), u32>,
+    /// Sorted names of abstract properties whose narrowing check is declared by
+    /// this class. Each entry occupies a fixed tail slot in this class's
+    /// context-row environment so instance field guards survive dynamic field
+    /// insertion and are available before/during/after construction.
+    class_abstract_guard_slots: BTreeMap<MangledName, Vec<String>>,
     /// Read guards, keyed by `(class, field)`. See [`crate::FieldNarrowingCheck`].
     class_field_narrowing_check: BTreeMap<(MangledName, String), crate::FieldNarrowingCheck>,
     /// Constructor field-setup steps (parameter-property copies then own-field
@@ -131,9 +150,19 @@ pub struct SymbolTable {
     /// The JavaScript string form of each static-dispatch interface's binding,
     /// which names the object the binding reads as when used as a value.
     static_value_tags: BTreeMap<MangledName, String>,
+    /// Static-dispatch bindings keyed by the binding's own mangled name, so a
+    /// user global whose type is a static-dispatch interface still reads its
+    /// own Wasm global rather than the host binding's value.
+    static_binding_tags: BTreeMap<MangledName, String>,
     /// Physical signature of each Direct/Static-dispatch interface wrapper,
     /// keyed by its `iface#method` dispatch key.
     iface_method_abi: BTreeMap<MangledName, MethodSlotAbi>,
+    /// Authored (pre-widening) parameter types of local/imported functions and
+    /// class methods, keyed by their mangled symbol name.
+    authored_fn_param_types: BTreeMap<MangledName, Vec<Type>>,
+    /// Authored (pre-widening) parameter types of local closures, keyed by
+    /// closure `ExprId`.
+    authored_closure_param_types: BTreeMap<crate::ExprId, Vec<Type>>,
     // Members declared `intrinsic` — codegen emits them inline; nothing imports.
     intrinsic_members: BTreeSet<MangledName>,
 }
@@ -152,20 +181,64 @@ pub struct TopLevelFn {
 /// slot, or a Direct/Static-dispatch interface wrapper — captured where the
 /// signature is built rather than re-derived at each call site.
 ///
-/// A class slot's signature belongs to the ancestor that introduced it, and
-/// erases class types and type variables (see
-/// [`slot_value_type`](SymbolTable::slot_value_type)), so it can differ from
-/// what an overriding method declares; an interface wrapper's signature erases
+/// Each class method slot carries the erased parameter convention of the
+/// declaration introducing that physical slot (originating declaration or a
+/// convention-changing override) while preserving the originating slot's
+/// return representation (`ret`) and monotonic `$types` flag (`types`); see
+/// [`slot_value_type`](SymbolTable::slot_value_type). Interface wrappers erase
 /// the interface's type parameters the same way. Call sites coerce arguments
 /// into [`params`](Self::params) and cast [`ret`](Self::ret) back to the
-/// call-site type; an overriding body binds `params` and returns `ret`
-/// whatever its own annotations say.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// call-site type; a method body binds `params` and returns `ret` whatever its
+/// own annotations say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MethodSlotAbi {
     /// User parameters; the leading `self` is excluded.
     pub params: Vec<ValType>,
+    /// For slots whose parameters are concrete Wasm types (interface wrappers),
+    /// whether each parameter's type is a rest-parameter function (`(...x) => R`).
+    /// Empty for erased class method vtable slots.
+    pub rest_function_params: Vec<bool>,
+    /// Whether the last entry of `params` is a packed rest `$Array`.
+    pub has_rest: bool,
     /// `None` for a void slot.
     pub ret: Option<ValType>,
+    /// Whether the originating slot's return type is a rest-parameter function
+    /// type (`Type::Function { has_rest: true, .. }`). Preserved across class
+    /// method overrides alongside `ret`.
+    pub ret_rest_function: bool,
+    /// Whether the slot takes a trailing `$types` environment after its
+    /// parameters: a class method slot declared or overridden by a generic
+    /// method, whose descendants all keep it.
+    pub types: bool,
+}
+
+impl MethodSlotAbi {
+    /// Whether two declarations of the same class method share a vtable
+    /// calling convention (parameter count, rest packing, and `$types`).
+    pub(crate) fn same_convention(&self, other: &Self) -> bool {
+        self.params.len() == other.params.len()
+            && self.has_rest == other.has_rest
+            && self.types == other.types
+    }
+
+    pub(crate) fn param_is_rest_function(&self, index: usize) -> bool {
+        self.rest_function_params
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+    }
+}
+
+/// Identifies a vtable-slot adapting thunk so local subclasses inheriting an
+/// override reuse one emitted function per `(owner, method, accessor, slot convention)`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct VtableThunkKey {
+    pub owner: MangledName,
+    pub method: String,
+    pub accessor: Option<crate::AccessorKind>,
+    pub arity: usize,
+    pub has_rest: bool,
+    pub types: bool,
 }
 
 /// Whether a type occupies the erased (boxed) object slot rather than its own
@@ -206,6 +279,11 @@ pub(crate) fn may_hold_null(ty: &Type) -> bool {
         | Type::Unknown
         | Type::TypeVar(_)
         | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        | Type::Intersection(_)
         | Type::AliasRef { .. } => true,
         Type::Union(members) => members.iter().any(may_hold_null),
         _ => false,
@@ -369,6 +447,10 @@ impl SymbolTable {
             .copied()
     }
 
+    pub(crate) fn class_vtable_thunk_func_idx(&self, key: &VtableThunkKey) -> Option<u32> {
+        self.class_vtable_thunk_func_idx.get(key).copied()
+    }
+
     pub fn class_method_slot(&self, class: &MangledName, method: &str) -> Option<u32> {
         self.class_method_slot
             .get(&(class.clone(), method.to_string()))
@@ -395,10 +477,30 @@ impl SymbolTable {
         self.class_ctor_abi.get(class).map(Vec::as_slice)
     }
 
+    pub fn class_ctor_param_types(&self, class: &MangledName) -> &[crate::Type] {
+        self.top_level_fn(&crate::mangle::extend(class, "constructor"))
+            .map_or(&[], |ctor| ctor.params.as_slice())
+    }
+
     pub fn class_field_slot(&self, class: &MangledName, field: &str) -> Option<u32> {
         self.class_field_slot
             .get(&(class.clone(), field.to_string()))
             .copied()
+    }
+
+    pub fn class_abstract_guard_slot(&self, class: &MangledName, field: &str) -> Option<u32> {
+        let fields = self.class_abstract_guard_slots.get(class)?;
+        fields
+            .binary_search_by(|name| name.as_str().cmp(field))
+            .ok()
+            .and_then(|idx| u32::try_from(idx).ok())
+    }
+
+    pub fn class_abstract_guard_count(&self, class: &MangledName) -> u32 {
+        self.class_abstract_guard_slots
+            .get(class)
+            .and_then(|fields| u32::try_from(fields.len()).ok())
+            .unwrap_or(0)
     }
 
     /// `None` for every ordinary field. See [`crate::FieldNarrowingCheck`].
@@ -614,6 +716,10 @@ impl SymbolTable {
             .insert((class, method), idx);
     }
 
+    pub(crate) fn record_class_vtable_thunk_func(&mut self, key: VtableThunkKey, idx: u32) {
+        self.class_vtable_thunk_func_idx.insert(key, idx);
+    }
+
     pub fn record_class_method_slot(&mut self, class: MangledName, method: String, slot: u32) {
         self.class_method_slot.insert((class, method), slot);
     }
@@ -649,20 +755,6 @@ impl SymbolTable {
         self.class_payload_methods.insert((class, method));
     }
 
-    pub(crate) fn record_rewritable_members(
-        &mut self,
-        members: crate::codegen::classes::RewritableMembers,
-    ) {
-        self.rewritable_members = members;
-    }
-
-    /// A payload method, local or imported, that this module may overwrite
-    /// through a structural alias, so a direct call must read the payload rather
-    /// than the class vtable. Every other call keeps the cheaper vtable dispatch.
-    pub fn is_rewritable_class_method(&self, class: &MangledName, method: &str) -> bool {
-        self.rewritable_members.includes(method) && self.is_class_payload_method(class, method)
-    }
-
     pub fn record_class_method_sig(&mut self, class: MangledName, method: String, sig: u32) {
         self.class_method_sig.insert((class, method), sig);
     }
@@ -692,6 +784,18 @@ impl SymbolTable {
 
     pub fn record_class_field_slot(&mut self, class: MangledName, field: String, slot: u32) {
         self.class_field_slot.insert((class, field), slot);
+    }
+
+    pub fn record_class_abstract_guard_slots(
+        &mut self,
+        class: MangledName,
+        mut fields: Vec<String>,
+    ) {
+        if !fields.is_empty() {
+            fields.sort();
+            fields.dedup();
+            self.class_abstract_guard_slots.insert(class, fields);
+        }
     }
 
     pub fn record_class_field_setup(&mut self, class: MangledName, setup: Vec<FieldSetup>) {
@@ -968,6 +1072,14 @@ impl SymbolTable {
         self.static_value_tags.get(iface).map(String::as_str)
     }
 
+    pub fn record_static_binding_tag(&mut self, binding: MangledName, tag: String) {
+        self.static_binding_tags.insert(binding, tag);
+    }
+
+    pub fn static_binding_tag(&self, binding: &MangledName) -> Option<&str> {
+        self.static_binding_tags.get(binding).map(String::as_str)
+    }
+
     pub fn iface_dispatch(&self, iface: &MangledName) -> Option<Dispatch> {
         self.iface_dispatch.get(iface).copied()
     }
@@ -978,6 +1090,24 @@ impl SymbolTable {
 
     pub fn iface_method_abi(&self, method_key: &MangledName) -> Option<&MethodSlotAbi> {
         self.iface_method_abi.get(method_key)
+    }
+
+    pub fn record_authored_fn_param_types(&mut self, mangled: MangledName, params: Vec<Type>) {
+        self.authored_fn_param_types.insert(mangled, params);
+    }
+
+    pub fn authored_fn_param_types(&self, mangled: &MangledName) -> Option<&[Type]> {
+        self.authored_fn_param_types.get(mangled).map(Vec::as_slice)
+    }
+
+    pub fn record_authored_closure_param_types(&mut self, id: crate::ExprId, params: Vec<Type>) {
+        self.authored_closure_param_types.insert(id, params);
+    }
+
+    pub fn authored_closure_param_types(&self, id: crate::ExprId) -> Option<&[Type]> {
+        self.authored_closure_param_types
+            .get(&id)
+            .map(Vec::as_slice)
     }
 
     pub fn record_intrinsic_member(&mut self, mangled: MangledName) {
@@ -993,7 +1123,7 @@ impl SymbolTable {
         Ok(match ty {
             Type::Number | Type::NumberLiteral(_) => ValType::F64,
             Type::Boolean | Type::BooleanLiteral(_) => ValType::I32,
-            Type::String | Type::StringLiteral(_) => {
+            Type::String | Type::StringLiteral(_) | Type::TemplateLiteral { .. } => {
                 let idx = self.string_type_idx().ok_or_else(|| crate::codegen::internal_failure("Type::String requires the intrinsic types to be declared (declare_intrinsic_types)"))?;
                 ValType::Ref(RefType {
                     nullable: false,
@@ -1008,16 +1138,13 @@ impl SymbolTable {
                 })
             }
             Type::Object { .. } => {
-                // All objects lower to `$ObjectShape` (not the arity-specific subtype):
-                // sibling per-arity subtypes are not Wasm subtypes of each other, so
-                // width subtyping and object-only unions require `$ObjectShape` as the
-                // common supertype.
+                // Structural views preserve built-in carriers as well as object shapes.
                 let idx = self
                     .intrinsic_type_indices()
                     .ok_or_else(|| {
                         crate::codegen::internal_failure("intrinsics declared by codegen entry")
                     })?
-                    .object_shape;
+                    .object;
                 ValType::Ref(RefType {
                     nullable: false,
                     heap_type: HeapType::Concrete(idx),
@@ -1048,6 +1175,11 @@ impl SymbolTable {
             }
             Type::TypeVar(_)
             | Type::GenericParam { .. }
+            | Type::KeyOf(_)
+            | Type::IndexedAccess { .. }
+            | Type::Mapped { .. }
+            | Type::Conditional { .. }
+            | Type::Intersection(_)
             | Type::Unknown
             | Type::NonPrimitive
             | Type::Void => {
@@ -1127,26 +1259,23 @@ impl SymbolTable {
                 let first_lowering = *lowered.first().ok_or_else(|| {
                     crate::codegen::internal_failure("Type::Union holds ≥2 members")
                 })?;
-                if lowered.iter().all(|&lowering| lowering == first_lowering) {
+                // Function members may accept a closure through an adapter (fewer
+                // parameters, defaults, or a different return convention). Keep
+                // the original closure in the universal slot until a call selects
+                // its signature, even when every member has the same Wasm layout.
+                let has_function = members
+                    .iter()
+                    .any(|member| matches!(member.lowered(), Type::Function { .. }));
+                if !has_function && lowered.iter().all(|&lowering| lowering == first_lowering) {
                     return Ok(first_lowering);
                 }
-                // Object-only union → `$ObjectShape`; mixed union → `$Object`.
-                let all_object_or_null = members
-                    .iter()
-                    .all(|m| matches!(m.lowered(), Type::Object { .. } | Type::Null));
-                let heap_idx = if all_object_or_null {
-                    self.intrinsic_type_indices()
-                        .ok_or_else(|| {
-                            crate::codegen::internal_failure("intrinsics declared by codegen entry")
-                        })?
-                        .object_shape
-                } else {
-                    self.intrinsic_type_indices()
-                        .ok_or_else(|| {
-                            crate::codegen::internal_failure("intrinsics declared by codegen entry")
-                        })?
-                        .object
-                };
+                // Structural members may carry built-ins, so unions share the universal slot.
+                let heap_idx = self
+                    .intrinsic_type_indices()
+                    .ok_or_else(|| {
+                        crate::codegen::internal_failure("intrinsics declared by codegen entry")
+                    })?
+                    .object;
                 // Nullable iff some member *lowers* nullable, not iff one is
                 // spelled `null`: a `TypeVar`, `GenericParam`, `unknown`, or an
                 // unrecorded `ClassRef` can hold null after instantiation
@@ -1296,7 +1425,10 @@ impl SymbolTable {
         &self,
         ty: &Type,
     ) -> Result<ValType, crate::compiler_error::CompilerFailure> {
-        if matches!(ty, Type::String | Type::StringLiteral(_)) {
+        if matches!(
+            ty,
+            Type::String | Type::StringLiteral(_) | Type::TemplateLiteral { .. }
+        ) {
             let idx = self.raw_string_type_idx().ok_or_else(|| crate::codegen::internal_failure("Type::String requires the intrinsic types to be declared (declare_intrinsic_types)"))?;
             return Ok(ValType::Ref(RefType {
                 nullable: false,
@@ -1314,15 +1446,16 @@ impl SymbolTable {
     }
 }
 
-/// Names of a validator key's type arguments when every one is a generic
-/// parameter, so one validator serves each instantiation.
+/// Names of a validator key's type arguments when every one is a distinct
+/// generic parameter, so one validator serves each instantiation.
 fn generic_parameter_names(args: &[Type]) -> Option<Vec<String>> {
     if args.is_empty() {
         return None;
     }
+    let mut seen = BTreeSet::new();
     args.iter()
         .map(|arg| match arg {
-            Type::TypeVar(name) => Some(name.clone()),
+            Type::TypeVar(name) if seen.insert(name.as_str()) => Some(name.clone()),
             _ => None,
         })
         .collect()

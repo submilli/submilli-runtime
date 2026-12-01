@@ -52,6 +52,10 @@ pub struct ExecuteResponse {
     /// `@mcp/<server>` discovery notices (dropped/degraded tools). Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discovery_warnings: Vec<String>,
+    /// What the run cost. Omitted when it made no model call and no package
+    /// reported. The HTTP API returns it; MCP does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<submilli_shared::cost::RunCost>,
 }
 
 impl ExecuteResponse {
@@ -61,6 +65,7 @@ impl ExecuteResponse {
             console: self.console.clone(),
             error: self.error.clone(),
             discovery_warnings: self.discovery_warnings.clone(),
+            cost: self.cost.clone(),
         }
     }
 }
@@ -226,7 +231,7 @@ pub(crate) async fn one_shot(
             vfs_source: VfsSource::Rest,
             run_entry,
             idempotency_key: None,
-            tools: None,
+            suspension: None,
         },
         records_last_run,
     )
@@ -272,20 +277,31 @@ pub(crate) struct ExecuteInputs<'a> {
     pub run_entry: &'static str,
     /// The session API's `Idempotency-Key`; `None` for an unkeyed run.
     pub idempotency_key: Option<&'a str>,
-    /// The session's application tools, for a session run that may suspend at a
-    /// tool call. MCP and one-shot runs have none.
-    pub tools: Option<RunTools>,
+    /// What a session run that may suspend runs with: its application tools and
+    /// its approver. MCP and one-shot runs have none.
+    pub suspension: Option<RunSuspension>,
 }
 
-/// What a run that may suspend at an application tool call runs with.
+/// What a run that may suspend, at an application tool call or at a call its
+/// Blueprint asks about, runs with.
+pub(crate) struct RunSuspension {
+    /// The session's application tools, when it declared any.
+    pub tools: Option<RunTools>,
+    /// Decides a call an `ask-human` or `ask-admin` rule matches by suspending
+    /// the run until the harness, or an administrator, answers.
+    pub approvals: Option<Arc<dyn interpreter::runtime::ApprovalProvider>>,
+    /// Fires when the run's registry entry is cancelled. Taken by the core, which
+    /// cancels through it instead of registering the run with the app.
+    pub cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+/// The session's application tools, as a run that may suspend at a tool call
+/// runs with them.
 pub(crate) struct RunTools {
     /// The session's `@tools` package.
     pub package: Arc<runner::ToolsPackage>,
     /// Answers each call by suspending the run until the harness resumes it.
     pub provider: Arc<dyn interpreter::runtime::ToolProvider>,
-    /// Fires when the run's registry entry is cancelled. Taken by the core, which
-    /// cancels through it instead of registering the run with the app.
-    pub cancel: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 /// Who opens a run's VFS, which also sets how the core audits a program that fails to
@@ -378,7 +394,10 @@ async fn execute_core_with(
         None
     };
     // A run that may suspend is cancelled through its own registry entry.
-    let cancel_requested = inputs.tools.as_mut().and_then(|tools| tools.cancel.take());
+    let cancel_requested = inputs
+        .suspension
+        .as_mut()
+        .and_then(|suspension| suspension.cancel.take());
     // An MCP request with no session has nowhere to keep a last run.
     let records_last_run = records_last_run && !inputs.session_id.is_empty();
     let outcome = prepare_and_run(state, inputs, cancel_requested).await;
@@ -487,8 +506,11 @@ pub(crate) async fn prepare_execution(
         vfs_source,
         run_entry: _,
         idempotency_key,
-        tools,
+        suspension,
     } = inputs;
+    let (tools, approval_provider) = suspension.map_or((None, None), |suspension| {
+        (suspension.tools, suspension.approvals)
+    });
     let audit = execution_audit.as_deref();
     let fail = |kind: ErrorKind, message: String| {
         Box::new(ExecuteOutcome::undispatched(failure_response(
@@ -511,7 +533,7 @@ pub(crate) async fn prepare_execution(
         )))
     };
 
-    let parsed = match runner::parse(code) {
+    let parsed = match runner::parse(state.front_end(), code) {
         Ok(parsed) => parsed,
         Err(error) => return Err(fail_to_parse(error.to_string())),
     };
@@ -635,6 +657,9 @@ pub(crate) async fn prepare_execution(
         http_client,
         mcp_transport,
         tool_provider: run_tools.as_ref().map(|tools| Arc::clone(&tools.provider)),
+        approval_provider,
+        // This server puts no question to a person: `ask` is unanswerable here.
+        ask_provider: None,
         session_kv,
         session_finalizers: match manager.finalizer_provider(session_id, &packages) {
             Ok(provider) => Some(provider),
@@ -642,6 +667,7 @@ pub(crate) async fn prepare_execution(
         },
         resource_use: Some(resource_use),
         cursor_keys: manager.cursor_keys(),
+        cost_blueprint: Some(Arc::clone(&blueprint)),
         llm_provider,
         llm_budget: Some(llm_budget),
         embedding_provider,
@@ -753,13 +779,10 @@ async fn live_world(
     })
 }
 
-/// Registers the session and marks activity at entry as well as at exit. The idle reaper
-/// is wall-clock and has no notion of an execution in flight, so a session that was
-/// already nearly idle when this call arrived would otherwise be reaped moments into the
-/// run, taking its idempotency reservation with it. This buys the program a full idle
-/// window rather than whatever was left of one; it does not make the run un-reapable,
-/// and an execution that outlasts `idle_timeout` on its own is still collected
-/// mid-flight. Session activity is committed before dispatch.
+/// Registers the session and marks activity at entry as well as at exit. Active HTTP
+/// session runs are also held in `RunRegistry`, which keeps the reaper from expiring
+/// their session mid-flight; refreshing activity at entry still protects callers such
+/// as MCP that run outside `RunRegistry`. Session activity is committed before dispatch.
 pub(crate) async fn open_session(
     state: &AppState,
     session_id: &str,
@@ -875,6 +898,7 @@ fn response_for_error(
             denial: None,
         }),
         discovery_warnings: Vec::new(),
+        cost: None,
     }
 }
 
@@ -897,6 +921,7 @@ pub(crate) fn internal_failure(
             denial: None,
         }),
         discovery_warnings: Vec::new(),
+        cost: None,
     }
 }
 
@@ -918,6 +943,7 @@ pub(crate) fn into_response(
         console,
         error,
         discovery_warnings: outcome.discovery_warnings.clone(),
+        cost: outcome.cost.clone(),
     }
 }
 

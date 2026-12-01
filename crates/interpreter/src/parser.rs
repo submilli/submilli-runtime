@@ -65,6 +65,7 @@ pub fn parse_checked(
     let mut p = Parser {
         source,
         tokens,
+        split_type_tokens: Vec::new(),
         file,
         pos: 0,
         ast: Ast::new(),
@@ -148,6 +149,7 @@ fn validate_token_stream(source: &str, tokens: &[Token], file: FileId) -> Result
 pub(crate) struct Parser<'a> {
     source: &'a str,
     tokens: Vec<Token>,
+    split_type_tokens: Vec<(usize, Token)>,
     file: FileId,
     pos: usize,
     ast: Ast,
@@ -421,9 +423,8 @@ impl<'a> Parser<'a> {
             None
         };
 
-        let implicit = !is_const
-            && ty.is_some()
-            && matches!(self.peek().kind, TokenKind::Semicolon | TokenKind::Comma);
+        let implicit =
+            !is_const && matches!(self.peek().kind, TokenKind::Semicolon | TokenKind::Comma);
         let value = if let (true, Some(name)) = (implicit, &name) {
             // `let x: T;` starts as `undefined`; the typechecker requires `T` to allow it.
             let value = parse_arena_result(
@@ -946,10 +947,10 @@ impl<'a> Parser<'a> {
             }
         }
 
-        // Constructor.
-        if self.peek_identifier_text_is("constructor")
-            && matches!(self.peek_at(1).kind, TokenKind::LeftParen)
-        {
+        // Constructor. A quoted `"constructor"` is the constructor too, as in
+        // JavaScript; a computed `["constructor"]` would be a method, but
+        // computed member names are not supported.
+        if self.peek_names_constructor() && matches!(self.peek_at(1).kind, TokenKind::LeftParen) {
             if let Some(span) = modifiers.static_span {
                 self.error_at_with_help(
                     span,
@@ -1368,33 +1369,38 @@ impl<'a> Parser<'a> {
         while !matches!(self.peek().kind, TokenKind::RightBrace | TokenKind::Eof)
             && !self.peek_starts_top_level_item()
         {
-            // Call signatures `(params): ret;` are stored under the sentinel name `@call`.
-            // The `@` prefix is not a valid identifier start, so collisions with user methods
-            // are impossible.
             let member_doc = self.take_leading_doc();
             if matches!(self.peek().kind, TokenKind::LeftParen) {
                 let open = self.advance();
-                let params = self.parse_param_list(false)?;
-                self.advance();
-                if !matches!(self.peek().kind, TokenKind::Colon) {
-                    self.error_at_peek("expected `:` and return type");
+                let (params, return_type) = self.parse_interface_signature_tail()?;
+                let end = self.finish_interface_member(return_type.span.end)?;
+                members.push(crate::InterfaceMember::CallSignature {
+                    params,
+                    return_type,
+                    span: self.span(open.span.start, end),
+                    doc: member_doc,
+                });
+                continue;
+            }
+            if self.peek_is_construct_signature() {
+                let keyword = self.advance();
+                let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
+                    self.parse_generic_param_list()?
+                } else {
+                    Vec::new()
+                };
+                if !matches!(self.peek().kind, TokenKind::LeftParen) {
+                    self.error_at_peek("expected `(` after construct signature type parameters");
                     return None;
                 }
                 self.advance();
-                let return_type = self.parse_type_annotation()?;
+                let (params, return_type) = self.parse_interface_signature_tail()?;
                 let end = self.finish_interface_member(return_type.span.end)?;
-                let span = self.span(open.span.start, end);
-                let sentinel = Ident {
-                    name: "@call".to_string(),
-                    span: open.span,
-                };
-                members.push(crate::InterfaceMember::Method {
-                    name: sentinel,
-                    optional: false,
-                    generics: Vec::new(),
+                members.push(crate::InterfaceMember::ConstructSignature {
+                    generics,
                     params,
                     return_type,
-                    span,
+                    span: self.span(keyword.span.start, end),
                     doc: member_doc,
                 });
                 continue;
@@ -1541,6 +1547,7 @@ impl<'a> Parser<'a> {
         }
         Some(TypeAnnotation {
             kind: TypeAnnotationKind::Function {
+                generics: Default::default(),
                 params: fields,
                 return_type: Box::new(return_type),
             },
@@ -1574,7 +1581,7 @@ impl<'a> Parser<'a> {
         let kw = self.advance();
         let name = self.parse_type_decl_name("a", "type alias")?;
 
-        let generics: Vec<Ident> = if matches!(self.peek().kind, TokenKind::LessThan) {
+        let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
             self.parse_generic_param_list()?
         } else {
             Vec::new()
@@ -1944,11 +1951,13 @@ impl<'a> Parser<'a> {
                 let local_tok = self.advance();
                 let local_name = self.ident_from_token(&local_tok);
                 if matches!(self.peek().kind, TokenKind::Comma) {
-                    self.error_at_peek_with_help(
-                        "combining default and named imports is not supported",
-                        vec!["use two separate `import` statements".to_string()],
-                    );
-                    return None;
+                    self.advance();
+                    if !matches!(self.peek().kind, TokenKind::LeftBrace) {
+                        self.error_at_peek("expected `{` after namespace import followed by `,`");
+                        return None;
+                    }
+                    let (specs, _) = self.parse_specifier_list(SpecifierList::Import)?;
+                    return Some(ImportKind::NamespaceAndNamed { local_name, specs });
                 }
                 Some(ImportKind::Namespace { local_name })
             }
@@ -2006,9 +2015,8 @@ impl<'a> Parser<'a> {
 
     /// Parse a `{ a, b as c }` specifier list shared by `import` and re-`export`.
     /// `list` says whether the specifiers bind local names (an import) and names the
-    /// construct in diagnostics. Returns the specifiers (possibly
-    /// empty — callers reject empty with construct-specific help) and the span of
-    /// the opening brace.
+    /// construct in diagnostics. Returns the specifiers, which may be
+    /// empty, and the span of the opening brace.
     fn parse_specifier_list(
         &mut self,
         list: SpecifierList,
@@ -2142,9 +2150,40 @@ impl<'a> Parser<'a> {
         )
     }
 
+    /// The lexer already emits shifts as separate `>` tokens. Only `>=`
+    /// needs splitting in a type context; keep `=` at the cursor for the caller.
+    fn consume_type_close(&mut self) -> Option<Token> {
+        if matches!(self.peek().kind, TokenKind::GreaterThan) {
+            return Some(self.advance());
+        }
+        let original = self.peek().clone();
+        if !matches!(original.kind, TokenKind::GreaterEquals) {
+            return self.invariant_failure("type closing token must start with `>`");
+        }
+        let middle = original.span.start + 1;
+        let close = Token::new(
+            TokenKind::GreaterThan,
+            self.span(original.span.start, middle),
+        );
+        let remaining = Token::new(TokenKind::Equals, self.span(middle, original.span.end));
+        self.split_type_tokens.push((self.pos, original));
+        *self.tokens.get_mut(self.pos)? = remaining;
+        Some(close)
+    }
+
+    fn restore_type_tokens(&mut self, checkpoint: usize) {
+        for (index, original) in self.split_type_tokens.drain(checkpoint..).rev() {
+            // Splitting replaces tokens in place; the token vector never shrinks.
+            self.tokens[index] = original;
+        }
+    }
+
     fn parse_type_argument_list(&mut self) -> Option<(Vec<TypeAnnotation>, u32)> {
         let lt = self.advance();
-        if matches!(self.peek().kind, TokenKind::GreaterThan) {
+        if matches!(
+            self.peek().kind,
+            TokenKind::GreaterThan | TokenKind::GreaterEquals
+        ) {
             self.error_at(lt.span, "empty generic argument list `<>` is not allowed");
             return None;
         }
@@ -2154,13 +2193,16 @@ impl<'a> Parser<'a> {
             match self.peek().kind {
                 TokenKind::Comma => {
                     self.advance();
-                    if matches!(self.peek().kind, TokenKind::GreaterThan) {
-                        let gt = self.advance();
+                    if matches!(
+                        self.peek().kind,
+                        TokenKind::GreaterThan | TokenKind::GreaterEquals
+                    ) {
+                        let gt = self.consume_type_close()?;
                         return Some((args, gt.span.end));
                     }
                 }
-                TokenKind::GreaterThan => {
-                    let gt = self.advance();
+                TokenKind::GreaterThan | TokenKind::GreaterEquals => {
+                    let gt = self.consume_type_close()?;
                     return Some((args, gt.span.end));
                 }
                 _ => {
@@ -2193,9 +2235,12 @@ impl<'a> Parser<'a> {
         Some(name)
     }
 
-    fn parse_generic_param_list(&mut self) -> Option<Vec<Ident>> {
+    fn parse_generic_param_list(&mut self) -> Option<Vec<crate::TypeParameterAnnotation>> {
         let lt = self.advance();
-        if matches!(self.peek().kind, TokenKind::GreaterThan) {
+        if matches!(
+            self.peek().kind,
+            TokenKind::GreaterThan | TokenKind::GreaterEquals
+        ) {
             self.error_at(lt.span, "empty generic parameter list `<>` is not allowed");
             return None;
         }
@@ -2203,28 +2248,48 @@ impl<'a> Parser<'a> {
         loop {
             let name_tok = self.expect_identifier("expected generic parameter name")?;
             let name = self.ident_from_token(&name_tok);
+            let constraint = if matches!(self.peek().kind, TokenKind::Extends) {
+                self.advance();
+                Some(self.parse_type_annotation()?)
+            } else {
+                None
+            };
+            if matches!(self.peek().kind, TokenKind::Equals) {
+                let equals = self.advance();
+                self.error_at_with_help(equals.span, "generic type parameter defaults are not supported", vec!["remove the default and supply a type argument explicitly when inference cannot determine it".into()]);
+                self.parse_type_annotation()?;
+            }
             // A duplicate is reported and dropped, as `tsc` drops it: the first
             // parameter keeps the name, and the type arguments count against the
             // parameters that remain.
-            if generics.iter().any(|g: &Ident| g.name == name.name) {
+            if generics
+                .iter()
+                .any(|g: &crate::TypeParameterAnnotation| g.name == name.name)
+            {
                 self.error_at_with_help(
                     name.span,
                     format!("duplicate type parameter `{}`", name.name),
                     vec!["give each type parameter its own name".to_string()],
                 );
             } else {
-                generics.push(name);
+                generics.push(crate::TypeParameterAnnotation {
+                    ident: name,
+                    constraint,
+                });
             }
             match self.peek().kind {
                 TokenKind::Comma => {
                     self.advance();
-                    if matches!(self.peek().kind, TokenKind::GreaterThan) {
-                        self.advance();
+                    if matches!(
+                        self.peek().kind,
+                        TokenKind::GreaterThan | TokenKind::GreaterEquals
+                    ) {
+                        self.consume_type_close()?;
                         return Some(generics);
                     }
                 }
-                TokenKind::GreaterThan => {
-                    self.advance();
+                TokenKind::GreaterThan | TokenKind::GreaterEquals => {
+                    self.consume_type_close()?;
                     return Some(generics);
                 }
                 _ => {
@@ -2651,7 +2716,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    // Disambiguates C-style for and for-of via non-consuming lookahead for `of`.
+    // Disambiguates C-style for, for-in and for-of via non-consuming lookahead.
     fn parse_for(&mut self) -> Option<StmtId> {
         let kw = self.advance();
         // `for await (…)`: there are no promises to wait for, so name the
@@ -2676,11 +2741,264 @@ impl<'a> Parser<'a> {
         }
         self.advance();
 
+        if let Some(in_at) = self.scan_for_in_head() {
+            return self.parse_for_in_tail(kw, in_at);
+        }
         if self.scan_for_of_shape() {
             self.parse_for_of_tail(kw)
         } else {
             self.parse_c_for_tail(kw)
         }
+    }
+
+    /// The `in` token after a name or pattern, optionally preceded by `let` or
+    /// `const`. Recognize patterns too so their rejection names the loop syntax.
+    fn scan_for_in_head(&self) -> Option<usize> {
+        let binding_at = self.pos
+            + usize::from(matches!(
+                self.peek().kind,
+                TokenKind::Let | TokenKind::Const
+            ));
+        let in_at = match self.tokens.get(binding_at)?.kind {
+            TokenKind::Identifier => binding_at + 1,
+            TokenKind::LeftBracket => self.scan_past_balanced(
+                binding_at,
+                |k| matches!(k, TokenKind::LeftBracket),
+                |k| matches!(k, TokenKind::RightBracket),
+            )?,
+            TokenKind::LeftBrace => self.scan_past_balanced(
+                binding_at,
+                |k| matches!(k, TokenKind::LeftBrace),
+                |k| matches!(k, TokenKind::RightBrace),
+            )?,
+            _ => return None,
+        };
+        matches!(self.tokens.get(in_at)?.kind, TokenKind::In).then_some(in_at)
+    }
+
+    /// `for (k in obj)` iterates the keys of `obj` that `Object.keys` lists, and
+    /// none when `obj` is nullish. It becomes a `for-of` over those keys, with
+    /// `obj` held first so it runs once. A loop variable declared outside the
+    /// loop receives each key from a fresh binding the loop declares.
+    fn parse_for_in_tail(&mut self, kw: Token, in_at: usize) -> Option<StmtId> {
+        let binding_kind = match self.peek().kind {
+            TokenKind::Let => Some(crate::BindingKind::Let),
+            TokenKind::Const => Some(crate::BindingKind::Const),
+            _ => None,
+        };
+        if binding_kind.is_some() {
+            self.advance();
+        }
+        let name = if matches!(
+            self.peek().kind,
+            TokenKind::LeftBracket | TokenKind::LeftBrace
+        ) {
+            self.error_at_peek_with_help(
+                "the left-hand side of `for…in` cannot be a destructuring pattern",
+                vec![
+                    "use `for (const k in obj)` and read each value with `obj[k]`".to_string(),
+                    "or use `for (const [k, v] of Object.entries(obj))` for key-value pairs"
+                        .to_string(),
+                ],
+            );
+            self.pos = in_at;
+            None
+        } else {
+            let name_tok = self.advance();
+            Some(self.ident_from_token(&name_tok))
+        };
+        self.advance();
+
+        let object = self.parse_expression()?;
+        if !matches!(self.peek().kind, TokenKind::RightParen) {
+            self.error_at_peek("expected `)` after `for…in` object");
+            return None;
+        }
+        self.advance();
+        let body = self.parse_loop_body()?;
+        let body_span = parse_arena_result(self.ast.try_stmt(body), &mut self.fatal)?.span;
+        let loop_span = self.span(kw.span.start, body_span.end);
+
+        let Some(name) = name else {
+            // The diagnostic prevents compilation. Consume the whole invalid loop
+            // so recovery preserves sibling heads and enclosing braces, but do not
+            // infer its body without the rejected bindings. Keep the original body
+            // block in the arena so its destructuring declarations are lowered.
+            return parse_arena_result(
+                self.ast.try_push_stmt(Stmt {
+                    kind: StmtKind::Block(Vec::new()),
+                    span: loop_span,
+                }),
+                &mut self.fatal,
+            );
+        };
+
+        let held = self.hold_for_in_object(object)?;
+        let keys = self.for_in_keys(&held)?;
+        let (binding_kind, binding, body) = if let Some(kind) = binding_kind {
+            (kind, name, body)
+        } else {
+            let (key, body) = self.copy_key_to_outer(name, body, body_span)?;
+            (crate::BindingKind::Const, key, body)
+        };
+        let for_of = parse_arena_result(
+            self.ast.try_push_stmt(Stmt {
+                kind: StmtKind::ForOf {
+                    binding_kind,
+                    name: binding,
+                    ty: None,
+                    iter: keys,
+                    body,
+                },
+                span: loop_span,
+            }),
+            &mut self.fatal,
+        )?;
+        parse_arena_result(
+            self.ast.try_push_stmt(Stmt {
+                kind: StmtKind::Block(vec![held.statement, for_of]),
+                span: loop_span,
+            }),
+            &mut self.fatal,
+        )
+    }
+
+    /// For `for (k in obj)` with `k` declared outside the loop: the loop binds a
+    /// fresh key, and its body starts by copying that key into `k`. Nested
+    /// loops share the key's name: each copies before its body runs.
+    fn copy_key_to_outer(
+        &mut self,
+        outer: Ident,
+        body: StmtId,
+        body_span: Span,
+    ) -> Option<(Ident, StmtId)> {
+        let span = outer.span;
+        let key = Ident {
+            name: FOR_IN_KEY.to_string(),
+            span,
+        };
+        let key_expr = self.synthetic_expr(span, ExprKind::Identifier(key.clone()))?;
+        let copy = parse_arena_result(
+            self.ast.try_push_stmt(Stmt {
+                kind: StmtKind::Assign {
+                    target: outer,
+                    value: key_expr,
+                },
+                span,
+            }),
+            &mut self.fatal,
+        )?;
+        let body = parse_arena_result(
+            self.ast.try_push_stmt(Stmt {
+                kind: StmtKind::Block(vec![copy, body]),
+                span: body_span,
+            }),
+            &mut self.fatal,
+        )?;
+        Some((key, body))
+    }
+
+    /// `let #for_in_object = object;`, so the guard and `Object.keys` read one
+    /// evaluation. It is a `let`, never reassigned: a `const` alias of a
+    /// type-parameter value breaks the guard's narrowing (SUB-2171). `#` cannot
+    /// start a source identifier.
+    fn hold_for_in_object(&mut self, object: ExprId) -> Option<HeldForInObject> {
+        let span = parse_arena_result(self.ast.try_expr(object), &mut self.fatal)?.span;
+        let name = Ident {
+            name: FOR_IN_OBJECT.to_string(),
+            span,
+        };
+        let statement = parse_arena_result(
+            self.ast.try_push_stmt(Stmt {
+                kind: StmtKind::Let {
+                    name: name.clone(),
+                    ty: None,
+                    value: object,
+                    doc: None,
+                },
+                span,
+            }),
+            &mut self.fatal,
+        )?;
+        Some(HeldForInObject { name, statement })
+    }
+
+    /// `held === undefined || held === null ? [] : Object.keys(held)`, which
+    /// puts `held`'s span on every synthesized node so a diagnostic about it
+    /// points at the `for…in` object.
+    fn for_in_keys(&mut self, held: &HeldForInObject) -> Option<ExprId> {
+        let span = held.name.span;
+        let undefined = self.synthetic_expr(
+            span,
+            ExprKind::Identifier(Ident {
+                name: "undefined".to_string(),
+                span,
+            }),
+        )?;
+        self.ast.synthetic_undefined.insert(undefined);
+        let null = self.synthetic_expr(span, ExprKind::Null)?;
+        let is_undefined = self.held_equals(held, undefined)?;
+        let is_null = self.held_equals(held, null)?;
+        let cond = self.synthetic_expr(
+            span,
+            ExprKind::Binary {
+                op: BinOp::Or,
+                lhs: is_undefined,
+                rhs: is_null,
+            },
+        )?;
+        let none = self.synthetic_expr(span, ExprKind::ArrayLiteral { elements: vec![] })?;
+        let namespace = self.synthetic_expr(
+            span,
+            ExprKind::Identifier(Ident {
+                name: "Object".to_string(),
+                span,
+            }),
+        )?;
+        let callee = self.synthetic_expr(
+            span,
+            ExprKind::FieldAccess {
+                receiver: namespace,
+                name: Ident {
+                    name: "keys".to_string(),
+                    span,
+                },
+            },
+        )?;
+        let argument = self.synthetic_expr(span, ExprKind::Identifier(held.name.clone()))?;
+        let keys = self.synthetic_expr(
+            span,
+            ExprKind::Call {
+                callee,
+                type_args: None,
+                args: vec![argument],
+            },
+        )?;
+        self.synthetic_expr(
+            span,
+            ExprKind::Ternary {
+                cond,
+                then_: none,
+                else_: keys,
+            },
+        )
+    }
+
+    fn held_equals(&mut self, held: &HeldForInObject, other: ExprId) -> Option<ExprId> {
+        let object =
+            self.synthetic_expr(held.name.span, ExprKind::Identifier(held.name.clone()))?;
+        self.synthetic_expr(
+            held.name.span,
+            ExprKind::Binary {
+                op: BinOp::Eq,
+                lhs: object,
+                rhs: other,
+            },
+        )
+    }
+
+    fn synthetic_expr(&mut self, span: Span, kind: ExprKind) -> Option<ExprId> {
+        parse_arena_result(self.ast.try_push_expr(Expr { kind, span }), &mut self.fatal)
     }
 
     // Counts bracket/angle depth to skip past optional type annotations.
@@ -2692,10 +3010,10 @@ impl<'a> Parser<'a> {
         let (start, mut depth) = match self.peek_at(1).kind {
             TokenKind::Identifier => match self.peek_at(2).kind {
                 TokenKind::Identifier if self.peek_at_is_word(2, "of") => return true,
-                TokenKind::Colon => (3, 0i32),
+                TokenKind::Colon => (3, 0usize),
                 _ => return false,
             },
-            TokenKind::LeftBracket | TokenKind::LeftBrace => (2, 1i32),
+            TokenKind::LeftBracket | TokenKind::LeftBrace => (2, 1usize),
             _ => return false,
         };
         let mut i = start;
@@ -3404,6 +3722,29 @@ impl<'a> Parser<'a> {
             return Some((
                 None,
                 Some(crate::TypePredicateAnnotation {
+                    asserts: false,
+                    param,
+                    asserted: Some(asserted),
+                    span,
+                }),
+            ));
+        }
+        if self.starts_assertion(self.peek(), self.peek_at(1)) {
+            let start = self.advance().span.start;
+            let param_tok = self.advance();
+            let param = self.ident_from_token(&param_tok);
+            let asserted = if self.peek_identifier_text_is("is") {
+                self.advance();
+                Some(self.parse_type_annotation_in(type_pos)?)
+            } else {
+                None
+            };
+            let end = asserted.as_ref().map_or(param.span.end, |a| a.span.end);
+            let span = self.span(start, end);
+            return Some((
+                None,
+                Some(crate::TypePredicateAnnotation {
+                    asserts: true,
                     param,
                     asserted,
                     span,
@@ -3411,6 +3752,14 @@ impl<'a> Parser<'a> {
             ));
         }
         Some((Some(self.parse_type_annotation_in(type_pos)?), None))
+    }
+
+    /// `asserts` followed by a parameter name on the same line, as in tsc. A
+    /// type named `asserts` is still a type: `x: asserts` has no name after it.
+    fn starts_assertion(&self, first: &Token, second: &Token) -> bool {
+        self.token_is_word(first, "asserts")
+            && matches!(second.kind, TokenKind::Identifier)
+            && !self.source_has_line_break(first.span.end, second.span.start)
     }
 
     fn parse_type_annotation(&mut self) -> Option<TypeAnnotation> {
@@ -3464,6 +3813,16 @@ impl<'a> Parser<'a> {
         }
 
         let mut ty = match self.peek().kind {
+            TokenKind::TemplateHead(ref text) => self.parse_template_type(text.clone())?,
+            TokenKind::TemplateNoSubstitution(ref text) => {
+                let text = text.clone();
+                let token = self.advance();
+                TypeAnnotation {
+                    kind: TypeAnnotationKind::StringLiteral(text),
+                    span: token.span,
+                }
+            }
+
             // `typeof x` names the type of a *value*. Unlike `keyof` this is already a
             // reserved word (the `typeof x === "string"` guard uses it), so it needs no
             // contextual check — in type position it is only ever the operator. Built
@@ -3617,6 +3976,7 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::LeftBrace => self.parse_object_type_annotation()?,
+            TokenKind::LessThan => self.parse_generic_function_type_annotation()?,
             TokenKind::LeftParen if self.paren_at_opens_function_type(self.pos, type_pos) => {
                 self.parse_function_type_annotation()?
             }
@@ -3641,8 +4001,23 @@ impl<'a> Parser<'a> {
             }
             let open = self.advance();
             if !matches!(self.peek().kind, TokenKind::RightBracket) {
-                self.error_at(open.span, "expected `]` to close array type");
-                return None;
+                // `T[K]`, an indexed access type. The index is a whole type,
+                // unions included.
+                let index = self.parse_type_annotation()?;
+                if !matches!(self.peek().kind, TokenKind::RightBracket) {
+                    self.error_at(open.span, "expected `]` to close indexed access type");
+                    return None;
+                }
+                let close = self.advance();
+                let span = self.span(ty.span.start, close.span.end);
+                ty = TypeAnnotation {
+                    kind: TypeAnnotationKind::IndexedAccess {
+                        object: Box::new(ty),
+                        index: Box::new(index),
+                    },
+                    span,
+                };
+                continue;
             }
             let close = self.advance();
             let span = self.span(ty.span.start, close.span.end);
@@ -3768,6 +4143,22 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// `<T extends C>(x: T) => T`: a function type with its own type parameters.
+    fn parse_generic_function_type_annotation(&mut self) -> Option<TypeAnnotation> {
+        let start = self.peek().span.start;
+        let generics = self.parse_generic_param_list()?;
+        if !matches!(self.peek().kind, TokenKind::LeftParen) {
+            self.error_at_peek("expected `(` after the type parameters of a function type");
+            return None;
+        }
+        let mut function = self.parse_function_type_annotation()?;
+        if let TypeAnnotationKind::Function { generics: own, .. } = &mut function.kind {
+            *own = generics;
+        }
+        function.span = self.span(start, function.span.end);
+        Some(function)
+    }
+
     // Param names are required — bare `(T, U) => R` is rejected.
     fn parse_function_type_annotation(&mut self) -> Option<TypeAnnotation> {
         let open = self.advance();
@@ -3781,6 +4172,7 @@ impl<'a> Parser<'a> {
         let end = return_type.span.end;
         Some(TypeAnnotation {
             kind: TypeAnnotationKind::Function {
+                generics: Default::default(),
                 params,
                 return_type: Box::new(return_type),
             },
@@ -4001,6 +4393,33 @@ impl<'a> Parser<'a> {
         Some(())
     }
 
+    fn parse_template_type(&mut self, text: String) -> Option<TypeAnnotation> {
+        let head = self.advance();
+        let mut parts = vec![text];
+        let mut substitutions = Vec::new();
+        loop {
+            substitutions.push(self.parse_type_annotation()?);
+            let token = self.advance();
+            match token.kind {
+                TokenKind::TemplateMiddle(text) => parts.push(text),
+                TokenKind::TemplateTail(text) => {
+                    parts.push(text);
+                    return Some(TypeAnnotation {
+                        kind: TypeAnnotationKind::TemplateLiteral {
+                            parts,
+                            substitutions,
+                        },
+                        span: self.span(head.span.start, token.span.end),
+                    });
+                }
+                _ => {
+                    self.error_at_peek("expected template type continuation");
+                    return None;
+                }
+            }
+        }
+    }
+
     fn parse_index_signature(&mut self, readonly: bool) -> Option<crate::IndexSignatureAnnotation> {
         let open = self.advance();
         let parameter = self.expect_property_ident("expected index parameter name")?;
@@ -4010,11 +4429,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         self.advance();
-        if !self.peek_identifier_text_is("string") {
-            self.error_at_peek("index signatures require string keys; use `[key: string]: V`");
-            return None;
-        }
-        self.advance();
+        let key = self.parse_type_annotation()?;
         if !matches!(self.peek().kind, TokenKind::RightBracket) {
             self.error_at_peek("expected `]` after string index key type");
             return None;
@@ -4027,6 +4442,7 @@ impl<'a> Parser<'a> {
         self.advance();
         let value = self.parse_type_annotation()?;
         Some(crate::IndexSignatureAnnotation {
+            key,
             span: self.span(open.span.start, value.span.end),
             value,
             readonly,
@@ -4035,8 +4451,22 @@ impl<'a> Parser<'a> {
 
     fn parse_object_type_annotation(&mut self) -> Option<TypeAnnotation> {
         let open = self.advance();
+        if matches!(self.peek().kind, TokenKind::LeftParen | TokenKind::LessThan) {
+            // A type literal containing just a call signature is a function type.
+            let mut signature = self.parse_type_literal_signature(open.span.start)?;
+            self.finish_type_member(signature.span.end, "expected `;`, `,`, or `}`")?;
+            if !matches!(self.peek().kind, TokenKind::RightBrace) {
+                self.error_at_peek(
+                    "additional members in a callable type literal require an interface",
+                );
+                return None;
+            }
+            let close = self.advance();
+            signature.span = self.span(open.span.start, close.span.end);
+            return Some(signature);
+        }
         let mut fields: Vec<TypeAnnotationField> = Vec::new();
-        let mut index = None;
+        let mut indexes = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RightBrace | TokenKind::Eof)
             && !self.peek_starts_top_level_item()
         {
@@ -4047,15 +4477,7 @@ impl<'a> Parser<'a> {
             } else if self.peek_is_construct_signature() {
                 self.reject_construct_signature()?;
             } else if matches!(self.peek().kind, TokenKind::LeftBracket) {
-                let signature = self.parse_index_signature(readonly)?;
-                if index.is_some() {
-                    self.error_at_with_help(
-                        signature.span,
-                        "duplicate string index signature",
-                        vec![],
-                    );
-                }
-                index = Some(Box::new(signature));
+                indexes.push(self.parse_index_signature(readonly)?);
             } else {
                 let field = self.parse_object_type_field(readonly, member_start)?;
                 if let Some(existing) = fields.iter().find(|f| f.name.name == field.name.name) {
@@ -4077,7 +4499,7 @@ impl<'a> Parser<'a> {
         }
         let close = self.advance();
         Some(TypeAnnotation {
-            kind: TypeAnnotationKind::Object { index, fields },
+            kind: TypeAnnotationKind::Object { indexes, fields },
             span: self.span(open.span.start, close.span.end),
         })
     }
@@ -4147,6 +4569,22 @@ impl<'a> Parser<'a> {
             )
     }
 
+    /// The rest of a call or construct signature after its `(`: the parameters
+    /// and `: ret`.
+    fn parse_interface_signature_tail(
+        &mut self,
+    ) -> Option<(Vec<crate::ParamDecl>, crate::TypeAnnotation)> {
+        let params = self.parse_param_list(false)?;
+        self.advance();
+        if !matches!(self.peek().kind, TokenKind::Colon) {
+            self.error_at_peek("expected `:` and return type");
+            return None;
+        }
+        self.advance();
+        let return_type = self.parse_type_annotation()?;
+        Some((params, return_type))
+    }
+
     /// Only interfaces declare construct signatures, so one in a type literal (see
     /// `peek_is_construct_signature`) is diagnosed, then skipped rather than misread
     /// as a method named `new`.
@@ -4168,7 +4606,7 @@ impl<'a> Parser<'a> {
             self.error_at_peek("expected `(` after construct signature type parameters");
             return None;
         }
-        self.parse_object_type_method_signature(keyword.span.start)?;
+        self.parse_type_literal_signature(keyword.span.start)?;
         Some(())
     }
 
@@ -4184,12 +4622,12 @@ impl<'a> Parser<'a> {
         if optional {
             self.advance();
         }
-        let method = matches!(self.peek().kind, TokenKind::LeftParen);
+        let method = matches!(self.peek().kind, TokenKind::LeftParen | TokenKind::LessThan);
         let ty = if method {
             if readonly {
                 self.reject_readonly_modifier(self.readonly_modifier_span(member_start));
             }
-            self.parse_object_type_method_signature(name.span.start)?
+            self.parse_type_literal_signature(name.span.start)?
         } else {
             if !matches!(self.peek().kind, TokenKind::Colon) {
                 self.error_at_peek("expected `:` after field name");
@@ -4208,11 +4646,18 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `m(params): T` inside a type literal, spelled as the function-typed field
-    /// `m: (params) => T` — the two are interchangeable in a structural shape, and
-    /// interfaces already accept both spellings for the same member. `start` is the
-    /// member name's offset, so the annotation's span covers the name too.
-    fn parse_object_type_method_signature(&mut self, start: u32) -> Option<TypeAnnotation> {
+    /// Parse the function type of a method or anonymous call signature, starting
+    /// at its type parameters or opening parenthesis.
+    fn parse_type_literal_signature(&mut self, start: u32) -> Option<TypeAnnotation> {
+        let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
+            self.parse_generic_param_list()?
+        } else {
+            Vec::new()
+        };
+        if !matches!(self.peek().kind, TokenKind::LeftParen) {
+            self.error_at_peek("expected `(` after the type parameters of a method");
+            return None;
+        }
         self.advance();
         let params = self.parse_function_type_params()?;
         if !matches!(self.peek().kind, TokenKind::Colon) {
@@ -4224,6 +4669,7 @@ impl<'a> Parser<'a> {
         let end = return_type.span.end;
         Some(TypeAnnotation {
             kind: TypeAnnotationKind::Function {
+                generics,
                 params,
                 return_type: Box::new(return_type),
             },
@@ -4318,6 +4764,11 @@ impl<'a> Parser<'a> {
                 name: s.clone(),
                 span: tok.span,
             }
+        } else if let TokenKind::NumberLiteral(value) = &tok.kind {
+            Ident {
+                name: crate::runtime::number::format_number_js(*value),
+                span: tok.span,
+            }
         } else {
             self.ident_from_token(tok)
         }
@@ -4333,7 +4784,10 @@ impl<'a> Parser<'a> {
 
     fn expect_property_ident(&mut self, message: &str) -> Option<Ident> {
         if !is_property_name(&self.peek().kind)
-            && !matches!(self.peek().kind, TokenKind::StringLiteral(_))
+            && !matches!(
+                self.peek().kind,
+                TokenKind::StringLiteral(_) | TokenKind::NumberLiteral(_)
+            )
         {
             self.error_at_peek(message.to_string());
             return None;
@@ -4386,6 +4840,15 @@ impl<'a> Parser<'a> {
     /// `as` and `satisfies`, which lex as identifiers but continue an expression.
     fn peek_at_is_binary_word(&self, offset: usize) -> bool {
         self.peek_at_is_word(offset, "as") || self.peek_at_is_word(offset, "satisfies")
+    }
+
+    /// Whether the next token names `constructor`, bare or quoted.
+    fn peek_names_constructor(&self) -> bool {
+        if self.peek_identifier_text_is("constructor") {
+            return true;
+        }
+        matches!(self.peek().kind, TokenKind::StringLiteral(_))
+            && self.property_ident_from_token(self.peek()).name == "constructor"
     }
 
     fn peek_identifier_text_is(&self, expected: &str) -> bool {
@@ -4532,8 +4995,35 @@ impl<'a> Parser<'a> {
         match self.peek().kind {
             TokenKind::Identifier => matches!(self.peek_at(1).kind, TokenKind::Arrow),
             TokenKind::LeftParen => self.find_arrow_after_matching_paren(self.pos),
+            TokenKind::LessThan => self.generic_arrow_at(self.pos),
             _ => false,
         }
+    }
+
+    /// Whether `<` at `start` opens a generic arrow's type parameters, `<T>(x:
+    /// T) => x`, rather than a `<T>expr` cast: a name followed by `extends`, `,`
+    /// or `>`, then a parenthesized parameter list and `=>`.
+    fn generic_arrow_at(&self, start: usize) -> bool {
+        if !matches!(
+            self.tokens.get(start + 1).map(|t| &t.kind),
+            Some(TokenKind::Identifier)
+        ) || !matches!(
+            self.tokens.get(start + 2).map(|t| &t.kind),
+            Some(TokenKind::Extends | TokenKind::Comma | TokenKind::GreaterThan)
+        ) {
+            return false;
+        }
+        let Some(after) = self.scan_past_balanced(
+            start,
+            |k| matches!(k, TokenKind::LessThan),
+            |k| matches!(k, TokenKind::GreaterThan),
+        ) else {
+            return false;
+        };
+        matches!(
+            self.tokens.get(after).map(|t| &t.kind),
+            Some(TokenKind::LeftParen)
+        ) && self.find_arrow_after_matching_paren(after)
     }
 
     /// Reject an `async` that modifies a function, arrow or method, and keep a
@@ -4707,6 +5197,18 @@ impl<'a> Parser<'a> {
         {
             return self.scan_past_type_annotation_at_depth(start + 2, type_pos, depth + 1);
         }
+        if let (Some(first), Some(second)) = (self.tokens.get(start), self.tokens.get(start + 1))
+            && self.starts_assertion(first, second)
+        {
+            if self
+                .tokens
+                .get(start + 2)
+                .is_some_and(|t| self.token_is_word(t, "is"))
+            {
+                return self.scan_past_type_annotation_at_depth(start + 3, type_pos, depth + 1);
+            }
+            return Some(start + 2);
+        }
         // Leading `|` (prettier's multiline union format).
         let start = if matches!(
             self.tokens.get(start).map(|t| &t.kind),
@@ -4781,6 +5283,33 @@ impl<'a> Parser<'a> {
                     |k| matches!(k, TokenKind::RightBracket),
                 )?;
             }
+            // `<T>(x: T) => T`: skip the type parameters, then the function type.
+            TokenKind::LessThan => {
+                i = self.scan_past_balanced(
+                    i,
+                    |k| matches!(k, TokenKind::LessThan),
+                    |k| matches!(k, TokenKind::GreaterThan),
+                )?;
+                if !matches!(
+                    self.tokens.get(i).map(|t| &t.kind),
+                    Some(TokenKind::LeftParen)
+                ) {
+                    return None;
+                }
+                i = self.scan_past_balanced(
+                    i,
+                    |k| matches!(k, TokenKind::LeftParen),
+                    |k| matches!(k, TokenKind::RightParen),
+                )?;
+                if !matches!(self.tokens.get(i).map(|t| &t.kind), Some(TokenKind::Arrow)) {
+                    return None;
+                }
+                return self.scan_past_type_annotation_at_depth(
+                    i + 1,
+                    TypePos::Anywhere,
+                    depth + 1,
+                );
+            }
             // Same `(`-disambiguation `parse_type_array` uses, and it has to agree:
             // a function type carries its own `=>`, so everything after it is the
             // return type and the scan ends with that. Grouping parens instead fall
@@ -4809,7 +5338,15 @@ impl<'a> Parser<'a> {
             self.tokens.get(i).map(|t| &t.kind),
             Some(TokenKind::LeftBracket)
         ) {
-            i += 1;
+            if matches!(
+                self.tokens.get(i + 1).map(|t| &t.kind),
+                Some(TokenKind::RightBracket)
+            ) {
+                i += 2;
+                continue;
+            }
+            // `T[K]`: an indexed access type, whose index is a whole type.
+            i = self.scan_past_type_annotation_at_depth(i + 1, TypePos::Anywhere, depth + 1)?;
             if !matches!(
                 self.tokens.get(i).map(|t| &t.kind),
                 Some(TokenKind::RightBracket)
@@ -4829,7 +5366,9 @@ impl<'a> Parser<'a> {
         is_open: fn(&TokenKind) -> bool,
         is_close: fn(&TokenKind) -> bool,
     ) -> Option<usize> {
-        let mut depth: i32 = 1;
+        // At most one unmatched opening per token: depth is bounded by the
+        // token vector's length, so use its index type rather than a signed count.
+        let mut depth: usize = 1;
         let mut i = start + 1;
         while i < self.tokens.len() && depth > 0 {
             let token = self.tokens.get(i)?;
@@ -4848,6 +5387,16 @@ impl<'a> Parser<'a> {
 
     fn parse_arrow(&mut self) -> Option<ExprId> {
         let start_span = self.peek().span;
+        let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
+            let generics = self.parse_generic_param_list()?;
+            if !matches!(self.peek().kind, TokenKind::LeftParen) {
+                self.error_at_peek("expected `(` after the type parameters of an arrow function");
+                return None;
+            }
+            generics
+        } else {
+            Vec::new()
+        };
 
         let params = match self.peek().kind {
             TokenKind::Identifier => {
@@ -4912,6 +5461,7 @@ impl<'a> Parser<'a> {
         parse_arena_result(
             self.ast.try_push_expr(Expr {
                 kind: ExprKind::Arrow {
+                    generics,
                     params,
                     return_type,
                     type_predicate,
@@ -4928,17 +5478,17 @@ impl<'a> Parser<'a> {
     fn parse_function_expression(&mut self) -> Option<ExprId> {
         let kw = self.advance();
 
-        if matches!(self.peek().kind, TokenKind::LessThan) {
-            self.error_at_peek("generic function expressions are not supported");
-            return None;
-        }
-
         let self_name = if matches!(self.peek().kind, TokenKind::Identifier) {
             let name_tok = self.advance();
             self.reject_eval_or_arguments(name_tok.span);
             Some(self.ident_from_token(&name_tok))
         } else {
             None
+        };
+        let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
+            self.parse_generic_param_list()?
+        } else {
+            Vec::new()
         };
 
         if !matches!(self.peek().kind, TokenKind::LeftParen) {
@@ -5008,6 +5558,7 @@ impl<'a> Parser<'a> {
         let function = parse_arena_result(
             self.ast.try_push_expr(Expr {
                 kind: ExprKind::Arrow {
+                    generics,
                     params,
                     return_type,
                     type_predicate,
@@ -5324,10 +5875,12 @@ impl<'a> Parser<'a> {
             }
             let type_args = if matches!(self.peek().kind, TokenKind::LessThan) {
                 let saved_pos = self.pos;
+                let saved_splits = self.split_type_tokens.len();
                 let saved_diag_len = self.diagnostics.len();
                 if let Some(args) = self.try_parse_type_args_only() {
                     Some(args)
                 } else {
+                    self.restore_type_tokens(saved_splits);
                     self.pos = saved_pos;
                     self.diagnostics.truncate(saved_diag_len);
                     None
@@ -5456,15 +6009,33 @@ impl<'a> Parser<'a> {
                 // Speculatively parse; on failure restore state and let `parse_binary`
                 // treat `<` as a comparison.
                 TokenKind::LessThan => {
-                    if chain_parts.is_some() {
-                        // `a?.<T>()` not yet supported — terminate the chain.
+                    let saved_pos = self.pos;
+                    let saved_splits = self.split_type_tokens.len();
+                    let saved_diag_len = self.diagnostics.len();
+                    if let Some((_, parts)) = &mut chain_parts {
+                        if let Some(type_args) = self.try_parse_type_args_only()
+                            && matches!(self.peek().kind, TokenKind::LeftParen)
+                        {
+                            let mut part = self.parse_chain_call_tail(false)?;
+                            if let crate::ChainPart::Call {
+                                type_args: arguments,
+                                ..
+                            } = &mut part
+                            {
+                                *arguments = Some(type_args);
+                            }
+                            parts.push(part);
+                            continue;
+                        }
+                        self.restore_type_tokens(saved_splits);
+                        self.pos = saved_pos;
+                        self.diagnostics.truncate(saved_diag_len);
                         break;
                     }
-                    let saved_pos = self.pos;
-                    let saved_diag_len = self.diagnostics.len();
                     if let Some(call_id) = self.try_parse_generic_call_tail(expr) {
                         expr = call_id;
                     } else {
+                        self.restore_type_tokens(saved_splits);
                         self.pos = saved_pos;
                         self.diagnostics.truncate(saved_diag_len);
                         break;
@@ -5591,7 +6162,7 @@ impl<'a> Parser<'a> {
 
     fn parse_field_access_tail(&mut self, receiver: ExprId) -> Option<ExprId> {
         self.advance();
-        // Keywords are valid field names — `Foo.new(args)` is the canonical constructor call.
+        // Keywords are valid field names, as `ok.default` and `x.new` are.
         let name_tok = if is_property_name(&self.peek().kind) {
             self.advance()
         } else {
@@ -5676,7 +6247,10 @@ impl<'a> Parser<'a> {
         }
         self.advance();
 
-        if matches!(self.peek().kind, TokenKind::GreaterThan) {
+        if matches!(
+            self.peek().kind,
+            TokenKind::GreaterThan | TokenKind::GreaterEquals
+        ) {
             return None;
         }
 
@@ -5687,13 +6261,16 @@ impl<'a> Parser<'a> {
             match self.peek().kind {
                 TokenKind::Comma => {
                     self.advance();
-                    if matches!(self.peek().kind, TokenKind::GreaterThan) {
-                        self.advance();
+                    if matches!(
+                        self.peek().kind,
+                        TokenKind::GreaterThan | TokenKind::GreaterEquals
+                    ) {
+                        self.consume_type_close()?;
                         break;
                     }
                 }
-                TokenKind::GreaterThan => {
-                    self.advance();
+                TokenKind::GreaterThan | TokenKind::GreaterEquals => {
+                    self.consume_type_close()?;
                     break;
                 }
                 _ => return None,
@@ -5705,7 +6282,14 @@ impl<'a> Parser<'a> {
     fn parse_call_args(&mut self) -> Option<Vec<ExprId>> {
         let mut args = Vec::new();
         loop {
+            let spread = matches!(self.peek().kind, TokenKind::DotDotDot);
+            if spread {
+                self.advance();
+            }
             let arg = self.parse_expression()?;
+            if spread {
+                self.ast.call_spread_args.insert(arg);
+            }
             args.push(arg);
             match self.peek().kind {
                 TokenKind::Comma => {
@@ -5980,7 +6564,7 @@ impl<'a> Parser<'a> {
                 let tok = self.advance();
                 (self.ident_from_token(&tok), false)
             }
-            TokenKind::StringLiteral(_) => {
+            TokenKind::StringLiteral(_) | TokenKind::NumberLiteral(_) => {
                 let tok = self.advance();
                 (self.property_ident_from_token(&tok), false)
             }
@@ -5995,7 +6579,7 @@ impl<'a> Parser<'a> {
         // expression does not, so the arrow is an exact lowering. Checked before the
         // `:` branch and independently of `shorthandable`, because a keyword or string
         // key can name a method too.
-        if matches!(self.peek().kind, TokenKind::LeftParen) {
+        if matches!(self.peek().kind, TokenKind::LeftParen | TokenKind::LessThan) {
             let value = self.parse_method_shorthand_body(name.span)?;
             return Some(ObjectLiteralField { name, value });
         }
@@ -6025,6 +6609,15 @@ impl<'a> Parser<'a> {
     /// The `(params): R { … }` tail of an object-literal method, lowered to an arrow.
     /// `name_span` is the key's span, so the arrow spans the whole member.
     fn parse_method_shorthand_body(&mut self, name_span: Span) -> Option<ExprId> {
+        let generics = if matches!(self.peek().kind, TokenKind::LessThan) {
+            self.parse_generic_param_list()?
+        } else {
+            Vec::new()
+        };
+        if !matches!(self.peek().kind, TokenKind::LeftParen) {
+            self.error_at_peek("expected `(` after the type parameters of a method");
+            return None;
+        }
         self.advance();
 
         let params = if matches!(self.peek().kind, TokenKind::RightParen) {
@@ -6057,6 +6650,7 @@ impl<'a> Parser<'a> {
         parse_arena_result(
             self.ast.try_push_expr(Expr {
                 kind: ExprKind::Arrow {
+                    generics,
                     params,
                     return_type,
                     type_predicate,
@@ -6798,6 +7392,17 @@ fn mixed_logical_help(prev: BinOp, next: BinOp) -> String {
 
 const LOGICAL_AND_PREC: u8 = 2;
 
+/// The bindings a lowered `for…in` declares. `#` cannot start a source
+/// identifier, so neither can clash with a user's name.
+const FOR_IN_OBJECT: &str = "#for_in_object";
+const FOR_IN_KEY: &str = "#for_in_key";
+
+/// The `for…in` object, held in a variable so it is evaluated once.
+struct HeldForInObject {
+    name: Ident,
+    statement: StmtId,
+}
+
 /// One side of a loose comparison that is always nullish.
 #[derive(Clone, Copy)]
 struct NullishOperand {
@@ -7053,6 +7658,117 @@ mod tests {
     const F: FileId = FileId(0);
 
     #[test]
+    fn for_in_destructuring_reports_the_invalid_head() {
+        for declaration in ["let ", "const ", ""] {
+            for pattern in [
+                "[a, b]",
+                "{a, b}",
+                "[a, ...rest]",
+                "{a: [b]}",
+                "[a = 'x' in {}]",
+                "{a = (1 < 2)}",
+                "{['a']: a}",
+            ] {
+                let source = format!("for ({declaration}{pattern} in []) {{}}");
+                let (_, diagnostics) = parse_str(&source);
+                assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+                let diagnostic = diagnostics.first().expect("a pattern is invalid in for…in");
+                assert_eq!(
+                    diagnostic.message,
+                    "the left-hand side of `for…in` cannot be a destructuring pattern",
+                    "{source}: {diagnostics:?}"
+                );
+                assert_eq!(
+                    diagnostic.span.start as usize,
+                    source.find(pattern).unwrap()
+                );
+                assert!(diagnostic.help.iter().any(|h| h.contains("obj[k]")));
+                assert!(
+                    diagnostic
+                        .help
+                        .iter()
+                        .any(|h| h.contains("Object.entries(obj)"))
+                );
+                assert!(
+                    !diagnostics
+                        .iter()
+                        .any(|d| d.message.contains("initializer"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unfinished_for_in_patterns_report_syntax_errors() {
+        for source in ["for (let [a in []", "for (const {a in []", "for ([a"] {
+            let (_, diagnostics) = parse_str(source);
+            assert!(!diagnostics.is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn for_in_destructuring_recovery_preserves_loop_boundaries() {
+        for body in ["{}", "{ const [local] = [1]; break; }", ";"] {
+            let source = format!(
+                "function main(): void {{
+                    for (let [a] in []) {{ for (const [b] in {{}}) {body} }}
+                    for (const {{a}} in {{}}) {body}
+                    for (let [a] in []) for (const [b] in {{}}) {body}
+                    const after = 1;
+                }}"
+            );
+            let (ast, diagnostics) = parse_str(&source);
+            assert_eq!(diagnostics.len(), 5, "{source}: {diagnostics:?}");
+            assert!(
+                diagnostics.iter().all(|d| d.message
+                    == "the left-hand side of `for…in` cannot be a destructuring pattern")
+            );
+            let main = ast.try_stmt(ast.top_level[0]).unwrap();
+            let StmtKind::Function { body, .. } = main.kind else {
+                panic!("expected main function");
+            };
+            let StmtKind::Block(ref statements) = ast.try_stmt(body).unwrap().kind else {
+                panic!("expected function body");
+            };
+            assert_eq!(statements.len(), 4, "all sibling statements are preserved");
+            assert!(matches!(
+                ast.try_stmt(statements[3]).unwrap().kind,
+                StmtKind::Const { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn for_in_head_scanning_handles_deep_and_unfinished_patterns_iteratively() {
+        for opening in ['[', '{'] {
+            let closing = if opening == '[' { ']' } else { '}' };
+            let pattern = opening.to_string().repeat(4096) + &closing.to_string().repeat(4096);
+            let source = format!("{pattern} in obj");
+            let parser = parser_from_source(&source);
+            let in_at = parser.scan_for_in_head().expect("balanced pattern head");
+            assert!(matches!(parser.tokens[in_at].kind, TokenKind::In));
+            let source = format!("let {pattern} of obj");
+            assert!(parser_from_source(&source).scan_for_of_shape());
+
+            let source = opening.to_string().repeat(4096);
+            assert!(parser_from_source(&source).scan_for_in_head().is_none());
+            let source = format!("let {source}");
+            assert!(!parser_from_source(&source).scan_for_of_shape());
+        }
+    }
+
+    #[test]
+    fn index_key_type_does_not_disrupt_initializer_parsing() {
+        let (ast, diagnostics) =
+            parse_str("const byId: { [id: boolean]: string } = {}; const next = 1;");
+        assert!(
+            diagnostics.is_empty(),
+            "key-domain errors belong to typechecking: {diagnostics:?}"
+        );
+        assert_eq!(ast.top_level.len(), 2);
+    }
+
+    #[test]
     fn malformed_direct_token_streams_return_typed_failures() {
         use crate::compiler_error::CompilerFailure;
         for tokens in [
@@ -7184,6 +7900,7 @@ mod tests {
         Parser {
             source,
             tokens: tokens_of(source),
+            split_type_tokens: Vec::new(),
             file: F,
             pos: 0,
             ast: Ast::new(),
@@ -7320,12 +8037,14 @@ mod tests {
         }
 
         // Type-predicate returns ride the same scanner.
-        let (_ast, diags) =
-            parse_str("function f(): void { const g = (v: unknown): v is string => x; }");
-        assert!(
-            diags.is_empty(),
-            "arrow lookahead rejected predicate return: {diags:?}",
-        );
+        for predicate in ["v is string", "asserts v is string", "asserts v"] {
+            let src = format!("function f(): void {{ const g = (v: unknown): {predicate} => x; }}");
+            let (_ast, diags) = parse_str(&src);
+            assert!(
+                diags.is_empty(),
+                "arrow lookahead rejected predicate return {predicate:?}: {diags:?}",
+            );
+        }
     }
 
     #[test]
@@ -8201,9 +8920,10 @@ mod tests {
                 );
                 let tp = type_predicate.as_ref().expect("predicate parsed");
                 assert_eq!(tp.param.name, "s");
+                assert!(!tp.asserts);
                 assert!(matches!(
-                    tp.asserted.kind,
-                    crate::TypeAnnotationKind::Name { .. }
+                    tp.asserted.as_ref().map(|a| &a.kind),
+                    Some(crate::TypeAnnotationKind::Name { .. })
                 ));
                 assert_eq!(tp.span, crate::Span::new(F, 29, 40).unwrap());
             }
@@ -8250,6 +8970,86 @@ mod tests {
                 assert!(type_predicate.is_none(), "plain form has no type_predicate",);
             }
             _ => panic!("expected Function"),
+        }
+    }
+
+    /// The predicate a single function declaration or `const f = (…) => …`
+    /// declares.
+    fn parsed_predicate(src: &str) -> crate::TypePredicateAnnotation {
+        let (ast, diags) = parse_str(src);
+        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+        match &single_stmt(&ast).kind {
+            crate::StmtKind::Function {
+                return_type,
+                type_predicate,
+                ..
+            } => {
+                assert!(return_type.is_none());
+                type_predicate.clone().expect("predicate parsed")
+            }
+            crate::StmtKind::Const { value, .. } => match &ast.try_expr(*value).unwrap().kind {
+                crate::ExprKind::Arrow {
+                    return_type,
+                    type_predicate,
+                    ..
+                } => {
+                    assert!(return_type.is_none());
+                    type_predicate.clone().expect("predicate parsed")
+                }
+                other => panic!("expected Arrow, got {other:?}"),
+            },
+            other => panic!("expected Function or const, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_assertion_return_annotations() {
+        let tp = parsed_predicate("function f(x: unknown): asserts x is string {}");
+        assert!(tp.asserts);
+        assert_eq!(tp.param.name, "x");
+        assert!(tp.asserted.is_some());
+        assert_eq!(tp.span, crate::Span::new(F, 24, 43).unwrap());
+
+        let tp = parsed_predicate("function f(x: unknown): asserts x {}");
+        assert!(tp.asserts);
+        assert!(tp.asserted.is_none());
+        assert_eq!(tp.span, crate::Span::new(F, 24, 33).unwrap());
+
+        let tp = parsed_predicate("const f = (x: unknown): asserts x is string => {};");
+        assert!(tp.asserts && tp.asserted.is_some());
+        let tp = parsed_predicate("const f = (x: unknown): asserts x => {};");
+        assert!(tp.asserts && tp.asserted.is_none());
+    }
+
+    #[test]
+    fn parse_asserts_as_a_name() {
+        // A guard on a parameter named `asserts`.
+        let tp =
+            parsed_predicate("function f(asserts: unknown): asserts is string { return true; }");
+        assert!(!tp.asserts);
+        assert_eq!(tp.param.name, "asserts");
+        // A type named `asserts`.
+        for src in [
+            "function f(x: unknown): asserts { return x; }",
+            "const f = (x: unknown): asserts => x;",
+        ] {
+            let (ast, diags) = parse_str(src);
+            assert!(
+                diags.is_empty(),
+                "unexpected diagnostics for {src}: {diags:?}"
+            );
+            let has_predicate = match &single_stmt(&ast).kind {
+                crate::StmtKind::Function { type_predicate, .. } => type_predicate.is_some(),
+                crate::StmtKind::Const { value, .. } => matches!(
+                    &ast.try_expr(*value).unwrap().kind,
+                    crate::ExprKind::Arrow {
+                        type_predicate: Some(_),
+                        ..
+                    }
+                ),
+                _ => true,
+            };
+            assert!(!has_predicate, "{src} has no predicate");
         }
     }
 
@@ -8984,14 +9784,11 @@ mod tests {
     }
 
     #[test]
-    fn let_missing_initializer_diagnoses() {
+    fn let_missing_initializer_starts_undefined() {
         let (ast, diags) = parse_str("let x;");
-        assert_eq!(diags.len(), 1);
-        assert_eq!(
-            diags[0].message,
-            "`let` declaration requires an initializer"
-        );
-        assert!(ast.top_level.is_empty());
+        assert!(diags.is_empty());
+        assert_eq!(ast.implicit_initializers.len(), 1);
+        assert_eq!(ast.top_level.len(), 1);
     }
 
     #[test]
@@ -11417,7 +12214,7 @@ mod tests {
             .map(|m| match m {
                 crate::InterfaceMember::Method { name, .. }
                 | crate::InterfaceMember::Property { name, .. } => name.name.as_str(),
-                crate::InterfaceMember::IndexSignature(_) => panic!("unexpected index signature"),
+                other => panic!("unexpected member {other:?}"),
             })
             .collect();
         assert_eq!(names, vec!["type", "default", "null"]);
@@ -11483,12 +12280,11 @@ mod tests {
         };
         assert_eq!(members.len(), 1);
         match &members[0] {
-            crate::InterfaceMember::Method { name, params, .. } => {
-                assert_eq!(name.name, "@call");
+            crate::InterfaceMember::CallSignature { params, .. } => {
                 assert_eq!(params.len(), 1);
                 assert_eq!(params[0].name.name, "s");
             }
-            other => panic!("expected method (call signature), got {other:?}"),
+            other => panic!("expected a call signature, got {other:?}"),
         }
     }
 
@@ -11500,14 +12296,34 @@ mod tests {
         let crate::StmtKind::InterfaceDecl { ref members, .. } = stmt.kind else {
             panic!("expected interface decl");
         };
-        let names: Vec<&str> = members
-            .iter()
-            .map(|m| match m {
-                crate::InterfaceMember::Method { name, .. } => name.name.as_str(),
-                _ => "<property>",
-            })
-            .collect();
-        assert_eq!(names, vec!["greet", "@call"]);
+        assert!(
+            matches!(&members[0], crate::InterfaceMember::Method { name, .. } if name.name == "greet")
+        );
+        assert!(matches!(
+            &members[1],
+            crate::InterfaceMember::CallSignature { .. }
+        ));
+    }
+
+    #[test]
+    fn parse_interface_quoted_signature_names_are_methods() {
+        let (ast, diags) = parse_str(
+            r#"interface F { "@call"(): number; "new"(x: number): string; new (x: number): F; }"#,
+        );
+        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+        let crate::StmtKind::InterfaceDecl { ref members, .. } = single_stmt(&ast).kind else {
+            panic!("expected interface decl");
+        };
+        assert!(
+            matches!(&members[0], crate::InterfaceMember::Method { name, .. } if name.name == "@call")
+        );
+        assert!(
+            matches!(&members[1], crate::InterfaceMember::Method { name, .. } if name.name == "new")
+        );
+        assert!(matches!(
+            &members[2],
+            crate::InterfaceMember::ConstructSignature { .. }
+        ));
     }
 
     #[test]
@@ -12120,14 +12936,34 @@ mod tests {
         assert!(diags.is_empty(), "{diags:?}");
     }
 
+    /// Every form a generic function literal or type takes (SUB-2137).
     #[test]
-    fn rejects_a_generic_function_expression() {
-        let (_ast, diags) = parse_str("const f = function <T>(x: T): T { return x; };");
+    fn accepts_generic_function_literals_and_types() {
+        for source in [
+            "const f = function <T>(x: T): T { return x; };",
+            "const f = function named<T>(x: T): T { return x; };",
+            "const f = <T,>(x: T): T => x;",
+            "const f = <T extends string>(x: T): T => x;",
+            "const o = { id<T>(x: T): T { return x; } };",
+            "let f: <T>(x: T) => T;",
+            "let o: { id<T>(x: T): T; m?<U>(): U };",
+        ] {
+            let (_ast, diags) = parse_str(source);
+            assert!(diags.is_empty(), "{source}: {diags:?}");
+        }
+    }
+
+    /// `<T>(x)` without `=>` is still an angle-bracket cast.
+    #[test]
+    fn angle_bracket_without_an_arrow_stays_a_cast() {
+        let (ast, diags) = parse_str("const v = <number>(x);");
+        assert!(diags.is_empty(), "{diags:?}");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("generic function expressions")),
-            "generic function expression should be rejected: {diags:?}"
+            ast.expr_ids().expect("expression ids").any(|id| matches!(
+                ast.try_expr(id).map(|expr| &expr.kind),
+                Ok(crate::ExprKind::As { .. })
+            )),
+            "the angle bracket parses as a cast"
         );
     }
 
@@ -12430,14 +13266,21 @@ mod tests {
     }
 
     #[test]
-    fn parse_combined_default_and_named_rejected() {
-        let (_ast, diags) = parse_str("import uuid, { v4 } from \"submilli:uuid\";");
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("combining default and named")),
-            "expected combined-import diagnostic, got: {diags:?}",
-        );
+    fn parse_combined_namespace_and_named_import() {
+        let (ast, diags) =
+            parse_str("import llm, { type Model as LlmModel } from \"submilli:llm\";");
+        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+        let StmtKind::Import {
+            kind: ImportKind::NamespaceAndNamed { local_name, specs },
+            ..
+        } = &ast.try_stmt(ast.top_level[0]).unwrap().kind
+        else {
+            panic!("expected a combined namespace and named import");
+        };
+        assert_eq!(local_name.name, "llm");
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].imported_name.name, "Model");
+        assert_eq!(specs[0].local_name.name, "LlmModel");
     }
 
     #[test]
@@ -13333,7 +14176,7 @@ class Dog extends Animal {
     fn for_await_names_the_rewrite_once() {
         assert_eq!(
             crate::typechecker::rules::test_util::compile_messages(
-                "import * as fs from \"submilli:fs\";\nfunction main(): string {\n  for await (const e of fs.list(\".\", false)) { }\n  return \"x\";\n}\n"
+                "import * as fs from \"submilli:fs\";\nfunction main(): string {\n  for await (const e of fs.list(\".\", { recursive: false })) { }\n  return \"x\";\n}\n"
             ),
             ["`for await` is not supported"]
         );

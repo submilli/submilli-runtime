@@ -1,5 +1,5 @@
 //! Standard-library packages user code reaches via `import` —
-//! `submilli:crypto` / `submilli:embedding` / `submilli:fs` / `submilli:http` / `submilli:llm` /
+//! `submilli:cost` / `submilli:crypto` / `submilli:embedding` / `submilli:fs` / `submilli:http` / `submilli:llm` /
 //! `submilli:secrets` / `submilli:security` / `submilli:session` /
 //! `submilli:url` / `submilli:uuid`.
 //!
@@ -11,13 +11,21 @@
 pub(crate) mod abi;
 pub mod agents;
 pub mod capabilities;
+pub(crate) mod checked_call;
 pub mod code;
+pub mod cost;
 pub mod crypto;
 pub(crate) mod dot_segments;
 pub mod embedding;
 pub mod fs;
+/// Function-authoring package (`submilli:functions`). Deliberately absent from
+/// [`stdlib_package_declarations`] and [`install_host_functions`]: only
+/// functions compiled into `@functions` may import it.
+pub mod functions;
 pub mod git;
 pub mod http;
+pub mod human;
+pub(crate) mod json_schema;
 pub mod llm;
 pub mod secrets;
 pub mod security;
@@ -36,8 +44,8 @@ pub mod variables;
 
 use wasmtime::Linker;
 
+use crate::PackageDeclaration;
 use crate::runtime::StoreData;
-use crate::{MangledName, PackageDeclaration, Type};
 
 /// A standard-library package that exists only when the embedder provides it.
 ///
@@ -91,79 +99,6 @@ impl OptionalPackage {
             Self::Skills => 1 << 1,
         }
     }
-}
-
-/// A host call the typechecker types from its type argument: the compiler emits
-/// a JSON Schema for `T` into the call's trailing `schema` parameter and wraps
-/// the result in a structural check against `T`. What differs between such
-/// calls is what a bare call returns and how diagnostics name it.
-pub(crate) struct SchemaCheckedCall {
-    /// The call as diagnostics name it, e.g. `llm.call`.
-    pub callee: &'static str,
-    /// A typed call to show in a diagnostic.
-    pub example: &'static str,
-    /// What the structural check is applied to.
-    pub checks: &'static str,
-    /// Who the schema is sent to.
-    pub answerer: &'static str,
-    /// The parameters a program writes, in prose; the schema parameter follows.
-    pub written_params: &'static str,
-    pub written_param_count: usize,
-    /// Ends the "cannot be verified" diagnostics: what to do instead of a type
-    /// argument the runtime cannot test.
-    pub untyped_hint: &'static str,
-    /// Ends the `<unknown>` diagnostic.
-    pub untyped_hint_for_unknown: &'static str,
-    /// Ends the "has no JSON Schema" diagnostic.
-    pub untyped_hint_for_no_schema: &'static str,
-    /// What `T` binds to when the program wrote no type argument.
-    pub untyped_result: Type,
-}
-
-impl SchemaCheckedCall {
-    /// The schema parameter's position, as an ordinal word.
-    pub fn schema_argument_ordinal(&self) -> &'static str {
-        match self.written_param_count {
-            0 => "first",
-            1 => "second",
-            2 => "third",
-            3 => "fourth",
-            _ => "last",
-        }
-    }
-}
-
-/// The schema-checked call `mangled` names, if it is one.
-pub(crate) fn schema_checked_call(mangled: &MangledName) -> Option<SchemaCheckedCall> {
-    if llm::declaration::is_checked_call(mangled) {
-        return Some(SchemaCheckedCall {
-            callee: "llm.call",
-            example: "llm.call<Severity>(model, prompt)",
-            checks: "the model's response",
-            answerer: "the model",
-            written_params: "the model and the prompt",
-            written_param_count: 2,
-            untyped_hint: "read the `Completion` envelope yourself",
-            untyped_hint_for_unknown: "read the `Completion` envelope's `ok` and `text` yourself",
-            untyped_hint_for_no_schema: "parse the `Completion` text yourself",
-            untyped_result: llm::declaration::untyped_result_type(mangled),
-        });
-    }
-    if agents::declaration::is_checked_run(mangled) {
-        return Some(SchemaCheckedCall {
-            callee: "agents.run",
-            example: "agents.run<Report>(agent, input)",
-            checks: "the agent's result",
-            answerer: "the agent",
-            written_params: "the agent and the input",
-            written_param_count: 2,
-            untyped_hint: "read the returned text yourself",
-            untyped_hint_for_unknown: "read the returned text yourself",
-            untyped_hint_for_no_schema: "parse the returned text yourself",
-            untyped_result: Type::String,
-        });
-    }
-    None
 }
 
 /// The standard library an embedder offers its programs: the core packages
@@ -250,6 +185,24 @@ pub(crate) fn unavailable_import(module: &str) -> Option<(String, Vec<String>)> 
             ],
         ));
     }
+    if module == functions::MODULE_NAME {
+        return Some((
+            format!("package `{module}` not found"),
+            vec![
+                "`submilli:functions` is only available to functions compiled into `@functions`; it is not importable from a program or package"
+                    .to_string(),
+            ],
+        ));
+    }
+    if crate::functions::is_functions_module_name(module) {
+        return Some((
+            format!("package `{module}` is not available"),
+            vec![
+                "`@functions` is only available to a program when the harness provides functions, and functions cannot import `@functions`"
+                    .to_string(),
+            ],
+        ));
+    }
     let package = OptionalPackage::from_module_name(module)?;
     Some((
         format!("package `{module}` is not available in this harness"),
@@ -273,11 +226,13 @@ fn core_package_declarations() -> Vec<PackageDeclaration> {
     vec![
         // Alphabetical by package name; codegen import-emission relies on this order.
         code::package_declaration(),
+        cost::package_declaration(),
         crypto::package_declaration(),
         embedding::package_declaration(),
         fs::package_declaration(),
         git::package_declaration(),
         http::package_declaration(),
+        human::package_declaration(),
         llm::package_declaration(),
         secrets::package_declaration(),
         security::package_declaration(),
@@ -290,11 +245,13 @@ fn core_package_declarations() -> Vec<PackageDeclaration> {
 
 fn install_core_host_functions(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     code::install(linker)?;
+    cost::install(linker)?;
     crypto::install(linker)?;
     embedding::install(linker)?;
     fs::install(linker)?;
     git::install(linker)?;
     http::install(linker)?;
+    human::install(linker)?;
     llm::install(linker)?;
     secrets::install(linker)?;
     security::install(linker)?;
@@ -308,12 +265,8 @@ fn install_core_host_functions(linker: &mut Linker<StoreData>) -> wasmtime::Resu
 /// Every host-backed interface of every package, optional ones included.
 pub(crate) fn host_views() -> impl Iterator<Item = &'static abi::HostView> {
     [
-        agents::HOST_VIEWS,
         embedding::HOST_VIEWS,
-        fs::HOST_VIEWS,
         http::HOST_VIEWS,
-        llm::HOST_VIEWS,
-        session::HOST_VIEWS,
         skills::HOST_VIEWS,
         url::HOST_VIEWS,
     ]
@@ -336,6 +289,33 @@ mod optional_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runtime-generic hosts declare their descriptor ABI independently of
+    /// additional compile-time schema policies.
+    #[test]
+    fn runtime_generic_host_functions_declare_their_descriptor_abi() {
+        let all = Stdlib::core()
+            .with(OptionalPackage::Agents)
+            .with(OptionalPackage::Skills);
+        let mut seen = Vec::new();
+        for defs in all.package_declarations() {
+            for mangled in &defs.runtime_generics {
+                seen.push(mangled.as_str().to_string());
+            }
+        }
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                "submilli:agents#run",
+                "submilli:http#Response#json",
+                "submilli:llm#batch",
+                "submilli:llm#call",
+                "submilli:session#get",
+            ],
+            "the host functions that read their type descriptors"
+        );
+    }
 
     /// Every `Direct` interface with properties is a host-backed value whose
     /// getters and `JSON.stringify` both read its view, so each needs one

@@ -46,6 +46,13 @@ pub const DEFAULT_OUTPUT_CAP: u64 = 64_000;
 pub const DEFAULT_MAX_PROMPT_COUNT: u64 = 128;
 /// UTF-8 bytes in a single prompt element.
 pub const DEFAULT_MAX_PROMPT_BYTES: u64 = 256 * 1024;
+/// Bytes of the files sent with one prompt, each prompt being its own
+/// request. Files travel base64-encoded, a third
+/// larger, and Amazon Bedrock's 20 MB is the smallest request limit Anthropic
+/// lists for Claude (<https://platform.claude.com/docs/en/api/overview#request-size-limits>).
+/// Three quarters of 19 MB is what fits there once a megabyte is left for the
+/// prompt and schema (256 KiB each at most) and the request around them.
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 19_000_000 / 4 * 3;
 
 /// The ceilings a dispatch is checked against.
 ///
@@ -67,6 +74,9 @@ pub struct LlmLimits {
     pub max_prompt_count: u64,
     /// UTF-8 bytes in a single prompt element. Enforced at the stdlib boundary.
     pub max_prompt_bytes: u64,
+    /// Bytes of the files sent with one prompt. Enforced at the stdlib
+    /// boundary, beside `fs.maxReadSize()` for each file.
+    pub max_file_bytes: u64,
 }
 
 impl Default for LlmLimits {
@@ -77,6 +87,7 @@ impl Default for LlmLimits {
             default_output_cap: DEFAULT_OUTPUT_CAP,
             max_prompt_count: DEFAULT_MAX_PROMPT_COUNT,
             max_prompt_bytes: DEFAULT_MAX_PROMPT_BYTES,
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
         }
     }
 }
@@ -194,6 +205,9 @@ pub enum LlmCallError {
     /// renders `HTTP {status}: {body}`); this one deliberately does not, because a
     /// model provider's body carries completion fragments.
     Transport { model: String, detail: String },
+    /// The call sends files, and this provider sends prompts only. Nothing was
+    /// sent to a model.
+    FilesUnsupported { model: String },
 }
 
 /// Which prompt bound a dispatch ran into. Carries the numbers, never the
@@ -206,6 +220,11 @@ pub enum PromptBoundKind {
     PromptCount,
     /// UTF-8 bytes of a single prompt element.
     PromptBytes,
+    /// UTF-8 bytes of the schema sent with every prompt, held to the
+    /// per-prompt bound.
+    SchemaBytes,
+    /// Bytes of the files sent with one prompt.
+    FileBytes,
 }
 
 impl std::fmt::Display for PromptBoundKind {
@@ -213,23 +232,28 @@ impl std::fmt::Display for PromptBoundKind {
         match self {
             Self::PromptCount => write!(f, "prompts in one batch"),
             Self::PromptBytes => write!(f, "bytes in a single prompt"),
+            Self::SchemaBytes => write!(f, "bytes in the schema"),
+            Self::FileBytes => write!(f, "bytes of files sent with one prompt"),
         }
     }
 }
 
+/// The model the call named (none for a listing), then the failure and its
+/// fix. The function the program called is not known here; the caller that
+/// knows it prefixes it.
 impl std::fmt::Display for LlmCallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.model().is_empty() {
+            write!(f, "model \"{}\": ", self.model())?;
+        }
         match self {
-            Self::NotConfigured { model } => write!(
+            Self::NotConfigured { .. } => write!(
                 f,
-                "llm.call(\"{model}\"): no model provider is configured for this runtime — the \
-                 operator wires one before model calls can dispatch"
+                "no model provider is configured for this runtime — the operator wires one \
+                 before model calls can dispatch"
             ),
-            Self::UnknownModel { model, available } => {
-                write!(
-                    f,
-                    "llm.call(\"{model}\"): the provider does not serve that model — "
-                )?;
+            Self::UnknownModel { available, .. } => {
+                write!(f, "the provider does not serve that model — ")?;
                 if available.is_empty() {
                     write!(
                         f,
@@ -243,28 +267,53 @@ impl std::fmt::Display for LlmCallError {
                     )
                 }
             }
-            Self::BudgetExceeded { model, limit_kind } => {
-                write!(f, "llm.call(\"{model}\") exceeded the {limit_kind}")
-            }
+            Self::BudgetExceeded { limit_kind, .. } => write!(f, "exceeded the {limit_kind}"),
             Self::PromptBoundsExceeded {
-                model,
+                limit_kind: PromptBoundKind::SchemaBytes,
+                actual,
+                limit,
+                ..
+            } => write!(
+                f,
+                "prompt bound exceeded: {actual} {} exceeds the {limit} allowed — shorten \
+                 the schema",
+                PromptBoundKind::SchemaBytes
+            ),
+            Self::PromptBoundsExceeded {
+                limit_kind: PromptBoundKind::FileBytes,
+                actual,
+                limit,
+                ..
+            } => write!(
+                f,
+                "prompt bound exceeded: {actual} {} exceeds the {limit} allowed — send \
+                 fewer or smaller files per prompt",
+                PromptBoundKind::FileBytes
+            ),
+            Self::PromptBoundsExceeded {
                 limit_kind,
                 actual,
                 limit,
+                ..
             } => write!(
                 f,
-                "llm.call(\"{model}\"): prompt bound exceeded: {actual} {limit_kind} exceeds the \
-                 {limit} allowed — send fewer prompts per call, or shorten each one"
+                "prompt bound exceeded: {actual} {limit_kind} exceeds the {limit} allowed — \
+                 send fewer prompts per call, or shorten each one"
             ),
-            Self::Unauthorized { model } => write!(
+            Self::Unauthorized { .. } => write!(
                 f,
-                "llm.call(\"{model}\"): the provider rejected the API credential, or none was \
-                 available — the operator sets a valid key for this provider"
+                "the provider rejected the API credential, or none was available — the \
+                 operator sets a valid key for this provider"
             ),
-            Self::Transport { model, detail } => write!(
+            Self::Transport { detail, .. } => write!(
                 f,
-                "llm.call(\"{model}\"): transport error before any prompt ran: {detail} — no \
-                 tokens were billed; retry the call"
+                "transport error before any prompt ran: {detail} — no tokens were billed; \
+                 retry the call"
+            ),
+            Self::FilesUnsupported { .. } => write!(
+                f,
+                "this runtime's model provider does not accept files — send the file's \
+                 text in the prompt instead"
             ),
         }
     }
@@ -282,7 +331,8 @@ impl LlmCallError {
             | Self::BudgetExceeded { model, .. }
             | Self::PromptBoundsExceeded { model, .. }
             | Self::Unauthorized { model }
-            | Self::Transport { model, .. } => model,
+            | Self::Transport { model, .. }
+            | Self::FilesUnsupported { model } => model,
         }
     }
 
@@ -543,6 +593,14 @@ pub struct LlmOutcome {
     /// Tokens the provider reported for the completion. Same
     /// `None`-means-indeterminate rule as [`Self::input_tokens`].
     pub output_tokens: Option<u64>,
+    /// The part of [`Self::input_tokens`] read from the provider's prompt
+    /// cache. Only pricing reads it; budgets charge the whole input. Defaulted
+    /// so a history recorded before the field existed still decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    /// The part of [`Self::input_tokens`] written to the provider's prompt cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
 }
 
 impl LlmOutcome {
@@ -555,6 +613,8 @@ impl LlmOutcome {
             failure: None,
             input_tokens: None,
             output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
         }
     }
 
@@ -568,6 +628,8 @@ impl LlmOutcome {
             failure: Some(failure),
             input_tokens: None,
             output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
         }
     }
 
@@ -575,6 +637,13 @@ impl LlmOutcome {
     pub fn with_usage(mut self, input_tokens: Option<u64>, output_tokens: Option<u64>) -> Self {
         self.input_tokens = input_tokens;
         self.output_tokens = output_tokens;
+        self
+    }
+
+    /// Attach the cache part of the reported input.
+    pub fn with_cache_usage(mut self, read: Option<u64>, write: Option<u64>) -> Self {
+        self.cache_read_tokens = read;
+        self.cache_write_tokens = write;
         self
     }
 }
@@ -597,6 +666,87 @@ impl LlmModel {
             name: name.into(),
             description: None,
             context_window: None,
+        }
+    }
+}
+
+/// One prompt of a call and the files sent to the model with it, before the
+/// prompt text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmPrompt {
+    pub text: String,
+    pub files: Vec<LlmFile>,
+}
+
+impl LlmPrompt {
+    /// A prompt that sends no files.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            files: Vec::new(),
+        }
+    }
+}
+
+/// A file sent to the model with a prompt, read from the program's
+/// filesystem. A file several prompts of a batch send is read once and
+/// shared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmFile {
+    /// The file's name, the last component of the path the program passed.
+    pub name: String,
+    pub kind: LlmFileKind,
+    pub bytes: std::sync::Arc<[u8]>,
+}
+
+/// What a file holds, told from its leading bytes rather than its name. The
+/// runtime sends only these kinds. A provider may still refuse one it does not
+/// read (Gemini takes no GIF, and many OpenAI-compatible servers take no
+/// files); that is the provider's answer for the prompt, as any refusal is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmFileKind {
+    Pdf,
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    /// UTF-8 text with no NUL byte.
+    Text,
+}
+
+impl LlmFileKind {
+    /// The kind `bytes` hold, or `None` for anything else, an empty file
+    /// included.
+    pub fn of(bytes: &[u8]) -> Option<Self> {
+        const PREFIXES: [(&[u8], LlmFileKind); 5] = [
+            (b"%PDF-", LlmFileKind::Pdf),
+            (b"\x89PNG\r\n\x1a\n", LlmFileKind::Png),
+            (b"\xFF\xD8\xFF", LlmFileKind::Jpeg),
+            (b"GIF87a", LlmFileKind::Gif),
+            (b"GIF89a", LlmFileKind::Gif),
+        ];
+        if let Some((_, kind)) = PREFIXES
+            .iter()
+            .find(|(prefix, _)| bytes.starts_with(prefix))
+        {
+            return Some(*kind);
+        }
+        if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            return Some(Self::Webp);
+        }
+        let text = !bytes.is_empty() && !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
+        text.then_some(Self::Text)
+    }
+
+    /// The IANA media type providers are told.
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Self::Pdf => "application/pdf",
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+            Self::Text => "text/plain",
         }
     }
 }
@@ -657,6 +807,29 @@ pub trait LlmProvider: Send + Sync {
     /// is why this defaults rather than being required of every implementor.
     fn output_reserve(&self, _model: &str) -> Option<u64> {
         None
+    }
+
+    /// [`Self::call`], with each prompt's own files sent alongside it. The
+    /// interpreter dispatches every call through here.
+    ///
+    /// The default sends a call without files to [`Self::call`] and refuses
+    /// one with files before anything is dispatched, so a provider written
+    /// before files existed keeps working and never drops a file silently.
+    fn call_with_files<'a>(
+        &'a self,
+        model: &'a str,
+        prompts: &'a [LlmPrompt],
+        schema_json: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<LlmOutcome>, LlmCallError>> + Send + 'a>> {
+        Box::pin(async move {
+            if prompts.iter().any(|prompt| !prompt.files.is_empty()) {
+                return Err(LlmCallError::FilesUnsupported {
+                    model: model.to_string(),
+                });
+            }
+            let texts: Vec<String> = prompts.iter().map(|prompt| prompt.text.clone()).collect();
+            self.call(model, &texts, schema_json).await
+        })
     }
 }
 
@@ -1238,13 +1411,20 @@ mod tests {
                 model: MODEL.to_string(),
                 detail: "connection reset".to_string(),
             },
+            LlmCallError::FilesUnsupported {
+                model: MODEL.to_string(),
+            },
         ]
     }
 
     #[test]
-    fn six_dispatch_variants_each_name_the_model_and_a_distinct_fix() {
+    fn seven_dispatch_variants_each_name_the_model_and_a_distinct_fix() {
         let variants = every_variant();
-        assert_eq!(variants.len(), 6, "LlmCallError has six dispatch variants");
+        assert_eq!(
+            variants.len(),
+            7,
+            "LlmCallError has seven dispatch variants"
+        );
 
         let mut fixes: Vec<String> = Vec::new();
         for err in &variants {
@@ -1262,7 +1442,7 @@ mod tests {
         }
 
         // Distinct fixes: a shared message would tell the caller nothing about
-        // which of the six they hit.
+        // which of the seven they hit.
         let mut sorted = fixes.clone();
         sorted.sort();
         sorted.dedup();
@@ -1335,6 +1515,38 @@ mod tests {
         for reason in FailureReason::ALL {
             assert_eq!(reason.to_string(), reason.as_str());
         }
+    }
+
+    /// Durable history encodes outcomes as msgpack struct maps. One recorded
+    /// before the cache counts existed must still decode, with no cache counts.
+    #[test]
+    fn an_outcome_recorded_without_cache_counts_still_decodes() {
+        #[derive(serde::Serialize)]
+        struct Before {
+            ok: bool,
+            text: Option<String>,
+            failure: Option<LlmFailure>,
+            input_tokens: Option<u64>,
+            output_tokens: Option<u64>,
+        }
+        let mut bytes = Vec::new();
+        let before = Before {
+            ok: true,
+            text: Some("hi".into()),
+            failure: None,
+            input_tokens: Some(3),
+            output_tokens: Some(4),
+        };
+        serde::Serialize::serialize(
+            &before,
+            &mut rmp_serde::Serializer::new(&mut bytes).with_struct_map(),
+        )
+        .unwrap();
+        let decoded: LlmOutcome = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(
+            decoded,
+            LlmOutcome::success("hi").with_usage(Some(3), Some(4))
+        );
     }
 
     /// `ok` keys off a natural stop, not off "didn't throw"; absent usage is
@@ -1553,6 +1765,71 @@ mod tests {
         assert_eq!(outcomes.len(), prompts.len(), "positional: one per prompt");
         assert_eq!(outcomes[1].text.as_deref(), Some("1"));
         assert_eq!(provider.models().await.unwrap()[0].name, "noop");
+    }
+
+    /// A provider written before files existed refuses a call that sends one,
+    /// rather than dropping it, and serves a call without files as before.
+    #[tokio::test]
+    async fn a_provider_without_file_support_refuses_files_only() {
+        let provider: Arc<dyn LlmProvider> = Arc::new(NoopProvider);
+        let file = super::LlmFile {
+            name: "notes.md".to_string(),
+            kind: super::LlmFileKind::Text,
+            bytes: b"# Notes".as_slice().into(),
+        };
+        let with_file = [
+            super::LlmPrompt::text("a"),
+            super::LlmPrompt {
+                text: "b".to_string(),
+                files: vec![file],
+            },
+        ];
+        let refused = provider.call_with_files(MODEL, &with_file, None).await;
+        assert_eq!(
+            refused,
+            Err(LlmCallError::FilesUnsupported {
+                model: MODEL.to_string()
+            })
+        );
+        let served = provider
+            .call_with_files(MODEL, &[super::LlmPrompt::text("a")], None)
+            .await;
+        assert_eq!(served.map(|outcomes| outcomes.len()), Ok(1));
+    }
+
+    #[test]
+    fn a_files_kind_comes_from_its_bytes() {
+        use super::LlmFileKind;
+        assert_eq!(LlmFileKind::of(b"%PDF-1.7"), Some(LlmFileKind::Pdf));
+        assert_eq!(
+            LlmFileKind::of(b"\xFF\xD8\xFF\xE0"),
+            Some(LlmFileKind::Jpeg)
+        );
+        assert_eq!(LlmFileKind::of(b"GIF89a"), Some(LlmFileKind::Gif));
+        assert_eq!(
+            LlmFileKind::of(b"RIFF\0\0\0\0WEBPVP8 "),
+            Some(LlmFileKind::Webp)
+        );
+        assert_eq!(
+            LlmFileKind::of(b"RIFF\0\0\0\0WAVE"),
+            None,
+            "a RIFF that is not WebP"
+        );
+        assert_eq!(
+            LlmFileKind::of("caf\u{e9}".as_bytes()),
+            Some(LlmFileKind::Text)
+        );
+        assert_eq!(LlmFileKind::of(b"a\0b"), None, "a NUL is not text");
+        assert_eq!(
+            LlmFileKind::of(b"\xC3\x28"),
+            None,
+            "invalid UTF-8 is not text"
+        );
+        assert_eq!(
+            LlmFileKind::of(b""),
+            None,
+            "an empty file is nothing to send"
+        );
     }
 
     #[tokio::test]

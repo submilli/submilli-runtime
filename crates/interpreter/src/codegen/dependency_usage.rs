@@ -8,12 +8,13 @@ use crate::{
 
 /// The `ObjectConstructor` helpers that reading, writing and checking a value
 /// with an index signature call.
-pub(super) const RECORD_HELPERS: [&str; 5] = [
+pub(super) const RECORD_HELPERS: [&str; 6] = [
     "#getField",
     "#setField",
     "#recordValues",
     "#hasField",
     "#quotedRecordKeys",
+    "#matchesKeyDomain",
 ];
 
 pub struct DependencyValue<'a> {
@@ -185,14 +186,26 @@ impl DependencyUsage {
     }
 
     pub fn is_interface_member_used(&self, ty: &TypeSymbol, member: &str) -> bool {
-        self.is_type_used(&ty.mangled_name)
-            || self.is_member_used(&crate::mangle::extend(&ty.mangled_name, member))
+        self.is_interface_key_used(ty, crate::MemberKey::Named(member))
+    }
+
+    /// Whether a method, property or signature of `ty` is used.
+    pub fn is_interface_key_used(&self, ty: &TypeSymbol, member: crate::MemberKey<'_>) -> bool {
+        // `BigInt.fromString` is declared for front ends only: it is a compiler
+        // intrinsic with no host function under this member's name to import.
+        if member.is_named("fromString")
+            && ty.mangled_name == crate::mangle::prelude("BigIntConstructor")
+        {
+            return false;
+        }
+        self.is_type_used(&ty.mangled_name) || self.is_member_used(&member.symbol(&ty.mangled_name))
     }
 
     fn resolve_dependency_shapes(&mut self, dependencies: &[&PackageDeclaration]) {
         let mut values: BTreeMap<MangledName, &crate::ValueSymbol> = BTreeMap::new();
         let mut types: BTreeMap<MangledName, &crate::TypeSymbol> = BTreeMap::new();
-        let mut members: BTreeMap<MangledName, (&crate::TypeSymbol, &str)> = BTreeMap::new();
+        let mut members: BTreeMap<MangledName, (&crate::TypeSymbol, crate::MemberKey<'_>)> =
+            BTreeMap::new();
         // Class statics keyed `Class#static#name`. Their call sites lower to
         // plain `Call`/`GlobalRef`, so they surface in `self.values` — resolved
         // in the values loop below to mark the owning class reachable.
@@ -203,23 +216,14 @@ impl DependencyUsage {
             collect_namespace_values(&defs.namespaces, &mut values);
             for ty_sym in defs.runtime_types.values().chain(defs.types.values()) {
                 types.insert(ty_sym.mangled_name.clone(), ty_sym);
-                if let TypeKind::Interface {
-                    methods,
-                    properties,
-                    ..
-                } = &ty_sym.kind
-                {
-                    for name in methods.keys() {
-                        members.insert(
-                            crate::mangle::extend(&ty_sym.mangled_name, name),
-                            (ty_sym, name),
-                        );
-                    }
-                    for name in properties.keys() {
-                        members.insert(
-                            crate::mangle::extend(&ty_sym.mangled_name, name),
-                            (ty_sym, name),
-                        );
+                if let TypeKind::Interface { properties, .. } = &ty_sym.kind {
+                    let keys = ty_sym
+                        .kind
+                        .interface_members()
+                        .map(|(member, _)| member)
+                        .chain(properties.keys().map(|name| crate::MemberKey::Named(name)));
+                    for member in keys {
+                        members.insert(member.symbol(&ty_sym.mangled_name), (ty_sym, member));
                     }
                 }
                 if let TypeKind::Class {
@@ -284,25 +288,21 @@ impl DependencyUsage {
                     self.values.insert(mangled.clone());
                     self.collect_value_symbol(sym);
                 }
-                if let Some((ty_sym, member_name)) = members.get(&mangled) {
+                if let Some((ty_sym, member)) = members.get(&mangled) {
                     changed = true;
                     self.member_types.insert(ty_sym.mangled_name.clone());
                     self.collect_type_symbol(ty_sym);
-                    if let TypeKind::Interface {
-                        methods,
-                        properties,
-                        ..
-                    } = &ty_sym.kind
+                    if let Some(sig) = ty_sym.kind.interface_member(*member) {
+                        for p in &sig.params {
+                            self.collect_type(&p.ty);
+                        }
+                        self.collect_type(&sig.ret);
+                    }
+                    if let (TypeKind::Interface { properties, .. }, crate::MemberKey::Named(name)) =
+                        (&ty_sym.kind, member)
+                        && let Some(sig) = properties.get(*name)
                     {
-                        if let Some(sig) = methods.get(*member_name) {
-                            for p in &sig.params {
-                                self.collect_type(&p.ty);
-                            }
-                            self.collect_type(&sig.ret);
-                        }
-                        if let Some(sig) = properties.get(*member_name) {
-                            self.collect_type(&sig.ty);
-                        }
+                        self.collect_type(&sig.ty);
                     }
                 }
             }
@@ -318,15 +318,14 @@ impl DependencyUsage {
                     // `is_interface_member_used`), so promote each member key too:
                     // members ported to a prelude-host value symbol must resolve to
                     // the Rust impl, not the deleted Wasm wrapper.
-                    if let TypeKind::Interface {
-                        methods,
-                        properties,
-                        ..
-                    } = &sym.kind
-                    {
-                        for name in methods.keys().chain(properties.keys()) {
-                            self.members
-                                .insert(crate::mangle::extend(&sym.mangled_name, name));
+                    if let TypeKind::Interface { properties, .. } = &sym.kind {
+                        let keys = sym
+                            .kind
+                            .interface_members()
+                            .map(|(member, _)| member)
+                            .chain(properties.keys().map(|name| crate::MemberKey::Named(name)));
+                        for member in keys {
+                            self.members.insert(member.symbol(&sym.mangled_name));
                         }
                     }
                 }
@@ -340,11 +339,15 @@ impl DependencyUsage {
 
     fn collect_value_symbol(&mut self, value: &crate::ValueSymbol) {
         match &value.kind {
-            ValueKind::Function { params, ret, .. } => {
-                for p in params {
-                    self.collect_type(&p.ty);
+            ValueKind::Function { .. } => {
+                if let Some(signatures) = value.kind.function_signatures() {
+                    for sig in signatures {
+                        for p in &sig.params {
+                            self.collect_type(&p.ty);
+                        }
+                        self.collect_type(&sig.ret);
+                    }
                 }
-                self.collect_type(ret);
             }
             ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => {
                 self.collect_type(ty);
@@ -356,18 +359,33 @@ impl DependencyUsage {
         match &ty_sym.kind {
             TypeKind::Alias { ty, .. } => self.collect_type(ty),
             TypeKind::Interface {
+                extends,
                 properties,
                 methods,
+                call,
+                construct,
                 ..
             } => {
+                // A match array's `Array` heritage is declared for front ends;
+                // the compiler types its reads itself and needs no Array members.
+                let declared_heritage = ty_sym.mangled_name
+                    == crate::mangle::prelude("RegExpMatchArray")
+                    || ty_sym.mangled_name == crate::mangle::prelude("RegExpExecArray");
+                if !declared_heritage {
+                    for base in extends {
+                        self.collect_type(base);
+                    }
+                }
                 for sig in properties.values() {
                     self.collect_type(&sig.ty);
                 }
-                for sig in methods.values() {
-                    for p in &sig.params {
-                        self.collect_type(&p.ty);
+                for sig in methods.values().chain(call).chain(construct) {
+                    for sig in sig.signatures() {
+                        for p in &sig.params {
+                            self.collect_type(&p.ty);
+                        }
+                        self.collect_type(&sig.ret);
                     }
-                    self.collect_type(&sig.ret);
                 }
             }
             TypeKind::Class {
@@ -382,10 +400,12 @@ impl DependencyUsage {
                     self.collect_type(&sig.ty);
                 }
                 for sig in methods.values().chain(statics.values()) {
-                    for p in &sig.params {
-                        self.collect_type(&p.ty);
+                    for sig in sig.signatures() {
+                        for p in &sig.params {
+                            self.collect_type(&p.ty);
+                        }
+                        self.collect_type(&sig.ret);
                     }
-                    self.collect_type(&sig.ret);
                 }
                 for sig in static_fields.values() {
                     self.collect_type(&sig.ty);
@@ -401,6 +421,10 @@ impl DependencyUsage {
     /// The import half only. `CodegenAnalysis` calls this through its own
     /// `visit_type` funnel, which also collects the type's closure shapes.
     pub(crate) fn collect_type(&mut self, ty: &Type) {
+        if let Some(function) = crate::runtime::json::from_json_function(ty) {
+            self.note_value(function);
+        }
+
         if let Some(shape) = Shape::from_type(ty) {
             // A shape carries its member types, so its subtree was collected
             // with it. Walking it again for every expression that has the type
@@ -414,8 +438,21 @@ impl DependencyUsage {
             self.shapes.insert(shape);
         }
         match ty.peel() {
-            Type::Object { fields, index } => {
-                if let Some(index) = index {
+            Type::TemplateLiteral { substitutions, .. } => {
+                self.note_member(crate::mangle::extend(
+                    &crate::mangle::prelude("ObjectConstructor"),
+                    "#matchesKeyDomain",
+                ));
+                for inner in substitutions {
+                    self.collect_type(inner);
+                }
+            }
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     self.collect_type(&index.value);
                     for helper in RECORD_HELPERS {
                         self.note_member(crate::mangle::extend(
@@ -430,11 +467,11 @@ impl DependencyUsage {
             }
             Type::Array(elem) => self.collect_type(elem),
             Type::Tuple(elements) => {
-                for elem in elements {
+                for elem in elements.all_types() {
                     self.collect_type(elem);
                 }
             }
-            Type::Union(members) => {
+            Type::Union(members) | Type::Intersection(members) => {
                 for member in members {
                     self.collect_type(member);
                 }
@@ -477,7 +514,11 @@ impl DependencyUsage {
             | Type::NonPrimitive
             | Type::Error
             | Type::TypeVar(_)
-            | Type::GenericParam { .. } => {}
+            | Type::GenericParam { .. }
+            | Type::KeyOf(_)
+            | Type::IndexedAccess { .. }
+            | Type::Mapped { .. }
+            | Type::Conditional { .. } => {}
         }
     }
 
@@ -515,15 +556,6 @@ impl DependencyUsage {
         ));
     }
 
-    /// The string→number parse `+s` lowers to — the same host fn `Number(s)`
-    /// calls.
-    pub(crate) fn collect_number_coercion_host_value(&mut self) {
-        self.values.insert(crate::mangle::host(
-            crate::runtime::NUMBER_MODULE_NAME,
-            "toNumber",
-        ));
-    }
-
     /// The bigint operator imports a `++`/`--` on a bigint target lowers to.
     /// The target's own type goes through the caller's type funnel.
     pub(crate) fn collect_postfix_bigint_ops(&mut self, ty: &Type) {
@@ -551,7 +583,6 @@ impl DependencyUsage {
             ("Boolean", "toString"),
             ("Number", "toJson"),
             ("Number", "toString"),
-            ("RegExpConstructor", "new"),
             ("String", "toJson"),
             ("String", "toString"),
         ] {
@@ -560,10 +591,16 @@ impl DependencyUsage {
                 member,
             ));
         }
+        // A regex literal constructs its `RegExp` through the constructor.
+        self.members
+            .insert(crate::mangle::construct_signature(&crate::mangle::prelude(
+                "RegExpConstructor",
+            )));
         // The internal throw sites (bounds, casts, parameter TDZ, assertions)
         // call the reconstructed class constructors, so these classes must
         // reconstruct in every module.
         self.note_type(crate::mangle::prelude("Error"));
+        self.note_type(crate::mangle::prelude("MissingValueError"));
         self.note_type(crate::mangle::prelude("RangeError"));
         self.note_type(crate::mangle::prelude("ReferenceError"));
         self.note_type(crate::mangle::prelude("TypeError"));

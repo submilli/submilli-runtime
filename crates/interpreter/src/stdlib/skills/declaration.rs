@@ -16,14 +16,14 @@ pub fn package_declaration() -> PackageDeclaration {
         "SkillInfo",
         skill_properties(false),
         BTreeMap::new(),
-        "/** One skill this caller may load. Constructed only by `list()`. */",
+        "/** One skill this caller may load. Returned by `list()`. */",
     );
     insert_interface(
         &mut defs,
         "Skill",
         skill_properties(true),
         skill_methods(),
-        "/** A loaded skill. Read bundled files with `skill.readFile(path)`. Skills are never mounted or accessible through `submilli:fs`. Constructed only by `load()`. */",
+        "/** A loaded skill. Read bundled files with `skill.readFile(path)`. Skills are never mounted or accessible through `submilli:fs`. Returned by `load()`. */",
     );
     insert_fn(
         &mut defs,
@@ -54,8 +54,9 @@ fn skill_methods() -> BTreeMap<String, MethodSig> {
     BTreeMap::from([(
         "readFile".to_string(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: Vec::new(),
+            generics: Default::default(),
             params: vec![Param::new("path", Type::String)],
             ret: Type::String,
             predicate: None,
@@ -122,11 +123,19 @@ fn insert_interface(
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, name),
             declaration_span: Span::at(crate::FileId::SKILLS),
             kind: TypeKind::Interface {
+                extends: Vec::new(),
                 index: None,
-                generics: Vec::new(),
+                more_indexes: Vec::new(),
+                generics: Default::default(),
+                call: None,
+                construct: None,
+                dispatch: if methods.is_empty() {
+                    Dispatch::VTable
+                } else {
+                    Dispatch::Direct
+                },
                 methods,
                 properties,
-                dispatch: Dispatch::Direct,
                 doc: crate::doc(crate::FileId::SKILLS, doc),
             },
         },
@@ -159,7 +168,8 @@ fn insert_fn(defs: &mut PackageDeclaration, name: &str, params: Vec<Param>, ret:
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, name),
             declaration_span: Span::at(crate::FileId::SKILLS),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params,
                 ret,
                 type_predicate: None,

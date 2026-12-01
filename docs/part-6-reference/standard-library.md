@@ -7,8 +7,8 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "791453e031d5797335eb0a5cfd0ab406bb785c6fe009ba7bef4b935779c84368"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
+  contentHash: "a7cc8eff8b1785c6184bc0b0cfee6d06446340e7f5e0d40846dd2a95b8ac5a6b"
+  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 This page describes what each `submilli:` module does, the capabilities
@@ -22,16 +22,18 @@ and `Temporal`, are on [Built-ins](/docs/reference/built-ins).
 | --- | --- | --- |
 | `submilli:fs` | The program's filesystem: read, write, list, stat, move, copy, remove | `fs.*` |
 | `submilli:http` | HTTP requests, and downloads into the filesystem | `http.<verb>`, `http.request`, `http.download` |
-| `submilli:llm` | Model calls: `call`, `batch`, `models` | `llm.call` |
+| `submilli:llm` | Model calls: `text`, `texts`, `call`, `batch`, `models` | `llm.call`; `fs.read` for files |
 | `submilli:embedding` | Text embeddings: `embed`, `models` | `embedding.embed` |
 | `submilli:session` | Key-value state that lasts for the session | `session.*` |
-| `submilli:git` | Repositories in the filesystem: history, commits, branches, clone, fetch, pull | `git.init`, `git.clone`, `git.fetch`, `git.commit` |
+| `submilli:human` | `ask`: put one or more questions to a person and wait for text or choice answers | `human.ask` |
+| `submilli:git` | Repositories in the filesystem: history, commits, branches, clone, fetch, pull, push | `git.open`, `git.read`, `git.write`, `git.init`, `git.clone`, `git.fetch`, `git.push`, `git.commit` |
 | `submilli:code` | Numbered reads, search, glob, tree, anchored edits, and diffs over the program's files | `fs.read`, `fs.list`, `fs.stat`, `fs.write` |
 | `submilli:crypto` | SHA-256, SHA-512, HMAC-SHA-256, random bytes | Nothing |
 | `submilli:url` | URL and query-string parsing and building | Nothing |
 | `submilli:uuid` | UUID v4 and v7 | Nothing |
 | `submilli:variables` | Immutable session configuration, for Packages | `variables.get` |
 | `submilli:secrets` | A declared secret's value, for Packages | `secrets.get` |
+| `submilli:cost` | `report`, for Packages: what a call to a paid service cost | `cost.report` |
 | `submilli:security` | `check`, for Packages | The capability it names |
 | `submilli:test` | `label` and `expectException`, for test files | Nothing |
 
@@ -52,7 +54,8 @@ With `--blueprint`, they list only those the Blueprint lets it use.
 ## Rules for every module
 
 - Calls are synchronous. Every function returns its result directly.
-  `llm.batch` sends its prompts concurrently and returns when all are done.
+  `llm.texts` and `llm.batch` send their prompts concurrently and return
+  when all are done.
 - Paths are the program's own. `submilli:fs`, `submilli:code`,
   `submilli:git`, and `http.download` take paths in the program's
   filesystem, never the host's. A relative path resolves against the working
@@ -66,8 +69,10 @@ With `--blueprint`, they list only those the Blueprint lets it use.
 - HTTPS, unless the Blueprint sets `allow_insecure_http: true`.
 - Redirects, up to 10, are each checked against the caller's rules before
   they are sent. A redirect to another origin drops the credential headers.
-- A request times out after 30 seconds and a download after 60. A
-  response body may be up to 50 MB, and a download up to its `maxBytes`.
+- A request times out after 30 seconds and a download after 60. A buffered
+  response body is limited by `http_max_response_size` (50 MB by default), and
+  a streaming download defaults to and is capped by `http_max_download_size`
+  (500 MB by default; narrowable per call via `maxBytes`).
 - On a server, hosts that resolve to private addresses are refused unless the
   server allows them ([Server settings](/docs/reference/server-settings)).
 
@@ -97,17 +102,17 @@ Blueprint's `git` block sets the identity that authors every commit and the
 
 | Method | Capability | Behavior |
 | --- | --- | --- |
-| `Repository.init` | `git.init` | Creates the directory and refuses an existing repository |
-| `Repository.clone` | `git.clone` | Needs no `git.init`, `git.fetch` or `fs.*` rule |
-| `Repository.open`, constructor | None | Opens `path`'s `.git` directory |
-| `status`, `log`, `diff`, `show`, `branches`, `remotes` | None | Read only |
-| `add` | None | At most 10,000 paths per call, `.` selects the working tree, and deletions are staged |
-| `commit` | `git.commit` (`branch` is the current branch) | Refuses an empty message and an empty commit |
-| `createBranch` | None | Never overwrites an existing branch |
-| `switchBranch` | None | Requires a clean working tree, untracked files included |
-| `addRemote`, `setRemoteUrl` | None | HTTPS URLs only |
-| `fetch` | `git.fetch` | Defaults to `origin`. With no branch, fetches every remote branch and checks each |
-| `pull` | `git.fetch` | Fetches and fast-forwards the current branch. Refuses divergence and a dirty working tree |
+| `Repository.init` | `git.init` | Creates the directory and refuses an existing repository. Does not require `git.open` |
+| `Repository.clone` | `git.clone` | Shallow single-branch (50 commits, `singleBranch: true`) by default. Pass `{ depth }` to change the depth, `{ singleBranch: false }` to fetch all remote branches, or `{ full: true }` for full history of all branches (`branch` implies `singleBranch: true`). Needs no `git.init`, `git.open`, `git.fetch` or `fs.*` rule |
+| `Repository.open`, constructor | `git.open` | Opens `path`'s `.git` directory. A denial is the same whether the repository exists. Checked again for the current caller on every later call |
+| `status`, `log`, `diff`, `show`, `ls`, `branches`, `remotes` | `git.read` | Read only. `ls` lists one directory at a commit; `log` can start at a ref and keep only commits that changed one file |
+| `add` | `git.write` | At most 10,000 paths per call, `.` selects the working tree, and deletions are staged |
+| `commit` | `git.commit` (`branch` is the current branch) | Refuses an empty message, and an empty commit unless `allowEmpty` is true. Does not require `git.write` |
+| `createBranch`, `switchBranch` | `git.write` | `createBranch` never overwrites an existing branch. `switchBranch` requires a clean working tree, untracked files included |
+| `addRemote`, `setRemoteUrl` | `git.write` | HTTPS URLs only |
+| `fetch` | `git.fetch` | Defaults to `origin`. With no branch, fetches every remote branch and checks each. Empty repositories default to 50 commits, and later calls preserve existing history unless `{ depth }`, `{ full: false }`, or `{ full: true }` is passed. Does not require `git.write` |
+| `pull` | `git.fetch` | Fetches and fast-forwards the current branch, preserving existing shallow or full history unless `{ depth }`, `{ full: false }`, or `{ full: true }` is passed. Refuses divergence and a dirty working tree |
+| `push` | `git.push` | Defaults to `origin` and the current branch. Fast-forward and new branches only; refuses detached `HEAD` and non-fast-forward updates |
 
 
 A revision is `HEAD`, a branch or tag name, a full ref, or a full commit ID.
@@ -117,7 +122,7 @@ clones, and SHA-256 object format, aren't supported.
 
 | Limit | Value |
 | --- | --- |
-| Time per operation | 60 seconds |
+| Time per operation | No fixed per-call timeout (stops on caller cancellation) |
 | Directory nesting | 64 levels |
 | `log` page | Up to 1,000 commits, 50 by default |
 | Memory | Counts against `max_execution_memory` |
@@ -132,17 +137,31 @@ An operation that passes a limit throws and leaves the repository as it was.
 
 | Form | Returns |
 | --- | --- |
-| `call(model, prompt)` | One `Completion` |
-| `call<T>(model, prompt)` | A `T`, checked field by field against the response |
-| `batch(model, prompts)` | A `Completion[]`, `result[i]` for `prompts[i]` |
-| `batch<T[]>(model, prompts)` | A `T[]`. One non-conforming element throws for the whole batch |
+| `text(model, prompt, files?)` | A `Completion<string>`: `value` is the text |
+| `texts(model, prompts)` | A `Completion<string>[]`, `result[i]` for `prompts[i]` |
+| `call<T>(model, prompt, files?)` | A `Completion<T>`: `value` is a `T`, checked field by field against the response |
+| `batch<T>(model, prompts)` | A `Completion<T>[]`, each response checked on its own |
 | `models()` | The `Model`s this caller may call |
 
-
-- A `Completion` has `ok`, `true` when the model stopped naturally, and
-  `text`. A truncated completion is `ok: false` with a `reason`.
-- The typed form sends a JSON Schema for `T` with the request and checks the
-  response against it. A response that doesn't match throws `TypeError`.
+- A `Completion<T>` is `{ ok: true, value: T }` or `{ ok: false, reason, message }`,
+  so a program checks `ok` before it reads `value`. A truncated text
+  completion is `ok: false` with `reason: "truncated"` and still carries its
+  partial `text`.
+- The text forms send no schema: a program that wants structured output
+  calls a typed form. The typed forms need `T`, written or supplied by the
+  expected type: they send a JSON Schema for `T` and check the response
+  against it. A response that is not JSON or doesn't match is
+  `ok: false` with `reason: "invalid-output"`; its siblings in a batch are
+  unaffected.
+- `files` lists paths in the program's filesystem to send with the prompt:
+  PDFs, images (PNG, JPEG, GIF, WebP) and UTF-8 text, told apart by their
+  leading bytes. In `texts` and `batch` each prompt is a string or a
+  `Prompt`, `{ prompt, files? }`, so each prompt sends its own files:
+  `texts(model, pdfs.map((path) => ({ prompt: "Summarize.", files: [path] })))`.
+  Each file is gated and read as `fs.read` reads it, once however many prompts
+  send it, and one prompt sends at most 14.25 MB of files, which still fits
+  Amazon Bedrock's 20 MB request limit once base64-encoded. Any other or
+  empty file throws a `TypeError`.
 - A batch takes up to 128 prompts, each up to 256 KB. A call's tokens are
   reserved against the run's and the server's budgets before it is sent.
 
@@ -230,6 +249,25 @@ caller and authorize the resource independently.
 
 Variables hold non-secret configuration and remain fixed for the session.
 Use secrets for credentials and `submilli:session` for mutable key-value state.
+
+## Package cost
+
+`submilli:cost.report(entry)` adds what one of the Package's own calls cost to
+the [run cost](/docs/reference/http-api#run-cost), under the `cost.report`
+capability. `entry.usd` is the amount in US dollars, `entry.usage` the counts
+behind it keyed by unit, and `entry.label` what was called, such as a model id.
+Give `usd`, `usage`, or both; a report without `usd` is listed unpriced.
+
+```typescript
+import { report } from "submilli:cost";
+
+report({ usd: inputTokens * 0.042 / 1000000, usage: { input_tokens: inputTokens }, label: model });
+```
+
+The run cost names the reporting Package itself, so a Package cannot report
+under another name. Reports from `main` are always refused, even under
+`default: allow`. A report is not recorded for replay: a resumed durable run
+reports again as it re-runs.
 
 ## Durable package finalizers
 
@@ -332,6 +370,14 @@ Workspace tools: numbered reads, search, glob, tree, anchored edits and unified 
 | `search(pattern: string, options?: { caseSensitive?: boolean; context?: number; exclude?: string[]; include?: string[]; limit?: number; mode?: string; path?: string }): { counts: { count: number; path: string }[]; files: string[]; matches: { after: { line: number; text: string }[]; before: { line: number; text: string }[]; line: number; path: string; text: string }[]; truncated: boolean }` |  | Regex search, ignoring hidden and ignored paths. |
 | `tree(path: string, depth?: number): { entries: { depth: number; kind: string; modifiedAt: number; path: string }[]; truncated: boolean }` |  | Ignored/hidden paths omitted; symlinks listed but never traversed. |
 
+## `submilli:cost`
+
+Packages report what their calls cost, so the run's cost includes it.
+
+| Function | Capability | Description |
+| --- | --- | --- |
+| `report(entry: { label?: string; usage?: { [key: string]: number }; usd?: number }): void` | `cost.report` | Report what one of this package's calls cost, so the run's cost includes it. |
+
 ## `submilli:crypto`
 
 Hashing, HMAC, and random bytes.
@@ -393,27 +439,27 @@ Sandbox filesystem: files and directories under the VFS root.
 | `cwd(): string` |  | The absolute guest working directory used by relative paths. |
 | `exists(path: string): boolean` | `fs.stat { path }` | Returns `true` iff `path` resolves to a filesystem entry under the VFS root. |
 | `info(): Info` |  | The active VFS configuration: the root's `mode` (`"none"` / `"ephemeral"` / `"per_session"` / `"named"`), `access`, `volume` and `sizeLimit` (the cap on the bytes its files may hold, or `-1` when none applies), plus `mounts`, the named volumes grafted below the root. |
-| `isEmpty(path: string): boolean` | `fs.list { path, recursive }` | Returns `true` when the directory at `path` has no entries, or the file at `path` has zero bytes. |
+| `isEmpty(path: string): boolean` | `fs.list { path, recursive: boolean }` | Returns `true` when the directory at `path` has no entries, or the file at `path` has zero bytes. |
 | `lines(path: string): Iterator<string>` | `fs.read { path }` | Stream the file at `path` as a constant-memory line iterator. |
-| `list(path: string, recursive: boolean): Iterator<DirEntry>` | `fs.list { path, recursive }` | List the children of the directory at `path` as a constant-memory iterator of `DirEntry`. |
-| `maxReadSize(): number` |  | Maximum number of bytes `read` / `readText` will load whole; past this they return `undefined`. |
-| `mkdir(path: string, recursive: boolean): void` | `fs.mkdir { path, recursive }` | Create the directory at `path`. |
+| `list(path: string, options?: RecursiveOptions): Iterator<DirEntry>` | `fs.list { path, recursive: boolean }` | List the children of the directory at `path` as a constant-memory iterator of `DirEntry`. |
+| `maxReadSize(): number` |  | Maximum number of bytes `read` / `readText` will load whole; past this they throw. |
+| `mkdir(path: string, options?: RecursiveOptions): void` | `fs.mkdir { path, recursive: boolean }` | Create the directory at `path`. |
 | `move(from: string, to: string): void` | `fs.move { from, to }` | Move / rename. |
 | `peek(path: string): Peek` | `fs.stat { path }` | Quick file-only inspection: preview (first ~256 bytes decoded UTF-8 lossy), detected `encoding` (`utf-8` / `utf-16le` / `utf-16be` / `latin1`), `lineEnding` (`lf` / `crlf`), and total `size`. |
-| `read(path: string): Uint8Array \| undefined` | `fs.read { path }` | Read the whole file as a `Uint8Array`. |
+| `read(path: string): Uint8Array` | `fs.read { path }` | Read the whole file as a `Uint8Array`. |
 | `readBytes(path: string, offset: number, length: number): Uint8Array` | `fs.read { path, length }` | Random-access byte-range read. |
-| `readText(path: string): string \| undefined` | `fs.read { path }` | Read the whole file as a UTF-8 string. |
-| `remove(path: string, recursive: boolean): void` | `fs.remove { path, recursive }` | Remove the entry at `path`. |
+| `readText(path: string): string` | `fs.read { path }` | Read the whole file as a UTF-8 string. |
+| `remove(path: string, options?: RecursiveOptions): void` | `fs.remove { path, recursive: boolean }` | Remove the entry at `path`. |
 | `size(path: string): number` | `fs.stat { path }` | File size in bytes. |
-| `stat(path: string): Stat \| undefined` | `fs.stat { path }` | Metadata about an entry under the VFS root. |
-| `summary(path: string): string` | `fs.list { path, recursive }` | Describe `path` in a few lines of text, for a program that needs to see what is there before deciding what to read. |
+| `stat(path: string): Stat` | `fs.stat { path }` | Metadata about an entry under the VFS root. |
+| `summary(path: string): string` | `fs.list { path, recursive: boolean }` | Describe `path` in a few lines of text, for a program that needs to see what is there before deciding what to read. |
 | `write(path: string, content: Uint8Array): void` | `fs.write { path, length: number }` | Write `content` to `path` atomically (temp-file + rename). |
 | `writeText(path: string, content: string): void` | `fs.write { path, length: number }` | UTF-8 atomic write. |
 | `writer(path: string): FileWriter` | `fs.write { path }` | Open `path` as an append-only `FileWriter`. |
 
 ### `DirEntry`
 
-Directory entry yielded by `list(path, recursive)`.
+Directory entry yielded by `list(path, options)`.
 
 | Member | Description |
 | --- | --- |
@@ -467,6 +513,14 @@ Lightweight file-only inspection — preview + transport metadata.
 | `readonly preview: string` | First ~256 bytes of the file decoded as UTF-8 lossy. |
 | `readonly size: number` | Total file size in bytes — same value as `size(path)`. |
 
+### `RecursiveOptions`
+
+Options for mkdir, remove and list.
+
+| Member | Description |
+| --- | --- |
+| `recursive?: boolean` | Include descendants or create missing parents. |
+
 ### `Stat`
 
 Filesystem metadata returned by `stat(path)`.
@@ -487,24 +541,26 @@ A repository under the VFS root.
 
 | Member | Capability | Description |
 | --- | --- | --- |
-| `static clone(url: string, path: string, options?: { branch?: string }): Repository` | `git.clone { path, remote: $url, remoteName: "origin", branch: string }` | Clone HTTPS into an empty VFS directory, following remote HEAD unless branch is specified. |
+| `static clone(url: string, path: string, options?: { branch?: string; depth?: number; full?: boolean; singleBranch?: boolean }): Repository` | `git.clone { path, remote: $url, remoteName: "origin", branch: string }` | Shallow single-branch clone of an HTTPS repository (default depth 50, singleBranch true) into an empty VFS directory, following remote HEAD unless branch is specified. Pass { depth } to change depth, { singleBranch: false } to fetch all remote branches, or { full: true } for full history of all branches (branch implies singleBranch true). |
 | `static init(path: string, options?: { branch?: string }): Repository` | `git.init { path }` | Initialize a repository, default branch main. |
-| `static open(path: string): Repository` |  | Open an ordinary repository under the VFS root. |
+| `static open(path: string): Repository` | `git.open { path }` | Open an ordinary repository under the VFS root. |
 | `constructor(path: string)` |  |  |
-| `add(paths: string[]): void` |  | Stage explicit files or directories, including deletions. |
-| `addRemote(name: string, url: string): void` |  | Add a named HTTPS remote, for example origin or upstream. |
-| `branches(): { current: boolean; id: string; name: string }[]` |  | List local branches. |
-| `commit(message: string): string` | `git.commit { path: string, branch: string }` | Commit staged changes with Blueprint identity and return the commit ID. |
-| `createBranch(name: string, start?: string): void` |  | Create a branch without overwriting an existing branch. |
-| `diff(options?: { from?: string; mode?: string; to?: string }): { binaryPaths: string[]; patch: string }` |  | Compare working (default), staged, or refs (requires from and to). |
-| `fetch(remote?: string, branch?: string): { branches: string[] }` | `git.fetch { path: string, remoteName: $remote, remote: string, branch: string }` | Fetch remote-tracking branches. |
-| `log(options?: { limit?: number; offset?: number }): { commits: { authorEmail: string; authorName: string; id: string; message: string }[]; nextOffset?: number }` |  | Read history, default 50 commits; limit 1..1000, nonnegative integer offset. |
-| `pull(remote?: string, branch?: string): { current: string; previous: string }` | `git.fetch { path: string, remoteName: $remote, remote: string, branch: string }` | Fetch and fast-forward the current branch under git.fetch. |
-| `remotes(): { name: string; url: string }[]` |  | List named remotes without credentials. |
-| `setRemoteUrl(name: string, url: string): void` |  | Update an existing remote's HTTPS URL. |
-| `show(ref: string, path: string): Uint8Array` |  | Read file bytes from a commit. |
-| `status(): { branch?: string; clean: boolean; entries: { path: string; staged: string; unstaged: string; untracked: boolean }[] }` |  | Inspect staged, unstaged and untracked paths. |
-| `switchBranch(name: string): void` |  | Switch local branches; requires a completely clean working tree. |
+| `add(paths: string[]): void` | `git.write { path: string }` | Stage explicit files or directories, including deletions. |
+| `addRemote(name: string, url: string): void` | `git.write { path: string }` | Add a named HTTPS remote, for example origin or upstream. |
+| `branches(): { current: boolean; id: string; name: string }[]` | `git.read { path: string }` | List local branches. |
+| `commit(message: string, options?: { allowEmpty?: boolean }): string` | `git.commit { path: string, branch: string }` | Commit staged changes with Blueprint identity and return the commit ID. |
+| `createBranch(name: string, start?: string): void` | `git.write { path: string }` | Create a branch without overwriting an existing branch. |
+| `diff(options?: { from?: string; mode?: string; to?: string }): { binaryPaths: string[]; patch: string }` | `git.read { path: string }` | Compare working (default), staged, or refs (requires from and to). |
+| `fetch(remote?: string, branch?: string, options?: { depth?: number; full?: boolean }): { branches: string[] }` | `git.fetch { path: string, remoteName: $remote, remote: string, branch: string }` | Fetch remote-tracking branches, defaulting to shallow depth 50 in an empty repository and preserving existing shallow or full history otherwise; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. |
+| `log(options?: { limit?: number; offset?: number; path?: string; ref?: string }): { commits: { authorEmail: string; authorName: string; id: string; message: string }[]; nextOffset?: number }` | `git.read { path: string }` | Read history, default 50 commits from HEAD; limit 1..1000, nonnegative integer offset; path keeps commits that changed that file and ref starts at that commit. |
+| `ls(ref: string, path?: string): { kind: string; path: string }[]` | `git.read { path: string }` | List files and directories in a repository-relative directory at a commit. |
+| `pull(remote?: string, branch?: string, options?: { depth?: number; full?: boolean }): { current: string; previous: string }` | `git.fetch { path: string, remoteName: $remote, remote: string, branch: string }` | Fetch and fast-forward the current branch under git.fetch, preserving existing shallow or full history by default; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. |
+| `push(remote?: string, branch?: string): { branch: string; current: string; previous?: string; upToDate: boolean }` | `git.push { path: string, remoteName: $remote, remote: string, branch: string }` | Push a local branch to an HTTPS remote under git.push. |
+| `remotes(): { name: string; url: string }[]` | `git.read { path: string }` | List named remotes without credentials. |
+| `setRemoteUrl(name: string, url: string): void` | `git.write { path: string }` | Update an existing remote's HTTPS URL. |
+| `show(ref: string, path: string): Uint8Array` | `git.read { path: string }` | Read file bytes from a commit. |
+| `status(): { branch?: string; clean: boolean; entries: { path: string; staged: string; unstaged: string; untracked: boolean }[] }` | `git.read { path: string }` | Inspect staged, unstaged and untracked paths. |
+| `switchBranch(name: string): void` | `git.write { path: string }` | Switch local branches; requires a completely clean working tree. |
 
 ## `submilli:http`
 
@@ -546,7 +602,6 @@ Result of [`download`] — what was written, where, and the response metadata.
 | `readonly finalUrl: string` | Final URL after any redirects. |
 | `readonly path: string` | The VFS path the file was written to — echoes the `path` argument. |
 | `readonly status: number` | HTTP status code (e.g. `200`). |
-| `toString(): string` | Concise description — `"Download(200, 1024 bytes -> /workspace/file.csv)"`. |
 
 ### `Headers`
 
@@ -568,35 +623,173 @@ Result of an HTTP call — status, headers, body, and the final URL after any re
 | `readonly status: number` | HTTP status code (e.g. `200`, `404`). |
 | `readonly statusText: string` | Reason phrase (e.g. `"OK"`, `"Not Found"`). |
 | `readonly url: string` | Final URL after any redirects. |
-| `json(): unknown` | Parse the response body as JSON into `unknown`. |
+| `json<T>(): T` | Parse the response body as JSON and decode it as `T`, for example `r.json<User>()`. |
 | `throwForStatus(): void` | Throw if `ok` is `false`. |
 | `toString(): string` | Concise description of the response — `"Response(200 OK, https://...)"`. |
 
-## `submilli:llm`
+## `submilli:human`
 
-Gated model calls: call/batch, and models() to discover them.
+Ask a person one or more questions, answered with text or choices, and wait durably for the answers.
 
 | Function | Capability | Description |
 | --- | --- | --- |
-| `batch<T>(model: string, prompts: string[], schema?: string): T` | `llm.call { model, prompt_count: $prompts.length }` | Send every prompt to `model` and return one completion each, positionally: `result[i]` is the outcome of `prompts[i]`, including when that element failed. |
-| `call<T>(model: string, prompt: string, schema?: string): T` | `llm.call { model, prompt_count: 1 }` | Send one prompt to `model` and return its completion. |
-| `models(): Model[]` | `llm.call { prompt_count: 0 }` | The models this runtime serves and this caller may call. |
+| `ask(question: Question, options?: AskOptions): Answer` | `human.ask { to: $options.to, answer: $question.answer, sensitive: $question.sensitive, count: number }` | Ask a person one `question` or an array of 1 to 10 `questions` and wait for the answers: text, or what they picked from `choices`. |
+| `ask(questions: Question[], options?: AskOptions): Answers` | `human.ask { to: $options.to, answer: $question.answer, sensitive: $question.sensitive, count: number }` | Ask a person one `question` or an array of 1 to 10 `questions` and wait for the answers: text, or what they picked from `choices`. |
 
-### `Completion`
+### `Answer`
 
-One prompt's outcome, positionally matched to the prompt that produced it.
+What single-question `ask` returns: a `TextAnswer` or a `ChoiceAnswer`, told apart by `answer`.
+
+```typescript
+type Answer = ChoiceAnswer | TextAnswer;
+```
+
+### `AnswerValue`
+
+One answer in `Answers.answers`: a `TextAnswerValue` or a `ChoiceAnswerValue`, told apart by `answer`.
+
+```typescript
+type AnswerValue = ChoiceAnswerValue | TextAnswerValue;
+```
+
+### `Answers`
+
+What multi-question `ask` returns: `answers` in question order, plus who answered and when.
 
 | Member | Description |
 | --- | --- |
-| `readonly finishReason: string \| undefined` | The provider's own raw stop reason, for diagnosis only. |
-| `readonly inputTokens: number \| undefined` | Prompt tokens the provider reported. |
-| `readonly message: string \| undefined` | A fixed classification of the failure, `undefined` when `ok`. |
-| `readonly ok: boolean` | Whether the model stopped naturally. |
-| `readonly outputTokens: number \| undefined` | Completion tokens the provider reported, with the same `undefined`-means-indeterminate rule as `inputTokens`. |
-| `readonly reason: string \| undefined` | Why this element is not a clean completion, `undefined` when `ok`. |
+| `readonly answeredAt: string` | When they answered: an ISO 8601 instant in UTC. |
+| `readonly answeredBy: string` | Who answered, as the host names them, such as `"user:dana"`. |
+| `readonly answers: AnswerValue[]` | One answer per question, in the same order as `questions`. |
+
+### `AskOptions`
+
+Whom `ask` asks, and how long it waits.
+
+| Member | Description |
+| --- | --- |
+| `readonly timeout?: string` | How long to wait, such as `"90s"`, `"10m"` or `"2h"`, capped by the host's approval timeout, which is also the default. |
+| `readonly to?: "admin" \| "human"` | Whom to ask: the person the run acts for (`"human"`, the default) or an administrator (`"admin"`). |
+
+### `Choice`
+
+One option of a choice question.
+
+| Member | Description |
+| --- | --- |
+| `readonly description?: string` | A line under the label, saying what the choice means. |
+| `readonly label?: string` | What the person sees; `value` when absent. |
+| `readonly value: string` | What `selected` holds when this choice is picked. |
+
+### `ChoiceAnswer`
+
+The answer to a `ChoiceQuestion`.
+
+| Member | Description |
+| --- | --- |
+| `readonly answer: "choice"` | Answered by picking. |
+| `readonly answeredAt: string` | When they answered: an ISO 8601 instant in UTC. |
+| `readonly answeredBy: string` | Who answered, as the host names them, such as `"user:dana"`. |
+| `readonly other?: string` | The person's own answer, when the question allowed `other` and they wrote one, beside or instead of a pick. |
+| `readonly selected: string[]` | The `value` of each choice picked, at most one unless the question allowed `multiple`, and none only when the person wrote `other` instead. |
+
+### `ChoiceAnswerValue`
+
+The answer value for one `ChoiceQuestion` in a multi-question `ask`.
+
+| Member | Description |
+| --- | --- |
+| `readonly answer: "choice"` | Answered by picking. |
+| `readonly other?: string` | The person's own answer, when the question allowed `other` and they wrote one, beside or instead of a pick. |
+| `readonly selected: string[]` | The `value` of each choice picked, at most one unless the question allowed `multiple`, and none only when the person wrote `other` instead. |
+
+### `ChoiceQuestion`
+
+A question answered by picking from choices.
+
+| Member | Description |
+| --- | --- |
+| `readonly answer: "choice"` | Answered by picking from `choices`. |
+| `readonly choices: Choice[]` | What the person may pick: 1 to 20, with unique values. |
+| `readonly multiple?: boolean` | Whether the person may pick several, rather than one (the default). |
+| `readonly other?: boolean` | The person may also write an answer of their own, in `other`. |
+| `readonly text: string` | The question, as the person reads it. |
+
+### `Question`
+
+What `ask` asks: a `TextQuestion` or a `ChoiceQuestion`, told apart by `answer`.
+
+```typescript
+type Question = ChoiceQuestion | TextQuestion;
+```
+
+### `TextAnswer`
+
+The answer to a `TextQuestion`.
+
+| Member | Description |
+| --- | --- |
+| `readonly answer: "text"` | Answered with text. |
+| `readonly answeredAt: string` | When they answered: an ISO 8601 instant in UTC. |
+| `readonly answeredBy: string` | Who answered, as the host names them, such as `"user:dana"`. |
+| `readonly text: string` | What the person wrote. |
+
+### `TextAnswerValue`
+
+The answer value for one `TextQuestion` in a multi-question `ask`.
+
+| Member | Description |
+| --- | --- |
+| `readonly answer: "text"` | Answered with text. |
+| `readonly text: string` | What the person wrote. |
+
+### `TextQuestion`
+
+A question answered with text.
+
+| Member | Description |
+| --- | --- |
+| `readonly answer: "text"` | Answered with text. |
+| `readonly initial?: string` | Text the answer starts from, which the person may edit or send as is; never on a `sensitive` question. |
+| `readonly maxLength?: number` | The longest answer, in UTF-16 code units as `string.length` counts them: a whole number from 1 to 65536. |
+| `readonly sensitive?: boolean` | The answer is a credential, such as a sign-in code: only a package may ask, and the answer is never logged or shown back. |
+| `readonly text: string` | The question, as the person reads it. |
+
+## `submilli:llm`
+
+Gated model calls: text/texts for text, call<T>/batch<T> for checked values, and models() to discover them.
+
+| Function | Capability | Description |
+| --- | --- | --- |
+| `batch<T>(model: string, prompts: (string \| Prompt)[]): Completion<T>[]` | `llm.call { model, prompt_count: $prompts.length }` | Send every prompt to `model` and return one `Completion` each, positionally: `result[i]` is the outcome of `prompts[i]`, including when that element failed. |
+| `call<T>(model: string, prompt: string, files?: string[]): Completion<T>` | `llm.call { model, prompt_count: 1 }` | Send one prompt to `model` and return its answer checked as a `T`: `{ ok: true, value }` or `{ ok: false, reason, message }`. |
+| `models(): Model[]` | `llm.call { prompt_count: 0 }` | The models this runtime serves and this caller may call. |
+| `text(model: string, prompt: string, files?: string[]): Completion<string>` | `llm.call { model, prompt_count: 1 }` | Send one prompt to `model` and return its completion text as a `Completion<string>`: `{ ok: true, value }` or `{ ok: false, reason, message }`. |
+| `texts(model: string, prompts: (string \| Prompt)[]): Completion<string>[]` | `llm.call { model, prompt_count: $prompts.length }` | Send every prompt to `model` and return one `Completion<string>` each, positionally: `result[i]` is the text outcome of `prompts[i]`, including when that element failed. |
+
+### `Completion`
+
+One prompt's outcome: `Success<T>` when the model stopped naturally, `Failure` otherwise.
+
+```typescript
+type Completion<T> = Failure | Success<T>;
+```
+
+### `Failure`
+
+The `ok: false` arm of a `Completion<T>`: why this element is not a clean completion, and the partial `text` when the model produced some.
+
+| Member | Description |
+| --- | --- |
+| `readonly finishReason?: string` | The provider's own raw stop reason, for diagnosis only. |
+| `readonly inputTokens?: number` | Prompt tokens the provider reported for this element, absent when indeterminate. |
+| `readonly message: string` | A fixed classification of the failure, or for `"invalid-output"` the type the response did not match. |
+| `readonly ok: false` | `false`: this element is not a clean completion. |
+| `readonly outputTokens?: number` | Completion tokens the provider reported for this element, absent when indeterminate. |
+| `readonly reason: "cancelled" \| "content-filtered" \| "incomplete" \| "invalid-output" \| "provider-unavailable" \| "rate-limited" \| "request-rejected" \| "transport" \| "truncated"` | Why this element is not a clean completion. |
 | `readonly retryable: boolean` | Whether re-sending this identical prompt could plausibly succeed. |
-| `readonly status: number \| undefined` | The HTTP status the provider answered with, `undefined` when none was observed — which is what distinguishes a dead connection from a provider that answered with an error. |
-| `readonly text: string \| undefined` | The completion text. |
+| `readonly status?: number` | The HTTP status the provider answered with, absent when none was observed — which is what distinguishes a dead connection from a provider that answered with an error. |
+| `readonly text?: string` | The partial text of a truncated or filtered completion, absent when the model produced none at all. |
 
 ### `Model`
 
@@ -604,9 +797,29 @@ One model this caller may call.
 
 | Member | Description |
 | --- | --- |
-| `readonly contextWindow: number \| undefined` | The model's context window in tokens, or `undefined` when the operator declared none. |
-| `readonly description: string \| undefined` | Operator-authored deployment intent, or `undefined` when none was declared. |
+| `readonly contextWindow?: number` | The model's context window in tokens, absent when the operator declared none. |
+| `readonly description?: string` | Operator-authored deployment intent, absent when none was declared. |
 | `readonly name: string` | The model name, exactly as `call` and `batch` expect it. |
+
+### `Prompt`
+
+One prompt of `texts` or `batch` with the files sent with it: `{ prompt: "Summarize.", files: ["/attachments/report.pdf"] }`.
+
+| Member | Description |
+| --- | --- |
+| `readonly files?: string[]` | Paths of files in this program's filesystem, sent to the model with this prompt only, before its text. |
+| `readonly prompt: string` | The prompt text. |
+
+### `Success`
+
+The `ok: true` arm of a `Completion<T>`: the model stopped naturally and `value` is its answer — the text, or the checked `T`.
+
+| Member | Description |
+| --- | --- |
+| `readonly inputTokens?: number` | Prompt tokens the provider reported. |
+| `readonly ok: true` | `true`: the model stopped naturally and `value` holds its answer. |
+| `readonly outputTokens?: number` | Completion tokens the provider reported, with the same absent-means-indeterminate rule as `inputTokens`. |
+| `readonly value: T` | The completion text from `text`/`texts`, or from `call<T>`/`batch<T>` the parsed response, checked against `T` field by field. |
 
 ## `submilli:secrets`
 

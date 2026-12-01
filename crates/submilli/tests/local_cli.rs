@@ -150,7 +150,6 @@ fn lint_warns_on_default_allow() {
 fn lint_does_not_warn_on_safe_defaults() {
     for (label, yaml) in [
         ("deny", "name: x\ndefault: deny\n"),
-        ("ask-human", "name: x\ndefault: ask-human\n"),
         ("omitted", "name: x\n"),
     ] {
         let file = write_temp(&format!("submilli-lint-default-{label}.yaml"), yaml);
@@ -162,6 +161,27 @@ fn lint_does_not_warn_on_safe_defaults() {
             "unexpected default-allow warning for `{label}` in {err}"
         );
     }
+}
+
+#[test]
+fn lint_warns_on_the_deprecated_default_and_asks_that_cannot_wait() {
+    let file = write_temp(
+        "submilli-lint-asks.yaml",
+        "name: x\ndefault: ask-human\npermissions:\n  main:\n    - capability: git.commit\n      action: ask-admin\n    - capability: fs.write\n      action: ask-human\n    - capability: http.get\n      action: ask-human\n",
+    );
+    let out = run(&[os("blueprint"), os("lint"), file.as_os_str()]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("`default: ask-human` is deprecated"), "{err}");
+    assert!(
+        err.contains("`git.commit`, `ask-admin`) can never ask"),
+        "{err}"
+    );
+    assert!(
+        err.contains("`fs.write`, `ask-human`): the `submilli:code` library"),
+        "{err}"
+    );
+    assert!(!err.contains("`http.get`, `ask-human`"), "{err}");
 }
 
 #[test]
@@ -430,6 +450,75 @@ fn lint_keeps_a_narrowed_requires_rule() {
     let updated = fs::read_to_string(&file).expect("read blueprint");
     let parsed = submilli_blueprint::parse(&updated).expect("blueprint parses");
     assert_eq!(parsed.permissions["@pied-piper/app"].len(), 1, "{updated}");
+}
+
+#[test]
+fn lint_warns_when_a_package_is_denied_its_own_requirement() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let _project = publish_capability_packages(home.path());
+    let file = home.path().join("blueprint.yaml");
+    let rule = |filter: &str, action: &str| {
+        format!("    - capability: pied-piper.example/charge\n{filter}      action: {action}\n")
+    };
+    let same_filter = "      filter: customer == \"cus_123\"\n";
+    for (case, rules) in [
+        ("deny", rule("", "deny")),
+        ("ask-human", rule("", "ask-human")),
+        ("ask-admin", rule("", "ask-admin")),
+        (
+            "a covering deny before an allow",
+            rule(same_filter, "deny") + &rule("", "allow"),
+        ),
+    ] {
+        let blueprint = format!(
+            "name: x\npackages:\n  - \"@pied-piper/app\"\npermissions:\n  \"@pied-piper/app\":\n{rules}"
+        );
+        write_file(&file, &blueprint);
+        let before = submilli_blueprint::parse(&blueprint).expect("blueprint parses");
+
+        let out = run_with_home(
+            &[os("blueprint"), os("lint"), os("--fix"), file.as_os_str()],
+            home.path(),
+        );
+
+        assert!(out.status.success(), "{case}: stderr: {}", stderr(&out));
+        let err = stderr(&out);
+        assert!(
+            err.contains("requires `pied-piper.example/charge`")
+                && err.contains("grants it differently or doesn't allow it"),
+            "{case}: got: {err}"
+        );
+        let updated = fs::read_to_string(&file).expect("read blueprint");
+        let parsed = submilli_blueprint::parse(&updated).expect("blueprint parses");
+        assert_eq!(
+            parsed.permissions["@pied-piper/app"].len(),
+            before.permissions["@pied-piper/app"].len(),
+            "{case}: --fix must not append behind the rules: {updated}"
+        );
+    }
+}
+
+#[test]
+fn lint_accepts_an_allow_behind_a_deny_that_does_not_cover_the_requirement() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let _project = publish_capability_packages(home.path());
+    let file = home.path().join("blueprint.yaml");
+    write_file(
+        &file,
+        "name: x\npackages:\n  - \"@pied-piper/app\"\npermissions:\n  \"@pied-piper/app\":\n    - capability: pied-piper.example/charge\n      filter: customer == \"cus_999\"\n      action: deny\n    - capability: pied-piper.example/charge\n      action: allow\n",
+    );
+
+    let out = run_with_home(
+        &[os("blueprint"), os("lint"), file.as_os_str()],
+        home.path(),
+    );
+
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(
+        !stderr(&out).contains("pied-piper.example/charge"),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 #[test]
@@ -745,8 +834,8 @@ fn capability_list_unconfigured_reports_when_nothing_is_omitted() {
     );
 }
 
-/// `ask-human` is accepted but enforced as `deny`; rules other callers hold
-/// for an omitted name are not `main`'s and stay out of this view.
+/// `default: ask-human` is a deprecated spelling of `deny`; rules other callers
+/// hold for an omitted name are not `main`'s and stay out of this view.
 #[test]
 fn capability_list_unconfigured_under_ask_human_hides_other_callers_rules() {
     let home = tempfile::tempdir().expect("home tempdir");
@@ -762,7 +851,10 @@ fn capability_list_unconfigured_under_ask_human_hides_other_callers_rules() {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains("`default: ask-human`"), "got: {text}");
-    assert!(text.contains("currently denies"), "got: {text}");
+    assert!(
+        text.contains("deprecated spelling of `deny`"),
+        "got: {text}"
+    );
     assert!(text.contains("pied-piper.example/charge"), "got: {text}");
     assert!(!text.contains("rule["), "got: {text}");
 }
@@ -830,7 +922,7 @@ fn add_package_summary_names_the_blueprints_default() {
         ),
         (
             "name: x\ndefault: ask-human\n",
-            "1 provided capabilities not selected; `default: ask-human` applies to them",
+            "1 provided capabilities not selected; `default: ask-human`, a deprecated spelling of `deny`, denies calls to them",
         ),
     ] {
         let out = add_sdk_with_charge_selected(home.path(), blueprint);
@@ -1265,7 +1357,7 @@ fn add_package_keeps_a_dependencys_existing_caller_rules() {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert!(
         stdout(&out).contains(
-            "✓ kept the existing caller rules for @pied-piper/billing, a dependency of @pied-piper/support\n  they don't cover 1 capabilities it requires; `submilli blueprint lint` reports them:\n    secrets.get"
+            "✓ kept the existing caller rules for @pied-piper/billing, a dependency of @pied-piper/support\n  they don't cover 2 capabilities it requires; `submilli blueprint lint` reports them:\n    http.get\n    secrets.get"
         ),
         "got: {}",
         stdout(&out)
@@ -1734,6 +1826,58 @@ fn capability_add_knows_a_dependencys_provided_capabilities() {
         "got: {}",
         stdout(&list)
     );
+}
+
+#[test]
+fn capability_add_refuses_unreachable_package_callers() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let _project = publish_dependency_chain(home.path());
+    let file = home.path().join("blueprint.yaml");
+    write_file(
+        &file,
+        "name: x\npackages: ['@pied-piper/desk', '@pied-piper/billing']\n",
+    );
+    for caller in ["@pied-piper/desk", "@pied-piper/nobody"] {
+        let original = fs::read_to_string(&file).unwrap();
+        let args = [
+            os("blueprint"),
+            os("capability"),
+            os("add"),
+            os("pied-piper.example/credits.apply"),
+            os("--caller"),
+            os(caller),
+            os("--blueprint"),
+            file.as_os_str(),
+        ];
+        let out = run_with_home(&args, home.path());
+        assert!(!out.status.success(), "{caller}: {}", stdout(&out));
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        let mut forced = args.to_vec();
+        forced.push(os("--force"));
+        let out = run_with_home(&forced, home.path());
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    let lint = run_with_home(
+        &[os("blueprint"), os("lint"), file.as_os_str()],
+        home.path(),
+    );
+    assert!(stderr(&lint).contains("`permissions.@pied-piper/desk` rule 1 for `pied-piper.example/credits.apply` never matches"), "{}", stderr(&lint));
+    for caller in ["@pied-piper/support", "@pied-piper/billing"] {
+        let out = run_with_home(
+            &[
+                os("blueprint"),
+                os("capability"),
+                os("add"),
+                os("pied-piper.example/credits.apply"),
+                os("--caller"),
+                os(caller),
+                os("--blueprint"),
+                file.as_os_str(),
+            ],
+            home.path(),
+        );
+        assert!(out.status.success(), "{caller}: {}", stderr(&out));
+    }
 }
 
 /// `main` cannot import a dependency, so a `main` rule for what only a
@@ -2721,4 +2865,52 @@ fn oversized_diagnostic_and_warning_are_abbreviated_without_changing_exit_status
     assert!(stderr(&warning).contains("[diagnostic output truncated]"));
     fs::write(&path, "function main(): number { return 42; }").unwrap();
     assert!(run(&[os("check"), path.as_os_str()]).status.success());
+}
+
+#[test]
+fn run_without_a_terminal_denies_a_call_that_needs_approval() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let blueprint = dir.path().join("blueprint.yaml");
+    write_file(
+        &blueprint,
+        "name: refunds\npermissions:\n  main:\n    - capability: test.refund\n      action: ask-human\n",
+    );
+    let script = dir.path().join("main.ts");
+    write_file(
+        &script,
+        r#"import { check } from "submilli:security";
+function main(): string {
+    try {
+        check("test.refund", { amount: 250 });
+        return "refunded";
+    } catch (e) {
+        if (e instanceof PermissionDeniedError) { return e.reason; }
+        throw e;
+    }
+}
+"#,
+    );
+
+    // `output()` gives the child no terminal on either stdin or stderr.
+    let out = run(&[
+        os("run"),
+        os("--blueprint"),
+        blueprint.as_os_str(),
+        script.as_os_str(),
+    ]);
+
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    // Denied as a deny rule would deny it: the program isn't told about the approval,
+    // whoever runs it is.
+    let result = stdout(&out);
+    assert!(
+        result.contains("policy denied test.refund with amount = 250 for main"),
+        "got: {result}"
+    );
+    let warning = stderr(&out);
+    assert!(
+        warning.contains("denied a call that needs approval without asking")
+            && warning.contains("no_provider"),
+        "stderr: {warning}"
+    );
 }

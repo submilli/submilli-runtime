@@ -7,6 +7,9 @@ pub struct RunProgram {
     pub source: String,
     /// Application-tool declarations fixed at admission.
     pub tools: Option<super::tools::SessionTools>,
+    /// Whether a call the blueprint asks about waits for its approver: true for
+    /// a run admitted through the HTTP session API, which can answer it.
+    pub approvals: bool,
     pub blueprint: Blueprint,
     pub variables: VarBindings,
     pub limits: RunLimits,
@@ -26,6 +29,8 @@ pub struct RunLimits {
     pub memory_guard_size: u64,
     pub memory_reservation_for_growth: u64,
     pub max_store_bytes: u64,
+    pub http_max_response_size: u64,
+    pub http_max_download_size: u64,
     pub timeout: Option<Duration>,
     pub async_yield_fuel: Option<u64>,
     pub llm: Option<ModelLimits>,

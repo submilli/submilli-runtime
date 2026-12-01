@@ -28,6 +28,8 @@ pub(super) struct ScopeEntry {
     pub(super) storage_ty: Option<Type>,
     /// Assignment contract before a default narrows the readable value.
     pub(super) declared_ty: Option<Type>,
+    /// A typed local without an initializer must be assigned before a read.
+    pub(super) requires_assignment: bool,
     pub(super) is_const: bool,
     pub(super) decl_span: Span,
     /// Disambiguates shadowed bindings for the narrowing engine.
@@ -37,9 +39,24 @@ pub(super) struct ScopeEntry {
     pub(super) nested_function: Option<usize>,
     /// Where the literal types in `ty` came from; see `literal_freshness`.
     pub(super) literal_origin: LiteralOrigin,
+    /// For a local holding a read that may find no value, the span of that
+    /// read; see `missing_reads`.
+    pub(super) missing_read: Option<Span>,
+    /// Whether a `let` or `const` statement declares it, rather than a
+    /// parameter or loop: only such a local can hold a maybe-missing read,
+    /// since codegen tracks it from its declaration.
+    pub(super) is_statement_local: bool,
 }
 
 impl ScopeEntry {
+    pub(super) fn read_type(&self) -> &Type {
+        if self.requires_assignment {
+            self.write_type()
+        } else {
+            &self.ty
+        }
+    }
+
     pub(super) fn write_type(&self) -> &Type {
         self.declared_ty.as_ref().unwrap_or(&self.ty)
     }
@@ -47,9 +64,33 @@ impl ScopeEntry {
     pub(super) fn storage_type(&self) -> &Type {
         self.storage_ty.as_ref().unwrap_or(&self.ty)
     }
+
+    /// The widened storage of an unannotated local holding a maybe-missing
+    /// read, `T | undefined`. A local whose own type names `undefined` needs
+    /// no widening.
+    pub(super) fn maybe_missing_storage(&self) -> Option<Type> {
+        let storage = self.storage_type();
+        (self.missing_read.is_some() && !storage.holds_undefined())
+            .then(|| Type::union(vec![storage.clone(), Type::Undefined]))
+    }
+
+    /// Whether this local can hold a maybe-missing read: a `let`/`const`
+    /// local no closure captures. One typed with a type parameter, whose
+    /// instantiation may hold `undefined`, tells a missing value from a
+    /// present `undefined` by a present flag codegen keeps beside it.
+    pub(super) fn can_hold_missing_read(&self, captured: bool) -> bool {
+        self.is_statement_local && !captured
+    }
 }
 
 impl Scopes {
+    /// Puts back the bindings of `saved`, a copy taken earlier. Scope ids
+    /// handed out since stay used, so nothing recorded under one of them can
+    /// match a later scope.
+    pub(super) fn restore(&mut self, saved: Scopes) {
+        self.stack = saved.stack;
+    }
+
     pub(super) fn push(&mut self) {
         let id = narrowing::ScopeId(self.next_id);
         self.next_id += 1;
@@ -116,6 +157,19 @@ impl Scopes {
         }
     }
 
+    pub(super) fn insert_uninitialized(&mut self, name: String, declared: Type, span: Span) {
+        let storage = Type::union(vec![declared.clone(), Type::Undefined]);
+        self.insert(name.clone(), storage, false, span);
+        if let Some(entry) = self
+            .stack
+            .last_mut()
+            .and_then(|scope| scope.bindings.get_mut(&name))
+        {
+            entry.declared_ty = Some(declared);
+            entry.requires_assignment = true;
+        }
+    }
+
     pub(super) fn set_parameter_read_type(&mut self, name: &str, ty: Type) {
         if let Some(entry) = self
             .stack
@@ -134,6 +188,7 @@ impl Scopes {
             .iter_mut()
             .rev()
             .find_map(|scope| scope.bindings.get_mut(name))
+            && !entry.requires_assignment
             && let Some(ty) = &entry.declared_ty
         {
             entry.ty = ty.clone();
@@ -175,11 +230,14 @@ impl Scopes {
                     ty,
                     storage_ty: None,
                     declared_ty: None,
+                    requires_assignment: false,
                     is_const,
                     decl_span,
                     decl_scope,
                     nested_function,
                     literal_origin,
+                    missing_read: None,
+                    is_statement_local: false,
                 },
             );
         }
@@ -193,6 +251,25 @@ impl Scopes {
 
     pub(super) fn get(&self, name: &str) -> Option<&ScopeEntry> {
         self.stack.iter().rev().find_map(|s| s.bindings.get(name))
+    }
+
+    /// Marks the binding `name` just declared in the innermost scope as a
+    /// `let`/`const` statement's.
+    pub(super) fn mark_statement_local(&mut self, name: &str) {
+        if let Some(entry) = self
+            .stack
+            .last_mut()
+            .and_then(|scope| scope.bindings.get_mut(name))
+        {
+            entry.is_statement_local = true;
+        }
+    }
+
+    pub(super) fn get_mut(&mut self, name: &str) -> Option<&mut ScopeEntry> {
+        self.stack
+            .iter_mut()
+            .rev()
+            .find_map(|s| s.bindings.get_mut(name))
     }
 
     pub(super) fn get_binding(&self, name: &str, scope: narrowing::ScopeId) -> Option<&ScopeEntry> {

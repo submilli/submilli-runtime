@@ -90,6 +90,8 @@ git:
 permissions:
   main:
     - { capability: git.init, action: allow }
+    - { capability: git.write, action: allow }
+    - { capability: git.read, action: allow }
     - { capability: fs.write, action: allow }
     - capability: git.commit
       action: allow
@@ -171,6 +173,99 @@ fn number_return() {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "42\n");
     assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn missing_import_hints_use_project_packages_and_the_imports_run() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_pied_piper_util_package_with_source(
+        tmp.path(),
+        "export interface Contact { name: string; } export function answer(): number { return 42; }",
+    );
+    fs::write(
+        tmp.path().join("submilli.toml"),
+        "[dependencies]\n\"@pied-piper/util\" = \"0.0.0-test\"\n[[package]]\nname = \"@test/app\"\nversion = \"1.0.0\"\ndescription = \"Import hint test\"\n",
+    )
+    .unwrap();
+    fs::create_dir(tmp.path().join("src")).unwrap();
+    fs::write(
+        tmp.path().join("src/lib.ts"),
+        "export function main(): void {}",
+    )
+    .unwrap();
+    let script = tmp.path().join("consumer.ts");
+    for (source, hint, expected) in [
+        (
+            "function main(): number { return answer(); }",
+            "import { answer } from \"@pied-piper/util\";",
+            "42\n",
+        ),
+        (
+            "function main(): number { return util.answer(); }",
+            "import util from \"@pied-piper/util\";",
+            "42\n",
+        ),
+        (
+            "function main(): number { const contacts: Contact[] = []; return contacts.length; }",
+            "import { Contact } from \"@pied-piper/util\";",
+            "0\n",
+        ),
+    ] {
+        fs::write(&script, source).unwrap();
+        let invoke = || {
+            Command::new(submilli_bin())
+                .current_dir(tmp.path())
+                .env("SUBMILLI_HOME", tmp.path())
+                .arg("run")
+                .arg(&script)
+                .output()
+                .unwrap()
+        };
+        let out = invoke();
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains(hint), "{}", stderr(&out));
+        fs::write(&script, format!("{hint}\n{source}")).unwrap();
+        let out = invoke();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(stdout(&out), expected);
+    }
+    let manifest_path = tmp.path().join("submilli.toml");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    fs::write(&manifest_path, manifest.replace("0.0.0-test", "9.9.9")).unwrap();
+    fs::write(
+        &script,
+        "import { answer } from \"@pied-piper/util\"; function main(): number { return answer(); }",
+    )
+    .unwrap();
+    let out = Command::new(submilli_bin())
+        .current_dir(tmp.path())
+        .env("SUBMILLI_HOME", tmp.path())
+        .arg("run")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("submilli.toml requires 9.9.9"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stdout(&out).is_empty());
+    // The same installed package is no longer a candidate outside the project.
+    fs::remove_file(tmp.path().join("submilli.toml")).unwrap();
+    fs::write(&script, "function main(): number { return answer(); }").unwrap();
+    let out = Command::new(submilli_bin())
+        .current_dir(tmp.path())
+        .env("SUBMILLI_HOME", tmp.path())
+        .arg("run")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        !stderr(&out).contains("@pied-piper/util"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
@@ -571,7 +666,7 @@ fn a_package_top_level_failure_renders_the_packages_statement() {
         (
             "const table: number[] = [1];\nconst picked: number = table[7];\nexport function answer(): number { return picked; }",
             &[],
-            "error: package `@pied-piper/util` failed to initialize: RangeError: index out of range\n  at <top level> (@pied-piper/util/lib:2:",
+            "error: package `@pied-piper/util` failed to initialize: MissingValueError: index 7 is out of range for `table` (length 1); use `table[7] ?? …` or `table.at(7)`\n  at <top level> (@pied-piper/util/lib:2:",
             "2 | const picked: number = table[7];\n  |",
         ),
         (
@@ -1074,10 +1169,11 @@ fn operations_charge_for_the_input_they_process() {
         // constant time. Old decoding ran on every call, giving this exact cost.
         let per_call = CALL + REGEX.cost(3) + SCAN.cost(1) + COPY.cost(1);
         let old = count * (COPY.cost(2 * count) + SCAN.cost(2 * count) + per_call);
+        // Each result array includes the full match, even without captures.
         let expected = COPY.cost(2 * count)
             + SCAN.cost(2 * count)
             + ELEM.cost(5 * count + 2)
-            + count * per_call;
+            + count * (per_call + ELEM.cost(1));
         assert_eq!(actual, expected);
         assert!(actual < old / 2, "unicode exec: {actual} versus old {old}");
         unicode_exec.push(actual);
@@ -1149,29 +1245,46 @@ fn operations_charge_for_the_input_they_process() {
         stderr(&stopped)
     );
 
-    let mut iterator_costs = Vec::new();
     for count in [128, 256] {
-        let setup =
-            format!("const values:number[]=[]; for(let i=0;i<{count};i++){{ values.push(i); }}");
-        let baseline = host_fuel(
-            "iterator-baseline",
-            &format!("function main():number{{ {setup} return 0; }}"),
-        );
-        let actual = host_fuel(
+        let loop_body = "let sum=0; for(const value of it){ sum+=value; } return sum % 10;";
+        let loop_cost = |name: &str, setup: &str| {
+            let baseline = host_fuel(
+                "iterator-baseline",
+                &format!("function main():number{{ {setup} return 0; }}"),
+            );
+            host_fuel(
+                name,
+                &format!("function main():number{{ {setup} {loop_body} }}"),
+            ) - baseline
+        };
+        let actual = loop_cost(
             "iterator-results",
             &format!(
-                "function main():number{{ {setup} let sum=0; for(const value of values.values()){{ sum+=value; }} return sum % 10; }}"
+                "const values:number[]=[]; for(let i=0;i<{count};i++){{ values.push(i); }}
+                 const it = values.values();"
             ),
-        ) - baseline;
-        eprintln!("iterator {count}: {actual}");
-        let old = if count == 128 { 16_262 } else { 32_390 };
-        assert!(
-            actual < old - (count as u64) * 8,
-            "iterator allocation fuel: {actual}, old {old}"
         );
-        iterator_costs.push(actual);
+        // The control uses the same structural method dispatch and result
+        // reads, but reuses both results and advances its cursor in Wasm.
+        let dispatch = loop_cost(
+            "iterator-dispatch",
+            &format!(
+                "const done: IteratorResult<number> = {{ done: true, value: undefined }};
+                 const item: IteratorResult<number> = {{ done: false, value: 1 }};
+                 let remaining = {count};
+                 const it: Iterator<number> = {{
+                     next(): IteratorResult<number> {{ return remaining-- > 0 ? item : done; }}
+                 }};"
+            ),
+        );
+        let steps = (count + 1) * CALL;
+        // Allow one flat charge for differences in the first field lookup.
+        // Each subsequent step should pay only CALL, including its result.
+        assert!(
+            (dispatch + steps..=dispatch + steps + CALL).contains(&actual),
+            "iterator {count}: fuel {actual}, dispatch {dispatch}, steps {steps}"
+        );
     }
-    assert!(iterator_costs[1] < iterator_costs[0] * 5 / 2);
 
     let mut callback_default_costs = Vec::new();
     for count in [128, 256] {
@@ -1272,7 +1385,7 @@ fn operations_charge_for_the_input_they_process() {
     ] {
         for (index, count) in [128_u64, 256].into_iter().enumerate() {
             let input =
-                format!("const bytes=Uint8Array.alloc({count}); const source=Uint8Array.new([1]);");
+                format!("const bytes=Uint8Array.alloc({count}); const source=new Uint8Array([1]);");
             let baseline = host_fuel(
                 "usage-byte-range-base",
                 &format!("function main():number{{{input} return 0;}}"),
@@ -1307,7 +1420,7 @@ fn operations_charge_for_the_input_they_process() {
     let mut glob_fuel = Vec::new();
     for (index, count) in [128, 256].into_iter().enumerate() {
         let setup = format!(
-            "mkdir('/wanted/nested',true); mkdir('/unrelated',true); writeText('/wanted/nested/file.ts','x'); for(let i=0;i<{count};i++){{writeText('/unrelated/'+i.toString()+'.ts','x');}}"
+            "mkdir('/wanted/nested',{{ recursive: true }}); mkdir('/unrelated',{{ recursive: true }}); writeText('/wanted/nested/file.ts','x'); for(let i=0;i<{count};i++){{writeText('/unrelated/'+i.toString()+'.ts','x');}}"
         );
         let prefix =
             "import { mkdir, writeText } from 'submilli:fs'; import { glob } from 'submilli:code';";
@@ -1399,7 +1512,10 @@ fn operations_charge_for_the_input_they_process() {
 
     for n in [128_u64, 256] {
         for (method, per_call) in [
-            ("exec", CALL + REGEX.cost(1) + SCAN.cost(1) + COPY.cost(1)),
+            (
+                "exec",
+                CALL + REGEX.cost(1) + SCAN.cost(1) + COPY.cost(1) + ELEM.cost(1),
+            ),
             ("test", CALL + REGEX.cost(1)),
         ] {
             let input = format!("const s = \"x\".repeat({n}); const r = /x/g;");
@@ -1420,28 +1536,38 @@ fn operations_charge_for_the_input_they_process() {
         }
         for (pattern, slots) in [("/x/g", 0_u64), ("/x|()()()()()()()()/g", 8)] {
             let input = format!("const s = \"x\".repeat({n}); const r = {pattern};");
+            let creation_baseline = host_fuel(
+                &format!("usage-matchall-create-{slots}-{n}-base"),
+                &format!("function main(): number {{ {input} \"\".matchAll(r); return 0; }}"),
+            );
+            let creation = host_fuel(
+                &format!("usage-matchall-create-{slots}-{n}"),
+                &format!("function main(): number {{ {input} s.matchAll(r); return 0; }}"),
+            ) - creation_baseline;
+            // Creation decodes the input but does not search or build matches.
+            assert_eq!(creation, COPY.cost(n) + SCAN.cost(n));
+
+            // Equal next-call counts cancel iterator dispatch overhead. The
+            // empty alternative's final match also occurs on the empty input,
+            // so only the n one-character matches remain in the difference.
+            let steps = n + if slots == 0 { 1 } else { 2 };
             let baseline = host_fuel(
                 &format!("usage-matchall-{slots}-{n}-base"),
-                &format!("function main(): number {{ {input} return 0; }}"),
+                &format!(
+                    "function main(): number {{ {input} const matches = \"\".matchAll(r); for (let i=0; i<{steps}; i++) {{ matches.next(); }} return 0; }}"
+                ),
             );
             let actual = host_fuel(
                 &format!("usage-matchall-{slots}-{n}"),
-                &format!("function main(): number {{ {input} s.matchAll(r); return 0; }}"),
+                &format!(
+                    "function main(): number {{ {input} const matches = s.matchAll(r); for (let i=0; i<{steps}; i++) {{ matches.next(); }} return 0; }}"
+                ),
             ) - baseline;
-            // The empty alternative also matches once at the end of the input.
-            let end_match = if slots == 0 {
-                0
-            } else {
-                ELEM.cost(slots) + ELEM.cost(1)
-            };
-            // Input was already shared; only capture-array slots were missing.
             assert_eq!(
                 actual,
-                CALL + COPY.cost(n)
+                COPY.cost(n)
                     + SCAN.cost(n)
-                    + n * (REGEX.cost(1) + SCAN.cost(1) + COPY.cost(1) + ELEM.cost(slots))
-                    + ELEM.cost(n)
-                    + end_match
+                    + n * (REGEX.cost(1) + SCAN.cost(1) + COPY.cost(1) + ELEM.cost(slots + 1))
             );
         }
     }
@@ -1589,13 +1715,13 @@ fn operations_charge_for_the_input_they_process() {
     }
 
     for (name, operation, calls_per_entry) in [
-        ("remove", "remove(\"/tree\", true);", 4),
+        ("remove", "remove(\"/tree\", { recursive: true });", 4),
         ("move", "move(\"/tree\", \"/renamed\");", 2),
     ] {
         let mut empty_cost = 0;
         for n in [0_u64, 128, 256] {
             let input = format!(
-                "mkdir(\"/tree\", true); for (let i = 0; i < {n}; i++) {{ writeText(\"/tree/file\" + String(i), \"x\"); }}"
+                "mkdir(\"/tree\", {{ recursive: true }}); for (let i = 0; i < {n}; i++) {{ writeText(\"/tree/file\" + String(i), \"x\"); }}"
             );
             let import = "import { mkdir, writeText, remove, move } from \"submilli:fs\";";
             let baseline = host_fuel(
@@ -1621,7 +1747,8 @@ fn operations_charge_for_the_input_they_process() {
     }
 
     // A structural visit budget does not change the cost of accepted walks:
-    // two array snapshots, one hook per element, and the outer call + hook.
+    // two array snapshots, one hook per element, and the outer hook. `===`
+    // calls the hook directly, with no host call around it.
     for n in [128_u64, 256] {
         let input = format!(
             "const a: number[] = []; const b: number[] = [];
@@ -1633,9 +1760,11 @@ fn operations_charge_for_the_input_they_process() {
         );
         let actual = host_fuel(
             &format!("usage-structural-{n}"),
-            &format!("function main(): number {{ {input} Object.is(a, b); return 0; }}"),
+            &format!(
+                "function main(): number {{ {input} const x: unknown = a; const y: unknown = b; const same = x === y; return 0; }}"
+            ),
         ) - baseline;
-        assert_eq!(actual, 2 * CALL + ELEM.cost(2 * n) + n * CALL);
+        assert_eq!(actual, CALL + ELEM.cost(2 * n) + n * CALL);
     }
 
     let mut empty_json_cost = 0;
@@ -1699,7 +1828,7 @@ fn operations_charge_for_the_input_they_process() {
         let source = |operation: &str| {
             format!(
                 "import {{mkdir, writeText, copy}} from \"submilli:fs\";
-             function main(): number {{ mkdir(\"/input\", false);
+             function main(): number {{ mkdir(\"/input\", {{ recursive: false }});
              for (let i = 0; i < {n}; i++) {{ writeText(\"/input/\" + i.toString(), \"\"); }}
              {operation} return 0; }}"
             )
@@ -1724,10 +1853,10 @@ fn operations_charge_for_the_input_they_process() {
             &format!("usage-console-{n}"),
             &format!("function main(): number {{ {input} console.log(s); return 0; }}"),
         ) - baseline;
-        // Previously only 2 CALL + COPY(n): conversion and output were free.
+        // Snapshot the one-element rest array, then convert and write the string.
         assert_eq!(
             actual,
-            2 * CALL + COPY.cost(n) + SCAN.cost(n) + IO.cost(n + 1)
+            2 * CALL + ELEM.cost(1) + COPY.cost(n) + SCAN.cost(n) + IO.cost(n + 1)
         );
     }
 
@@ -1880,4 +2009,63 @@ permissions:
     );
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output).trim(), "alice");
+}
+
+#[test]
+fn main_returning_number_literal_unions_and_wrapper_methods_matches_node() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cases = [
+        ("two.ts", "function main(): 1 | 2 { return 2; }", "2\n"),
+        ("zero.ts", "function main(): 0 | 1 | 2 { return 0; }", "0\n"),
+        (
+            "float.ts",
+            "function main(): 1.5 | 2.5 { return 2.5; }",
+            "2.5\n",
+        ),
+        (
+            "alias.ts",
+            "type Code = 1 | 2;\nfunction main(): Code { return 1; }",
+            "1\n",
+        ),
+        (
+            "escaped.ts",
+            "export const ref = main;\nfunction main(): 1 | 2 { return 2; }",
+            "2\n",
+        ),
+        (
+            "generic_return.ts",
+            r#"
+            function g<T>(_x: T): 1 | 2 { return 2; }
+            function s<T>(x: T): -1 | 1 { return x ? 1 : -1; }
+            function main(): string {
+                const n: number = g(0);
+                return `${String(g(0))}:${n}:${s(false)}`;
+            }
+            "#,
+            "2:2:-1\n",
+        ),
+        (
+            "wrapper.ts",
+            r#"
+            function callNum<T extends Number>(x: T): string { return x.toFixed(1); }
+            function callStr<T extends String>(x: T): string { return `${x.length}:${x.toUpperCase()}`; }
+            function callBool<T extends Boolean>(x: T): string { return `${x.valueOf()}:${x.toString()}`; }
+            function main(): string {
+                const n: Number = 3.25;
+                const s: String = "ab";
+                const b: Boolean = false;
+                return `${n.toFixed(2)}|${callNum(n)}|${s.toUpperCase()}|${callStr(s)}|${b.toString()}|${callBool(b)}`;
+            }
+            "#,
+            "3.25|3.3|AB|2:AB|false|false:false\n",
+        ),
+    ];
+
+    for (filename, source, expected) in cases {
+        let script = tmp.path().join(filename);
+        fs::write(&script, source).expect("write script");
+        let out = run(&["run".as_ref(), script.as_os_str()]);
+        assert!(out.status.success(), "{filename} failed: {}", stderr(&out));
+        assert_eq!(stdout(&out), expected, "unexpected output for {filename}");
+    }
 }

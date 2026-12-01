@@ -25,6 +25,8 @@ use crate::{PackageDeclaration, Param, Span, Type, ValueKind, ValueSymbol};
 
 pub const JSON_MODULE_NAME: &str = "submilli:json";
 
+pub(crate) use super::prelude::temporal::from_json_function;
+
 pub(super) fn install_json_module(
     linker: &mut Linker<StoreData>,
     string_type: &ArrayType,
@@ -34,6 +36,26 @@ pub(super) fn install_json_module(
 
     let object_type = crate::runtime::intrinsic_types::build_intrinsic_types(&engine)?.object;
     let unknown_result = ValType::Ref(RefType::new(true, HeapType::from(object_type)));
+
+    register_host_fn_async(
+        linker,
+        JSON_MODULE_NAME,
+        crate::mangle::host(JSON_MODULE_NAME, "decode"),
+        FuncType::new(
+            &engine,
+            [unknown_result.clone(), unknown_result.clone()],
+            [unknown_result.clone()],
+        ),
+        |caller, params, results| {
+            Box::pin(async move {
+                let descriptor =
+                    crate::stdlib::abi::read_type_descriptor(caller, abi_arg(params, 1)?)?;
+                *abi_result(results, 0)? =
+                    descriptor.decode_json(caller, *abi_arg(params, 0)?).await?;
+                Ok(())
+            })
+        },
+    )?;
 
     let ty = FuncType::new(
         &engine,
@@ -60,8 +82,9 @@ pub(super) fn install_json_module(
             // position/expectation detail, rather than trapping uncatchably.
             // Returning an `Err` is enough: the `register_host_fn` wrapper turns
             // it into a catchable exception (via `throw_error`).
-            let value = super::json_text::parse(&text)
-                .map_err(|e| json_parse_error(&format!("JSON.parse: {}", e.message()), &e))?;
+            let value = super::json_text::parse(&text).map_err(|e| {
+                crate::runtime::host::syntax_error(format!("JSON.parse: {}", e.message()))
+            })?;
             let allocator = JsonUnknownAllocator::new(&mut *caller)?;
             *abi_result(results, 0)? = allocator.allocate(&mut *caller, &value)?;
             Ok(())
@@ -884,18 +907,9 @@ pub(crate) fn parse_json_as_unknown(
     fuel::charge(&mut *caller, fuel::PARSE, text.len() as u64)?;
     let units: Vec<u16> = text.encode_utf16().collect();
     let value = super::json_text::parse(&units)
-        .map_err(|e| json_parse_error(&format!("{context}: {}", e.message()), &e))?;
+        .map_err(|e| crate::runtime::host::syntax_error(format!("{context}: {}", e.message())))?;
     let allocator = JsonUnknownAllocator::new(&mut *caller)?;
     allocator.allocate(&mut *caller, &value)
-}
-
-/// The language error for a refused document: a number literal past the `f64`
-/// range is a `RangeError`, anything else a `SyntaxError`.
-fn json_parse_error(message: &str, error: &super::json_text::JsonError) -> wasmtime::Error {
-    match error {
-        super::json_text::JsonError::Range(_) => crate::runtime::host::range_error(message),
-        super::json_text::JsonError::Syntax(_) => crate::runtime::host::syntax_error(message),
-    }
 }
 
 pub(crate) fn boxed_struct(
@@ -1129,6 +1143,26 @@ impl JsonUnknownAllocator {
 
 pub(super) fn json_module_definitions() -> PackageDeclaration {
     let mut defs = PackageDeclaration::with_package(JSON_MODULE_NAME);
+    let name = "decode";
+    defs.values.insert(
+        name.into(),
+        ValueSymbol {
+            name: name.into(),
+            mangled_name: crate::mangle::host(JSON_MODULE_NAME, name),
+            declaration_span: Span::at(crate::FileId::JSON),
+            kind: ValueKind::Function {
+                overloads: Vec::new(),
+                generics: Default::default(),
+                params: vec![
+                    Param::new("value", Type::Unknown),
+                    Param::new("descriptor", Type::Unknown),
+                ],
+                ret: Type::Unknown,
+                type_predicate: None,
+                doc: None,
+            },
+        },
+    );
     insert_json_host_fn(&mut defs, "parse", vec![Param::new("text", Type::String)]);
     insert_json_host_fn(
         &mut defs,
@@ -1171,7 +1205,8 @@ fn insert_json_host_fn(defs: &mut PackageDeclaration, name: &str, params: Vec<Pa
             mangled_name: crate::mangle::host(JSON_MODULE_NAME, name),
             declaration_span: Span::at(crate::FileId::JSON),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params,
                 ret: Type::Error,
                 type_predicate: None,

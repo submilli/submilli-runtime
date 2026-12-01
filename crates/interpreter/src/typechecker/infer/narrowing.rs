@@ -2,161 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{ExprId, Ident, MangledName, Type, types::LiteralF64};
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ReferencePath {
-    pub root: BindingId,
-    pub chain: Vec<PathElem>,
-}
-
-impl ReferencePath {
-    /// A local itself, with no field or element step. Only such a path can't
-    /// change behind a guard's back, through an alias or in a call.
-    pub fn is_bare_local(&self) -> bool {
-        self.chain.is_empty() && matches!(self.root, BindingId::Local { .. })
-    }
-
-    pub fn root(root: BindingId) -> Self {
-        Self {
-            root,
-            chain: Vec::new(),
-        }
-    }
-
-    /// Whether a write to `self` may change what `other` reads. A key step
-    /// of `other` (`o[key]`) may name any field or element, so any written
-    /// step matches it. A written key matches only itself, as in
-    /// TypeScript: `values[index] = 4` leaves `values[0]` narrowed.
-    pub fn is_prefix_of(&self, other: &ReferencePath) -> bool {
-        self.root == other.root
-            && self.chain.len() <= other.chain.len()
-            && self
-                .chain
-                .iter()
-                .zip(&other.chain)
-                .all(|(written, read)| read.is_written_by(written))
-    }
-
-    pub fn render(&self) -> String {
-        let mut out = self.root.render();
-        for elem in &self.chain {
-            match elem {
-                PathElem::Field(name) => {
-                    out.push('.');
-                    out.push_str(name);
-                }
-                PathElem::Key(binding, _) => {
-                    out.push('[');
-                    out.push_str(&binding.render());
-                    out.push(']');
-                }
-                PathElem::Index(lit) => {
-                    use std::fmt::Write;
-                    match lit {
-                        LiteralValue::Number(n) => {
-                            let _ = write!(out, "[{}]", n.0);
-                        }
-                        LiteralValue::String(s) => {
-                            let _ = write!(out, "[{s:?}]");
-                        }
-                        LiteralValue::Boolean(b) => {
-                            let _ = write!(out, "[{b}]");
-                        }
-                        LiteralValue::BigInt(digits) => {
-                            let _ = write!(out, "[{digits}n]");
-                        }
-                        LiteralValue::Null => {
-                            let _ = write!(out, "[null]");
-                        }
-                        LiteralValue::Undefined => {
-                            let _ = write!(out, "[undefined]");
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-}
-
-/// `decl_scope` on `Local` is non-optional for correctness: name-only keying
-/// lets inner scopes incorrectly inherit outer narrowings.
-///
-/// `This` needs no payload: narrow scopes are per function body and a closure
-/// boundary resets them, so within one body `this` names exactly one receiver.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum BindingId {
-    Local { name: String, decl_scope: ScopeId },
-    Global(MangledName),
-    This,
-}
-
-impl BindingId {
-    /// The name the source reads the binding by.
-    pub fn render(&self) -> String {
-        match self {
-            BindingId::Local { name, .. } => name.clone(),
-            BindingId::Global(mangled) => mangled
-                .as_str()
-                .rsplit('#')
-                .next()
-                .unwrap_or(mangled.as_str())
-                .to_string(),
-            BindingId::This => "this".to_string(),
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ScopeId(pub u32);
-
-/// `Index` is restricted to constant literal indices so paths stay hash-comparable;
-/// `Key` indexes by a binding that holds one value for its whole life (a
-/// `const`, or a parameter or `let` never assigned), as TypeScript narrows
-/// `obj[key]`. Other index expressions are not narrowable.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PathElem {
-    Field(String),
-    Index(LiteralValue),
-    Key(BindingId, KeyKind),
-}
-
-impl PathElem {
-    fn is_written_by(&self, written: &PathElem) -> bool {
-        matches!(self, PathElem::Key(..)) || self == written
-    }
-}
-
-/// What a [`PathElem::Key`] reads: a property, by a string key, or an element.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum KeyKind {
-    Property,
-    Element,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum LiteralValue {
-    Number(LiteralF64),
-    String(String),
-    Boolean(bool),
-    /// A bigint's canonical decimal digits, as [`Type::BigIntLiteral`] holds them.
-    BigInt(String),
-    /// Discriminant values only: a member may name its variant with `null` or
-    /// `undefined`, and an optional discriminant is `undefined` when absent.
-    Null,
-    Undefined,
-}
-
-impl LiteralValue {
-    /// The value an enum member literal type `E.A` holds.
-    pub fn of_enum_member(ty: &Type) -> Option<Self> {
-        Some(match ty.enum_member_value()? {
-            crate::types::EnumValue::Number(value) => LiteralValue::Number(value),
-            crate::types::EnumValue::String(value) => LiteralValue::String(value),
-        })
-    }
-}
+use crate::{ExprId, Ident, Type};
+pub use submilli_front_end::narrowing::{
+    BindingId, CastInfo, CastKind, KeyKind, LiteralValue, PathElem, ReferencePath, ScopeId,
+    cast_info_for,
+};
 
 /// Bitmask over narrowing predicates, modeled on TypeScript's `TypeFacts`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -216,7 +66,7 @@ impl std::ops::Not for TypeFacts {
     }
 }
 
-/// Pushed on loop/switch entry, popped on exit; collects break and continue narrow-state snapshots.
+/// Collects control transfers until the owning loop, switch or function exits.
 #[derive(Debug)]
 pub struct PendingJoinFrame {
     pub kind: PendingJoinKind,
@@ -229,18 +79,59 @@ pub struct PendingJoinFrame {
     pub narrow_depth: usize,
     pub breaks: Vec<(NarrowEnv, BTreeSet<ReferencePath>)>,
     pub continues: Vec<(NarrowEnv, BTreeSet<ReferencePath>)>,
+    pub returns: Vec<(NarrowEnv, BTreeSet<ReferencePath>)>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PendingJoinKind {
+    /// Return targets this body, independently of its nested loops and switches.
+    Function,
+    /// Its normal return paths contribute assignment facts at the call site.
+    InvokedFunction,
     /// continue targets the innermost frame of this kind.
     Loop,
     /// Transparent to `continue` — search past this frame when finding the continue target.
     Switch,
 }
 
+/// Writes a clause can complete before it throws, including inferred values.
+#[derive(Clone, Default)]
+pub(in crate::typechecker) struct ClauseWrites {
+    pub paths: BTreeSet<ReferencePath>,
+    pub evolving: NarrowEnv,
+}
+
+impl ClauseWrites {
+    pub(super) fn record_evolving(&mut self, path: ReferencePath, view: NarrowedView) {
+        let mut joined = view;
+        if let Some(previous) = self.evolving.get(&path) {
+            let evolving = join_view_inference(previous, &joined);
+            joined.narrowed_ty = join_views(previous, &joined).unwrap_or(Type::Unknown);
+            joined.evolving = evolving;
+        }
+        self.evolving.insert(path, joined);
+    }
+
+    pub(super) fn extend(&mut self, other: Self) {
+        self.paths.extend(other.paths);
+        for (path, view) in other.evolving {
+            self.record_evolving(path, view);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvolvingType {
+    Value,
+    Array,
+    /// An undetermined empty-array path joined with a concrete assignment.
+    UnresolvedArray,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NarrowedView {
+    /// Empty-array inference remains open until an ordinary array is assigned.
+    pub evolving: Option<EvolvingType>,
     pub narrowed_ty: Type,
     pub facts: TypeFacts,
     /// Literal values excluded by negative predicates (e.g., `s.kind !== "circle"`
@@ -253,60 +144,6 @@ pub struct NarrowedView {
     /// Minted fresh — not shared with other AST positions (would double-trigger
     /// walker visits).
     pub source: ExprId,
-}
-
-/// The cast is **unchecked**: codegen trusts the typechecker's narrowing decision. If the
-/// predicate didn't actually prove what the narrowing claims, the Wasm-level cast traps.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CastInfo {
-    pub from_ty: Type,
-    pub to_ty: Type,
-    pub cast_kind: CastKind,
-}
-
-/// Dispatch hint for `emit_narrowing_cast`. Variants carry **no Wasm-level
-/// indices** — those live in codegen's own registries.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum CastKind {
-    /// `T | null` → `T`. Codegen emits `ref.as_non_null`.
-    NonNull,
-    /// Boxed primitive → unboxed primitive value. Codegen emits an
-    /// (optional) `ref.as_non_null` (when `from_ty` is nullable), a
-    /// `ref.cast` to the wrapper subtype (`$BoxedNumber`/`$BoxedBoolean`),
-    /// and `struct.get $value`.
-    Unbox,
-    /// Ref-typed value → more-specific ref subtype. Codegen emits `ref.cast`
-    /// to the registered subtype when `to_ty`'s Wasm repr is tighter than
-    /// `from_ty`'s; emits no instruction when reps match.
-    RefSubtype,
-}
-
-/// Keep in sync with `emit_narrowing_cast` in `codegen/function_emitter/cast.rs`.
-pub fn cast_info_for(from_ty: Type, narrowed_ty: Type) -> CastInfo {
-    let cast_kind = match &narrowed_ty {
-        Type::Number | Type::NumberLiteral(_) | Type::Boolean | Type::BooleanLiteral(_) => {
-            CastKind::Unbox
-        }
-        Type::Object { .. } | Type::InterfaceRef { .. } | Type::ClassRef { .. } => {
-            CastKind::RefSubtype
-        }
-        // unknown → ref-typed concrete shape uses the same downcast.
-        Type::String
-        | Type::StringLiteral(_)
-        | Type::Array(_)
-        | Type::Tuple(_)
-        | Type::Uint8Array
-            if matches!(from_ty.peel(), Type::Unknown) =>
-        {
-            CastKind::RefSubtype
-        }
-        _ => CastKind::NonNull,
-    };
-    CastInfo {
-        from_ty,
-        to_ty: narrowed_ty,
-        cast_kind,
-    }
 }
 
 /// One field-path narrowing that survived the `if`-join and needs a
@@ -333,6 +170,8 @@ pub enum InvalidationReason {
     /// An identifier was reassigned. Distinguished from [`Self::Write`] only so
     /// the diagnostic can name the statement the reader is looking at.
     Reassignment { span: crate::Span },
+    /// A call may execute another function that writes the module binding.
+    Call { span: crate::Span },
     /// Path root is in captured_mutators; the engine refused to install a NarrowedView.
     /// closure_span: one offending closure declaration.
     CapturedMutator { closure_span: Option<crate::Span> },
@@ -347,7 +186,7 @@ impl InvalidationReason {
         match self {
             Self::ShapeUnrebuildable { .. } => None,
             Self::Write { span } => Some(*span),
-            Self::Reassignment { span } => Some(*span),
+            Self::Reassignment { span } | Self::Call { span } => Some(*span),
             Self::CapturedMutator { closure_span } => *closure_span,
         }
     }
@@ -597,10 +436,12 @@ pub fn tuple_position_discriminant(members: &[Type], position: usize) -> Option<
         let Type::Tuple(elements) = member.peel() else {
             return None;
         };
-        let lit = if position >= elements.len() {
+        let lit = if elements.is_variadic() && position >= elements.fixed_prefix_len() {
+            return None;
+        } else if position >= elements.len() {
             LiteralValue::Undefined
-        } else if position < elements.required_len() {
-            elements.get(position).and_then(unit_value)?
+        } else if position < elements.required_prefix_len() {
+            elements.fixed_element(position).and_then(unit_value)?
         } else {
             return None;
         };
@@ -682,7 +523,7 @@ pub fn has_type_parameter_member(ty: &Type) -> bool {
     }
 }
 
-pub(super) fn unit_literal_value(ty: &Type) -> Option<LiteralValue> {
+pub(in crate::typechecker) fn unit_literal_value(ty: &Type) -> Option<LiteralValue> {
     match ty.peel() {
         Type::StringLiteral(s) => Some(LiteralValue::String(s.clone())),
         Type::NumberLiteral(n) => Some(LiteralValue::Number(*n)),
@@ -729,9 +570,11 @@ pub fn strip_null(ty: &Type) -> Type {
         )),
         // `unknown` is `{} | null | undefined`, as in TypeScript.
         Type::Unknown => Type::union(vec![Type::empty_object(), Type::Undefined]),
-        // A type parameter may hold any value: `T` minus `null` is
-        // `T & ({} | undefined)`.
-        Type::GenericParam { .. } => preserve_refinement(ty, strip_null(&Type::Unknown)),
+        // A type parameter, or a form over one (`T[K]`), may hold any value:
+        // `T` minus `null` is `T & ({} | undefined)`.
+        peeled if holds_any_value_of_a_parameter(peeled) => {
+            preserve_refinement(ty, strip_null(&Type::Unknown))
+        }
         // `ty` itself, not its peel: peeling drops a `readonly` wrapper.
         _ => ty.clone(),
     }
@@ -764,15 +607,18 @@ pub fn strip_undefined(ty: &Type) -> Type {
                 .collect(),
         )),
         Type::Unknown => Type::union(vec![Type::empty_object(), Type::Null]),
-        Type::GenericParam { .. } => preserve_refinement(ty, strip_undefined(&Type::Unknown)),
+        peeled if holds_any_value_of_a_parameter(peeled) => {
+            preserve_refinement(ty, strip_undefined(&Type::Unknown))
+        }
         _ => ty.clone(),
     }
 }
 
-/// A union member that a nullish test narrows in place: a type parameter, or
-/// a narrowing of one such as `T & ({} | null)`, whose shape `peel` hides.
+/// A union member that a nullish test narrows in place: a type parameter or
+/// a form over one (`T[K]`), or a narrowing of one such as `T & ({} |
+/// null)`, whose shape `peel` hides.
 fn is_type_parameter_or_its_narrowing(member: &Type) -> bool {
-    matches!(member.peel(), Type::GenericParam { .. }) || member.refines_type_parameter()
+    holds_any_value_of_a_parameter(member.peel()) || member.refines_type_parameter()
 }
 
 /// Remove both nullish alternatives for optional access and non-null assertions.
@@ -808,6 +654,7 @@ pub fn narrow_field_presence(
             (
                 Type::Object {
                     index: None,
+                    more_indexes: Vec::new(),
                     fields,
                 },
                 receiver_ty.clone(),
@@ -825,6 +672,7 @@ pub fn narrow_field_presence(
             (
                 Type::Object {
                     index: None,
+                    more_indexes: Vec::new(),
                     fields: present,
                 },
                 absent,
@@ -843,7 +691,7 @@ pub fn narrow_field_presence(
                 .collect();
             (Type::union(has), Type::union(lacks))
         }
-        Type::InterfaceRef { .. } | Type::ClassRef { .. } => {
+        Type::InterfaceRef { .. } | Type::ClassRef { .. } | Type::Array(_) | Type::Tuple(_) => {
             let absent = if lookup(receiver_ty, field).is_some_and(|f| !f.optional) {
                 Type::Error
             } else {
@@ -864,6 +712,9 @@ pub fn narrow_field_presence(
 #[derive(Clone, Debug, Default)]
 pub struct NarrowEnv {
     views: BTreeMap<ReferencePath, NarrowedView>,
+    /// Non-optional locals assigned on every reaching path. Unlike a value
+    /// narrowing, this fact survives later writes and captured mutations.
+    pub definitely_assigned: BTreeSet<ReferencePath>,
     /// Predicate drops belong to this outcome, never to the condition's parent
     /// scope. A consumer that installs no frame simply discards these records.
     pub dropped: BTreeMap<ReferencePath, Type>,
@@ -880,13 +731,19 @@ impl NarrowEnv {
     }
 
     pub fn extend_env(&mut self, other: Self) {
+        self.definitely_assigned.extend(other.definitely_assigned);
         self.dropped.extend(other.dropped);
         self.extend(other.views);
     }
 
     pub fn clear(&mut self) {
+        self.definitely_assigned.clear();
         self.views.clear();
         self.dropped.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty() && self.definitely_assigned.is_empty()
     }
 }
 
@@ -943,10 +800,10 @@ pub fn wrap_order(a: &ReferencePath, b: &ReferencePath) -> std::cmp::Ordering {
     b.chain.len().cmp(&a.chain.len()).then_with(|| a.cmp(b))
 }
 
-/// Compares only `narrowed_ty` per path — `binding` and `source` differ
-/// across mints even when the narrowing is unchanged.
-pub fn envs_per_path_narrowed_ty_equal(a: &NarrowEnv, b: &NarrowEnv) -> bool {
-    if a.len() != b.len() {
+/// Compares readable types and definite assignment. View bindings, sources and
+/// predicate metadata are excluded: fresh mints do not change these flow facts.
+pub fn env_flow_facts_equal(a: &NarrowEnv, b: &NarrowEnv) -> bool {
+    if a.len() != b.len() || a.definitely_assigned != b.definitely_assigned {
         return false;
     }
     for (path, a_view) in a {
@@ -1066,7 +923,7 @@ pub fn negation_type(ty: &Type) -> Type {
     Type::Boolean
 }
 
-pub(super) fn union_members(ty: &Type) -> Vec<&Type> {
+pub(in crate::typechecker) fn union_members(ty: &Type) -> Vec<&Type> {
     match ty.peel() {
         Type::Union(members) => members.iter().collect(),
         // `ty` itself, not its peel: peeling drops a `readonly` wrapper.
@@ -1091,8 +948,10 @@ pub fn truthy_part(ty: &Type) -> Type {
         .filter(|m| truthiness_class(m) != TruthinessClass::AlwaysFalsy)
         .map(|m| match m.without_aliases() {
             Type::Boolean => Type::BooleanLiteral(true),
-            // A truthy `T` is `T & {}`, as in TypeScript.
+            // A truthy `T` is `T & {}`, as in TypeScript, and so is a truthy
+            // form over one (`Extract<T, string | undefined> & {}`).
             Type::GenericParam { .. } => intersect_with(m, TypeFacts::TRUTHY),
+            _ if holds_any_value_of_a_parameter(m.peel()) => intersect_with(m, TypeFacts::TRUTHY),
             _ => m.clone(),
         })
         .collect();
@@ -1145,10 +1004,22 @@ pub fn falsy_values_are_only_null(ty: &Type) -> bool {
 }
 
 pub fn type_matches_facts(ty: &Type, facts: TypeFacts) -> bool {
+    type_matches_facts_with_types(ty, facts, None)
+}
+
+pub(super) fn type_matches_facts_with_types(
+    ty: &Type,
+    facts: TypeFacts,
+    types: Option<super::assignable::TypeResolver<'_>>,
+) -> bool {
     // Aliases are transparent for type identity — peel before matching so an
     // aliased primitive/union (e.g. `type NS = number | string`) classifies the
     // same as its inline spelling.
     let ty = ty.peel();
+    // A hybrid (`F & { label: string }`) answers every test as its function.
+    if let Some((function, _)) = super::assignable::hybrid_parts(ty) {
+        return type_matches_facts_with_types(&function, facts, types);
+    }
     // TRUTHY/FALSY subsume the null tests (truthy ⇒ non-null), so they are
     // checked first: `TRUTHY | NE_NULL` filters by truthiness, bare `NE_NULL`
     // stays a pure null test.
@@ -1186,7 +1057,10 @@ pub fn type_matches_facts(ty: &Type, facts: TypeFacts) -> bool {
     if facts.contains(TypeFacts::IS_STRING) {
         return matches!(
             ty,
-            Type::String | Type::StringLiteral(_) | Type::StringEnum { .. }
+            Type::String
+                | Type::StringLiteral(_)
+                | Type::TemplateLiteral { .. }
+                | Type::StringEnum { .. }
         );
     }
     if facts.contains(TypeFacts::IS_BOOLEAN) {
@@ -1196,14 +1070,53 @@ pub fn type_matches_facts(ty: &Type, facts: TypeFacts) -> bool {
         return matches!(ty, Type::Array(_));
     }
     if facts.contains(TypeFacts::IS_FUNCTION) {
-        // `object` holds functions too; Submilli has no `Function` type to
-        // narrow it to, so it stays `object`.
-        return matches!(ty, Type::Function { .. } | Type::NonPrimitive);
+        // `object` and function-capable interfaces hold functions too; Submilli
+        // has no `Function` type to narrow them to, so they keep their type.
+        return is_typeof_function(ty, types);
     }
     if facts.contains(TypeFacts::IS_OBJECT) {
+        if always_typeof_function(ty, types) {
+            return false;
+        }
         return is_typeof_object(ty);
     }
     false
+}
+
+/// Whether every value of `ty` is a function: an interface with a call or
+/// construct signature, or an intersection with a function member (a hybrid,
+/// `F & { label: string }`). `typeof` answers "function" for it, as in
+/// TypeScript.
+fn always_typeof_function(ty: &Type, types: Option<super::assignable::TypeResolver<'_>>) -> bool {
+    match ty.peel() {
+        Type::Intersection(_) => super::assignable::is_hybrid(ty),
+        interface @ Type::InterfaceRef { .. } => {
+            types.is_some_and(|types| super::assignable::interface_has_signature(interface, types))
+        }
+        _ => false,
+    }
+}
+
+fn is_typeof_function(ty: &Type, types: Option<super::assignable::TypeResolver<'_>>) -> bool {
+    if always_typeof_function(ty, types) {
+        return true;
+    }
+    match ty.peel() {
+        Type::Union(members) => members.iter().all(|m| is_typeof_function(m, types)),
+        Type::Function { .. } | Type::NonPrimitive => true,
+        Type::InterfaceRef { .. } => interface_may_be_typeof_function(ty.peel(), types),
+        _ => false,
+    }
+}
+
+fn interface_may_be_typeof_function(
+    ty: &Type,
+    types: Option<super::assignable::TypeResolver<'_>>,
+) -> bool {
+    types.is_some_and(|types| {
+        super::expr::is_constructor_binding(ty, types)
+            || super::assignable::interface_may_hold_function(ty, types)
+    })
 }
 
 /// Does `typeof` answer `"object"` for a value of `ty`?
@@ -1234,7 +1147,7 @@ fn is_typeof_object(ty: &Type) -> bool {
         | Type::NumberLiteral(_)
         | Type::NumberEnum { .. }
         | Type::String
-        | Type::StringLiteral(_)
+        | Type::StringLiteral(_) | Type::TemplateLiteral { .. }
         | Type::StringEnum { .. }
         | Type::Boolean
         | Type::BooleanLiteral(_)
@@ -1254,6 +1167,11 @@ fn is_typeof_object(ty: &Type) -> bool {
         | Type::Unknown
         | Type::TypeVar(_)
         | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        | Type::Intersection(_)
         | Type::AliasRef { .. } => false,
 
         // Peeled by the caller.
@@ -1266,12 +1184,20 @@ fn is_typeof_object(ty: &Type) -> bool {
 /// `typeof "object"` test is the exception: it turns `unknown`, `{}` and a
 /// type parameter into the object types they hold ([`typeof_object_narrowing`]).
 pub fn intersect_with(ty: &Type, facts: TypeFacts) -> Type {
+    intersect_with_types(ty, facts, None)
+}
+
+pub(super) fn intersect_with_types(
+    ty: &Type,
+    facts: TypeFacts,
+    types: Option<super::assignable::TypeResolver<'_>>,
+) -> Type {
     if let Type::Refined {
         original,
         ty: shape,
     } = ty.without_aliases()
     {
-        return preserve_refinement(original, intersect_with(shape, facts));
+        return preserve_refinement(original, intersect_with_types(shape, facts, types));
     }
     let peeled = ty.peel();
     if facts == TypeFacts::IS_OBJECT
@@ -1292,7 +1218,7 @@ pub fn intersect_with(ty: &Type, facts: TypeFacts) -> Type {
             }
             // `Array.isArray` pins an `object` to an array.
             Type::NonPrimitive if matches!(asserted, Type::Array(_)) => return asserted,
-            Type::GenericParam { .. } => {
+            form if holds_any_value_of_a_parameter(form) => {
                 return Type::Refined {
                     original: Box::new(ty.clone()),
                     ty: Box::new(asserted),
@@ -1302,16 +1228,16 @@ pub fn intersect_with(ty: &Type, facts: TypeFacts) -> Type {
         }
     }
     if matches!(peeled, Type::Unknown) && tests_only_presence(facts) {
-        return recombine_unknown(intersect_with(&unknown_as_union(), facts));
+        return recombine_unknown(intersect_with_types(&unknown_as_union(), facts, types));
     }
-    if matches!(peeled, Type::GenericParam { .. }) && tests_only_presence(facts) {
-        return preserve_refinement(ty, intersect_with(&Type::Unknown, facts));
+    if holds_any_value_of_a_parameter(peeled) && tests_only_presence(facts) {
+        return preserve_refinement(ty, intersect_with_types(&Type::Unknown, facts, types));
     }
     match peeled {
         Type::Union(members) => without_nullish_refinements(Type::union(
             members
                 .iter()
-                .map(|m| intersect_with(m, facts))
+                .map(|m| intersect_with_types(m, facts, types))
                 .filter(|ty| !matches!(ty, Type::Error))
                 .collect(),
         )),
@@ -1321,7 +1247,7 @@ pub fn intersect_with(ty: &Type, facts: TypeFacts) -> Type {
         // `boolean` is `true | false`, and truthiness splits it.
         Type::Boolean if facts == TypeFacts::TRUTHY => Type::BooleanLiteral(true),
         Type::Boolean if facts == TypeFacts::FALSY => Type::BooleanLiteral(false),
-        _ if type_matches_facts(peeled, facts) => ty.clone(),
+        _ if type_matches_facts_with_types(peeled, facts, types) => ty.clone(),
         _ if matches!(peeled, Type::Unknown) => Type::Unknown,
         _ => Type::Error,
     }
@@ -1348,33 +1274,50 @@ fn typeof_object_narrowing(ty: &Type, peeled: &Type) -> Option<Type> {
     }
 }
 
+/// A body type parameter, or a utility, `keyof T` or `T[K]` over one: a type
+/// whose values a test narrows by refinement (`T & {}`), as it knows none of
+/// them statically.
+fn holds_any_value_of_a_parameter(peeled: &Type) -> bool {
+    peeled.lowers_to_erased_slot()
+        && !matches!(peeled, Type::TypeVar(_))
+        && !super::assignable::is_hybrid(peeled)
+}
+
 pub fn subtract(ty: &Type, facts: TypeFacts) -> Type {
+    subtract_types(ty, facts, None)
+}
+
+pub(super) fn subtract_types(
+    ty: &Type,
+    facts: TypeFacts,
+    types: Option<super::assignable::TypeResolver<'_>>,
+) -> Type {
     if let Type::Refined {
         original,
         ty: shape,
     } = ty.without_aliases()
     {
-        return preserve_refinement(original, subtract(shape, facts));
+        return preserve_refinement(original, subtract_types(shape, facts, types));
     }
     let peeled = ty.peel();
     // `unknown` minus `null` or `undefined` is the rest of `{} | null |
     // undefined`, as in TypeScript; minus any other type it stays `unknown`.
     if matches!(peeled, Type::Unknown) {
         if tests_only_nullishness(facts) {
-            return recombine_unknown(subtract(&unknown_as_union(), facts));
+            return recombine_unknown(subtract_types(&unknown_as_union(), facts, types));
         }
         return Type::Unknown;
     }
-    if matches!(peeled, Type::GenericParam { .. }) {
-        return preserve_refinement(ty, subtract(&Type::Unknown, facts));
+    if holds_any_value_of_a_parameter(peeled) {
+        return preserve_refinement(ty, subtract_types(&Type::Unknown, facts, types));
     }
     // A `void` result may hold any value, so no test rules it out: `typeof
     // v !== "undefined"` keeps it, though `typeof v === "undefined"` may
     // narrow it to `undefined`.
     let ruled_out = |member: &Type| {
         !matches!(member.peel(), Type::Void)
-            && !typeof_tag_keeps(member, facts)
-            && type_matches_facts(member, facts)
+            && !typeof_tag_keeps(member, facts, types)
+            && type_matches_facts_with_types(member, facts, types)
     };
     match peeled {
         Type::Union(members) => {
@@ -1387,13 +1330,22 @@ pub fn subtract(ty: &Type, facts: TypeFacts) -> Type {
 }
 
 /// Whether a `typeof` tag in `facts` leaves `member` in place: `{}` holds a
-/// value of every tag, and `object` holds functions too. As in TypeScript,
-/// `typeof x !== "object"` does rule out `object`.
-fn typeof_tag_keeps(member: &Type, facts: TypeFacts) -> bool {
+/// value of every tag, `object` holds functions too, an interface with a call
+/// or construct signature holds only functions, as in TypeScript, and an
+/// interface whose members are all optional can hold both functions and
+/// objects, so neither `"object"` nor `"function"` rules it out.
+fn typeof_tag_keeps(
+    member: &Type,
+    facts: TypeFacts,
+    types: Option<super::assignable::TypeResolver<'_>>,
+) -> bool {
     let peeled = member.peel();
     let tags_object = facts.contains(TypeFacts::IS_OBJECT);
     let tags_function = facts.contains(TypeFacts::IS_FUNCTION);
-    if peeled.is_empty_object() {
+    if always_typeof_function(peeled, types) {
+        return tags_object;
+    }
+    if peeled.is_empty_object() || interface_may_be_typeof_function(peeled, types) {
         return tags_object || tags_function;
     }
     tags_function && matches!(peeled, Type::NonPrimitive)
@@ -1453,6 +1405,7 @@ pub fn subtract_literals(ty: &Type, covered: &BTreeSet<LiteralValue>) -> Type {
             Type::union(remaining)
         }
         single @ (Type::StringLiteral(_)
+        | Type::TemplateLiteral { .. }
         | Type::NumberLiteral(_)
         | Type::BooleanLiteral(_)
         | Type::BigIntLiteral(_)
@@ -1584,10 +1537,14 @@ pub fn union_envs(
     b_assigned: BTreeSet<ReferencePath>,
 ) -> (NarrowEnv, BTreeSet<ReferencePath>) {
     let mut joined_narrowings = NarrowEnv::new();
+    joined_narrowings.definitely_assigned = a_narrowings
+        .definitely_assigned
+        .intersection(&b_narrowings.definitely_assigned)
+        .cloned()
+        .collect();
     for (path, a_view) in &a_narrowings {
         if let Some(b_view) = b_narrowings.get(path) {
-            let Some(joined_ty) = join_narrowed_types(&a_view.narrowed_ty, &b_view.narrowed_ty)
-            else {
+            let Some(joined_ty) = join_views(a_view, b_view) else {
                 continue;
             };
             // A ruled-out view has no shadow, so the join reads through the other.
@@ -1599,6 +1556,7 @@ pub fn union_envs(
             joined_narrowings.insert(
                 path.clone(),
                 NarrowedView {
+                    evolving: join_view_inference(a_view, b_view),
                     narrowed_ty: joined_ty,
                     // Facts are per-branch; the join can't preserve
                     // them precisely. The downstream slim-slice
@@ -1665,6 +1623,57 @@ pub fn is_ruled_out(ty: &Type) -> bool {
     matches!(ty, Type::Error)
 }
 
+/// Evolving arrays join their elements. An inferred unknown value remains a
+/// view: it records that a write determined the type, even though storage is unknown.
+pub(super) fn join_views(left: &NarrowedView, right: &NarrowedView) -> Option<Type> {
+    if is_ruled_out(&left.narrowed_ty) {
+        return Some(right.narrowed_ty.clone());
+    }
+    if is_ruled_out(&right.narrowed_ty) {
+        return Some(left.narrowed_ty.clone());
+    }
+    if join_view_inference(left, right) == Some(EvolvingType::Array) {
+        let element = Type::union(vec![
+            super::evolving::array_element(&left.narrowed_ty)?,
+            super::evolving::array_element(&right.narrowed_ty)?,
+        ]);
+        return Some(Type::Array(Box::new(element)));
+    }
+    if left.evolving.is_some() && right.evolving.is_some() {
+        return Some(join_flow_types(&left.narrowed_ty, &right.narrowed_ty));
+    }
+    join_narrowed_types(&left.narrowed_ty, &right.narrowed_ty)
+}
+
+pub(super) fn join_view_inference(
+    left: &NarrowedView,
+    right: &NarrowedView,
+) -> Option<EvolvingType> {
+    if is_ruled_out(&left.narrowed_ty) {
+        return right.evolving;
+    }
+    if is_ruled_out(&right.narrowed_ty) {
+        return left.evolving;
+    }
+    match (left.evolving?, right.evolving?) {
+        (EvolvingType::Array, EvolvingType::Array) => Some(EvolvingType::Array),
+        (EvolvingType::UnresolvedArray, _) | (_, EvolvingType::UnresolvedArray) => {
+            Some(EvolvingType::UnresolvedArray)
+        }
+        (EvolvingType::Array, _)
+            if super::evolving::array_element(&left.narrowed_ty) == Some(Type::Never) =>
+        {
+            Some(EvolvingType::UnresolvedArray)
+        }
+        (_, EvolvingType::Array)
+            if super::evolving::array_element(&right.narrowed_ty) == Some(Type::Never) =>
+        {
+            Some(EvolvingType::UnresolvedArray)
+        }
+        _ => Some(EvolvingType::Value),
+    }
+}
+
 /// The join of two narrowings of one path, or `None` when it holds every
 /// value: then it narrows nothing, and reads see the declared type again,
 /// `unknown` or a written `{} | null | undefined`.
@@ -1696,7 +1705,7 @@ fn join_flow_types(left: &Type, right: &Type) -> Type {
         .any(|ty| matches!(ty.without_aliases(), Type::String));
     members.retain(|ty| match ty.without_aliases() {
         Type::NumberLiteral(_) => !has_number,
-        Type::StringLiteral(_) => !has_string,
+        Type::StringLiteral(_) | Type::TemplateLiteral { .. } => !has_string,
         _ => true,
     });
     Type::union(members)
@@ -1711,9 +1720,9 @@ fn join_flow_types(left: &Type, right: &Type) -> Type {
 /// erased operand from folding to a constant.
 pub fn has_erased_member(ty: &Type) -> bool {
     match ty.peel() {
-        Type::TypeVar(_) | Type::GenericParam { .. } => true,
         Type::Union(members) => members.iter().any(has_erased_member),
-        _ => false,
+        // A type parameter, or a form over one such as `Readonly<T>`.
+        member => member.lowers_to_erased_slot(),
     }
 }
 
@@ -1731,7 +1740,9 @@ pub fn condition_compatible(ty: &Type) -> bool {
 pub fn facts_for_target_type(target: &Type) -> TypeFacts {
     match target.peel() {
         Type::Number | Type::NumberLiteral(_) => TypeFacts::IS_NUMBER,
-        Type::String | Type::StringLiteral(_) => TypeFacts::IS_STRING,
+        Type::String | Type::StringLiteral(_) | Type::TemplateLiteral { .. } => {
+            TypeFacts::IS_STRING
+        }
         Type::Boolean | Type::BooleanLiteral(_) => TypeFacts::IS_BOOLEAN,
         Type::Null => TypeFacts::EQ_NULL,
         Type::Undefined => TypeFacts::EQ_UNDEFINED,
@@ -1792,6 +1803,7 @@ mod analyzer_tests {
     #[test]
     fn presence_keeps_optional_read_undefined() {
         let ty = Type::Object {
+            more_indexes: Vec::new(),
             fields: BTreeMap::from([("value".into(), crate::ObjectField::optional(Type::Number))]),
             index: None,
         };
@@ -1972,6 +1984,7 @@ mod tests {
     #[test]
     fn narrowed_view_construction() {
         let view = NarrowedView {
+            evolving: None,
             narrowed_ty: Type::String,
             facts: TypeFacts::NE_NULL,
             excluded_literals: BTreeSet::new(),
@@ -2208,5 +2221,155 @@ mod tests {
             intersect_with(&string_or_null, TypeFacts::NE_NULL),
             Type::String
         );
+    }
+
+    #[test]
+    fn typeof_narrowing_accounts_for_callable_and_empty_interfaces() {
+        use super::super::assignable::TypeResolver;
+        use super::super::type_namespace::TypeNamespace;
+        use super::super::type_registry::TypeRegistry;
+
+        let mut ns = TypeNamespace::new();
+        let insert_iface =
+            |ns: &mut TypeNamespace,
+             name: &str,
+             call: Option<crate::MethodSig>,
+             properties: BTreeMap<String, crate::PropertySig>| {
+                ns.insert(
+                    name.to_string(),
+                    crate::mangle::USER_PACKAGE.to_string(),
+                    crate::TypeSymbol {
+                        name: name.to_string(),
+                        mangled_name: crate::mangle::package_symbol(
+                            crate::mangle::USER_PACKAGE,
+                            name,
+                        ),
+                        declaration_span: crate::Span::at(crate::FileId(0)),
+                        kind: crate::TypeKind::Interface {
+                            extends: Vec::new(),
+                            more_indexes: Vec::new(),
+                            index: None,
+                            generics: Default::default(),
+                            methods: BTreeMap::new(),
+                            properties,
+                            call,
+                            construct: None,
+                            dispatch: crate::Dispatch::VTable,
+                            doc: None,
+                        },
+                    },
+                );
+            };
+        insert_iface(
+            &mut ns,
+            "Pred",
+            Some(crate::MethodSig {
+                overloads: Vec::new(),
+                optional: false,
+                generics: Default::default(),
+                params: Vec::new(),
+                ret: Type::Boolean,
+                predicate: None,
+                doc: None,
+            }),
+            BTreeMap::new(),
+        );
+        insert_iface(&mut ns, "EmptyIface", None, BTreeMap::new());
+        insert_iface(
+            &mut ns,
+            "PlainIface",
+            None,
+            BTreeMap::from([(
+                "id".to_string(),
+                crate::PropertySig {
+                    ty: Type::String,
+                    readonly: false,
+                    intrinsic: false,
+                    optional: false,
+                    doc: None,
+                },
+            )]),
+        );
+        let iref = |name: &str| {
+            Type::interface_ref(
+                crate::types::Package::user(),
+                name,
+                crate::mangle::package_symbol(crate::mangle::USER_PACKAGE, name),
+                Vec::new(),
+            )
+        };
+        let registry = TypeRegistry::new();
+        let limits = crate::type_size::TypeLimits::default();
+        let resolver = Some(TypeResolver {
+            types: &ns,
+            registry: &registry,
+            limits: &limits,
+            strict_subtype: false,
+            generic_constraints: &BTreeMap::new(),
+        });
+
+        let pred_or_str = Type::union(vec![iref("Pred"), Type::String]);
+        // `typeof x === "function"` keeps `Pred` and drops `string`.
+        assert_eq!(
+            intersect_with_types(&pred_or_str, TypeFacts::IS_FUNCTION, resolver),
+            iref("Pred")
+        );
+        // A call signature makes every `Pred` a function, as in TypeScript:
+        // `typeof x === "object"` rules it out, and subtracting `IS_OBJECT`
+        // keeps it.
+        assert_eq!(
+            intersect_with_types(&pred_or_str, TypeFacts::IS_OBJECT, resolver),
+            Type::Never
+        );
+        assert_eq!(
+            subtract_types(&pred_or_str, TypeFacts::IS_OBJECT, resolver),
+            pred_or_str
+        );
+        assert_eq!(
+            subtract_types(&pred_or_str, TypeFacts::IS_FUNCTION, resolver),
+            Type::String
+        );
+
+        // `EmptyIface` can hold functions too; `PlainIface` has a required property and cannot.
+        assert_eq!(
+            intersect_with_types(&iref("EmptyIface"), TypeFacts::IS_FUNCTION, resolver),
+            iref("EmptyIface")
+        );
+        assert_eq!(
+            intersect_with_types(&iref("PlainIface"), TypeFacts::IS_FUNCTION, resolver),
+            Type::Error
+        );
+        assert_eq!(
+            subtract_types(
+                &Type::union(vec![iref("PlainIface"), Type::String]),
+                TypeFacts::IS_OBJECT,
+                resolver,
+            ),
+            Type::String
+        );
+
+        let aliased_fn = Type::Alias {
+            package: crate::types::Package::user(),
+            name: "FnAlias".to_string(),
+            mangled: crate::mangle::package_symbol(crate::mangle::USER_PACKAGE, "FnAlias"),
+            args: Vec::new(),
+            ty: Box::new(Type::Function {
+                generics: Default::default(),
+                params: vec![Type::Number],
+                ret: Box::new(Type::Boolean),
+                optional: 0,
+                has_rest: false,
+                predicate: None,
+            }),
+        };
+        assert!(is_typeof_function(&aliased_fn, resolver));
+        assert!(is_typeof_function(
+            &Type::union(vec![aliased_fn.clone(), iref("Pred")]),
+            resolver,
+        ));
+        assert!(!is_typeof_function(
+            &Type::union(vec![aliased_fn, Type::String]),
+            resolver,
+        ));
     }
 }

@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "3a2df78cbfac325fac9f213985a94a4cfacb84423df5313e09ca14f9a80223ad"
+  contentHash: "8dc1328edf93747667a1f1e274b68eab0c868a2af3c09d76ea1cd00eb3a525d6"
   confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
@@ -75,11 +75,11 @@ submilli:fs — Sandbox filesystem: files and directories under the VFS root.
 …
 function appendText(path: string, content: string): void;
 function exists(path: string): boolean;
-function list(path: string, recursive: boolean): Iterator<DirEntry>;
-function mkdir(path: string, recursive: boolean): void;
-function readText(path: string): string | undefined;
-function remove(path: string, recursive: boolean): void;
-function stat(path: string): Stat | undefined;
+function list(path: string, options?: RecursiveOptions): Iterator<DirEntry>;
+function mkdir(path: string, options?: RecursiveOptions): void;
+function readText(path: string): string;
+function remove(path: string, options?: RecursiveOptions): void;
+function stat(path: string): Stat;
 function writeText(path: string, content: string): void;
 …
 ```
@@ -162,10 +162,10 @@ import * as fs from "submilli:fs";
 
 function main(): string {
     if (!fs.exists("/notes")) {
-        fs.mkdir("/notes", false);
+        fs.mkdir("/notes");
     }
     fs.appendText("/notes/today.md", "- call Pied Piper about the credit\n");
-    return fs.readText("/notes/today.md") ?? "";
+    return fs.readText("/notes/today.md");
 }
 ```
 
@@ -222,7 +222,7 @@ all the session's files. A write that would pass it is refused with a
 bytes gets:
 
 ```text
-error: QuotaExceededError: fs.writeText /notes/big.md: the filesystem's size limit of 1024 bytes would be exceeded: 0 bytes are in use and this needs 2000 more
+error: QuotaExceededError: fs.writeText /notes/big.md: the filesystem's size limit of 1024 bytes would be exceeded: 0 bytes are in use and this needs 2000 more — remove files you no longer need, or write less
 ```
 
 Deleting files frees the space. A named volume takes no `size_limit`

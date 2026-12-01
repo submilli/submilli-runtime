@@ -131,9 +131,9 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
     let mut methods = BTreeMap::new();
     methods.insert(
         "vector".to_string(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: Vec::new(),
+            generics: Default::default(),
             params: vec![Param::new("index", Type::Number)],
             ret: Type::Array(Box::new(Type::Number)),
             predicate: None,
@@ -145,9 +145,9 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
     );
     methods.insert(
         "bytes".to_string(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: Vec::new(),
+            generics: Default::default(),
             params: vec![Param::new("index", Type::Number)],
             ret: Type::Uint8Array,
             predicate: None,
@@ -162,7 +162,7 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
         EMBEDDINGS,
         properties,
         methods,
-        "/** The sealed result of `embed`: vectors held by the runtime at 4 bytes per number, in input order, labeled with the embedding-space `identity`. Constructed only by `embed`. Memory is released when the program drops the result. */",
+        "/** The sealed result of `embed`: vectors held by the runtime at 4 bytes per number, in input order, labeled with the embedding-space `identity`. Returned by `embed`. Memory is released when the program drops the result. */",
     );
 }
 
@@ -209,7 +209,7 @@ fn insert_model_interface(defs: &mut PackageDeclaration) {
         EMBEDDING_MODEL,
         properties,
         BTreeMap::new(),
-        "/** One alias this caller may embed with. Constructed only by `models()`, and the list carries nothing derived from the candidates the policy filtered out. */",
+        "/** One alias this caller may embed with. Returned by `models()`, and the list carries nothing derived from the candidates the policy filtered out. */",
     );
 }
 
@@ -227,11 +227,19 @@ fn insert_interface(
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, name),
             declaration_span: Span::at(crate::FileId::EMBEDDING),
             kind: TypeKind::Interface {
+                extends: Vec::new(),
                 index: None,
-                generics: Vec::new(),
+                more_indexes: Vec::new(),
+                generics: Default::default(),
+                call: None,
+                construct: None,
+                dispatch: if methods.is_empty() {
+                    Dispatch::VTable
+                } else {
+                    Dispatch::Direct
+                },
                 methods,
                 properties,
-                dispatch: Dispatch::Direct,
                 doc: crate::doc(crate::FileId::EMBEDDING, doc),
             },
         },
@@ -264,7 +272,8 @@ fn insert_fn(defs: &mut PackageDeclaration, name: &str, params: Vec<Param>, ret:
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, name),
             declaration_span: Span::at(crate::FileId::EMBEDDING),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params,
                 ret,
                 type_predicate: None,

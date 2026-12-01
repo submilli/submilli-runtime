@@ -31,7 +31,7 @@ pub enum ReturnTarget {
     /// A *recorded* Wasm result: a closure's funcref result, or a class
     /// method's vtable slot, which this body's own annotation may lower either
     /// wider or narrower than.
-    Slot(ValType),
+    Slot { val: ValType, rest_function: bool },
     /// A top-level function, whose declared return type *is* its signature.
     Declared(Type),
 }
@@ -92,11 +92,31 @@ pub struct FunctionEmitter<'a> {
     single_evaluations: Vec<(ExprId, u32)>,
     parameter_input_slots: BTreeMap<String, (u32, Type)>,
     uninitialized_parameters: HashSet<Ident>,
-    parameter_binding_cells: HashMap<Ident, u32>,
+    binding_cells: HashMap<Ident, u32>,
     /// Binding cells a read can reach before their initializer has run: a
-    /// parameter or pattern cell a default can observe, or a capture that may
-    /// be one. Every other cell is initialized when it is created.
+    /// local reserved at block entry, parameter cell a default can observe,
+    /// or a capture of either.
     pub(super) uninitialized_cells: HashSet<u32>,
+    /// Slots of the locals that hold a read which may have found no value.
+    /// See `typechecker::infer::missing_reads`.
+    pub(super) maybe_missing_slots: HashMap<u32, MaybeMissingSlot>,
+    /// While the value of a local with a present flag is emitted: that value's
+    /// node and the flag, which that read is asked to set (see
+    /// `emit_value_with_present_flag`).
+    pub(super) present_flag_request: Option<(ExprId, u32)>,
+}
+
+/// A local holding a read that may have found no value.
+#[derive(Clone)]
+pub(super) struct MaybeMissingSlot {
+    /// The message a read of it at `T` throws when the value is missing.
+    pub(super) message: String,
+    /// Its storage, `T | undefined`, which also keys its box when boxed.
+    pub(super) storage: Type,
+    /// For a local typed with a type parameter, whose instantiation may hold
+    /// `undefined`, an i32 local that is 1 when the value was found: the
+    /// value alone can't tell a missing read from a present `undefined`.
+    pub(super) present_flag: Option<u32>,
 }
 
 /// A name's two slots. `declared` is the binding's storage — the slot every
@@ -203,7 +223,9 @@ impl<'a> FunctionEmitter<'a> {
             single_evaluations: Vec::new(),
             parameter_input_slots: BTreeMap::new(),
             uninitialized_parameters: HashSet::new(),
-            parameter_binding_cells: HashMap::new(),
+            binding_cells: HashMap::new(),
+            maybe_missing_slots: HashMap::new(),
+            present_flag_request: None,
             uninitialized_cells: HashSet::new(),
             cast_diagnostic: None,
         };
@@ -359,6 +381,14 @@ impl<'a> FunctionEmitter<'a> {
             .expect("emitter retains its root scope");
         scope.define(name.to_string(), index, ty);
         Ok(())
+    }
+
+    /// The present flag of the local in `slot`, when it holds a maybe-missing
+    /// read typed with a type parameter.
+    pub(super) fn present_flag(&self, slot: u32) -> Option<u32> {
+        self.maybe_missing_slots
+            .get(&slot)
+            .and_then(|local| local.present_flag)
     }
 
     /// Record the shadow an assignment's narrowing just took. Narrowed reads
@@ -650,7 +680,7 @@ impl<'a> FunctionEmitter<'a> {
         ctx: &CodegenCtx,
     ) -> Result<Option<ValType>, crate::compiler_error::CompilerFailure> {
         Ok(match &self.return_target {
-            ReturnTarget::Slot(slot) => Some(*slot),
+            ReturnTarget::Slot { val, .. } => Some(*val),
             ReturnTarget::Declared(ret) => Some(ctx.symbols.value_type(ret)?),
             ReturnTarget::NoResult => None,
         })
@@ -1161,8 +1191,22 @@ pub fn emit_closure_function(
             field_index: 0,
         });
     }
-    if crate::codegen::call_arguments::typed_metadata(&meta.params).is_some() {
+    let closure_sig = ctx
+        .ta
+        .source_type(meta.expr_id)
+        .map_err(crate::codegen::arena_failure)?;
+    if crate::codegen::call_arguments::closure_metadata(
+        &meta.params,
+        closure_sig,
+        ctx.symbols.authored_closure_param_types(meta.expr_id),
+        Some(ctx.validator_bodies),
+    )?
+    .is_some()
+    {
         crate::codegen::call_arguments::unwrap(&mut emitter, ctx)?;
+    }
+    if !meta.generics.is_empty() {
+        crate::codegen::generic_binding::emit_prologue_unwrap(&mut emitter, ctx, &meta.generics)?;
     }
     emitter.instructions.push(Instruction::RefCastNonNull(
         wasm_encoder::HeapType::Concrete(env_type_idx),
@@ -1235,8 +1279,8 @@ pub fn emit_closure_function(
             ctx.symbols.value_type(&c.ty)?
         };
         let captured_local = emitter.define_local(&c.name, local_ty)?;
-        // A closure a default creates can run before a later parameter is set.
-        if c.boxed && !ctx.ta.parameter_default_prologues.is_empty() {
+        // A closure can run before a captured local or parameter is initialized.
+        if c.boxed {
             emitter.uninitialized_cells.insert(captured_local);
         }
         emitter
@@ -1316,10 +1360,13 @@ fn closure_return_target(
         .symbols
         .intrinsic_type_indices()
         .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-    Ok(ReturnTarget::Slot(ValType::Ref(wasm_encoder::RefType {
-        nullable: true,
-        heap_type: wasm_encoder::HeapType::Concrete(intrinsics.object),
-    })))
+    Ok(ReturnTarget::Slot {
+        val: ValType::Ref(wasm_encoder::RefType {
+            nullable: true,
+            heap_type: wasm_encoder::HeapType::Concrete(intrinsics.object),
+        }),
+        rest_function: false,
+    })
 }
 
 /// Ends a block body that may produce a value. A body falling off its end
@@ -1383,7 +1430,8 @@ mod tests {
             validator_bodies: crate::codegen::recursive_validators::ValidatorBodies::collect(
                 &TypedAst::new(),
                 &[],
-            ),
+            )
+            .expect("empty validator bodies"),
             type_info: crate::TypeInfoTable::default(),
         }
     }

@@ -22,8 +22,10 @@ wasmparser = { workspace = true }
 wast = { workspace = true }
 gimli = { workspace = true }
 unicode-ident = { workspace = true }
-unicode-width = "0.2.2"
+unicode-width = { workspace = true }
+submilli-front-end = { workspace = true }
 unicode-normalization = { workspace = true }
+icu_collator = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time"] }
 reqwest = { workspace = true }
@@ -61,9 +63,12 @@ getrandom = "0.2"
 # footprint small.
 sha2 = "0.10"
 hmac = "0.12"
-gix = { version = "0.87.1", default-features = false, features = ["sha1", "basic", "revision", "index", "blocking-network-client", "blocking-http-transport-reqwest-rust-tls"] }
+gix = { package = "submilli-gix", version = "0.2.0", default-features = false, features = ["sha1", "basic", "revision", "index", "blocking-network-client", "blocking-http-transport-reqwest-rust-tls"] }
 # The timestamp gix-index decodes an index with; already in the tree through gix.
 filetime = "0.2"
+# Warnings for the embedder's operator, such as a call refused because it needed an
+# approval the run could not ask for. Already in the tree through reqwest.
+tracing = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -72,6 +77,7 @@ libc = { workspace = true }
 cap-primitives = { workspace = true }
 
 [dev-dependencies]
+submilli-front-end = { workspace = true, features = ["test-support"] }
 tokio-rustls = "0.26"
 insta = { workspace = true }
 httpmock = { workspace = true }

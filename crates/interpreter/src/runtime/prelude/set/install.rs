@@ -21,11 +21,6 @@ fn method_key(method: &str) -> MangledName {
     crate::mangle::extend(&crate::mangle::prelude("Set"), method)
 }
 
-/// The dispatch key for a `SetConstructor` static (`new`).
-fn ctor_key(method: &str) -> MangledName {
-    crate::mangle::extend(&crate::mangle::prelude("SetConstructor"), method)
-}
-
 pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     let engine = linker.engine().clone();
     let intr = build_intrinsic_types(&engine)?;
@@ -179,12 +174,12 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         )?;
     }
 
-    // `SetConstructor#new(init?)` — static dispatch (the constructor receiver is
+    // `new Set(init?)`, the `SetConstructor` construct signature — static dispatch (the constructor receiver is
     // dropped at the call site), so the host fn sees only the `values` arg.
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        ctor_key("new"),
+        crate::mangle::construct_signature(&crate::mangle::prelude("SetConstructor")),
         ft(vec![obj.clone()], vec![obj.clone()]),
         |caller, params, results| {
             Box::pin(async move {
@@ -293,8 +288,8 @@ pub fn declare(defs: &mut PackageDeclaration) {
     // site, so the host fn sees only `values`.
     declare_method(
         defs,
-        "new",
-        ctor_key("new"),
+        "Set",
+        crate::mangle::construct_signature(&crate::mangle::prelude("SetConstructor")),
         vec![Param::new(
             "values",
             Type::union(vec![
@@ -327,7 +322,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("ReadonlySet"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Alias {
-                generics: vec!["T".to_string()],
+                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 ty: Type::Readonly(Box::new(Type::prelude_interface(
                     "Set".to_string(),
                     vec![Type::TypeVar("T".to_string())],
@@ -342,14 +337,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Set".to_string(),
             mangled_name: crate::mangle::prelude("Set"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: vec!["T".to_string()],
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 methods: BTreeMap::from([
                     (
                         "add".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("value", Type::TypeVar("T".to_string()))],
                             ret: Type::prelude_interface("Set".to_string(), vec![Type::TypeVar("T".to_string())]),
                             predicate: None,
@@ -360,9 +355,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "has".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("value", Type::TypeVar("T".to_string()))],
                             ret: Type::Boolean,
                             predicate: None,
@@ -373,9 +368,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "delete".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("value", Type::TypeVar("T".to_string()))],
                             ret: Type::Boolean,
                             predicate: None,
@@ -386,9 +381,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "values".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::TypeVar("T".to_string())]),
                             predicate: None,
@@ -401,9 +396,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         // A live cursor over `T`; makes `Set<T>`
                         // structurally satisfy `Iterable<T>`.
                         "iterator".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::TypeVar("T".to_string())]),
                             predicate: None,
@@ -414,9 +409,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "clear".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::Void,
                             predicate: None,
@@ -425,9 +420,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "keys".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::TypeVar("T".to_string())]),
                             predicate: None,
@@ -438,9 +433,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "entries".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Tuple(vec![
                                 Type::TypeVar("T".to_string()),
@@ -454,12 +449,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "forEach".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "callback",
-                                Type::Function {
+                                Type::Function { generics: Default::default(),
                                     optional: 0,
                                     params: vec![
                                         Type::TypeVar("T".to_string()),
@@ -483,9 +478,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "union".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![Param::new(
                                 "other",
                                 Type::Readonly(Box::new(Type::prelude_interface(
@@ -508,9 +503,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "intersection".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![Param::new(
                                 "other",
                                 Type::Readonly(Box::new(Type::prelude_interface(
@@ -530,9 +525,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "difference".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![Param::new(
                                 "other",
                                 Type::Readonly(Box::new(Type::prelude_interface(
@@ -552,9 +547,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "symmetricDifference".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![Param::new(
                                 "other",
                                 Type::Readonly(Box::new(Type::prelude_interface(
@@ -577,9 +572,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "isSubsetOf".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![Param::new(
                                 "other",
                                 Type::Readonly(Box::new(Type::prelude_interface(
@@ -596,9 +591,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "isSupersetOf".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![Param::new(
                                 "other",
                                 Type::Readonly(Box::new(Type::prelude_interface(
@@ -615,9 +610,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "isDisjointFrom".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["U".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
                             params: vec![Param::new(
                                 "other",
                                 Type::Readonly(Box::new(Type::prelude_interface(
@@ -643,6 +638,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc("/** The number of elements currently in the set. */"),
                     },
                 )]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc(
                     "/** A hash-backed unique-value collection. Elements are compared by structural equality through each element's `equals` method; lookup buckets via `hash`. Iteration follows insertion order. */",
@@ -657,13 +654,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "SetConstructor".to_string(),
             mangled_name: crate::mangle::prelude("SetConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
-                methods: BTreeMap::from([(
-                    "new".to_string(),
-                    MethodSig {
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
+                methods: BTreeMap::new(),
+                properties: BTreeMap::new(),
+                call: None,
+                construct: Some(MethodSig { overloads: Vec::new(),
                         optional: false,
-                        generics: vec!["T".to_string()],
+                        generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                         params: vec![Param::with_default(
                             "values",
                             Type::union(vec![
@@ -686,9 +684,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/** Construct a `Set<T>`, optionally from an iterable of values: `new Set([1, 2, 2])` dedups to size 2. */",
                         ),
-                    },
-                )]),
-                properties: BTreeMap::new(),
+                    }),
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `Set`. Accessed via the global `Set` binding — call `new Set<T>()`. */",

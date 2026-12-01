@@ -18,14 +18,15 @@ use super::variance::Variance;
 /// resolves by its own package, not just what the current module imported.
 #[derive(Clone, Copy)]
 pub(crate) struct TypeResolver<'a> {
-    pub(super) types: &'a TypeNamespace<'a>,
-    pub(super) registry: &'a TypeRegistry<'a>,
+    pub(in crate::typechecker) types: &'a TypeNamespace<'a>,
+    pub(in crate::typechecker) registry: &'a TypeRegistry<'a>,
     /// Records an oversized type met while resolving, for the inferer's next
     /// checkpoint; the resolver itself answers as if the type were `Error`.
     pub(crate) limits: &'a crate::type_size::TypeLimits,
     /// Relate by tsc's strict subtype relation instead of assignability; see
     /// [`strict_subtype`].
     pub(crate) strict_subtype: bool,
+    pub(in crate::typechecker) generic_constraints: &'a BTreeMap<u32, Type>,
 }
 
 /// A single way a class fails to satisfy an interface it declares it `implements`.
@@ -59,6 +60,9 @@ pub(super) enum ImplementsFailure {
         member: String,
         ty: String,
     },
+    /// The interface declares a call or construct signature (the rendered
+    /// signature), which no class instance has.
+    Signature(String),
 }
 
 impl<'a> TypeResolver<'a> {
@@ -94,13 +98,10 @@ impl<'a> TypeResolver<'a> {
             generics.iter().cloned().zip(args.iter().cloned()).collect();
         let mut out: BTreeMap<String, ObjectField> = BTreeMap::new();
         for (member, sig) in methods {
-            if !sig.generics.is_empty() {
-                continue;
-            }
             out.insert(
                 member.clone(),
                 ObjectField {
-                    ty: self.method_type(sig, &bindings),
+                    ty: self.method_value_type(sig, &bindings),
                     optional: sig.optional,
                     readonly: true,
                     method: true,
@@ -108,17 +109,60 @@ impl<'a> TypeResolver<'a> {
             );
         }
         for (member, sig) in properties {
+            let ty = if methods.contains_key(member) {
+                self.callable_value_constraint(&sig.ty)
+            } else {
+                sig.ty.clone()
+            };
+            if methods.contains_key(member) && ty == Type::Unknown {
+                continue;
+            }
             out.insert(
                 member.clone(),
                 ObjectField {
-                    ty: substitute_or_record(&sig.ty, &bindings, self.limits),
-                    optional: sig.optional,
+                    ty: substitute_or_record(&ty, &bindings, self.limits),
+                    optional: sig.optional
+                        && methods.get(member).is_none_or(|method| method.optional),
                     readonly: sig.readonly,
                     method: false,
                 },
             );
         }
         Some(out)
+    }
+
+    /// An interface's call or construct signature as a function type, its
+    /// generic arguments substituted. A signature that declares type
+    /// parameters keeps them as type variables.
+    pub(super) fn interface_signature(
+        &self,
+        mangled: &MangledName,
+        name: &str,
+        args: &[Type],
+        which: Signature,
+    ) -> Option<Type> {
+        let TypeKind::Interface {
+            generics,
+            call,
+            construct,
+            ..
+        } = &self.lookup(mangled, name)?.kind
+        else {
+            return None;
+        };
+        let sig = match which {
+            Signature::Call => call.as_ref()?,
+            Signature::Construct => construct.as_ref()?,
+        };
+        let bindings: BTreeMap<String, Type> =
+            generics.iter().cloned().zip(args.iter().cloned()).collect();
+        Some(self.method_type(sig, &bindings))
+    }
+
+    /// `interface_signature` of the interface `ty` names.
+    pub(super) fn signature_of(&self, ty: &Type, which: Signature) -> Option<Type> {
+        let (mangled, _, name, args) = ty.interface_routing()?;
+        self.interface_signature(&mangled, name, &args, which)
     }
 
     pub(super) fn sym_by_mangled(&self, mangled: &MangledName) -> Option<&'a crate::TypeSymbol> {
@@ -212,13 +256,11 @@ impl<'a> TypeResolver<'a> {
                     return;
                 };
                 for (name, sig) in methods {
-                    if !sig.generics.is_empty()
-                        || method_visibility.get(name).copied() == Some(crate::Visibility::Private)
-                    {
+                    if method_visibility.get(name).copied() == Some(crate::Visibility::Private) {
                         continue;
                     }
                     out.entry(name.clone()).or_insert(ObjectField {
-                        ty: self.method_type(sig, bindings),
+                        ty: self.method_value_type(sig, bindings),
                         optional: sig.optional,
                         readonly: true,
                         method: true,
@@ -240,10 +282,47 @@ impl<'a> TypeResolver<'a> {
         Some(out)
     }
 
+    /// The function type a read of a method gives: [`method_type`] keeping
+    /// each signature's own type parameters, which shadow the enclosing
+    /// interface's or class's in `bindings`.
+    pub(super) fn method_value_type(
+        &self,
+        sig: &MethodSig,
+        bindings: &BTreeMap<String, Type>,
+    ) -> Type {
+        if !sig.overloads.is_empty() {
+            return Type::intersection(
+                sig.signatures()
+                    .map(|signature| self.method_value_type(&signature, bindings))
+                    .collect(),
+            );
+        }
+        if sig.generics.is_empty() {
+            return self.method_type(sig, bindings);
+        }
+        let mut outer = bindings.clone();
+        for name in &sig.generics.names {
+            outer.remove(name);
+        }
+        let mut generics = sig.generics.clone();
+        for bound in generics.constraints.values_mut() {
+            *bound = substitute_or_record(bound, &outer, self.limits);
+        }
+        self.method_type(sig, &outer).with_type_parameters(generics)
+    }
+
     /// A method's signature as a function type, with the class's arguments
     /// substituted.
-    fn method_type(&self, sig: &MethodSig, bindings: &BTreeMap<String, Type>) -> Type {
+    pub(super) fn method_type(&self, sig: &MethodSig, bindings: &BTreeMap<String, Type>) -> Type {
+        if !sig.overloads.is_empty() {
+            return Type::intersection(
+                sig.signatures()
+                    .map(|signature| self.method_type(&signature, bindings))
+                    .collect(),
+            );
+        }
         Type::Function {
+            generics: Default::default(),
             params: sig
                 .params
                 .iter()
@@ -325,7 +404,70 @@ impl<'a> TypeResolver<'a> {
         else {
             return Vec::new();
         };
-        self.implements_form_failures(class_mangled, class_args, &iface_form)
+        let mut failures = self.implements_form_failures(class_mangled, class_args, &iface_form);
+        for (which, prefix) in [(Signature::Call, ""), (Signature::Construct, "new ")] {
+            if let Some(signature) =
+                self.interface_signature(iface_mangled, iface_name, iface_args, which)
+            {
+                failures.push(ImplementsFailure::Signature(format!("{prefix}{signature}")));
+            }
+        }
+        // The method lookup resolves a class by its mangled name and its own
+        // name, so the reference names the class.
+        let class_name = self
+            .sym_by_mangled(class_mangled)
+            .map(|symbol| symbol.name.clone())
+            .unwrap_or_default();
+        let actual = Type::class_ref(
+            crate::Package("".into()),
+            class_name,
+            class_mangled.clone(),
+            class_args.to_vec(),
+        );
+        let expected = Type::interface_ref(
+            crate::Package("".into()),
+            iface_name,
+            iface_mangled.clone(),
+            iface_args.to_vec(),
+        );
+        failures.retain(|failure| match failure {
+            ImplementsFailure::Missing(member) | ImplementsFailure::Incompatible { member, .. } => {
+                !iface_form.get(member).is_none_or(|field| field.method)
+                    || self.method_relation(&actual, &expected, member, &mut Vec::new())
+                        != Some(true)
+            }
+            _ => true,
+        });
+        if let Some(symbol) = self.lookup(iface_mangled, iface_name)
+            && let TypeKind::Interface { methods, .. } = &symbol.kind
+        {
+            for (member, signature) in methods {
+                if signature.generics.is_empty() && signature.overloads.is_empty() {
+                    continue;
+                }
+                let compatible = self.method_relation(&actual, &expected, member, &mut Vec::new());
+                if compatible != Some(true)
+                    && !(compatible.is_none() && signature.optional)
+                    && !failures.iter().any(|failure| match failure {
+                        ImplementsFailure::Missing(name)
+                        | ImplementsFailure::Incompatible { member: name, .. }
+                        | ImplementsFailure::NotReadable { member: name, .. }
+                        | ImplementsFailure::NotWritable { member: name, .. }
+                        | ImplementsFailure::OptionalityMismatch { member: name, .. } => {
+                            name == member
+                        }
+                        ImplementsFailure::Signature(_) => false,
+                    })
+                {
+                    failures.push(ImplementsFailure::Incompatible {
+                        member: member.clone(),
+                        expected: self.method_type(signature, &BTreeMap::new()).to_string(),
+                        actual: "method signature".into(),
+                    });
+                }
+            }
+        }
+        failures
     }
 
     /// The members of `class_mangled` at `class_args` that fail an `implements`
@@ -414,6 +556,7 @@ impl<'a> TypeResolver<'a> {
         }
         let (
             Type::Function {
+                generics,
                 params,
                 ret,
                 predicate,
@@ -463,6 +606,7 @@ impl<'a> TypeResolver<'a> {
         omittable
             && assignable_rec(
                 &Type::Function {
+                    generics: generics.clone(),
                     params: params.iter().take(expected_params.len()).cloned().collect(),
                     ret: ret.clone(),
                     predicate: predicate.clone(),
@@ -506,25 +650,40 @@ impl<'a> TypeResolver<'a> {
         args: &[Type],
         member: &str,
     ) -> bool {
-        let mut has_setter = false;
-        let mut has_getter = false;
-        super::classes::for_each_class_in_chain(
+        // Mirrors `find_accessor`: the nearest class declaring `member`
+        // (either as a data field or any accessor half) owns the whole
+        // descriptor, so a setter-only override does not inherit an ancestor's
+        // getter.
+        super::classes::walk_class_chain_with(
             |m| self.sym_by_mangled(m).cloned(),
             self.limits,
             mangled,
             args,
             |sym, _| {
-                if let TypeKind::Class { accessors, .. } = &sym.kind {
-                    for accessor in accessors.iter().filter(|a| a.name() == member) {
-                        match accessor {
-                            crate::AccessorSig::Getter { .. } => has_getter = true,
-                            crate::AccessorSig::Setter { .. } => has_setter = true,
-                        }
+                let TypeKind::Class {
+                    fields, accessors, ..
+                } = &sym.kind
+                else {
+                    return ControlFlow::Continue(());
+                };
+                let mut has_setter = false;
+                let mut has_getter = false;
+                for accessor in accessors.iter().filter(|a| a.name() == member) {
+                    match accessor {
+                        crate::AccessorSig::Getter { .. } => has_getter = true,
+                        crate::AccessorSig::Setter { .. } => has_setter = true,
                     }
                 }
+                if has_getter || has_setter {
+                    return ControlFlow::Break(Some(has_setter && !has_getter));
+                }
+                if fields.contains_key(member) {
+                    return ControlFlow::Break(Some(false));
+                }
+                ControlFlow::Continue(())
             },
-        );
-        has_setter && !has_getter
+        )
+        .unwrap_or(false)
     }
 
     /// Structural object shape of a **data-only** interface's properties, with
@@ -543,16 +702,17 @@ impl<'a> TypeResolver<'a> {
         name: &str,
         args: &[Type],
     ) -> Option<BTreeMap<String, ObjectField>> {
+        let kind = &self.lookup(mangled, name)?.kind;
         let TypeKind::Interface {
             generics,
             properties,
             methods,
             ..
-        } = &self.lookup(mangled, name)?.kind
+        } = kind
         else {
             return None;
         };
-        if !methods.is_empty() {
+        if !methods.is_empty() || kind.has_signature() {
             return None;
         }
         let bindings: BTreeMap<String, Type> =
@@ -600,28 +760,28 @@ impl<'a> TypeResolver<'a> {
         names
     }
 
-    /// True when `name` resolves to an interface that declares methods — the
-    /// nominal-only interfaces `interface_data_shape` refuses to expand.
+    /// True when `name` resolves to an interface that declares methods or
+    /// signatures — the nominal-only interfaces `interface_data_shape` refuses
+    /// to expand.
     pub(super) fn interface_has_methods(&self, mangled: &MangledName, name: &str) -> bool {
         match self.lookup(mangled, name).map(|symbol| &symbol.kind) {
-            Some(TypeKind::Interface { methods, .. }) => !methods.is_empty(),
+            Some(kind @ TypeKind::Interface { methods, .. }) => {
+                !methods.is_empty() || kind.has_signature()
+            }
             _ => false,
         }
     }
 }
 
-/// Whether a function with a rest parameter, `actual`, accepts every argument
-/// list of a fixed-arity function, `expected`, as in tsc: each argument at a
-/// fixed position fits that parameter (`accepts(expected, actual)`), and each
-/// past them fits the rest parameter's element type.
-///
-/// Unlike tsc, the two must differ in parameter count: a rest function's
-/// closure has the same Wasm arity as a fixed function with as many
-/// parameters, so a cast from an erased slot could not tell it needs its
-/// arguments packed.
+/// Whether a function with a rest parameter (`actual`) can stand for a
+/// fixed-arity function (`expected`): every fixed parameter before the rest
+/// accepts the corresponding expected parameter, and every expected parameter
+/// past the fixed prefix accepts the rest element type.
 pub(crate) fn rest_function_accepts(
     actual: &[Type],
+    actual_optional: usize,
     expected: &[Type],
+    expected_optional: usize,
     mut accepts: impl FnMut(&Type, &Type) -> bool,
 ) -> bool {
     let Some((rest, fixed)) = actual.split_last() else {
@@ -630,33 +790,33 @@ pub(crate) fn rest_function_accepts(
     let Type::Array(element) = rest.peel() else {
         return false;
     };
-    let Some(past_fixed) = expected.get(fixed.len()..) else {
+    let required_fixed = fixed.len().saturating_sub(actual_optional);
+    if expected.len().saturating_sub(expected_optional) < required_fixed {
         return false;
-    };
-    actual.len() != expected.len()
-        && fixed
-            .iter()
-            .zip(expected)
-            .all(|(declared, passed)| accepts(passed, declared))
+    }
+    let past_fixed = expected.get(fixed.len()..).unwrap_or_default();
+    fixed
+        .iter()
+        .zip(expected)
+        .all(|(declared, passed)| accepts(passed, declared))
         && past_fixed.iter().all(|passed| accepts(passed, element))
 }
 
 /// Whether a value of an enum, or of its member `actual`, is one of `expected`:
-/// the whole enum, or that same member.
-fn enum_member_fits<V>(
+/// the whole enum, or a member of that enum with the same value.
+fn enum_member_fits<V: PartialEq>(
     actual: Option<&crate::types::EnumMember<V>>,
     expected: Option<&crate::types::EnumMember<V>>,
 ) -> bool {
     match (actual, expected) {
         (_, None) => true,
-        (Some(actual), Some(expected)) => actual.name == expected.name,
+        (Some(actual), Some(expected)) => actual.value == expected.value,
         (None, Some(_)) => false,
     }
 }
 
-/// The members of the enum `actual` as member literal types, when the union
-/// `expected` names one of them: only then can it need them all.
-fn enum_as_member_union(
+/// Expand a whole enum when at least one expected type names a member of that enum.
+pub(super) fn enum_as_member_union(
     actual: &Type,
     expected: &[Type],
     types: TypeResolver,
@@ -736,7 +896,7 @@ pub(crate) fn strict_subtype_union(types: Vec<Type>, resolver: TypeResolver) -> 
     Type::union(members)
 }
 
-fn assignable_rec(
+pub(super) fn assignable_rec(
     actual: &Type,
     expected: &Type,
     types: TypeResolver,
@@ -747,6 +907,40 @@ fn assignable_rec(
     // limit is recorded the answer no longer matters: compilation fails.
     if !types.limits.spend_work(1) {
         return false;
+    }
+    if let Some(actual) = super::utility_types::evaluate_concrete_operator(actual, types) {
+        return assignable_rec(&actual, expected, types, seen);
+    }
+    if let Some(expected) = super::utility_types::evaluate_concrete_operator(expected, types) {
+        return assignable_rec(actual, &expected, types, seen);
+    }
+    if let Type::Intersection(members) = expected.without_aliases() {
+        return members
+            .iter()
+            .all(|member| assignable_rec(actual, member, types, seen));
+    }
+    if let Type::Intersection(members) = actual.without_aliases() {
+        // A union takes the intersection when one of its alternatives does,
+        // the intersection itself included.
+        if let Type::Union(alternatives) = expected.peel()
+            && alternatives
+                .iter()
+                .any(|alternative| assignable_rec(actual, alternative, types, seen))
+        {
+            return true;
+        }
+        return members
+            .iter()
+            .any(|member| assignable_rec(member, expected, types, seen))
+            || hybrid_satisfies_interface(actual, expected, types, seen);
+    }
+    // `NoInfer<X>` is `X` and `NonNullable<X>` is `X & {}`, before the
+    // refinement rules below compare `X & {}` piecewise.
+    if let Some(expected) = rewrite_to_operand_form(expected) {
+        return assignable_rec(actual, &expected, types, seen);
+    }
+    if let Some(actual) = rewrite_to_operand_form(actual) {
+        return assignable_rec(&actual, expected, types, seen);
     }
     // `unknown` and a type parameter fit a union that holds every value, as
     // in TypeScript.
@@ -765,11 +959,63 @@ fn assignable_rec(
             && assignable_rec(actual, ty, types, seen);
     }
     if let Type::Refined { original, ty } = actual.without_aliases() {
+        // `Partial<T>[K]` without `undefined` is `T[K]`: `patch[k] ?? base[k]`.
+        if let Some(MappedProperty::Optional(property)) = mapped_property(original)
+            && !ty.holds_undefined()
+            && assignable_rec(&property, expected, types, seen)
+        {
+            return true;
+        }
+        // A narrowed form (`Extract<T, string | undefined> & {}`) also holds
+        // only the members of its apparent type that the narrowing admits.
+        // So does a narrowed bounded type parameter: `T & {}` with `T extends
+        // string | null` holds only `string`.
+        let bounded_parameter = matches!(original.without_aliases(), Type::GenericParam { id, .. }
+            if types.generic_constraints.contains_key(id));
+        if (original.is_type_operator() || bounded_parameter) && !mentions_signature_var(original) {
+            let bound = upper_bound(original, types, 0);
+            let admitted: Vec<Type> = super::utility_types::members(&bound)
+                .into_iter()
+                .filter(|member| assignable_rec(member, ty, types, seen))
+                .collect();
+            if !admitted.is_empty() && assignable_rec(&Type::union(admitted), expected, types, seen)
+            {
+                return true;
+            }
+        }
         return assignable_rec(original, expected, types, seen)
             || assignable_rec(ty, expected, types, seen);
     }
+    if let Type::GenericParam { id, .. } = actual.peel() {
+        if matches!(expected.peel(), Type::GenericParam { id: other, .. } if id == other) {
+            return true;
+        }
+        if let Some(constraint) = types.generic_constraints.get(id) {
+            let pair = (actual.clone(), expected.clone());
+            if seen.contains(&pair) {
+                return false;
+            }
+            // A chain of distinct parameters can be deep even when every
+            // individual bound is shallow. Bound the proof before recursing.
+            if seen.len() >= crate::compiler_limits::MAX_TYPE_RESOLUTION_DEPTH as usize {
+                types.limits.record(crate::type_size::TypeTooLarge::Depth);
+                return false;
+            }
+            seen.push(pair);
+            let result = assignable_rec(constraint, expected, types, seen);
+            seen.pop();
+            if result {
+                return true;
+            }
+        }
+    }
     if same_alias_instance(actual, expected) {
         return true;
+    }
+    // Before a union target is split: `Uppercase<T>` fits `"FOO" | "BAR"`
+    // through its bound only as a whole.
+    if let Some(related) = relate_type_operators(actual, expected, types, seen) {
+        return related;
     }
     // Keep named pairs on the active proof path: expanding a back-edge can
     // change its inline spelling without changing the alias instantiation.
@@ -797,6 +1043,9 @@ fn assignable_rec(
     if drops_readonly(actual, expected) || readonly_meets_mutator(actual, expected, types) {
         return false;
     }
+    if let Some(chain) = super::utility_types::symbolic_chain(expected) {
+        return fits_symbolic_mapping(&chain, actual);
+    }
     if matches!(actual, Type::Alias { .. }) || matches!(expected, Type::Alias { .. }) {
         let pair = (actual.clone(), expected.clone());
         seen.push(pair);
@@ -806,6 +1055,15 @@ fn assignable_rec(
     }
     let actual = actual.peel();
     let expected = expected.peel();
+    if actual.is_regexp_match_array() && matches!(expected, Type::Array(_)) {
+        return assignable_rec(
+            &Type::Array(Box::new(Type::regexp_element())),
+            expected,
+            types,
+            seen,
+        );
+    }
+
     if matches!(actual, Type::Error) || matches!(expected, Type::Error) {
         return true;
     }
@@ -902,8 +1160,47 @@ fn assignable_rec(
         (Type::GenericParam { id: a, .. }, Type::GenericParam { id: b, .. }) => a == b,
         (Type::GenericParam { .. }, _) | (_, Type::GenericParam { .. }) => false,
         // Explicit before the `==` fallback, which would reject `StringLiteral("foo") <: String`.
+        (
+            Type::TemplateLiteral {
+                parts: actual_parts,
+                substitutions: actual_holes,
+            },
+            Type::TemplateLiteral {
+                parts: expected_parts,
+                substitutions: expected_holes,
+            },
+        ) => {
+            if actual_parts == expected_parts && actual_holes.len() == expected_holes.len() {
+                actual_holes
+                    .iter()
+                    .zip(expected_holes)
+                    .all(|(actual, expected)| {
+                        matches!(expected.peel(), Type::String)
+                            || assignable_rec(actual, expected, types, seen)
+                    })
+            } else if expected_holes.len() == 1
+                && matches!(expected_holes.first().map(Type::peel), Some(Type::String))
+            {
+                actual_parts
+                    .first()
+                    .zip(expected_parts.first())
+                    .is_some_and(|(a, b)| a.starts_with(b))
+                    && actual_parts
+                        .last()
+                        .zip(expected_parts.last())
+                        .is_some_and(|(a, b)| a.ends_with(b))
+            } else {
+                false
+            }
+        }
+        (Type::StringLiteral(value), Type::TemplateLiteral { .. }) => {
+            crate::property_keys::matches_name(expected, value, types.limits)
+        }
         (Type::StringLiteral(a), Type::StringLiteral(b)) => a == b,
-        (Type::StringLiteral(_) | Type::StringEnum { .. }, Type::String) => true,
+        (
+            Type::TemplateLiteral { .. } | Type::StringLiteral(_) | Type::StringEnum { .. },
+            Type::String,
+        ) => true,
         (Type::String, Type::StringLiteral(_)) => false,
         (Type::NumberLiteral(a), Type::NumberLiteral(b)) => a == b,
         (Type::NumberLiteral(_) | Type::NumberEnum { .. }, Type::Number) => true,
@@ -965,15 +1262,28 @@ fn assignable_rec(
             },
         ) => member.value == *value,
         (Type::Array(ae), Type::Array(ee)) => assignable_rec(ae, ee, types, seen),
-        (Type::Tuple(aa), Type::Tuple(ae)) => {
-            aa.required_len() >= ae.required_len()
-                && aa.len() <= ae.len()
-                && aa
-                    .iter()
-                    .zip(ae.iter())
-                    .all(|(a, e)| assignable_rec(a, e, types, seen))
+        (Type::Tuple(aa), Type::Tuple(ae)) => tuple_assignable(aa, ae, types, seen),
+        (Type::Tuple(aa), Type::Array(ee)) => {
+            aa.elements
+                .iter()
+                .all(|a| assignable_rec(a, ee, types, seen))
+                && aa.variadic.as_ref().is_none_or(|v| {
+                    // Spreading a `readonly` array or `U extends readonly T[]`
+                    // into a mutable tuple produces a mutable tuple; outer
+                    // `readonly [...]` mutability is already checked above.
+                    let expected_spread = Type::Readonly(Box::new(Type::Array(ee.clone())));
+                    assignable_rec(&v.ty, &expected_spread, types, seen)
+                })
         }
-        (Type::Tuple(aa), Type::Array(ee)) => aa.iter().all(|a| assignable_rec(a, ee, types, seen)),
+        (Type::Array(ae), Type::Tuple(ee)) => ee.variadic.as_ref().is_some_and(|v| {
+            !ee.has_suffix()
+                && ee.required_len() == 0
+                && ee
+                    .elements
+                    .iter()
+                    .all(|e| assignable_rec(ae, e, types, seen))
+                && assignable_rec(actual, &v.ty, types, seen)
+        }),
         (
             Type::InterfaceRef {
                 mangled: ma,
@@ -1053,7 +1363,9 @@ fn assignable_rec(
                 ..
             },
         ) => {
-            if is_host_backed_interface(expected) {
+            // A class instance is no function: it has no call or construct
+            // signature, as in TypeScript.
+            if is_host_backed_interface(expected) || interface_has_signature(expected, types) {
                 return false;
             }
             let (Some(class_form), Some(iface_form)) = (
@@ -1062,6 +1374,9 @@ fn assignable_rec(
             ) else {
                 return false;
             };
+            if !class_members_fit(&class_form, &types.index_signatures(expected), types, seen) {
+                return false;
+            }
             if weak_type_rejects(&class_form, &iface_form) {
                 return false;
             }
@@ -1071,27 +1386,54 @@ fn assignable_rec(
                     Some(act) => {
                         !types.class_property_is_write_only(ma, aa, member)
                             && (exp.optional || !act.optional)
-                            && types.class_member_assignable(
-                                ma,
-                                aa,
-                                member,
-                                &act.read_ty(),
-                                &exp.read_ty(),
-                                seen,
-                            )
+                            && (if exp.method {
+                                types
+                                    .method_relation(actual, expected, member, seen)
+                                    .unwrap_or_else(|| {
+                                        types.class_member_assignable(
+                                            ma,
+                                            aa,
+                                            member,
+                                            &act.read_ty(),
+                                            &exp.read_ty(),
+                                            seen,
+                                        )
+                                    })
+                            } else {
+                                types.class_member_assignable(
+                                    ma,
+                                    aa,
+                                    member,
+                                    &act.read_ty(),
+                                    &exp.read_ty(),
+                                    seen,
+                                )
+                            })
                     }
-                    None => exp.optional,
+                    None => {
+                        exp.optional
+                            || exp.method
+                                && types.method_relation(actual, expected, member, seen)
+                                    == Some(true)
+                    }
                 })
+                && types.required_methods_satisfied(actual, expected, seen)
         }
-        (Type::ClassRef { mangled, args, .. }, Type::Object { fields, index }) => {
+        (
+            Type::ClassRef { mangled, args, .. },
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            },
+        ) => {
             let Some(class_form) = types.class_full_form(mangled, args) else {
                 return false;
             };
-            if index.as_ref().is_some_and(|i| {
-                class_form
-                    .values()
-                    .any(|f| !assignable_rec(&f.ty, &i.value, types, seen))
-            }) {
+            let signatures: Vec<_> = crate::stored_index_signatures(index, more_indexes)
+                .cloned()
+                .collect();
+            if !class_members_fit(&class_form, &signatures, types, seen) {
                 return false;
             }
             if weak_type_rejects(&class_form, fields) {
@@ -1117,14 +1459,43 @@ fn assignable_rec(
         }
         // An interface value is not nominally a class.
         (Type::InterfaceRef { .. }, Type::ClassRef { .. }) => false,
+        // A value of an interface with a call signature is a function, a
+        // hybrid's included: it stands for a function type its call signature
+        // fits, as in TypeScript.
+        (Type::InterfaceRef { .. }, Type::Function { .. })
+            if !is_host_backed_interface(actual)
+                && types
+                    .signature_of(actual, Signature::Call)
+                    .is_some_and(|call| assignable_rec(&call, expected, types, seen)) =>
+        {
+            true
+        }
         // Non-interface values (strings, arrays, …) satisfy an interface
         // through their own interface form — `string` is `Iterable<string>`
         // because `String` declares `iterator()`.
         (_, Type::InterfaceRef { .. }) if satisfies_structurally(actual, expected, types, seen) => {
             true
         }
+        // A generic function type on either side: the target's type
+        // parameters are opaque, and a generic source fits only a target with
+        // the same type parameters, which it takes by position
+        // (`method_relations::same_type_parameters`). A conversion to
+        // anything else happens only at a value flow, as an
+        // `InstantiateFunction`.
+        (Type::Function { generics: ga, .. }, Type::Function { generics: ge, .. })
+            if !ga.is_empty() || !ge.is_empty() =>
+        {
+            match (
+                MethodSig::from_function_type(actual, false),
+                MethodSig::from_function_type(expected, false),
+            ) {
+                (Some(source), Some(target)) => types.signature_assignable(&source, &target, seen),
+                _ => false,
+            }
+        }
         (
             Type::Function {
+                generics: _,
                 params: pa,
                 ret: ra,
                 predicate: predicate_a,
@@ -1132,6 +1503,7 @@ fn assignable_rec(
                 optional: optional_a,
             },
             Type::Function {
+                generics: _,
                 params: pe,
                 ret: re,
                 predicate: predicate_e,
@@ -1162,9 +1534,13 @@ fn assignable_rec(
                 return false;
             }
             // Predicate→non-predicate: ok (info dropped). Non-predicate→predicate: rejected (can't manufacture narrowing metadata).
+            // A guard and an assertion never stand for each other; an
+            // assertion returns `void`, so the return check below lets it
+            // stand for a `void` function, as in tsc.
             let predicate_ok = match (predicate_a, predicate_e) {
                 (Some(a), Some(e)) => {
-                    a.parameter_index == e.parameter_index
+                    a.kind == e.kind
+                        && a.parameter_index == e.parameter_index
                         && assignable_rec(&a.asserted_type, &e.asserted_type, types, seen)
                 }
                 (Some(_), None) => true,
@@ -1172,7 +1548,9 @@ fn assignable_rec(
                 (None, None) => true,
             };
             let params_ok = if *rest_a && !rest_e {
-                rest_function_accepts(pa, pe, |e, a| assignable_rec(e, a, types, seen))
+                rest_function_accepts(pa, *optional_a, pe, *optional_e, |e, a| {
+                    assignable_rec(e, a, types, seen)
+                })
             } else {
                 // Trailing optional parameters may go unpassed by the caller.
                 let required = if *rest_a {
@@ -1207,22 +1585,33 @@ fn assignable_rec(
             Type::Object {
                 fields: a_fields,
                 index: a_index,
+                more_indexes: a_more,
             },
             Type::Object {
                 fields: e_fields,
                 index: e_index,
+                more_indexes: e_more,
             },
         ) => {
-            if let Some(expected_index) = e_index {
+            let actual_indexes: Vec<_> = crate::stored_index_signatures(a_index, a_more)
+                .cloned()
+                .collect();
+            for expected_index in crate::stored_index_signatures(e_index, e_more) {
                 if !a_fields
-                    .values()
-                    .all(|f| assignable_rec(&f.ty, &expected_index.value, types, seen))
+                    .iter()
+                    .filter(|(name, _)| {
+                        crate::property_keys::matches_name(&expected_index.key, name, types.limits)
+                    })
+                    .all(|(_, f)| assignable_rec(&f.ty, &expected_index.value, types, seen))
                 {
                     return false;
                 }
-                if let Some(actual_index) = a_index
-                    && !assignable_rec(&actual_index.value, &expected_index.value, types, seen)
-                {
+                if !super::records::source_indexes_fit(
+                    &actual_indexes,
+                    expected_index,
+                    types,
+                    |value| assignable_rec(value, &expected_index.value, types, seen),
+                ) {
                     return false;
                 }
             }
@@ -1239,6 +1628,39 @@ fn assignable_rec(
                 }
                 None => e_field.optional && !types.strict_subtype,
             })
+        }
+        (_, Type::Object { .. })
+            if actual.interface_routing().is_some()
+                && expand_interface_data_shape(actual, types).is_none() =>
+        {
+            let Some((mangled, _, name, args)) = actual.interface_routing() else {
+                return false;
+            };
+            let Some(fields) = types.interface_full_form(&mangled, name, &args) else {
+                return false;
+            };
+            let (index, more_indexes) =
+                crate::split_index_signatures(types.index_signatures(actual));
+            for required in types.index_signatures(expected) {
+                if !crate::stored_index_signatures(&index, &more_indexes).any(|provided| {
+                    super::records::index_accepts_key(provided, &required.key, types)
+                }) {
+                    return false;
+                }
+            }
+            let shape = Type::Object {
+                fields,
+                index,
+                more_indexes,
+            };
+            let key = (actual.clone(), expected.clone());
+            if seen.contains(&key) {
+                return true;
+            }
+            seen.push(key);
+            let result = assignable_rec(&shape, expected, types, seen);
+            seen.pop();
+            result
         }
         // Structural compatibility for *data-only* interfaces, both directions:
         // expand the interface to its property shape and reuse the `(Object,
@@ -1266,7 +1688,7 @@ fn assignable_rec(
             seen.push(key);
             let result = assignable_rec(&a, &e, types, seen);
             seen.pop();
-            result
+            result && types.required_methods_satisfied(actual, expected, seen)
         }
         _ => actual == expected,
     }
@@ -1450,6 +1872,11 @@ pub(crate) fn expand_alias_ref(ty: &Type, types: TypeResolver) -> Type {
     else {
         return ty.clone();
     };
+    // A utility's alias body is an application of itself: its evaluation is
+    // the body to compare against.
+    if super::utility_types::utility(mangled).is_some() {
+        return super::type_aliases::alias_ref_body(mangled, name, args, types);
+    }
     let Some(sym) = types.lookup(mangled, name) else {
         return ty.clone();
     };
@@ -1504,7 +1931,9 @@ fn satisfies_structurally(
     types: TypeResolver,
     seen: &mut Vec<(Type, Type)>,
 ) -> bool {
-    if is_host_backed_interface(expected) {
+    // Opaque backing structs cannot satisfy reads through an object shape.
+    // Same-interface assignments have already taken the nominal fast path.
+    if is_host_backed_interface(expected) || is_host_backed_interface(actual) {
         return false;
     }
     let key = (actual.clone(), expected.clone());
@@ -1518,49 +1947,98 @@ fn satisfies_structurally(
     let Some((me, _pe, ne, ae)) = expected.interface_routing() else {
         return false;
     };
-    let Some((ma, _pa, na, aa)) = actual.interface_routing() else {
-        return false;
-    };
     let Some(expected_form) = types.interface_full_form(&me, ne, &ae) else {
         return false;
     };
-    let Some(actual_form) = types.interface_full_form(&ma, na, &aa) else {
-        return false;
+    let actual_signature = |which: Signature| match actual {
+        Type::Function { .. } => (which == Signature::Call).then(|| actual.clone()),
+        _ => types.signature_of(actual, which),
     };
-    if weak_type_rejects(&actual_form, &expected_form) {
+    let actual_form = if matches!(actual, Type::Function { .. }) {
+        if has_required_generic_method(&me, ne, types) {
+            return false;
+        }
+        BTreeMap::new()
+    } else {
+        let Some((ma, _pa, na, aa)) = actual.interface_routing() else {
+            return false;
+        };
+        let Some(actual_form) = types.interface_full_form(&ma, na, &aa) else {
+            return false;
+        };
+        actual_form
+    };
+    let expected_call = types.interface_signature(&me, ne, &ae, Signature::Call);
+    let expected_construct = types.interface_signature(&me, ne, &ae, Signature::Construct);
+    // A signature is a member TypeScript's weak-type check counts.
+    if expected_call.is_none()
+        && expected_construct.is_none()
+        && actual_signature(Signature::Call).is_none()
+        && weak_type_rejects(&actual_form, &expected_form)
+    {
         return false;
     }
-    if let Some(index) = types.index_signature(expected) {
+    let expected_indexes = types.index_signatures(expected);
+    if !expected_indexes.is_empty() {
         if !matches!(
             actual.peel(),
             Type::Object { .. } | Type::ClassRef { .. } | Type::InterfaceRef { .. }
         ) {
             return false;
         }
+        let actual_indexes = types.index_signatures(actual);
         seen.push(key.clone());
-        let compatible = actual_form
-            .values()
-            .all(|field| assignable_rec(&field.ty, &index.value, types, seen))
-            && types
-                .index_signature(actual)
-                .is_none_or(|actual| assignable_rec(&actual.value, &index.value, types, seen));
+        let compatible = expected_indexes.iter().all(|index| {
+            actual_form
+                .iter()
+                .filter(|(name, _)| {
+                    crate::property_keys::matches_name(&index.key, name, types.limits)
+                })
+                .all(|(_, field)| assignable_rec(&field.ty, &index.value, types, seen))
+                && super::records::source_indexes_fit(&actual_indexes, index, types, |value| {
+                    assignable_rec(value, &index.value, types, seen)
+                })
+        });
         seen.pop();
         if !compatible {
             return false;
         }
     }
     seen.push(key);
-    let ok = expected_form
-        .iter()
-        .all(|(member, exp)| match actual_form.get(member) {
-            Some(act) => {
-                (exp.optional || !act.optional)
-                    && assignable_rec(&act.read_ty(), &exp.read_ty(), types, seen)
-            }
-            None => exp.optional,
-        });
+    let signatures_fit = [
+        (Signature::Call, &expected_call),
+        (Signature::Construct, &expected_construct),
+    ]
+    .into_iter()
+    .all(|(which, expected)| match expected {
+        None => true,
+        Some(expected) => actual_signature(which)
+            .is_some_and(|actual| assignable_rec(&actual, expected, types, seen)),
+    });
+    let ok = signatures_fit
+        && expected_form
+            .iter()
+            .all(|(member, exp)| match actual_form.get(member) {
+                Some(act) => {
+                    (exp.optional || !act.optional)
+                        && (if exp.method {
+                            types
+                                .method_relation(actual, expected, member, seen)
+                                .unwrap_or_else(|| {
+                                    assignable_rec(&act.read_ty(), &exp.read_ty(), types, seen)
+                                })
+                        } else {
+                            assignable_rec(&act.read_ty(), &exp.read_ty(), types, seen)
+                        })
+                }
+                None => {
+                    exp.optional
+                        || exp.method
+                            && types.method_relation(actual, expected, member, seen) == Some(true)
+                }
+            });
     seen.pop();
-    ok
+    ok && types.required_methods_satisfied(actual, expected, seen)
 }
 
 /// Expansive recursion produces fresh instantiations forever, so exact-pair
@@ -1626,6 +2104,104 @@ fn type_argument_depth(args: &[Type]) -> usize {
     args.iter().map(type_nesting_depth).max().unwrap_or(0)
 }
 
+fn tuple_assignable(
+    aa: &crate::TupleType,
+    ae: &crate::TupleType,
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> bool {
+    match (&aa.variadic, &ae.variadic) {
+        (None, None) => {
+            aa.required_len() >= ae.required_len()
+                && aa.len() <= ae.len()
+                && aa
+                    .iter()
+                    .zip(ae.iter())
+                    .all(|(a, e)| assignable_rec(a, e, types, seen))
+        }
+        (None, Some(ve)) => {
+            if aa.required_len() < ae.required_len() {
+                return false;
+            }
+            let prefix = ae.fixed_prefix_len();
+            let suffix = ae.suffix_len();
+            if suffix > 0 {
+                return (aa.required_len()..=aa.len()).all(|len| {
+                    len >= prefix + suffix
+                        && aa.elements[..prefix]
+                            .iter()
+                            .zip(ae.elements[..prefix].iter())
+                            .all(|(a, e)| assignable_rec(a, e, types, seen))
+                        && aa.elements[len - suffix..len]
+                            .iter()
+                            .zip(ae.elements[prefix..].iter())
+                            .all(|(a, e)| assignable_rec(a, e, types, seen))
+                        && {
+                            let mid = Type::Tuple(crate::TupleType {
+                                elements: aa.elements[prefix..len - suffix].to_vec(),
+                                optional: 0,
+                                variadic: None,
+                            });
+                            assignable_rec(&mid, &ve.ty, types, seen)
+                        }
+                });
+            }
+            let prefix_cmp = prefix.min(aa.len());
+            if !aa.elements[..prefix_cmp]
+                .iter()
+                .zip(ae.elements[..prefix_cmp].iter())
+                .all(|(a, e)| assignable_rec(a, e, types, seen))
+            {
+                return false;
+            }
+            let Some(mid) = aa.slice_middle(prefix, 0) else {
+                return false;
+            };
+            assignable_rec(&mid, &ve.ty, types, seen)
+        }
+        (Some(va), Some(ve)) => {
+            if aa.required_len() < ae.required_len() {
+                return false;
+            }
+            let prefix = ae.fixed_prefix_len();
+            let suffix = ae.suffix_len();
+            let expected_spread = match ve.ty.peel() {
+                arr @ Type::Array(_) => Type::Readonly(Box::new(arr.clone())),
+                _ => ve.ty.as_ref().clone(),
+            };
+            if let Some(mid) = aa.slice_middle(prefix, suffix) {
+                return aa.elements[..prefix]
+                    .iter()
+                    .zip(ae.elements[..prefix].iter())
+                    .all(|(a, e)| assignable_rec(a, e, types, seen))
+                    && aa.elements[aa.len() - suffix..]
+                        .iter()
+                        .zip(ae.elements[prefix..].iter())
+                        .all(|(a, e)| assignable_rec(a, e, types, seen))
+                    && assignable_rec(&mid, &expected_spread, types, seen);
+            }
+            if suffix == 0
+                && !aa.has_suffix()
+                && aa.fixed_prefix_len() < prefix
+                && matches!(ve.ty.peel(), Type::Array(_))
+            {
+                let aa_prefix = aa.fixed_prefix_len();
+                let va_elem = crate::types::variadic_element_type(&va.ty);
+                return aa.elements[..aa_prefix]
+                    .iter()
+                    .zip(ae.elements[..aa_prefix].iter())
+                    .all(|(a, e)| assignable_rec(a, e, types, seen))
+                    && ae.elements[aa_prefix..prefix]
+                        .iter()
+                        .all(|e| assignable_rec(&va_elem, e, types, seen))
+                    && assignable_rec(&va.ty, &expected_spread, types, seen);
+            }
+            false
+        }
+        (Some(_), None) => false,
+    }
+}
+
 fn type_nesting_depth(ty: &Type) -> usize {
     1 + match ty {
         Type::Array(element) | Type::Readonly(element) => type_nesting_depth(element),
@@ -1633,16 +2209,28 @@ fn type_nesting_depth(ty: &Type) -> usize {
         | Type::ClassRef { args, .. }
         | Type::AliasRef { args, .. }
         | Type::Alias { args, .. } => type_argument_depth(args),
-        Type::Tuple(elements) => type_argument_depth(elements),
+        Type::Tuple(elements) => type_argument_depth(&elements.elements).max(
+            elements
+                .variadic
+                .as_ref()
+                .map_or(0, |v| type_nesting_depth(&v.ty)),
+        ),
         Type::Union(elements) => type_argument_depth(elements),
         Type::Function { params, ret, .. } => {
             type_argument_depth(params).max(type_nesting_depth(ret))
         }
         Type::Refined { original, ty } => type_nesting_depth(original).max(type_nesting_depth(ty)),
-        Type::Object { fields, index } => fields
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => fields
             .values()
             .map(|field| type_nesting_depth(&field.ty))
-            .chain(index.iter().map(|i| type_nesting_depth(&i.value)))
+            .chain(
+                crate::stored_index_signatures(index, more_indexes)
+                    .map(|i| type_nesting_depth(&i.value)),
+            )
             .max()
             .unwrap_or(0),
         _ => 0,
@@ -1665,6 +2253,104 @@ pub(super) fn weak_type_rejects(
         && !expected_form.keys().any(|k| actual_form.contains_key(k))
 }
 
+pub(super) fn has_required_generic_method(
+    mangled: &MangledName,
+    name: &str,
+    types: TypeResolver,
+) -> bool {
+    let Some(TypeKind::Interface { methods, .. }) = types.lookup(mangled, name).map(|s| &s.kind)
+    else {
+        return false;
+    };
+    methods.values().any(|sig| {
+        !sig.optional
+            && sig
+                .signatures()
+                .any(|signature| !signature.generics.is_empty())
+    })
+}
+
+/// Whether every member of a class instance fits every one of `signatures`:
+/// a class has no index signature of its own to say which keys it holds.
+fn class_members_fit(
+    class_form: &BTreeMap<String, ObjectField>,
+    signatures: &[crate::IndexSignature],
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> bool {
+    signatures.iter().all(|index| {
+        class_form
+            .values()
+            .all(|field| assignable_rec(&field.ty, &index.value, types, seen))
+    })
+}
+
+/// `Some` when a function can inhabit `ty`, holding its call signature if it
+/// declares one: `ty` is a non-host-backed
+/// `InterfaceRef` with no index signature, no construct signature, no required
+/// generic methods, and only optional named members — i.e., an interface whose
+/// shape a function or a callable sub-interface can inhabit.
+pub(super) fn function_inhabitable_call_signature(
+    ty: &Type,
+    types: TypeResolver,
+) -> Option<Option<Type>> {
+    let ty = ty.peel();
+    if is_host_backed_interface(ty) || types.has_index_signature(ty) {
+        return None;
+    }
+    let Type::InterfaceRef {
+        mangled,
+        name,
+        args,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    if has_required_generic_method(mangled, name, types)
+        || types
+            .interface_signature(mangled, name, args, Signature::Construct)
+            .is_some()
+    {
+        return None;
+    }
+    let members = types.interface_full_form(mangled, name, args)?;
+    members
+        .values()
+        .all(|field| field.optional)
+        .then(|| types.interface_signature(mangled, name, args, Signature::Call))
+}
+
+/// Which of an interface's signatures [`TypeResolver::interface_signature`]
+/// reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Signature {
+    Call,
+    Construct,
+}
+
+/// Whether `ty` is an interface with a call or construct signature: every
+/// value of it is callable, so `typeof` answers `"function"` for it.
+pub(super) fn interface_has_signature(ty: &Type, types: TypeResolver) -> bool {
+    matches!(ty.peel(), Type::InterfaceRef { .. })
+        && (types.signature_of(ty, Signature::Call).is_some()
+            || types.signature_of(ty, Signature::Construct).is_some())
+}
+
+/// Expand a call-signature `InterfaceRef` to its call signature's
+/// `Type::Function` when functions structurally satisfy the interface (no
+/// host backing, index signature, or required non-call members).
+pub(crate) fn expand_interface_call_signature(ty: &Type, types: TypeResolver) -> Option<Type> {
+    function_inhabitable_call_signature(ty, types).flatten()
+}
+
+/// Whether a value typed as `ty` may hold a function at run time through
+/// structural interface assignability (including via a callable sub-interface),
+/// so `JSON.stringify` may omit it and `typeof` may observe `"function"`.
+pub(super) fn interface_may_hold_function(ty: &Type, types: TypeResolver) -> bool {
+    function_inhabitable_call_signature(ty, types).is_some()
+}
+
 /// Expand a **data-only** (method-free) `InterfaceRef` to the structural
 /// `Type::Object` of its properties. Returns `None` for non-interfaces,
 /// method-bearing interfaces, or unresolvable names — callers treat `None` as
@@ -1679,10 +2365,791 @@ pub(crate) fn expand_interface_data_shape(ty: &Type, types: TypeResolver) -> Opt
     else {
         return None;
     };
+    let (index, more_indexes) = crate::split_index_signatures(types.index_signatures(ty));
     Some(Type::Object {
-        index: types.index_signature(ty),
+        more_indexes,
+        index,
         fields: types.interface_data_shape(mangled, name, args)?,
     })
+}
+
+/// A deferred utility application, `keyof T` or `T[K]` on either side. Like a
+/// type parameter they are wildcards while they mention a signature
+/// `TypeVar`. Otherwise the rules apply in order:
+/// 1. trivial pairs (`never`, an every-value target, identity, a union target
+///    holding the form);
+/// 2. the keys of a mapped utility on either side ([`mapped_keys`]), then
+///    pairs of the same shape ([`relate_same_shape`]);
+/// 3. a subset of its operand as the source ([`relate_subset_of_operand`]);
+/// 4. a property of a mapped utility as the source ([`mapped_property`]);
+/// 5. a form as the target ([`relate_into_form`]), which holds only what the
+///    identities tsc proves for any `T` put into it;
+/// 6. a form as the source ([`relate_out_of_form`]), by its base constraint.
+///
+/// `None` when neither side is such a form.
+fn relate_type_operators(
+    actual: &Type,
+    expected: &Type,
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> Option<bool> {
+    let (actual, expected) = (actual.without_aliases(), expected.without_aliases());
+    let actual_form = actual.is_type_operator();
+    let expected_form = expected.is_type_operator();
+    if !actual_form && !expected_form {
+        return None;
+    }
+    if (actual_form && mentions_signature_var(actual))
+        || (expected_form && mentions_signature_var(expected))
+    {
+        return Some(true);
+    }
+    if matches!(actual.peel(), Type::Error | Type::Never)
+        || matches!(expected.peel(), Type::Error | Type::Unknown)
+        || expected.holds_every_value()
+        || actual == expected
+    {
+        return Some(true);
+    }
+    if actual_form
+        && let Type::Union(members) = expected.peel()
+        && members
+            .iter()
+            .any(|member| assignable_rec(actual, member, types, seen))
+    {
+        return Some(true);
+    }
+    // The keys of a mapped utility are its key type, on either side. A
+    // concrete key outside it may still be one of the bound's keys
+    // (`"b"` in `keyof Omit<T, "a">`), which `relate_into_form` tries.
+    if let Some(keys) = mapped_keys(expected) {
+        let fits = assignable_rec(actual, &keys, types, seen);
+        if fits || actual_form {
+            return Some(fits);
+        }
+    }
+    if let Some(keys) = mapped_keys(actual) {
+        return Some(assignable_rec(&keys, expected, types, seen));
+    }
+    if let Some(related) = relate_same_shape(actual, expected, types, seen) {
+        return Some(related);
+    }
+    if relate_subset_of_operand(actual, expected, types, seen) {
+        return Some(true);
+    }
+    // A property of `Readonly<T>`, `Required<T>` or `Pick<T, K>` is `T`'s
+    // (narrower, for `Required`), and one of `Partial<T>` may be absent, a
+    // form target included: `p[k]` on `Pick<T, K>` fits `T[K]`.
+    if let Some(property) = mapped_property(actual) {
+        let property = match property {
+            MappedProperty::Same(property) => property,
+            MappedProperty::Optional(property) => Type::union(vec![property, Type::Undefined]),
+        };
+        return Some(assignable_rec(&property, expected, types, seen));
+    }
+    if expected_form {
+        return Some(relate_into_form(actual, expected, types, seen));
+    }
+    Some(relate_out_of_form(actual, expected, types, seen))
+}
+
+/// Two forms of the same shape. `keyof` against `keyof` (contravariant) and
+/// homomorphic wrappings of one `T` (by optionality) decide. `T[K]` against
+/// `T[K]` (covariant in both) and one utility on both sides (through its
+/// arguments) only prove: `None` when they do not, for the later rules.
+fn relate_same_shape(
+    actual: &Type,
+    expected: &Type,
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> Option<bool> {
+    use super::utility_types::{Utility, deferred_application};
+    // A narrower type has more keys, and `Partial`, `Readonly` and
+    // `Required` keep their operand's keys.
+    if let (Type::KeyOf(actual_operand), Type::KeyOf(expected_operand)) = (actual, expected) {
+        let (actual_base, expected_base) = (
+            homomorphic_base(actual_operand),
+            homomorphic_base(expected_operand),
+        );
+        return Some(
+            actual_base == expected_base || assignable_rec(expected_base, actual_base, types, seen),
+        );
+    }
+    if let (
+        Type::IndexedAccess {
+            object: actual_object,
+            index: actual_index,
+        },
+        Type::IndexedAccess {
+            object: expected_object,
+            index: expected_index,
+        },
+    ) = (actual, expected)
+        && assignable_rec(actual_object, expected_object, types, seen)
+        && assignable_rec(actual_index, expected_index, types, seen)
+    {
+        return Some(true);
+    }
+    // tsc relates generic mapped types by their modifiers: `Readonly<T>`
+    // fits `Partial<T>`, and `T` fits `Readonly<T>`.
+    if let (Some((actual_base, actual_optional)), Some((expected_base, expected_optional))) =
+        (homomorphic_wrapping(actual), homomorphic_wrapping(expected))
+        && actual_base == expected_base
+    {
+        return Some(match (actual_optional, expected_optional) {
+            (_, Optionality::Optional) => true,
+            (Optionality::Optional, _) => false,
+            (_, Optionality::Required) => actual_optional == Optionality::Required,
+            (_, Optionality::Unchanged) => true,
+        });
+    }
+    // Utilities that preserve assignability: `Uppercase<U>` fits
+    // `Uppercase<T>` when `U` fits `T`.
+    let (Some((left, left_args)), Some((right, right_args))) =
+        (deferred_application(actual), deferred_application(expected))
+    else {
+        return None;
+    };
+    if left != right || left_args.len() != right_args.len() {
+        return None;
+    }
+    let covariant = match (left, left_args, right_args) {
+        (Utility::Exclude | Utility::Extract, [left, left_filter], [right, right_filter]) => {
+            left_filter == right_filter && assignable_rec(left, right, types, seen)
+        }
+        (
+            Utility::Exclude
+            | Utility::Extract
+            | Utility::Pick
+            | Utility::Omit
+            | Utility::Parameters,
+            _,
+            _,
+        ) => false,
+        _ => left_args
+            .iter()
+            .zip(right_args)
+            .all(|(left, right)| assignable_rec(left, right, types, seen)),
+    };
+    covariant.then_some(true)
+}
+
+/// A subset of its operand (`Readonly`, `Required`, `Exclude`, `Extract`) fits
+/// wherever the operand does, a form target included: `Extract<keyof T, "b">`
+/// fits `keyof T`.
+fn relate_subset_of_operand(
+    actual: &Type,
+    expected: &Type,
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> bool {
+    use super::utility_types::{Utility, deferred_application};
+    matches!(
+        deferred_application(actual),
+        Some((
+            Utility::Readonly | Utility::Required | Utility::Exclude | Utility::Extract,
+            [operand, ..],
+        )) if assignable_rec(operand, expected, types, seen)
+    )
+}
+
+/// A form as the target: it holds only what the identities tsc proves for
+/// every `T` put into it (`X` and `{}` fit `Partial<X>`), a key fits
+/// `keyof T` when it is a key of `T`'s bound, and a value fits `T["a"]` when
+/// the bound gives `a` that one value.
+fn relate_into_form(
+    actual: &Type,
+    expected: &Type,
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> bool {
+    use super::utility_types::{Utility, deferred_application};
+    if let Some((utility, args)) = deferred_application(expected) {
+        return match (utility, args) {
+            (Utility::Partial, _) if actual.is_empty_object() => true,
+            (
+                Utility::Partial | Utility::Readonly | Utility::Pick | Utility::Omit,
+                [operand, ..],
+            ) => operand == actual,
+            _ => false,
+        };
+    }
+    if let Type::KeyOf(operand) = expected
+        && !actual.is_type_operator()
+    {
+        // A wider operand has fewer keys, so its upper bound's keys fit every
+        // instantiation: `"b"` fits `keyof T["a"]` with `T extends { a: { b:
+        // number } }`.
+        let bound = concrete_upper_bound(operand, types);
+        if matches!(bound.peel(), Type::Error) {
+            return false;
+        }
+        return super::utility_types::keyof_type(&bound, types)
+            .is_some_and(|keys| assignable_rec(actual, &keys, types, seen));
+    }
+    if let Type::IndexedAccess { object, index } = expected
+        && !actual.is_type_operator()
+    {
+        // A property of `Partial<T>` may be absent: `patch[k] = undefined`.
+        if matches!(actual.peel(), Type::Undefined)
+            && matches!(deferred_application(object), Some((Utility::Partial, _)))
+        {
+            return true;
+        }
+        // A property the declared bound gives one value has it in every
+        // instantiation (`T["length"]` of a pair is `2`), so `t.length`
+        // fits. tsc accepts any value of the bound's property type here,
+        // which a narrower `T` can contradict.
+        return bound_properties(object, index, types).is_some_and(|properties| {
+            properties.iter().all(|property| {
+                let unit = property.peel();
+                (unit.is_literal_type() || matches!(unit, Type::Null | Type::Undefined))
+                    && assignable_rec(actual, unit, types, seen)
+            })
+        });
+    }
+    false
+}
+
+/// Whether `actual` may be written to the property `target` (`T[K]`)
+/// names: tsc's rule once the index's bound names no type parameter. The
+/// value must fit, for writing, the property each bound key names in the
+/// declared bound (all of them, for a union of keys). So `t["a"] = 5`
+/// writes `T["a"]` with `T extends { a: number }`, as `t.a = 5` does.
+pub(super) fn fits_bound_property_write(actual: &Type, target: &Type, types: TypeResolver) -> bool {
+    indexed_bound_properties(target, types).is_some_and(|properties| {
+        properties
+            .iter()
+            .all(|property| assignable(actual, property, types))
+    })
+}
+
+/// The type a write to `target` (`T[K]`) is checked against, as the value's
+/// context: the declared bound's property when every bound key names the
+/// same one, `None` when they differ, and `target` itself otherwise.
+pub(super) fn write_context(target: &Type, types: TypeResolver) -> Option<Type> {
+    let Some(properties) = indexed_bound_properties(target, types) else {
+        return Some(target.clone());
+    };
+    match properties.split_first() {
+        Some((first, rest)) if rest.iter().all(|property| property == first) => Some(first.clone()),
+        _ => None,
+    }
+}
+
+/// [`bound_properties`] of the form `target` (`T[K]`).
+fn indexed_bound_properties(target: &Type, types: TypeResolver) -> Option<Vec<Type>> {
+    // A write through `Pick<T, K>[K]` or `Readonly<T>[K]` writes `T[K]`,
+    // as tsc rewrites it. `Required<T>[K]` keeps its own bound, whose
+    // property holds no `undefined`.
+    if let Some(property) = written_property(target) {
+        return indexed_bound_properties(&property, types);
+    }
+    let Type::IndexedAccess { object, index } = target.without_aliases() else {
+        return None;
+    };
+    bound_properties(object, index, types)
+}
+
+/// The properties `object[index]` names in its declared bounds, one per key
+/// of the index's bound, which must all be literal. A type parameter's index
+/// signature does not count: a narrower `T` may declare the key with a
+/// narrower type. `None` when a bound is unknown.
+fn bound_properties(object: &Type, index: &Type, types: TypeResolver) -> Option<Vec<Type>> {
+    use super::utility_types::{index_access_type, members};
+    let object_bound = declared_bound(object, types)?;
+    let index_bound = concrete_upper_bound(index, types);
+    if has_no_concrete_bound(&object_bound) || has_no_concrete_bound(&index_bound) {
+        return None;
+    }
+    let keys = members(&index_bound);
+    if keys.is_empty() || !keys.iter().all(Type::is_literal_type) {
+        return None;
+    }
+    let object_bound = if object_bound == *object {
+        object_bound
+    } else {
+        without_index_signature(object_bound, types)
+    };
+    keys.iter()
+        .map(|key| index_access_type(&object_bound, key, types).ok())
+        .collect()
+}
+
+/// Whether `ty` is still a type parameter or form, or has no bound at all.
+fn has_no_concrete_bound(ty: &Type) -> bool {
+    let open = ty.without_aliases();
+    open.lowers_to_erased_slot() || matches!(open, Type::Error | Type::Unknown)
+}
+
+/// The bound tsc reads a property of `ty` through: a type parameter's
+/// declared bound, as written, with the type parameters it names left in
+/// place (`T extends { a: U }` gives `{ a: U }`). A form's base constraint
+/// substitutes every bound, which is exact only when those bounds name no
+/// other type parameter. Any other type is its own.
+fn declared_bound(ty: &Type, types: TypeResolver) -> Option<Type> {
+    let open = ty.without_aliases();
+    if let Type::GenericParam { id, .. } = open {
+        let mut bound = types.generic_constraints.get(id)?.clone();
+        for _ in 0..crate::compiler_limits::MAX_TYPE_RESOLUTION_DEPTH {
+            let Type::GenericParam { id, .. } = bound.without_aliases() else {
+                return declared_bound(&bound, types);
+            };
+            bound = types.generic_constraints.get(id)?.clone();
+        }
+        return None;
+    }
+    if open.is_type_operator() {
+        return closed_bounds(open, types).then(|| base_constraint(open, types));
+    }
+    Some(ty.clone())
+}
+
+/// Whether every type parameter in `ty` has a bound naming no other.
+fn closed_bounds(ty: &Type, types: TypeResolver) -> bool {
+    let mut closed = true;
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::GenericParam { id, .. } = ty
+            && types
+                .generic_constraints
+                .get(id)
+                .is_some_and(super::utility_types::holds_type_parameter)
+        {
+            closed = false;
+        }
+        crate::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    closed
+}
+
+/// `ty` without its index signature, so only declared properties are read.
+fn without_index_signature(ty: Type, types: TypeResolver) -> Type {
+    match ty.peel() {
+        Type::Object { fields, .. } => Type::Object {
+            fields: fields.clone(),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+        Type::InterfaceRef { .. } if types.has_index_signature(&ty) => {
+            match expand_interface_data_shape(&ty, types) {
+                Some(Type::Object { fields, .. }) => Type::Object {
+                    fields,
+                    index: None,
+                    more_indexes: Vec::new(),
+                },
+                _ => ty,
+            }
+        }
+        _ => ty,
+    }
+}
+
+/// [`upper_bound`], followed through a type parameter it reaches: `T["a"]`
+/// with `T extends { a: T }` is bounded by `T`, and so by `{ a: T }`. A
+/// parameter's own bound is no parameter, so one more step suffices.
+fn concrete_upper_bound(ty: &Type, types: TypeResolver) -> Type {
+    let bound = upper_bound(ty, types, 0);
+    if matches!(bound.without_aliases(), Type::GenericParam { .. }) && bound != *ty {
+        return upper_bound(&bound, types, 0);
+    }
+    bound
+}
+
+/// A form as the source, by its base constraint ([`base_constraint`]).
+fn relate_out_of_form(
+    actual: &Type,
+    expected: &Type,
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> bool {
+    let constraint = base_constraint(actual, types);
+    // A constraint of `never` (`T[keyof T]` with `T` unbounded has no keys
+    // to read) proves nothing about the values the form holds. Nor does one
+    // that has no evaluation, which is `Error` and would fit anything.
+    if constraint.is_type_operator() || matches!(constraint.peel(), Type::Never | Type::Error) {
+        return false;
+    }
+    assignable_rec(&constraint, expected, types, seen)
+}
+
+/// tsc's identities for the keys of a mapped utility: `keyof Pick<T, K>` is
+/// `K`, `keyof Omit<T, K>` is `Exclude<keyof T, K>`, and `Partial`,
+/// `Readonly` and `Required` keep `T`'s keys. `None` for any other type.
+fn mapped_keys(form: &Type) -> Option<Type> {
+    use super::utility_types::{Utility, deferred, deferred_application};
+    let Type::KeyOf(operand) = form.without_aliases() else {
+        return None;
+    };
+    match deferred_application(operand)? {
+        (Utility::Pick, [_, keys]) => Some(keys.clone()),
+        (Utility::Omit, [object, keys]) => Some(deferred(
+            Utility::Exclude,
+            vec![Type::KeyOf(Box::new(object.clone())), keys.clone()],
+        )),
+        (Utility::Partial | Utility::Readonly | Utility::Required, [object]) => {
+            Some(Type::KeyOf(Box::new(object.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// `M<T>[K]` as `T[K]` for a write, where `M` is `Pick` or `Readonly`.
+fn written_property(form: &Type) -> Option<Type> {
+    use super::utility_types::{Utility, deferred_application};
+    let Type::IndexedAccess { object, index } = form.without_aliases() else {
+        return None;
+    };
+    let mut object = object.as_ref();
+    let mut mapped = false;
+    while let Some((Utility::Readonly | Utility::Pick, [operand, ..])) =
+        deferred_application(object)
+    {
+        object = operand;
+        mapped = true;
+    }
+    mapped.then(|| Type::indexed_access(object.clone(), index.as_ref().clone()))
+}
+
+/// A property of a mapped utility, `M<T>[K]`, as `T[K]`.
+enum MappedProperty {
+    /// `Readonly`, `Required` (narrower) and `Pick` read `T`'s property.
+    Same(Type),
+    /// `Partial` makes it optional.
+    Optional(Type),
+}
+
+/// `M<T>[K]` as `T[K]` for `M` a mapped utility; `None` for any other form.
+fn mapped_property(form: &Type) -> Option<MappedProperty> {
+    use super::utility_types::{Utility, deferred_application};
+    let Type::IndexedAccess { object, index } = form.without_aliases() else {
+        return None;
+    };
+    let mut object = object.as_ref();
+    let mut mapped = false;
+    loop {
+        match deferred_application(object) {
+            Some((Utility::Readonly | Utility::Required | Utility::Pick, [operand, ..])) => {
+                object = operand;
+                mapped = true;
+            }
+            Some((Utility::Partial, [operand])) => {
+                return Some(MappedProperty::Optional(Type::indexed_access(
+                    operand.clone(),
+                    index.as_ref().clone(),
+                )));
+            }
+            _ => break,
+        }
+    }
+    mapped
+        .then(|| MappedProperty::Same(Type::indexed_access(object.clone(), index.as_ref().clone())))
+}
+
+/// `NoInfer<X>` as `X`, and `NonNullable<X>` as the narrowing's `X & {}`, for
+/// an application that still mentions a type parameter.
+fn rewrite_to_operand_form(ty: &Type) -> Option<Type> {
+    use super::utility_types::{Utility, deferred_application};
+    match deferred_application(ty) {
+        Some((Utility::NoInfer, [operand])) => Some(operand.clone()),
+        Some((Utility::NonNullable, [operand])) => Some(Type::Refined {
+            original: Box::new(operand.clone()),
+            ty: Box::new(Type::empty_object()),
+        }),
+        _ => None,
+    }
+}
+
+/// The type `ty` wraps in `Partial`, `Readonly` and `Required`, or `ty` itself.
+fn homomorphic_base(ty: &Type) -> &Type {
+    homomorphic_wrapping(ty).map_or(ty, |(base, _)| base)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Optionality {
+    /// Properties as the base declares them.
+    Unchanged,
+    /// Every property optional (`Partial`).
+    Optional,
+    /// Every property required (`Required`).
+    Required,
+}
+
+/// The type `ty` wraps in `Partial`, `Readonly` and `Required`, and the
+/// optionality the outermost of them leaves. A type that is no such wrapping
+/// is its own base, unchanged. `None` when that base holds no type
+/// parameter, since only deferred wrappings need this.
+fn homomorphic_wrapping(ty: &Type) -> Option<(&Type, Optionality)> {
+    use super::utility_types::{Utility, deferred_application};
+    let (base, optionality) = match deferred_application(ty) {
+        Some((Utility::Partial, [operand])) => {
+            (homomorphic_wrapping(operand)?.0, Optionality::Optional)
+        }
+        Some((Utility::Required, [operand])) => {
+            (homomorphic_wrapping(operand)?.0, Optionality::Required)
+        }
+        Some((Utility::Readonly, [operand])) => homomorphic_wrapping(operand)?,
+        Some(_) => return None,
+        None => (ty, Optionality::Unchanged),
+    };
+    super::utility_types::holds_type_parameter(base).then_some((base, optionality))
+}
+
+/// Whether a signature `TypeVar` occurs free in `ty` (not one a generic
+/// function type inside it binds), refinements and template holes included,
+/// which [`super::expr::type_contains_type_var`] does not look into.
+fn mentions_signature_var(ty: &Type) -> bool {
+    !crate::type_size::free_type_vars(ty).is_empty()
+}
+
+/// What every instantiation of the form `ty` is assignable to, tsc's base
+/// constraint. A type parameter's bound stands in for it only where the form
+/// grows with it; where it shrinks (`keyof T`, `Pick`'s keys, `Exclude`'s
+/// filter, a parameter list) the form's own upper bound does. So
+/// `T[keyof T]` with `T extends { a: number }` is `unknown`, not `number`.
+pub(super) fn base_constraint(ty: &Type, types: TypeResolver) -> Type {
+    use super::utility_types::{Utility, deferred_application, index_access_type};
+    let upper = |operand: &Type| concrete_upper_bound(operand, types);
+    let evaluate = |ty: Type| super::utility_types::normalize(&ty, types).unwrap_or(Type::Error);
+    // `Pick<T, K>[K]` is `T[K]` (`Partial` adds `undefined`).
+    if let Some(property) = mapped_property(ty) {
+        return match property {
+            MappedProperty::Same(property) => base_constraint(&property, types),
+            MappedProperty::Optional(property) => {
+                Type::union(vec![base_constraint(&property, types), Type::Undefined])
+            }
+        };
+    }
+    match ty.without_aliases() {
+        // A narrower `T` has more keys: only every key bounds `keyof T`.
+        Type::KeyOf(_) => Type::union(vec![Type::String, Type::Number]),
+        Type::IndexedAccess { object, index } => {
+            index_access_type(&upper(object), &upper(index), types).unwrap_or(Type::Unknown)
+        }
+        operator => match deferred_application(operator) {
+            // A member `Exclude` keeps lies under a bound member it keeps.
+            Some((Utility::Exclude, [operand, filter])) => {
+                let operand = upper(operand);
+                if super::utility_types::holds_type_parameter(filter) {
+                    return operand;
+                }
+                evaluate(super::utility_types::deferred(
+                    Utility::Exclude,
+                    vec![operand, filter.clone()],
+                ))
+            }
+            // Each bound member that fits the filter, else the filter's
+            // members that fit the bound member (tsc's member & filter): with
+            // `T extends string | number`, `Extract<T, "a" | number>` is
+            // bounded by `"a" | number`.
+            Some((Utility::Extract, [operand, filter])) => {
+                let operand = upper(operand);
+                if matches!(operand.peel(), Type::Unknown)
+                    || super::utility_types::holds_type_parameter(filter)
+                {
+                    return upper(filter);
+                }
+                let filter_members = super::utility_types::members(filter);
+                let bounded: Vec<Type> = super::utility_types::members(&operand)
+                    .into_iter()
+                    .flat_map(|member| {
+                        if assignable(&member, filter, types) {
+                            vec![member]
+                        } else {
+                            filter_members
+                                .iter()
+                                .filter(|part| assignable(part, &member, types))
+                                .cloned()
+                                .collect()
+                        }
+                    })
+                    .collect();
+                // No bound member meets the filter: the filter still bounds
+                // what `Extract` keeps.
+                if bounded.is_empty() {
+                    return upper(filter);
+                }
+                Type::union(bounded)
+            }
+            // `Pick<X, keyof X>` is `X`'s homomorphic copy. Any other `Pick`
+            // holds the keys every instantiation of its key type includes,
+            // as tsc reads it: none for a bare `K`, and `"b"` for
+            // `Extract<keyof T, "b">` with `T extends { a; b }`.
+            Some((Utility::Pick, [object, Type::KeyOf(keys_of)])) if keys_of.as_ref() == object => {
+                upper(object)
+            }
+            Some((Utility::Pick, [object, keys])) => evaluate(super::utility_types::deferred(
+                Utility::Pick,
+                vec![upper(object), lower_keys(keys, types)],
+            )),
+            // The operand's bound without `null` and `undefined`: with `T
+            // extends { next: T | null }`, `NonNullable<T["next"]>` is
+            // bounded by `T`, so by its bound.
+            Some((Utility::NonNullable, [operand])) => {
+                let kept = Type::union(
+                    super::utility_types::members(&upper(operand))
+                        .into_iter()
+                        .filter(|member| !matches!(member.peel(), Type::Null | Type::Undefined))
+                        .collect(),
+                );
+                upper(&kept)
+            }
+            // A narrower function may take more parameters.
+            Some((Utility::Parameters, _)) => Type::Unknown,
+            Some((utility, args)) => evaluate(super::utility_types::deferred(
+                utility,
+                args.iter().map(&upper).collect(),
+            )),
+            // Not a form: callers pass only forms.
+            None => substitute_bounds(operator, types),
+        },
+    }
+}
+
+/// The keys every instantiation of the key type `keys` includes: `keyof T`
+/// holds at least its bound's keys, `Extract` and `Exclude` keep what they
+/// keep of those, and a bare type parameter may be `never`.
+fn lower_keys(keys: &Type, types: TypeResolver) -> Type {
+    use super::utility_types::{
+        Utility, deferred, deferred_application, holds_type_parameter, keyof_type, normalize,
+    };
+    // A lower bound that has no evaluation guarantees no key.
+    let evaluate = |ty: Type| normalize(&ty, types).unwrap_or(Type::Never);
+    let open = keys.without_aliases();
+    if !holds_type_parameter(open) {
+        return keys.clone();
+    }
+    match open {
+        Type::KeyOf(operand) => {
+            keyof_type(&concrete_upper_bound(operand, types), types).unwrap_or(Type::Never)
+        }
+        Type::Union(members) => Type::union(
+            members
+                .iter()
+                .map(|member| lower_keys(member, types))
+                .collect(),
+        ),
+        other => match deferred_application(other) {
+            Some((Utility::Extract, [operand, filter])) if !holds_type_parameter(filter) => {
+                evaluate(deferred(
+                    Utility::Extract,
+                    vec![lower_keys(operand, types), filter.clone()],
+                ))
+            }
+            Some((Utility::Exclude, [operand, filter])) => evaluate(deferred(
+                Utility::Exclude,
+                vec![
+                    lower_keys(operand, types),
+                    concrete_upper_bound(filter, types),
+                ],
+            )),
+            _ => Type::Never,
+        },
+    }
+}
+
+/// What every instantiation of `ty` is assignable to: a form's base
+/// constraint, a type parameter's bound followed through bounds that are
+/// themselves forms (`K extends keyof T` is bounded by every key), and any
+/// other type with its type parameters replaced by their bounds.
+fn upper_bound(ty: &Type, types: TypeResolver, depth: u32) -> Type {
+    if depth > crate::compiler_limits::MAX_TYPE_RESOLUTION_DEPTH {
+        return Type::Error;
+    }
+    if ty.without_aliases().is_type_operator() {
+        return base_constraint(ty, types);
+    }
+    if let Type::GenericParam { id, .. } = ty.without_aliases()
+        && let Some(bound) = types.generic_constraints.get(id)
+        && (bound.without_aliases().is_type_operator()
+            || matches!(bound.without_aliases(), Type::GenericParam { .. }))
+    {
+        return upper_bound(bound, types, depth + 1);
+    }
+    substitute_bounds(ty, types)
+}
+
+/// `ty` with each body type parameter replaced by its bound (`unknown` when it
+/// has none). An upper bound only where `ty` grows with its parameters; for
+/// forms such as `keyof T`, [`upper_bound`] is. A parameter met again inside
+/// its own bound (`T extends { left: T | null }`) stays itself, as the bound
+/// states it, so each bound is substituted once per path.
+///
+/// Bounds that name each other (`P0 extends { x: P1; y: P1 }`, ...) copy
+/// each bound per path, so the result builds under the type budget and is
+/// `Error` past it.
+pub(super) fn substitute_bounds(ty: &Type, types: TypeResolver) -> Type {
+    fn replace(
+        ty: &Type,
+        types: TypeResolver,
+        open: &mut Vec<u32>,
+        budget: &mut crate::type_size::TypeBudget<'_>,
+        depth: u32,
+    ) -> Result<Type, crate::type_size::TypeTooLarge> {
+        budget.charge(depth)?;
+        match ty {
+            Type::GenericParam { id, .. } if open.contains(id) => Ok(ty.clone()),
+            Type::GenericParam { id, .. } => match types.generic_constraints.get(id) {
+                Some(bound) => {
+                    open.push(*id);
+                    let replaced = replace(bound, types, open, budget, depth);
+                    open.pop();
+                    replaced
+                }
+                None => Ok(Type::Unknown),
+            },
+            _ => crate::type_size::map_children(ty, |child| {
+                replace(child, types, open, budget, depth.saturating_add(1))
+            }),
+        }
+    }
+    let mut budget = types.limits.budget();
+    match replace(ty, types, &mut Vec::new(), &mut budget, 1) {
+        Ok(ty) => ty,
+        Err(exceeded) => {
+            types.limits.record(exceeded);
+            Type::Error
+        }
+    }
+}
+
+/// Whether `actual` fits a symbolic string mapping such as `Uppercase<string>`:
+/// only strings the mapping leaves unchanged do, so `"ABC"` fits and `"abc"`
+/// and `string` do not.
+fn fits_symbolic_mapping(chain: &[super::utility_types::Utility], actual: &Type) -> bool {
+    use super::utility_types::{Utility, chain_preserves, symbolic_chain};
+    // The mappings are idempotent, so whatever `m` produces is a fixed point
+    // of `m`: `Uppercase<Lowercase<string>>` fits `Uppercase<string>`.
+    if let Some(actual_chain) = symbolic_chain(actual) {
+        return actual_chain == chain || (chain.len() == 1 && actual_chain.last() == chain.last());
+    }
+    match actual.without_aliases() {
+        Type::Never | Type::Error => true,
+        Type::StringLiteral(text) => chain_preserves(chain, text),
+        Type::StringEnum {
+            member: Some(member),
+            ..
+        } => chain_preserves(chain, &member.value),
+        Type::TemplateLiteral {
+            parts,
+            substitutions,
+        } => {
+            if let [mapping @ (Utility::Capitalize | Utility::Uncapitalize)] = chain {
+                // Only the first character is mapped.
+                return match parts.first() {
+                    Some(head) if !head.is_empty() => chain_preserves(&[*mapping], head),
+                    _ => substitutions
+                        .first()
+                        .is_none_or(|hole| fits_symbolic_mapping(chain, hole)),
+                };
+            }
+            parts.iter().all(|part| chain_preserves(chain, part))
+                && substitutions
+                    .iter()
+                    .all(|hole| fits_symbolic_mapping(chain, hole))
+        }
+        _ => false,
+    }
 }
 
 /// Whether `ty` is an interface whose values only the host builds, such as
@@ -1698,6 +3165,22 @@ pub(crate) fn is_host_backed_interface(ty: &Type) -> bool {
     crate::stdlib::host_views().any(|view| {
         mangled.as_str().split_once(crate::mangle::SEP) == Some((view.module, view.interface))
     })
+}
+
+/// The prelude wrappers of a primitive (`Number`, `Boolean`, `String`,
+/// `BigInt`). A value of one holds either the primitive or a structural object.
+pub(crate) fn is_wrapper_interface(ty: &Type) -> bool {
+    let Type::InterfaceRef { mangled, .. } = ty.peel() else {
+        return false;
+    };
+    wrapper_interface_name(mangled).is_some()
+}
+
+/// The prelude name of `mangled` when it is a primitive wrapper interface.
+pub(crate) fn wrapper_interface_name(mangled: &crate::MangledName) -> Option<&'static str> {
+    ["Number", "Boolean", "String", "BigInt"]
+        .into_iter()
+        .find(|name| *mangled == crate::mangle::prelude(name))
 }
 
 /// `null` and `undefined` are excluded: they narrow through `predicate_envs_eq_nullish`.
@@ -1757,6 +3240,78 @@ fn refinement_fits_union(
         .all(|piece| assignable_rec(piece, expected, types, seen))
 }
 
+/// A hybrid's parts: an intersection with a function member (as
+/// `Object.assign(fn, props)` makes) is that function, the intersection of its
+/// function members, and the properties of its object members, an earlier
+/// member's winning.
+pub(super) fn hybrid_parts(ty: &Type) -> Option<(Type, BTreeMap<String, ObjectField>)> {
+    let Type::Intersection(members) = ty.peel() else {
+        return None;
+    };
+    let (functions, rest): (Vec<&Type>, Vec<&Type>) = members
+        .iter()
+        .partition(|member| matches!(member.peel(), Type::Function { .. }));
+    if functions.is_empty() {
+        return None;
+    }
+    let mut fields = BTreeMap::new();
+    for member in rest {
+        if let Type::Object { fields: own, .. } = member.peel() {
+            for (name, field) in own {
+                fields.entry(name.clone()).or_insert_with(|| field.clone());
+            }
+        }
+    }
+    Some((
+        Type::intersection(functions.into_iter().cloned().collect()),
+        fields,
+    ))
+}
+
+/// Whether `ty` is a hybrid; see [`hybrid_parts`].
+pub(super) fn is_hybrid(ty: &Type) -> bool {
+    hybrid_parts(ty).is_some()
+}
+
+/// Whether a hybrid satisfies an interface with a call signature: its function
+/// fits the call signature, and its properties the interface's named members.
+/// Neither alone does.
+fn hybrid_satisfies_interface(
+    actual: &Type,
+    expected: &Type,
+    types: TypeResolver,
+    seen: &mut Vec<(Type, Type)>,
+) -> bool {
+    if is_host_backed_interface(expected)
+        || types.has_index_signature(expected)
+        || types.signature_of(expected, Signature::Construct).is_some()
+    {
+        return false;
+    }
+    let Some(call) = types.signature_of(expected, Signature::Call) else {
+        return false;
+    };
+    let Some((mangled, _, name, args)) = expected.interface_routing() else {
+        return false;
+    };
+    let Some(form) = types.interface_full_form(&mangled, name, &args) else {
+        return false;
+    };
+    let Some((function, fields)) = hybrid_parts(actual) else {
+        return false;
+    };
+    assignable_rec(&function, &call, types, seen)
+        && form
+            .iter()
+            .all(|(member, expected)| match fields.get(member) {
+                Some(actual) => {
+                    (expected.optional || !actual.optional)
+                        && assignable_rec(&actual.read_ty(), &expected.read_ty(), types, seen)
+                }
+                None => expected.optional,
+            })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1776,18 +3331,57 @@ mod tests {
                 registry: &registry,
                 limits: &limits,
                 strict_subtype: false,
+                generic_constraints: &BTreeMap::new(),
             },
         )
     }
 
     fn fn_ty(params: Vec<Type>, ret: Type) -> Type {
         Type::Function {
+            generics: Default::default(),
             params,
             ret: Box::new(ret),
             predicate: None,
             has_rest: false,
             optional: 0,
         }
+    }
+
+    fn predicate_fn_ty(kind: crate::PredicateKind) -> Type {
+        Type::Function {
+            generics: Default::default(),
+            params: vec![Type::Unknown],
+            ret: Box::new(kind.return_type()),
+            predicate: Some(Box::new(crate::TypePredicate {
+                parameter_index: 0,
+                asserted_type: Type::String,
+                kind,
+            })),
+            has_rest: false,
+            optional: 0,
+        }
+    }
+
+    #[test]
+    fn assertion_functions_relate_like_tsc() {
+        use crate::PredicateKind::{Asserts, Guard};
+        let asserts = predicate_fn_ty(Asserts);
+        let guard = predicate_fn_ty(Guard);
+        assert!(assignable(&asserts, &asserts));
+        assert!(!assignable(&asserts, &guard));
+        assert!(!assignable(&guard, &asserts));
+        assert!(assignable(
+            &asserts,
+            &fn_ty(vec![Type::Unknown], Type::Void)
+        ));
+        assert!(!assignable(
+            &asserts,
+            &fn_ty(vec![Type::Unknown], Type::Boolean)
+        ));
+        assert!(!assignable(
+            &fn_ty(vec![Type::Unknown], Type::Void),
+            &asserts
+        ));
     }
 
     #[test]
@@ -1807,6 +3401,7 @@ mod tests {
                 Type::union(vec![Type::String, Type::Undefined]),
             ],
             optional: 1,
+            variadic: None,
         });
         let short = Type::Tuple(vec![Type::Number].into());
         let full = Type::Tuple(vec![Type::Number, Type::String].into());
@@ -1819,6 +3414,7 @@ mod tests {
     #[test]
     fn optional_function_parameter_can_be_omitted_by_target_callers() {
         let optional = Type::Function {
+            generics: Default::default(),
             params: vec![Type::union(vec![Type::String, Type::Undefined])],
             ret: Box::new(Type::Void),
             predicate: None,
@@ -1841,6 +3437,7 @@ mod tests {
     #[test]
     fn optional_object_field_accepts_explicit_undefined() {
         let object = |field| Type::Object {
+            more_indexes: Vec::new(),
             fields: [("value".to_string(), field)].into_iter().collect(),
             index: None,
         };
@@ -2039,6 +3636,7 @@ mod tests {
             Type::Null,
             Type::Array(Box::new(Type::Number)),
             Type::Object {
+                more_indexes: Vec::new(),
                 index: None,
                 fields: std::collections::BTreeMap::new(),
             },
@@ -2086,6 +3684,7 @@ mod tests {
 
     fn obj(fields: Vec<(&str, Type, bool)>) -> Type {
         Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields: fields
                 .into_iter()
@@ -2143,8 +3742,9 @@ mod tests {
             methods.insert(
                 "m".to_string(),
                 MethodSig {
+                    overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: Vec::new(),
                     ret: Type::Void,
                     predicate: None,
@@ -2161,10 +3761,14 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol(crate::mangle::USER_PACKAGE, name),
                 declaration_span: crate::Span::at(crate::FileId(0)),
                 kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    more_indexes: Vec::new(),
                     index: None,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     methods,
                     properties,
+                    call: None,
+                    construct: None,
                     dispatch: Dispatch::VTable,
                     doc: None,
                 },
@@ -2184,6 +3788,7 @@ mod tests {
                 registry: &registry,
                 limits: &limits,
                 strict_subtype: false,
+                generic_constraints: &BTreeMap::new(),
             },
         )
     }
@@ -2220,7 +3825,7 @@ mod tests {
     }
 
     #[test]
-    fn method_bearing_interface_not_structurally_assignable() {
+    fn method_interface_can_be_viewed_as_data_without_inventing_methods() {
         let ns = ns_with_interface("Logger", vec![("id", Type::String, false)], true);
         let object = obj(vec![("id", Type::String, false)]);
         assert!(
@@ -2228,8 +3833,204 @@ mod tests {
             "object -> method iface"
         );
         assert!(
-            !assignable_with(&iref("Logger"), &object, &ns),
+            assignable_with(&iref("Logger"), &object, &ns),
             "method iface -> object"
         );
+    }
+
+    #[test]
+    fn variadic_tuple_assignability() {
+        let variadic = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let empty_mid = Type::Tuple(vec![Type::String, Type::Boolean].into());
+        let two_mid =
+            Type::Tuple(vec![Type::String, Type::Number, Type::Number, Type::Boolean].into());
+        let wrong_mid = Type::Tuple(vec![Type::String, Type::String, Type::Boolean].into());
+        let too_short = Type::Tuple(vec![Type::String].into());
+
+        assert!(assignable(&empty_mid, &variadic));
+        assert!(assignable(&two_mid, &variadic));
+        assert!(!assignable(&wrong_mid, &variadic));
+        assert!(!assignable(&too_short, &variadic));
+        assert!(!assignable(&variadic, &empty_mid));
+        assert!(assignable(
+            &variadic,
+            &Type::Array(Box::new(Type::union(vec![
+                Type::String,
+                Type::Number,
+                Type::Boolean
+            ])))
+        ));
+        assert!(!assignable(&variadic, &Type::Array(Box::new(Type::Number))));
+
+        // Optional prefix + variadic accepts shorter prefix tuples
+        let opt_prefix = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: Some(crate::types::Variadic {
+                at: 2,
+                ty: Box::new(Type::Array(Box::new(Type::Boolean))),
+            }),
+        });
+        assert!(assignable(
+            &Type::Tuple(vec![Type::String].into()),
+            &opt_prefix
+        ));
+        assert!(assignable(
+            &Type::Tuple(vec![Type::String, Type::Number, Type::Boolean].into()),
+            &opt_prefix
+        ));
+
+        // Optional variadic tuple cannot satisfy required variadic tuple
+        let req_prefix = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 2,
+                ty: Box::new(Type::Array(Box::new(Type::Boolean))),
+            }),
+        });
+        assert!(!assignable(&opt_prefix, &req_prefix));
+        assert!(assignable(&req_prefix, &opt_prefix));
+
+        // Optional trailing element cannot satisfy a variadic tuple with a suffix
+        let opt_trailing = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::Number,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: None,
+        });
+        let suffixed = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        assert!(!assignable(&opt_trailing, &suffixed));
+
+        // Array -> [number?, ...number[]] and [string, ...number[]] -> [string, number?, ...number[]]
+        let opt_num_variadic = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::union(vec![Type::Number, Type::Undefined])],
+            optional: 1,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        assert!(assignable(
+            &Type::Array(Box::new(Type::Number)),
+            &opt_num_variadic
+        ));
+        let str_then_nums = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let str_opt_num_nums = Type::Tuple(crate::types::TupleType {
+            elements: vec![
+                Type::String,
+                Type::union(vec![Type::Number, Type::Undefined]),
+            ],
+            optional: 1,
+            variadic: Some(crate::types::Variadic {
+                at: 2,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        assert!(assignable(&str_then_nums, &str_opt_num_nums));
+
+        // Generic variadic [string, ...U] must NOT be assignable to [string, unknown?, ...U]
+        let str_then_u = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        let str_opt_unk_u = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String, Type::Unknown],
+            optional: 1,
+            variadic: Some(crate::types::Variadic {
+                at: 2,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        assert!(!assignable(&str_then_u, &str_opt_unk_u));
+
+        // Mutable `[string, ...U]` with `U extends readonly number[]` is assignable to
+        // mutable `(string | number)[]` and `[string, ...number[]]`, while outer `readonly`
+        // is still rejected for mutable targets.
+        let ns = TypeNamespace::default();
+        let registry = TypeRegistry::new();
+        let limits = crate::type_size::TypeLimits::default();
+        let gp_u = Type::GenericParam {
+            id: 1,
+            name: "U".into(),
+        };
+        let constraints = BTreeMap::from([(
+            1u32,
+            Type::Readonly(Box::new(Type::Array(Box::new(Type::Number)))),
+        )]);
+        let resolver = TypeResolver {
+            types: &ns,
+            registry: &registry,
+            limits: &limits,
+            strict_subtype: false,
+            generic_constraints: &constraints,
+        };
+        let mutable_with_readonly_u = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(gp_u),
+            }),
+        });
+        let readonly_with_readonly_u = Type::Readonly(Box::new(mutable_with_readonly_u.clone()));
+        let str_or_num_arr = Type::Array(Box::new(Type::union(vec![Type::String, Type::Number])));
+        assert!(super::assignable(
+            &mutable_with_readonly_u,
+            &str_or_num_arr,
+            resolver
+        ));
+        assert!(super::assignable(
+            &mutable_with_readonly_u,
+            &str_then_nums,
+            resolver
+        ));
+        assert!(!super::assignable(
+            &readonly_with_readonly_u,
+            &str_or_num_arr,
+            resolver
+        ));
+        assert!(!super::assignable(
+            &readonly_with_readonly_u,
+            &str_then_nums,
+            resolver
+        ));
     }
 }

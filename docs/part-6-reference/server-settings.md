@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "eb55e82dad2d85a8ad988efb6214e19f47d4c2c2e53207c3f29df07417b9e33b"
+  contentHash: "6bc69ac6a37999bd574eb377b092a83794f5c388a080a3e6ac42a0408541e232"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -58,16 +58,19 @@ flat names listed. A dash means the form doesn't exist.
 | `max_execution_time` | `--max-execution-time` | `SUBMILLI_MAX_EXECUTION_TIME` | seconds | `0`, no limit | Time one run may take. |
 | `max_execution_fuel` | `--max-execution-fuel` | `SUBMILLI_MAX_EXECUTION_FUEL` | count, at least 1 | `1T` | Fuel one run may burn. |
 | `max_execution_stack` | `--max-execution-stack` | `SUBMILLI_MAX_EXECUTION_STACK` | kibibytes, 1 to 16384 | `512` | Stack one run may use. |
+| `http_max_response_size` | `--http-max-response-size` | `SUBMILLI_HTTP_MAX_RESPONSE_SIZE` | megabytes, at least 1 | `50` | Maximum buffered `submilli:http` response body size (every verb except `download`). |
+| `http_max_download_size` | `--http-max-download-size` | `SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE` | megabytes, at least 1 | `500` | Default and maximum streaming `submilli:http.download` size into the VFS (also the default `max_bytes` context checked by Blueprint rules when `maxBytes` is omitted). |
 | `max_llm_tokens` | `--max-llm-tokens` | `SUBMILLI_MAX_LLM_TOKENS` | count, at least 1 | `20M` | Model tokens across all runs. |
 | `max_execution_llm_tokens` | `--max-execution-llm-tokens` | `SUBMILLI_MAX_EXECUTION_LLM_TOKENS` | count, at least 1 | `1M` | Model tokens one run may spend. |
 | `max_llm_concurrency` | `--max-llm-concurrency` | `SUBMILLI_MAX_LLM_CONCURRENCY` | prompts, at least 1 | `4` | Prompts of one `llm.batch` in flight at once. |
 | `durable_objects.inline_threshold` | — | — | bytes or size string | `64KiB` | Maximum serialized effect-history entry size kept inline. Equality stays inline. Accepts `0` through 64 MiB + 64 KiB. No separate directory or capacity setting. See [effect-history storage](/docs/reference/run-recovery#effect-history-storage). |
 | `durable_execution` | — | — | boolean | `false` | Retain and recover persistent session executions. Requires persistent SQLite and an encryption key. See [run recovery](/docs/reference/run-recovery). |
 | `max_durable_runs` | — | — | runs | `4` | Maximum simultaneous durable session runs. Must be positive. |
-| `max_suspended_runs` | `--max-suspended-runs` | `SUBMILLI_MAX_SUSPENDED_RUNS` | runs | `256` | Runs waiting on the harness at an [application tool](/docs/reference/http-api#application-tools) call at once, across the server. Each holds its program in memory. `0` turns application tool calls off. |
+| `max_suspended_runs` | `--max-suspended-runs` | `SUBMILLI_MAX_SUSPENDED_RUNS` | runs | `256` | Runs waiting at once, across the server, on the harness at an [application tool](/docs/reference/http-api#application-tools) call or on an [approval](/docs/reference/http-api#approvals). Each holds its program in memory. `0` turns application tool calls and approvals off. |
 | `max_last_run_size` | `--max-last-run-size` | `SUBMILLI_MAX_LAST_RUN_SIZE` | megabytes | `64` | The largest [last run](/docs/reference/http-api#get-v1sessionssession_idlast-run) a session keeps, as JSON. A larger one keeps only its size, and its last-run answers `413`. |
 | `idempotency_retention` | `--idempotency-retention` | `SUBMILLI_IDEMPOTENCY_RETENTION` | seconds | `86400` | How long a keyed execute's response is kept for replay after it completes. `0` keeps only the newest `idempotency_keep_last`. See [Idempotency](/docs/reference/http-api#idempotency). |
 | `idempotency_keep_last` | `--idempotency-keep-last` | `SUBMILLI_IDEMPOTENCY_KEEP_LAST` | responses | `3` | A session's newest keyed-execute responses kept for replay whatever their age. `0` keeps each only for `idempotency_retention`. |
+| `approval_timeout` | `--approval-timeout` | `SUBMILLI_APPROVAL_TIMEOUT` | seconds, at least 1 | `86400` | How long a call an `ask-human` or `ask-admin` rule matches waits for a decision, under a Blueprint that sets no `approval_timeout`. See [Approvals](/docs/reference/permissions#approvals). |
 | `max_embedding_tokens` | `--max-embedding-tokens` | `SUBMILLI_MAX_EMBEDDING_TOKENS` | count, at least 1 | `50M` | Embedding tokens across all runs. Separate from the model-token budgets. |
 | `max_execution_embedding_tokens` | `--max-execution-embedding-tokens` | `SUBMILLI_MAX_EXECUTION_EMBEDDING_TOKENS` | count, at least 1 | `2M` | Embedding tokens one run may spend. |
 | `max_execution_embedding_requests` | `--max-execution-embedding-requests` | `SUBMILLI_MAX_EXECUTION_EMBEDDING_REQUESTS` | count, at least 1 | `1K` | Provider requests one run's `submilli:embedding` calls may send. |
@@ -286,8 +289,8 @@ or in another container through its address, with `allow_ip`.
 
 ## Limits
 
-The `max_*` settings bound each run and the server as a whole, and a
-Blueprint can't raise them. [Errors and
+The `max_*` and `http_max_*` settings bound each run and the server as a whole,
+and a Blueprint can't raise them. [Errors and
 limits](/docs/reference/errors-and-limits) lists what each one bounds and
 what a program sees. [Set limits](/docs/server/set-limits) shows how to
 choose them.
@@ -326,7 +329,7 @@ Off by default. When on, the server reports to the Submilli maintainers:
 
 | Reported | When |
 | --- | --- |
-| Crashes; usage counters (sessions opened, programs run by outcome, Package and built-in lookups, Blueprint changes); for each failed program, its error `kind` and the first line of its message | `telemetry` is on |
+| Crashes; usage counters (sessions opened, programs run by outcome, Package and built-in lookups, Blueprint changes, calls denied because their approval couldn't be asked, by approver and why); for each failed program, its error `kind` and the first line of its message | `telemetry` is on |
 | The failed program's source and its full error, including the backtrace or the diagnostics that quote its lines | `telemetry` and `telemetry_include_source` are both on |
 | Client IP addresses, request headers, the hosts of programs' outbound calls | Never |
 
@@ -537,6 +540,16 @@ Options:
           Wasm stack one execution may use, in kibibytes; deeper recursion ends with `call stack
           exhausted`. [default: 512] Env: `$SUBMILLI_MAX_EXECUTION_STACK`, which outranks the config
           file
+      --http-max-response-size <MEGABYTES>
+          Maximum buffered HTTP response body size for `submilli:http` requests (every verb except
+          `download`), in megabytes. Note that response strings are UTF-16 (~2x ASCII bytes in the
+          Wasm heap), so raising this may also require raising `--max-execution-memory`. [default:
+          50] Env: `$SUBMILLI_HTTP_MAX_RESPONSE_SIZE`, which outranks the config file
+      --http-max-download-size <MEGABYTES>
+          Default and maximum streaming download size for `submilli:http.download` transfers into
+          the VFS, in megabytes. Calls that omit `maxBytes` use this value as both the limit and the
+          `max_bytes` context checked by Blueprint rules. [default: 500] Env:
+          `$SUBMILLI_HTTP_MAX_DOWNLOAD_SIZE`, which outranks the config file
       --max-llm-tokens <TOKENS>
           Tokens every live execution's `submilli:llm` calls may spend *in total*. This is the
           ceiling on what the server can spend against the operator's provider credential:
@@ -550,9 +563,9 @@ Options:
           budget. [default: 1000000] Env: `$SUBMILLI_MAX_EXECUTION_LLM_TOKENS`, which outranks the
           config file. Accepts decimal K/M/B/T suffixes and digit separators, e.g. 1M or 10_000
       --max-llm-concurrency <PROMPTS>
-          Prompts one `llm.batch` dispatches at once. Bounded deliberately: unbounded fan-out
-          manufactures the rate-limit errors it then cannot honor a `retry-after` against. [default:
-          4] Env: `$SUBMILLI_MAX_LLM_CONCURRENCY`, which outranks the config file
+          Prompts one `llm.batch` or `llm.texts` dispatches at once. Bounded deliberately: unbounded
+          fan-out manufactures the rate-limit errors it then cannot honor a `retry-after` against.
+          [default: 4] Env: `$SUBMILLI_MAX_LLM_CONCURRENCY`, which outranks the config file
       --max-suspended-runs <RUNS>
           Runs that may wait on the harness at once, server-wide: each suspended at an application
           tool call (`@tools`), holding its program in memory. [default: 256] Env:
@@ -570,6 +583,10 @@ Options:
           How many of a session's newest keyed-execute responses are kept for replay whatever their
           age. `0` keeps each only for `--idempotency-retention`. [default: 3] Env:
           `$SUBMILLI_IDEMPOTENCY_KEEP_LAST`, which outranks the config file
+      --approval-timeout <SECONDS>
+          Seconds a call an `ask-human` or `ask-admin` rule matches waits for a decision before it
+          is denied, under a Blueprint that sets no `approval_timeout`. [default: 86400] Env:
+          `$SUBMILLI_APPROVAL_TIMEOUT`, which outranks the config file
       --max-embedding-tokens <TOKENS>
           Tokens every live execution's `submilli:embedding` calls may spend *in total*. Separate
           from `--max-llm-tokens`: embedding and `llm.call` spend against different provider

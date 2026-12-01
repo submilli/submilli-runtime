@@ -3,6 +3,7 @@ use super::format_signature::{substituted, write_generic_list, write_named_param
 use super::{type_namespace::TypeNamespace, type_registry::TypeRegistry};
 #[cfg(test)]
 use crate::Param;
+use crate::lower_local_types::{display_type_name, written_type_args};
 use crate::rendering::{RenderError, RenderLimits, Writer};
 use crate::type_rendering::CopyBudget;
 use crate::type_rendering::write_type;
@@ -101,6 +102,7 @@ pub(super) fn format_definition(
             Type::Object {
                 fields,
                 index: None,
+                ..
             } if !fields.is_empty() => {
                 out.push("{\n")?;
                 for (name, field) in fields {
@@ -132,6 +134,8 @@ fn resolve<'a>(
 }
 
 fn write_name(out: &mut Writer, kind: &str, name: &str, args: &[Type]) -> Result<(), RenderError> {
+    let args = written_type_args(name, args);
+    let name = display_type_name(name);
     out.format(format_args!("{kind} {name}"))?;
     if !args.is_empty() {
         out.push("<")?;
@@ -155,7 +159,7 @@ fn write_enum(
 ) -> Result<(), RenderError> {
     let symbol = resolve(types, registry, mangled, name)
         .ok_or(RenderError::InvalidMetadata("enum definition is absent"))?;
-    out.format(format_args!("enum {name} {{"))?;
+    out.format(format_args!("enum {} {{", display_type_name(name)))?;
     match &symbol.kind {
         TypeKind::NumberEnum { variants, .. } => {
             if !variants.is_empty() {
@@ -213,10 +217,14 @@ fn write_interface(
         "interface definition is absent",
     ))?;
     let TypeKind::Interface {
+        extends,
         generics,
         methods,
+        call,
+        construct,
         properties,
         index,
+        more_indexes,
         doc,
         ..
     } = &symbol.kind
@@ -230,15 +238,26 @@ fn write_interface(
         write_doc_block(out, "", doc)?;
     }
     write_name(out, "interface", name, args)?;
-    if methods.is_empty() && properties.is_empty() && index.is_none() {
+    for (position, base) in extends.iter().enumerate() {
+        out.push(if position == 0 { " extends " } else { ", " })?;
+        write_type(out, &substituted(base, &sub, limits)?)?;
+    }
+    if methods.is_empty()
+        && call.is_none()
+        && construct.is_none()
+        && properties.is_empty()
+        && index.is_none()
+    {
         return out.push(" {}");
     }
     out.push(" {\n")?;
-    if let Some(index) = index {
+    for index in crate::stored_index_signatures(index, more_indexes) {
         out.format(format_args!(
-            "  {}[key: string]: ",
+            "  {}[key: ",
             if index.readonly { "readonly " } else { "" }
         ))?;
+        write_type(out, &index.key)?;
+        out.push("]: ")?;
         write_type(out, &substituted(&index.value, &sub, limits)?)?;
         out.push(";\n")?;
     }
@@ -254,13 +273,30 @@ fn write_interface(
         write_type(out, &substituted(&prop.ty, &sub, limits)?)?;
         out.push(";\n")?;
     }
+    for (prefix, sig) in [("", call), ("new ", construct)] {
+        let Some(sig) = sig else {
+            continue;
+        };
+        out.step()?;
+        if let Some(doc) = &sig.doc {
+            write_doc_block(out, "  ", doc)?;
+        }
+        write_method(out, prefix, "", sig, &sub, limits)?;
+        out.push("\n")?;
+    }
     for (name, sig) in methods {
         out.step()?;
         if let Some(doc) = &sig.doc {
             write_doc_block(out, "  ", doc)?;
         }
-        out.push("  ")?;
-        write_method(out, name, sig, &sub, limits)?;
+        write_method(
+            out,
+            &crate::packages::method_name(name),
+            "",
+            sig,
+            &sub,
+            limits,
+        )?;
         out.push("\n")?;
     }
     out.push("}")
@@ -270,7 +306,7 @@ pub(super) fn method_bindings(
     types: &TypeNamespace,
     registry: &TypeRegistry,
     receiver: &Type,
-    name: &str,
+    member: crate::MemberKey<'_>,
 ) -> Result<TypeParamSubstitution, RenderError> {
     let limits = CopyBudget::default();
     limits.check(receiver)?;
@@ -283,6 +319,9 @@ pub(super) fn method_bindings(
     match &symbol.kind {
         TypeKind::Interface { generics, .. } => bindings(generics, &args, &limits),
         TypeKind::Class { .. } => {
+            let crate::MemberKey::Named(name) = member else {
+                return Err(RenderError::InvalidMetadata("class has no signatures"));
+            };
             let mut found = None;
             let rendered = Writer::render(RenderLimits::default(), |out| {
                 let chain = class_chain(out, types, registry, &mangled, &args, &limits)?;
@@ -416,23 +455,27 @@ fn write_class(
             out.push(">")?;
         }
     }
-    let has_members = chain.iter().any(|link| match &link.sym.kind {
-        TypeKind::Class {
-            fields,
-            methods,
-            statics,
-            static_fields,
-            constructor,
-            ..
-        } => {
-            !fields.is_empty()
-                || !methods.is_empty()
-                || !statics.is_empty()
-                || !static_fields.is_empty()
-                || !constructor.is_empty()
-        }
-        _ => false,
-    });
+    let has_members = chain
+        .iter()
+        .enumerate()
+        .any(|(index, link)| match &link.sym.kind {
+            TypeKind::Class {
+                fields,
+                methods,
+                statics,
+                static_fields,
+                constructor,
+                constructor_visibility,
+                ..
+            } => {
+                !fields.is_empty()
+                    || !methods.is_empty()
+                    || !statics.is_empty()
+                    || !static_fields.is_empty()
+                    || (index == 0 && show_constructor(constructor, *constructor_visibility))
+            }
+            _ => false,
+        });
     if !has_members {
         return out.push(" {}");
     }
@@ -543,19 +586,12 @@ fn write_class_methods<'a>(
             if !first_member(out, seen, name)? {
                 continue;
             }
-            out.format(format_args!(
-                "  {}{}",
-                visibility_prefix(
-                    visibility
-                        .get(name)
-                        .copied()
-                        .unwrap_or(crate::Visibility::Public)
-                ),
-                if is_static { "static " } else { "" }
-            ))?;
+            let access = visibility_prefix(visibility.get(name).copied().unwrap_or_default());
+            let static_modifier = if is_static { "static " } else { "" };
             write_method(
                 out,
                 name,
+                format_args!("{access}{static_modifier}"),
                 sig,
                 if is_static { &empty } else { &link.sub },
                 limits,
@@ -571,47 +607,59 @@ fn write_constructor(
     chain: &[ClassLink<'_>],
     limits: &CopyBudget,
 ) -> Result<(), RenderError> {
-    for (i, link) in chain.iter().enumerate() {
-        let TypeKind::Class {
-            constructor,
-            constructor_visibility,
-            ..
-        } = &link.sym.kind
-        else {
-            return Err(RenderError::InvalidMetadata("class has wrong kind"));
-        };
-        if constructor.is_empty() {
-            continue;
-        }
-        out.format(format_args!(
-            "  {}constructor(",
-            visibility_prefix(*constructor_visibility)
-        ))?;
-        super::format_signature::write_params(out, constructor, &link.sub, limits)?;
-        out.push(");")?;
-        return inherited(out, link, i);
+    // Class metadata already holds the effective constructor, including when
+    // the front end inherited its signature from a parent.
+    let Some(link) = chain.first() else {
+        return Ok(());
+    };
+    let TypeKind::Class {
+        constructor,
+        constructor_visibility,
+        ..
+    } = &link.sym.kind
+    else {
+        return Err(RenderError::InvalidMetadata("class has wrong kind"));
+    };
+    if !show_constructor(constructor, *constructor_visibility) {
+        return Ok(());
     }
-    Ok(())
+    out.format(format_args!(
+        "  {}constructor(",
+        visibility_prefix(*constructor_visibility)
+    ))?;
+    super::format_signature::write_params(out, constructor, &link.sub, limits)?;
+    out.push(");\n")
+}
+
+fn show_constructor(params: &[crate::Param], visibility: crate::Visibility) -> bool {
+    !params.is_empty() || visibility == crate::Visibility::Protected
 }
 
 fn visibility_prefix(visibility: crate::Visibility) -> &'static str {
-    if visibility == crate::Visibility::Private {
-        "private "
-    } else {
-        ""
+    match visibility {
+        crate::Visibility::Public => "",
+        crate::Visibility::Private => "private ",
+        crate::Visibility::Protected => "protected ",
     }
 }
 
 pub(crate) fn format_interface_header(
     name: &str,
-    generics: &[String],
+    generics: &crate::GenericParameters,
 ) -> Result<String, RenderError> {
     header("interface", name, generics)
 }
-pub(crate) fn format_class_header(name: &str, generics: &[String]) -> Result<String, RenderError> {
+pub(crate) fn format_class_header(
+    name: &str,
+    generics: &crate::GenericParameters,
+) -> Result<String, RenderError> {
     header("class", name, generics)
 }
-fn header(kind: &str, name: &str, generics: &[String]) -> Result<String, RenderError> {
+fn header(
+    kind: &str,
+    name: &str,
+    generics: &crate::GenericParameters,
+) -> Result<String, RenderError> {
     Writer::render(RenderLimits::default(), |out| {
         out.format(format_args!("{kind} {name}"))?;
         write_generic_list(out, generics)
@@ -622,11 +670,22 @@ fn header(kind: &str, name: &str, generics: &[String]) -> Result<String, RenderE
 fn write_method(
     out: &mut Writer,
     name: &str,
+    modifiers: impl std::fmt::Display + Copy,
     sig: &MethodSig,
     sub: &TypeParamSubstitution,
     limits: &CopyBudget,
 ) -> Result<(), RenderError> {
-    out.push(name)?;
+    if !sig.overloads.is_empty() {
+        for (position, signature) in sig.signatures().enumerate() {
+            if position > 0 {
+                out.push("\n")?;
+            }
+            write_method(out, name, modifiers, &signature, sub, limits)?;
+        }
+        return Ok(());
+    }
+
+    out.format(format_args!("  {modifiers}{name}"))?;
     if sig.optional {
         out.push("?")?;
     }
@@ -756,10 +815,14 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("test", iface),
                 declaration_span: Span::at(crate::FileId(0)),
                 kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    more_indexes: Vec::new(),
                     index: None,
-                    generics,
+                    generics: crate::GenericParameters::unconstrained(generics),
                     methods: m,
                     properties: p,
+                    call: None,
+                    construct: None,
                     dispatch: crate::Dispatch::VTable,
                     doc: None,
                 },
@@ -780,8 +843,9 @@ mod tests {
 
     fn no_arg_string_ret() -> MethodSig {
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![],
             ret: Type::String,
             predicate: None,
@@ -810,7 +874,7 @@ mod tests {
 
     #[test]
     fn rendering_failure_discards_compilation_and_preserves_prior_diagnostics() {
-        crate::type_size::tests::on_compiler_stack(|| {
+        crate::compiler_thread::on_test_stack(|| {
             let source =
                 "function main(): void { const p: number = absent; const n = 1; n.missing; }";
             FAIL_RENDER.with(|fail| fail.set(true));
@@ -858,11 +922,13 @@ mod tests {
     #[test]
     fn array_substitutes_interface_generic() {
         let map_sig = MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec!["U".to_string()],
+            generics: crate::GenericParameters::unconstrained(vec!["U".to_string()]),
             params: vec![Param::new(
                 "fn",
                 Type::Function {
+                    generics: Default::default(),
                     params: vec![Type::TypeVar("T".to_string())],
                     ret: Box::new(Type::TypeVar("U".to_string())),
                     predicate: None,
@@ -895,6 +961,7 @@ mod tests {
         fields.insert("name".to_string(), ObjectField::required(Type::String));
         let out = format_definition(
             &Type::Object {
+                more_indexes: Vec::new(),
                 index: None,
                 fields,
             },
@@ -908,6 +975,7 @@ mod tests {
     fn function_renders_arrow_form() {
         let out = format_definition(
             &Type::Function {
+                generics: Default::default(),
                 params: vec![Type::Number, Type::String],
                 ret: Box::new(Type::Boolean),
                 predicate: None,
@@ -923,8 +991,9 @@ mod tests {
     #[test]
     fn interface_ref_substitutes_multiple_args() {
         let get_sig = MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: vec![],
+            generics: Default::default(),
             params: vec![Param::new("key", Type::TypeVar("K".to_string()))],
             ret: Type::TypeVar("V".to_string()),
             predicate: None,
@@ -1041,10 +1110,14 @@ mod tests {
             mangled_name: crate::mangle::package_symbol("submilli:lib", "Resp"),
             declaration_span: Span::at(crate::FileId(0)),
             kind: TypeKind::Interface {
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
                 index: None,
-                generics: vec![],
+                generics: Default::default(),
                 methods: BTreeMap::new(),
                 properties: m,
+                call: None,
+                construct: None,
                 dispatch: crate::Dispatch::Direct,
                 doc: None,
             },
@@ -1069,6 +1142,61 @@ mod tests {
     }
 
     #[test]
+    fn class_dump_uses_the_effective_constructor_visibility() {
+        use crate::Visibility;
+
+        let mut registry = TypeRegistry::new();
+        let base = crate::mangle::package_symbol("test", "Base");
+        let child = crate::mangle::package_symbol("test", "Child");
+        for (name, mangled_name, constructor_visibility, extends) in [
+            ("Base", base.clone(), Visibility::Protected, None),
+            (
+                "Child",
+                child.clone(),
+                Visibility::Public,
+                Some(crate::ClassExtends {
+                    parent: base.clone(),
+                    args: Vec::new(),
+                }),
+            ),
+        ] {
+            registry.insert_owned(TypeSymbol {
+                name: name.into(),
+                mangled_name,
+                declaration_span: Span::at(crate::FileId(0)),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    extends,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            });
+        }
+        let dump = |name, mangled| {
+            format_definition(
+                &Type::class_ref(crate::Package("test".into()), name, mangled, vec![]),
+                &empty_ns(),
+                &registry,
+            )
+        };
+        assert_eq!(
+            dump("Base", base),
+            "class Base {\n  protected constructor();\n}"
+        );
+        assert_eq!(dump("Child", child), "class Child extends Base {}");
+    }
+
+    #[test]
     fn class_dump_marks_only_readonly_statics() {
         use crate::{FieldSig, Visibility};
 
@@ -1078,6 +1206,8 @@ mod tests {
             readonly,
             optional: false,
             method: false,
+            over_prototype: false,
+            abstract_property: false,
             doc: None,
         };
         let mut static_fields = BTreeMap::new();
@@ -1092,7 +1222,7 @@ mod tests {
             mangled_name: mangled.clone(),
             declaration_span: Span::at(crate::FileId(0)),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
                 methods: BTreeMap::new(),

@@ -8,11 +8,29 @@ use crate::codegen::symbol_table::may_hold_null;
 use crate::{ExprId, Type};
 use wasm_encoder::{BlockType, Function, HeapType, Instruction, RefType, ValType};
 
+/// Thrown when `JSON.stringify` of `undefined` has no JSON text and the call
+/// is typed `string`.
+pub(crate) const UNDEFINED_HAS_NO_JSON_TEXT: &str = "JSON.stringify: `undefined` has no JSON text; check the value first, or use `JSON.stringify(value) ?? …`";
+
+/// Thrown when `JSON.stringify` of a function has no JSON text and the call
+/// is typed `string`.
+pub(crate) const FUNCTION_HAS_NO_JSON_TEXT: &str = "JSON.stringify: a function has no JSON text; pass the data instead of the function, or use `JSON.stringify(value) ?? …`";
+
+/// Every message a rejected call may throw, interned before codegen.
+pub(crate) const NO_JSON_TEXT_MESSAGES: [&str; 2] =
+    [UNDEFINED_HAS_NO_JSON_TEXT, FUNCTION_HAS_NO_JSON_TEXT];
+
+/// Thrown when a host-invoked function returns a closure or constructor value,
+/// which has no JSON representation (unlike `undefined`, which encodes to `None`).
+pub(crate) const FUNCTION_RETURN_NOT_JSON_MESSAGE: &str =
+    "function return value cannot be serialized to JSON (got a function)";
+
 pub(super) fn emit_stringify(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     args: &[ExprId],
-    result_ty: &Type,
+    slot_ty: &Type,
+    source_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let [arg, rest @ ..] = args else {
         return Err(crate::codegen::internal_failure(
@@ -31,30 +49,77 @@ pub(super) fn emit_stringify(
         .map_err(crate::codegen::arena_failure)?
         .ty
         .clone();
+    // The argument is kept in a local: the optional arguments and the
+    // rejection message both read it again.
+    emit_expr(emitter, ctx, arg)?;
+    let arg_local = emitter.add_anonymous_local(ctx.symbols.value_type(&arg_ty)?)?;
     if args.len() == 1 {
-        emit_expr(emitter, ctx, arg)?;
+        emitter.instruction(Instruction::LocalTee(arg_local));
         emit_stringify_value(emitter, ctx, &arg_ty);
     } else {
-        emit_expr(emitter, ctx, arg)?;
-        let arg_local = emitter.add_anonymous_local(ctx.symbols.value_type(&arg_ty)?)?;
         emitter.instruction(Instruction::LocalSet(arg_local));
         emit_stringify_optional_args(emitter, ctx, args, arg_local, &arg_ty)?;
     }
-    // Erasure can widen the operand to unknown while the checked expression
-    // still promises a string. Restore that result representation at the edge.
-    let emitted_ty = if may_stringify_undefined(ctx, &arg_ty) {
+    // A value with no JSON text is `undefined` only where the typechecker
+    // widened the call. Anywhere else it throws, then the string is pinned
+    // before the slot coercion: erasure can widen that slot to `unknown`
+    // while the call still promises a string.
+    let may_be_undefined = may_stringify_undefined(ctx, &arg_ty);
+    if may_be_undefined && !source_ty.holds_undefined() {
+        emit_reject_missing_json_text(emitter, ctx, arg_local)?;
+        return super::cast::emit_coerce_to_slot(emitter, ctx, &Type::String, slot_ty);
+    }
+    let emitted_ty = if may_be_undefined {
         Type::union(vec![Type::String, Type::Undefined])
     } else {
         Type::String
     };
-    super::cast::emit_coerce_to_slot(emitter, ctx, &emitted_ty, result_ty)
+    super::cast::emit_coerce_to_slot(emitter, ctx, &emitted_ty, slot_ty)
+}
+
+/// With a `string | undefined` JSON text on the stack, throws when it is
+/// `undefined` and leaves the string. The message names the kind of the
+/// argument in `arg_local`: `emit_stringify_value` gives `undefined` only for
+/// the undefined singleton or a closure, so a value that is not `undefined`
+/// is a function.
+fn emit_reject_missing_json_text(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    arg_local: u32,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics registered"))?;
+    let value = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(intrinsics.object),
+    }))?;
+    emitter.instruction(Instruction::LocalSet(value));
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intrinsics.undefined,
+    )));
+    emitter.emit_if(BlockType::Empty);
+    emitter.instruction(Instruction::LocalGet(arg_local));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intrinsics.undefined,
+    )));
+    emitter.emit_if(BlockType::Empty);
+    crate::codegen::throw::emit_missing_value_error_throw(emitter, ctx, UNDEFINED_HAS_NO_JSON_TEXT);
+    emitter.emit_end();
+    crate::codegen::throw::emit_missing_value_error_throw(emitter, ctx, FUNCTION_HAS_NO_JSON_TEXT);
+    emitter.emit_end();
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
+        intrinsics.string,
+    )));
+    Ok(())
 }
 
 /// Serializes an on-stack value to a string or the undefined singleton when it
-/// has no JSON representation.
-/// Shared by `JSON.stringify` codegen and `main`'s output shim (for the structured
-/// returns it routes here — primitives take the `toString` path instead).
-pub(crate) fn emit_stringify_value(emitter: &mut FunctionEmitter, ctx: &CodegenCtx, arg_ty: &Type) {
+/// has no JSON text.
+fn emit_stringify_value(emitter: &mut FunctionEmitter, ctx: &CodegenCtx, arg_ty: &Type) {
     if !may_stringify_undefined(ctx, arg_ty) {
         emit_defined_stringify_value(emitter, ctx, arg_ty);
         return;
@@ -94,8 +159,20 @@ pub(crate) fn emit_stringify_value(emitter: &mut FunctionEmitter, ctx: &CodegenC
 
 fn may_stringify_undefined(ctx: &CodegenCtx, ty: &Type) -> bool {
     ty.any_member(&|member| {
-        Type::stringifies_to_undefined(member) || is_constructor_value(ctx, member)
+        Type::stringifies_to_undefined(member)
+            || is_constructor_value(ctx, member)
+            || is_vtable_interface(ctx, member)
     })
+}
+
+fn is_vtable_interface(ctx: &CodegenCtx, ty: &Type) -> bool {
+    let Type::InterfaceRef { mangled, .. } = ty else {
+        return false;
+    };
+    matches!(
+        ctx.symbols.iface_dispatch(mangled),
+        None | Some(crate::Dispatch::VTable)
+    )
 }
 
 /// A constructor binding used as a value (`Number`) is a function, which JSON
@@ -113,11 +190,10 @@ fn is_constructor_value(ctx: &CodegenCtx, ty: &Type) -> bool {
 fn emit_defined_stringify_value(emitter: &mut FunctionEmitter, ctx: &CodegenCtx, arg_ty: &Type) {
     // Peel first: the scalar arms below lower unboxed, so an alias reaching the
     // `_` vtable arm would push an f64/i32 where a ref is expected. A union of
-    // number literals (`1 | 2`) lowers to an unboxed f64 too.
-    let peeled = match arg_ty.lowered() {
-        Type::Union(members) if is_unboxed_number_union(members) => &Type::Number,
-        peeled => peeled,
-    };
+    // number or boolean literals (`1 | 2`) lowers unboxed too.
+    let peeled = arg_ty
+        .unboxed_union_primitive()
+        .unwrap_or_else(|| arg_ty.lowered());
     match peeled {
         Type::Null => {
             // The value is a null ref; discard it and emit the literal `null`.
@@ -141,15 +217,6 @@ fn emit_defined_stringify_value(emitter: &mut FunctionEmitter, ctx: &CodegenCtx,
             emit_vtable_dispatch_on_object_stack(emitter, ctx, 1);
         }
     }
-}
-
-/// Whether a union holds only numbers and number literals, which lower to an
-/// unboxed f64 like `number` itself.
-fn is_unboxed_number_union(members: &[Type]) -> bool {
-    !members.is_empty()
-        && members
-            .iter()
-            .all(|member| matches!(member.lowered(), Type::Number | Type::NumberLiteral(_)))
 }
 
 fn emit_stringify_nullable(emitter: &mut FunctionEmitter, ctx: &CodegenCtx) {
@@ -318,14 +385,23 @@ fn emit_stringify_space_arg(
         .map_err(crate::codegen::arena_failure)?
         .ty
         .clone();
-    Ok(match space_ty.lowered() {
+    // A union of number literals lowers to `f64`, and every string-shaped type
+    // (literals, template literals, string enums) to `$string`.
+    let lowered_space = if space_ty.unboxed_union_primitive() == Some(&Type::Number) {
+        &Type::Number
+    } else if space_ty.is_string_shaped() {
+        &Type::String
+    } else {
+        space_ty.lowered()
+    };
+    Ok(match lowered_space {
         Type::Number | Type::NumberLiteral(_) => {
             emit_expr(emitter, ctx, space)?;
             let local = emitter.add_anonymous_local(ValType::F64)?;
             emitter.instruction(Instruction::LocalSet(local));
             StringifySpace::Number(local)
         }
-        Type::String | Type::StringLiteral(_) => {
+        Type::String => {
             emit_expr(emitter, ctx, space)?;
             let local = emitter.add_anonymous_local(ctx.symbols.value_type(&space_ty)?)?;
             emitter.instruction(Instruction::LocalSet(local));
@@ -470,15 +546,24 @@ fn emit_to_json_direct(emitter: &mut FunctionEmitter, ctx: &CodegenCtx, iface: &
 /// Body of the exported `__main_output` shim: call `main`, then encode its result
 /// to the nullable string the runtime consumes as program output. Undefined
 /// uses the private ABI's null reference; language null produces the text
-/// `"null"`. The host reads concrete strings verbatim.
+/// `"null"`. The host reads concrete strings verbatim. A generic `main`
+/// takes the descriptors of `type_args`; one that never returns has a shim
+/// only so that the runtime never calls it without them.
 pub(crate) fn emit_main_output_shim(
     ctx: &CodegenCtx,
     main_func_idx: u32,
+    type_args: &[Type],
     return_ty: &Type,
-    source_return_ty: &Type,
 ) -> Result<Function, crate::compiler_error::CompilerFailure> {
     let mut emitter = FunctionEmitter::new(ctx, &[])?;
+    if !type_args.is_empty() {
+        crate::codegen::runtime_descriptors::environment(&mut emitter, ctx, type_args)?;
+    }
     emitter.instruction(Instruction::Call(main_func_idx));
+    if matches!(return_ty.peel(), Type::Never | Type::Error) {
+        emitter.instruction(Instruction::Unreachable);
+        return emitter.build();
+    }
     let optional_output = may_stringify_undefined(ctx, return_ty);
     if optional_output {
         let intr = ctx
@@ -502,100 +587,148 @@ pub(crate) fn emit_main_output_shim(
         emitter.emit_else();
         emitter.instruction(Instruction::LocalGet(value));
     }
-    let scalar_output = match source_return_ty.lowered() {
-        Type::String
-        | Type::StringLiteral(_)
-        | Type::Number
-        | Type::NumberLiteral(_)
-        | Type::Boolean
-        | Type::BooleanLiteral(_) => true,
-        Type::Union(members) => is_primitive_union(members),
-        _ => false,
-    };
-    if return_ty == &Type::Unknown && scalar_output {
-        emit_nullable_primitive_to_string(&mut emitter, ctx);
-    } else {
-        emit_main_output_value(&mut emitter, ctx, return_ty.lowered());
-    }
+    emit_main_output_value(&mut emitter, ctx, return_ty.lowered());
     if optional_output {
         emitter.emit_end();
     }
     emitter.build()
 }
 
+/// Encodes the on-stack return value of a `@functions/<name>` `run` export into
+/// the nullable JSON `$string` consumed by host `invoke`.
+///
+/// `undefined` (including `void`) returns a null `$string` reference (`Ok(None)`
+/// on the host). Any concrete JSON-serializable value (`null`, primitives,
+/// arrays, objects, classes) encodes via the `JSON.stringify` machinery (so a
+/// bare `string` is JSON-quoted, unlike `__main_output`). Returning a function
+/// throws a `TypeError` rather than silently collapsing to `None`.
+pub(crate) fn emit_function_json_return(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    return_ty: &Type,
+    source_return_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if matches!(source_return_ty.peel(), Type::Never | Type::Error)
+        || matches!(return_ty.peel(), Type::Never | Type::Error)
+    {
+        emitter.instruction(Instruction::Unreachable);
+        return Ok(());
+    }
+    if !may_stringify_undefined(ctx, return_ty) {
+        emit_defined_stringify_value(emitter, ctx, return_ty);
+        return Ok(());
+    }
+    let intr = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics registered"))?;
+    let nullable_string = ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(intr.string),
+    });
+    let value = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(intr.object),
+    }))?;
+    emitter.instruction(Instruction::LocalSet(value));
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intr.undefined,
+    )));
+    emitter.emit_if(BlockType::Result(nullable_string));
+    emitter.instruction(Instruction::RefNull(HeapType::Concrete(intr.string)));
+    emitter.emit_else();
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intr.closure,
+    )));
+    emitter.emit_if(BlockType::Result(nullable_string));
+    crate::codegen::throw::emit_type_error_throw(emitter, ctx, FUNCTION_RETURN_NOT_JSON_MESSAGE);
+    emitter.emit_else();
+    emitter.instruction(Instruction::LocalGet(value));
+    emit_stringify_nullable(emitter, ctx);
+    emitter.emit_end();
+    emitter.emit_end();
+    Ok(())
+}
+
 /// Encodes `main`'s on-stack return value (`arg_ty`, already peeled) into the output
-/// `(ref $string)`. Scalars render via `toString` — a `string` is its own output, so
-/// it passes through verbatim and a large string return never pays a JSON-escape pass.
-/// Everything else (objects, arrays, tuples, interfaces, unions, `null`) routes through
-/// the shared JSON encoder, so structured returns match `JSON.stringify`.
+/// `(ref $string)`. An unboxed scalar renders via `toString`; a `string` is its own
+/// output, so a large string return never pays a JSON-escape pass. Any other type
+/// may hold a string, number or boolean at run time (`unknown`, a primitive union,
+/// a template literal type, a string enum, an interface a string satisfies), so
+/// its value decides how it is written.
 fn emit_main_output_value(emitter: &mut FunctionEmitter, ctx: &CodegenCtx, arg_ty: &Type) {
-    match arg_ty {
+    let peeled = arg_ty
+        .unboxed_union_primitive()
+        .unwrap_or_else(|| arg_ty.lowered());
+    match peeled {
         Type::String | Type::StringLiteral(_) => {}
         Type::Number | Type::NumberLiteral(_) => emit_number_to_string_radix10(emitter, ctx),
         Type::Boolean | Type::BooleanLiteral(_) => emit_to_string_direct(emitter, ctx, "Boolean"),
-        // A union of primitives (`string | number`, `string | undefined`, …)
-        // follows the primitive rule, not JSON: whichever value it holds at run
-        // time prints as that primitive would, so a string flows through verbatim.
-        Type::Union(members) if is_primitive_union(members) => {
-            emit_nullable_primitive_to_string(emitter, ctx);
-        }
-        Type::Undefined
-        | Type::Void
-        | Type::Unknown
-        | Type::TypeVar(_)
-        | Type::GenericParam { .. } => emit_stringify_nullable(emitter, ctx),
-        _ => emit_defined_stringify_value(emitter, ctx, arg_ty),
+        _ => emit_output_by_value(emitter, ctx),
     }
 }
 
-/// `true` for a union of bare primitives (`string`/`number`/`boolean` or their
-/// literals), optionally with `null` or `undefined`. Objects and arrays fall
-/// through to JSON.
-fn is_primitive_union(members: &[Type]) -> bool {
-    let mut has_primitive = false;
-    for member in members {
-        match member.lowered() {
-            Type::Null | Type::Undefined => {}
-            Type::String
-            | Type::StringLiteral(_)
-            | Type::Number
-            | Type::NumberLiteral(_)
-            | Type::Boolean
-            | Type::BooleanLiteral(_) => has_primitive = true,
-            _ => return false,
-        }
-    }
-    has_primitive
-}
-
-/// Renders a `(ref null $Object)`-lowered nullable primitive: the literal `null`
-/// when null, else the boxed value's vtable `toString` (slot 0) — identity for a
-/// string (verbatim), canonical `toString` for a boxed number/boolean.
-fn emit_nullable_primitive_to_string(emitter: &mut FunctionEmitter, ctx: &CodegenCtx) {
+/// Writes the `(ref null $Object)` on the stack as program output: `null` as
+/// the text `null`, a string verbatim, a number or boolean by its `toString`,
+/// and anything else as JSON.
+fn emit_output_by_value(emitter: &mut FunctionEmitter, ctx: &CodegenCtx) {
     let Some(intrinsics) = ctx.require(
         ctx.symbols.intrinsic_type_indices(),
         "intrinsics declared by codegen entry",
     ) else {
         return;
     };
-    let Some(obj_tmp) = ctx.latch(emitter.add_anonymous_local(ValType::Ref(RefType {
+    let Some(value) = ctx.latch(emitter.add_anonymous_local(ValType::Ref(RefType {
         nullable: true,
         heap_type: HeapType::Concrete(intrinsics.object),
     }))) else {
         return;
     };
-    emitter.instruction(Instruction::LocalTee(obj_tmp));
-    emitter.instruction(Instruction::RefIsNull);
-    emitter.emit_if(BlockType::Result(ValType::Ref(RefType {
+    let string_result = BlockType::Result(ValType::Ref(RefType {
         nullable: false,
         heap_type: HeapType::Concrete(intrinsics.string),
-    })));
+    }));
+    emitter.instruction(Instruction::LocalTee(value));
+    emitter.instruction(Instruction::RefIsNull);
+    emitter.emit_if(string_result);
     ctx.latch(super::emit_inline_string_literal(emitter, ctx, "null"));
     emitter.emit_else();
-    emitter.instruction(Instruction::LocalGet(obj_tmp));
+    emit_is_boxed_primitive(emitter, &intrinsics, value);
+    emitter.emit_if(string_result);
+    emitter.instruction(Instruction::LocalGet(value));
     emitter.instruction(Instruction::RefAsNonNull);
     emit_vtable_dispatch_on_object_stack(emitter, ctx, 0);
+    emitter.emit_else();
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefAsNonNull);
+    emit_vtable_dispatch_on_object_stack(emitter, ctx, 1);
     emitter.emit_end();
+    emitter.emit_end();
+}
+
+/// Pushes whether the reference in `value` is a string, boxed number or boxed
+/// boolean.
+fn emit_is_boxed_primitive(
+    emitter: &mut FunctionEmitter,
+    intrinsics: &IntrinsicTypeIndices,
+    value: u32,
+) {
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intrinsics.string,
+    )));
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intrinsics.boxed_number,
+    )));
+    emitter.instruction(Instruction::I32Or);
+    emitter.instruction(Instruction::LocalGet(value));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
+        intrinsics.boxed_boolean,
+    )));
+    emitter.instruction(Instruction::I32Or);
 }
 
 /// Calls `Number#toString` with the default radix 10 — the same import a no-arg
@@ -739,11 +872,20 @@ mod tests {
     fn invalid_json_arity_is_an_internal_failure_before_reading_arguments() {
         with_context(&TypedAst::new(), &SymbolTable::default(), |ctx| {
             let mut emitter = FunctionEmitter::new(ctx, &[]).unwrap();
-            assert_internal(emit_stringify(&mut emitter, ctx, &[], &Type::String).unwrap_err());
+            assert_internal(
+                emit_stringify(&mut emitter, ctx, &[], &Type::String, &Type::String).unwrap_err(),
+            );
             assert_internal(emit_parse(&mut emitter, ctx, &[]).unwrap_err());
             let invalid = crate::ExprId(u32::MAX);
             assert_internal(
-                emit_stringify(&mut emitter, ctx, &[invalid; 4], &Type::String).unwrap_err(),
+                emit_stringify(
+                    &mut emitter,
+                    ctx,
+                    &[invalid; 4],
+                    &Type::String,
+                    &Type::String,
+                )
+                .unwrap_err(),
             );
             assert_internal(emit_parse(&mut emitter, ctx, &[invalid; 2]).unwrap_err());
             ctx.check_failure().unwrap();
@@ -760,7 +902,7 @@ mod tests {
             emit_pretty_number_host,
             emit_pretty_string_host,
             emit_wrap_raw_string,
-            emit_nullable_primitive_to_string,
+            emit_output_by_value,
             |emitter, ctx| emit_to_json_direct(emitter, ctx, "Number"),
             |emitter, ctx| emit_to_string_direct(emitter, ctx, "Boolean"),
             |emitter, ctx| {

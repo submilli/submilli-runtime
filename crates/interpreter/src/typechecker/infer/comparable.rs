@@ -78,7 +78,7 @@ struct OpenPair {
 
 type Members = BTreeMap<String, ObjectField>;
 
-type MemberForm = (Members, Option<IndexSignature>);
+type MemberForm = (Members, Vec<IndexSignature>);
 
 impl Proof<'_> {
     /// Whether some value of `source` relates to `target`.
@@ -126,19 +126,51 @@ impl Proof<'_> {
             | (_, Type::GenericParam { .. } | Type::TypeVar(_)) => true,
             (Type::Array(source), Type::Array(target)) => self.comparable_to(source, target),
             (Type::Tuple(source), Type::Tuple(target)) => {
-                source.len() == target.len()
-                    && source
-                        .iter()
-                        .zip(target)
-                        .all(|(source, target)| self.comparable_to(source, target))
+                if source.is_variadic() || target.is_variadic() {
+                    self.comparable_to(&source.element_union(), &target.element_union())
+                } else {
+                    source.len() == target.len()
+                        && source
+                            .iter()
+                            .zip(target)
+                            .all(|(source, target)| self.comparable_to(source, target))
+                }
             }
             // A tuple's elements read as the union of its positions, and a union
             // source overlaps when any member does.
-            (Type::Tuple(source), Type::Array(target)) => source
-                .iter()
-                .any(|source| self.comparable_to(source, target)),
+            (Type::Tuple(source), Type::Array(target)) => {
+                self.comparable_to(&source.element_union(), target)
+            }
             (Type::Function { .. }, Type::Function { .. }) => {
                 self.comparable_functions(source, target, ParameterVariance::Contravariant)
+            }
+            (Type::Function { .. }, Type::InterfaceRef { .. })
+            | (Type::InterfaceRef { .. }, Type::Function { .. }) => {
+                self.step(source, target, |proof| {
+                    let iface = if matches!(target, Type::InterfaceRef { .. }) {
+                        target
+                    } else {
+                        source
+                    };
+                    let Some(form) =
+                        super::assignable::function_inhabitable_call_signature(iface, proof.types)
+                    else {
+                        return false;
+                    };
+                    let Some(call) = &form else {
+                        return true;
+                    };
+                    let (source_fn, target_fn) = if matches!(target, Type::InterfaceRef { .. }) {
+                        (source, call.peel())
+                    } else {
+                        (call.peel(), target)
+                    };
+                    proof.comparable_functions(
+                        source_fn,
+                        target_fn,
+                        ParameterVariance::Contravariant,
+                    )
+                })
             }
             _ if is_primitive_like(source) && is_primitive_like(target) => {
                 primitives_comparable(source, target, self.types)
@@ -256,12 +288,14 @@ impl Proof<'_> {
             Type::Function {
                 params: source_params,
                 ret: source_ret,
+                optional: source_optional,
                 has_rest: source_rest,
                 ..
             },
             Type::Function {
                 params: target_params,
                 ret: target_ret,
+                optional: target_optional,
                 has_rest: target_rest,
                 ..
             },
@@ -269,17 +303,46 @@ impl Proof<'_> {
         else {
             return false;
         };
-        source_rest == target_rest
-            && Type::function_arity_fits(source_params.len(), target_params.len(), *source_rest)
-            && source_params
-                .iter()
-                .zip(target_params)
-                .all(|(source, target)| {
-                    self.comparable_to(target, source)
-                        || (matches!(variance, ParameterVariance::Bivariant)
-                            && self.comparable_to(source, target))
-                })
-            && (target_ret.is_void() || self.comparable_to(source_ret, target_ret))
+        let param_comparable = |proof: &mut Self, passed: &Type, declared: &Type| {
+            proof.comparable_to(passed, declared)
+                || (matches!(variance, ParameterVariance::Bivariant)
+                    && proof.comparable_to(declared, passed))
+        };
+        let params_ok = if *source_rest && !*target_rest {
+            super::assignable::rest_function_accepts(
+                source_params,
+                *source_optional,
+                target_params,
+                *target_optional,
+                |passed, declared| param_comparable(self, passed, declared),
+            )
+        } else if *source_rest == *target_rest {
+            let source_required = if *source_rest {
+                source_params.len()
+            } else {
+                source_params.len().saturating_sub(*source_optional)
+            };
+            Type::function_arity_fits(source_required, target_params.len(), *source_rest)
+                && source_params.iter().zip(target_params).enumerate().all(
+                    |(i, (source_param, target_param))| {
+                        let both_rest = *source_rest
+                            && i + 1 == source_params.len()
+                            && i + 1 == target_params.len();
+                        if both_rest {
+                            param_comparable(
+                                self,
+                                target_param.rest_array_ignoring_readonly(),
+                                source_param.rest_array_ignoring_readonly(),
+                            )
+                        } else {
+                            param_comparable(self, target_param, source_param)
+                        }
+                    },
+                )
+        } else {
+            false
+        };
+        params_ok && (target_ret.is_void() || self.comparable_to(source_ret, target_ret))
     }
 
     /// Member-by-member comparison against an object-like target. Each target
@@ -329,17 +392,23 @@ impl Proof<'_> {
     fn index_comparable(
         &mut self,
         source_form: &Members,
-        source_index: Option<IndexSignature>,
-        target_index: Option<IndexSignature>,
+        source_indexes: Vec<IndexSignature>,
+        target_indexes: Vec<IndexSignature>,
     ) -> bool {
-        let Some(target_index) = target_index else {
-            return true;
-        };
-        source_form
-            .values()
-            .all(|field| self.comparable_to(&field.ty, &target_index.value))
-            && source_index
-                .is_none_or(|source| self.comparable_to(&source.value, &target_index.value))
+        target_indexes.iter().all(|target_index| {
+            source_form
+                .iter()
+                .filter(|(name, _)| {
+                    crate::property_keys::matches_name(&target_index.key, name, self.types.limits)
+                })
+                .all(|(_, field)| self.comparable_to(&field.ty, &target_index.value))
+                && super::records::source_indexes_fit(
+                    &source_indexes,
+                    target_index,
+                    self.types,
+                    |value| self.comparable_to(value, &target_index.value),
+                )
+        })
     }
 
     /// A member's types compared, a function type's parameters by `variance`.
@@ -565,12 +634,23 @@ fn is_enum(ty: &Type) -> bool {
 /// members from.
 fn member_form(ty: &Type, types: TypeResolver) -> Option<MemberForm> {
     match ty {
-        Type::Object { fields, index } => Some((fields.clone(), index.clone())),
-        Type::ClassRef { mangled, args, .. } => Some((types.class_full_form(mangled, args)?, None)),
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => Some((
+            fields.clone(),
+            crate::stored_index_signatures(index, more_indexes)
+                .cloned()
+                .collect(),
+        )),
+        Type::ClassRef { mangled, args, .. } => {
+            Some((types.class_full_form(mangled, args)?, Vec::new()))
+        }
         _ => {
             let (mangled, _, name, args) = ty.interface_routing()?;
             let form = types.interface_full_form(&mangled, name, &args)?;
-            Some((form, types.index_signature(ty)))
+            Some((form, types.index_signatures(ty)))
         }
     }
 }
@@ -686,7 +766,13 @@ impl InstanceShape {
                             (name, ObjectField { ty, ..field })
                         })
                         .collect();
-                    (members, index.map(|index| index.map_value(replace)))
+                    (
+                        members,
+                        index
+                            .into_iter()
+                            .map(|index| index.map_types(replace))
+                            .collect(),
+                    )
                 }),
                 private.map(|private| {
                     private
@@ -752,6 +838,7 @@ mod tests {
             registry: &registry,
             limits: &limits,
             strict_subtype: false,
+            generic_constraints: &Default::default(),
         };
         let mut proof = Proof {
             types: resolver,
@@ -761,7 +848,7 @@ mod tests {
             proven_log: Vec::new(),
         };
         let ty = Type::Array(Box::new(Type::Number));
-        let (related, _) = crate::type_walk::tests::observe(Some(0), || {
+        let (related, _) = submilli_front_end::type_walk::test_support::observe(Some(0), || {
             proof.step(&ty, &ty, |_| {
                 panic!("failed measurement must stop before relation")
             })

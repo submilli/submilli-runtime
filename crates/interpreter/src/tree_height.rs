@@ -66,8 +66,8 @@ pub fn check_typed(ta: &TypedAst, stage: CompilerStage) -> Result<(), CompilerFa
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Node {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Node {
     Expr(ExprId),
     Stmt(StmtId),
 }
@@ -588,6 +588,7 @@ impl SyntaxChildren {
                 self.expr(*function);
             }
             ExprKind::Arrow {
+                generics: _,
                 params,
                 return_type,
                 type_predicate,
@@ -595,7 +596,11 @@ impl SyntaxChildren {
             } => {
                 self.params(params);
                 self.annotations(return_type);
-                self.annotations(type_predicate.iter().map(|predicate| &predicate.asserted));
+                self.annotations(
+                    type_predicate
+                        .iter()
+                        .filter_map(|predicate| predicate.asserted.as_ref()),
+                );
                 match body {
                     ArrowBody::Expr(id) => self.expr(*id),
                     ArrowBody::Block(id) => self.stmt(*id),
@@ -640,15 +645,21 @@ impl SyntaxChildren {
                 self.binding(binding);
             }
             StmtKind::Function {
+                generics,
                 params,
                 return_type,
                 type_predicate,
                 body,
                 ..
             } => {
+                self.annotations(generics.iter().filter_map(|p| p.constraint.as_ref()));
                 self.params(params);
                 self.annotations(return_type);
-                self.annotations(type_predicate.iter().map(|predicate| &predicate.asserted));
+                self.annotations(
+                    type_predicate
+                        .iter()
+                        .filter_map(|predicate| predicate.asserted.as_ref()),
+                );
                 self.stmt(*body);
             }
             StmtKind::If {
@@ -746,19 +757,40 @@ impl SyntaxChildren {
                 ..
             } => self.exprs(&[*receiver, *index, *value]),
             StmtKind::InterfaceDecl {
-                extends, members, ..
+                generics,
+                extends,
+                members,
+                ..
             } => {
+                self.annotations(generics.iter().filter_map(|p| p.constraint.as_ref()));
                 self.annotations(extends);
                 for member in members {
                     match member {
                         InterfaceMember::IndexSignature(signature) => {
+                            self.annotation(&signature.key);
                             self.annotation(&signature.value);
                         }
-                        InterfaceMember::Method {
+                        InterfaceMember::CallSignature {
                             params,
                             return_type,
                             ..
                         } => {
+                            self.params(params);
+                            self.annotation(return_type);
+                        }
+                        InterfaceMember::Method {
+                            generics,
+                            params,
+                            return_type,
+                            ..
+                        }
+                        | InterfaceMember::ConstructSignature {
+                            generics,
+                            params,
+                            return_type,
+                            ..
+                        } => {
+                            self.annotations(generics.iter().filter_map(|p| p.constraint.as_ref()));
                             self.params(params);
                             self.annotation(return_type);
                         }
@@ -767,18 +799,23 @@ impl SyntaxChildren {
                 }
             }
             StmtKind::ClassDecl {
+                generics,
                 extends,
                 implements,
                 members,
                 ..
             } => {
+                self.annotations(generics.iter().filter_map(|p| p.constraint.as_ref()));
                 self.annotations(extends);
                 self.annotations(implements);
                 for member in members {
                     self.class_member(member);
                 }
             }
-            StmtKind::TypeAliasDecl { ty, .. } => self.annotation(ty),
+            StmtKind::TypeAliasDecl { generics, ty, .. } => {
+                self.annotations(generics.iter().filter_map(|p| p.constraint.as_ref()));
+                self.annotation(ty);
+            }
         }
     }
 
@@ -791,11 +828,13 @@ impl SyntaxChildren {
                 self.nodes.extend(initializer.map(Node::Expr));
             }
             ClassMember::Method {
+                generics,
                 params,
                 return_type,
                 body,
                 ..
             } => {
+                self.annotations(generics.iter().filter_map(|p| p.constraint.as_ref()));
                 self.params(params);
                 self.annotation(return_type);
                 self.stmt(*body);
@@ -850,6 +889,12 @@ struct AnnotationChildren<'a> {
     members: std::slice::Iter<'a, TypeAnnotation>,
     fields: std::slice::Iter<'a, crate::ast::TypeAnnotationField>,
     trailing: Option<&'a TypeAnnotation>,
+    key: Option<&'a TypeAnnotation>,
+    /// An object type's index signatures, whose keys and values come after
+    /// the trailing child.
+    indexes: std::slice::Iter<'a, crate::IndexSignatureAnnotation>,
+    /// The key of the signature whose value `next` just gave.
+    index_key: Option<&'a TypeAnnotation>,
 }
 
 impl<'a> AnnotationChildren<'a> {
@@ -858,9 +903,16 @@ impl<'a> AnnotationChildren<'a> {
             members: [].iter(),
             fields: [].iter(),
             trailing: None,
+            indexes: [].iter(),
+            index_key: None,
+            key: None,
         };
         match &ty.kind {
-            TypeAnnotationKind::Name { args, .. }
+            TypeAnnotationKind::TemplateLiteral {
+                substitutions: args,
+                ..
+            }
+            | TypeAnnotationKind::Name { args, .. }
             | TypeAnnotationKind::Qualified { args, .. }
             | TypeAnnotationKind::Tuple(args)
             | TypeAnnotationKind::Union(args) => {
@@ -875,11 +927,16 @@ impl<'a> AnnotationChildren<'a> {
             | TypeAnnotationKind::Optional(inner)
             | TypeAnnotationKind::Readonly(inner)
             | TypeAnnotationKind::KeyOf(inner) => children.trailing = Some(inner),
-            TypeAnnotationKind::Object { fields, index } => {
+            TypeAnnotationKind::IndexedAccess { object, index } => {
+                children.trailing = Some(object);
+                children.key = Some(index);
+            }
+            TypeAnnotationKind::Object { fields, indexes } => {
                 children.fields = fields.iter();
-                children.trailing = index.as_ref().map(|index| &index.value);
+                children.indexes = indexes.iter();
             }
             TypeAnnotationKind::Function {
+                generics: _,
                 params,
                 return_type,
             } => {
@@ -897,9 +954,28 @@ impl<'a> Iterator for AnnotationChildren<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         self.trailing
             .take()
+            .or_else(|| self.key.take())
+            .or_else(|| self.index_key.take())
+            .or_else(|| {
+                let index = self.indexes.next_back()?;
+                self.index_key = Some(&index.key);
+                Some(&index.value)
+            })
             .or_else(|| self.fields.next_back().map(|field| &field.ty))
             .or_else(|| self.members.next_back())
     }
+}
+
+/// Shared typed arena edges, including authored arguments retained outside a call node.
+pub(crate) fn typed_children(
+    ta: &TypedAst,
+    node: Node,
+) -> Result<impl Iterator<Item = Node>, CompilerFailure> {
+    Ok(TypedTree(ta)
+        .node(node)?
+        .children
+        .into_iter()
+        .map(|child| child.node))
 }
 
 struct TypedTree<'a>(&'a TypedAst);
@@ -920,7 +996,7 @@ impl Tree for TypedTree<'_> {
         let span = match node {
             Node::Expr(id) => {
                 let expr = self.0.try_expr(id).map_err(typed_arena_error)?;
-                children.expr_kind(&expr.kind);
+                children.expr_kind(self.0, expr.span, &expr.kind);
                 expr.span
             }
             Node::Stmt(id) => {
@@ -959,13 +1035,20 @@ impl TypedChildren {
         self.nodes.extend(ids.iter().copied().map(Node::Expr));
     }
 
+    fn authored_call_arguments(&mut self, ta: &TypedAst, span: Span) {
+        if let Some(elements) = ta.authored_call_arguments(span) {
+            self.nodes
+                .extend(elements.iter().map(|element| Node::Expr(element.expr_id())));
+        }
+    }
+
     fn stmt(&mut self, id: StmtId) {
         self.nodes.push(Node::Stmt(id));
     }
 
     /// Code generation nests each chain link inside the previous one, so the
     /// link at depth `n` and the operands it owns sit `n` levels down.
-    fn chain_parts(&mut self, parts: &[TypedChainPart]) {
+    fn chain_parts(&mut self, ta: &TypedAst, parts: &[TypedChainPart]) {
         let mut depth = 0u32;
         for part in parts {
             depth = depth.saturating_add(1);
@@ -973,11 +1056,18 @@ impl TypedChildren {
             match part {
                 TypedChainPart::Field { .. }
                 | TypedChainPart::InterfaceProperty { .. }
-                | TypedChainPart::NonNull { .. } => {}
+                | TypedChainPart::NonNull { .. }
+                | TypedChainPart::Constraint { .. } => {}
                 TypedChainPart::Index { idx, .. } => self.expr_at(*idx, depth),
-                TypedChainPart::Call { args, .. } | TypedChainPart::MethodCall { args, .. } => {
+                TypedChainPart::Call { args, span, .. }
+                | TypedChainPart::MethodCall { args, span, .. } => {
                     for arg in args {
                         self.expr_at(*arg, depth);
+                    }
+                    if let Some(elements) = ta.authored_call_arguments(*span) {
+                        for element in elements {
+                            self.expr_at(element.expr_id(), depth);
+                        }
                     }
                 }
             }
@@ -1009,7 +1099,7 @@ impl TypedChildren {
         self.owned_height = self.owned_height.max(chain_height);
     }
 
-    fn expr_kind(&mut self, kind: &TypedExprKind) {
+    fn expr_kind(&mut self, ta: &TypedAst, span: Span, kind: &TypedExprKind) {
         match kind {
             TypedExprKind::Number(_)
             | TypedExprKind::BigInt(_)
@@ -1019,10 +1109,12 @@ impl TypedChildren {
             | TypedExprKind::Undefined
             | TypedExprKind::This
             | TypedExprKind::Regex { .. }
+            | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
+            | TypedExprKind::SuperGet { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
             TypedExprKind::EffectThen { effect, result } => self.exprs(&[*effect, *result]),
@@ -1037,23 +1129,38 @@ impl TypedChildren {
             | TypedExprKind::VirtualCall { args, .. }
             | TypedExprKind::IntrinsicCall { args, .. }
             | TypedExprKind::SuperCtorCall { args, .. }
-            | TypedExprKind::SuperMethodCall { args, .. } => self.exprs(args),
-            TypedExprKind::CallClosure { callee, args } => {
-                self.expr(*callee);
+            | TypedExprKind::SuperMethodCall { args, .. } => {
                 self.exprs(args);
+                self.authored_call_arguments(ta, span);
+            }
+            TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
+                self.expr(*callee);
+                if let Some(receiver) = receiver {
+                    self.expr(*receiver);
+                }
+                self.exprs(args);
+                self.authored_call_arguments(ta, span);
             }
             TypedExprKind::GenericCall { args, .. } => {
                 self.nodes
                     .extend(args.iter().map(|argument| Node::Expr(argument.expr)));
+                self.authored_call_arguments(ta, span);
             }
             TypedExprKind::MethodCall { receiver, args, .. } => {
                 self.expr(*receiver);
                 self.exprs(args);
+                self.authored_call_arguments(ta, span);
             }
             TypedExprKind::GenericMethodCall { receiver, args, .. } => {
                 self.expr(*receiver);
                 self.nodes
                     .extend(args.iter().map(|argument| Node::Expr(argument.expr)));
+                self.authored_call_arguments(ta, span);
             }
             TypedExprKind::ObjectLiteral { members, fields } => {
                 for member in members {
@@ -1069,6 +1176,7 @@ impl TypedChildren {
             }
             TypedExprKind::TupleLiteral { elements, .. } => self.exprs(elements),
             TypedExprKind::FieldAccess { receiver, .. }
+            | TypedExprKind::DeleteField { receiver, .. }
             | TypedExprKind::InterfacePropertyAccess { receiver, .. } => self.expr(*receiver),
             TypedExprKind::IndexAccess { receiver, index } => self.exprs(&[*receiver, *index]),
             TypedExprKind::Closure { body, .. } => match body {
@@ -1077,13 +1185,14 @@ impl TypedChildren {
             },
             TypedExprKind::TypeofTag { value, .. }
             | TypedExprKind::NonNullAssert { value }
+            | TypedExprKind::InstantiateFunction { value, .. }
             | TypedExprKind::Cast { value, .. }
             | TypedExprKind::InstanceOf { value, .. } => self.expr(*value),
             TypedExprKind::Narrowed { source, inner, .. } => self.exprs(&[*source, *inner]),
             TypedExprKind::Ternary { cond, then_, else_ } => self.exprs(&[*cond, *then_, *else_]),
             TypedExprKind::OptionalChain { base, parts } => {
                 self.expr(*base);
-                self.chain_parts(parts);
+                self.chain_parts(ta, parts);
             }
             TypedExprKind::PostfixUnary { target, .. } => match target {
                 PostfixTarget::Local { .. } | PostfixTarget::Global { .. } => {}
@@ -1165,6 +1274,7 @@ impl TypedChildren {
             TypedStmtKind::AssignField {
                 receiver, value, ..
             } => self.exprs(&[*receiver, *value]),
+            TypedStmtKind::SuperSet { value, .. } => self.expr(*value),
             TypedStmtKind::AssignIndex {
                 receiver,
                 index,
@@ -1182,6 +1292,7 @@ impl TypedChildren {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ParsedScript;
     use crate::compile::parse_script;
     use crate::{Expr, FileId, Type, TypedExpr};
 
@@ -1216,13 +1327,16 @@ mod tests {
         ]));
         for budget in [0, 1, 7, 100_001] {
             let (nodes, observed) =
-                crate::type_walk::tests::observe(None, || annotation_nodes(&root, budget).unwrap());
+                submilli_front_end::type_walk::test_support::observe(None, || {
+                    annotation_nodes(&root, budget).unwrap()
+                });
             assert_eq!(nodes, 100_001.min(budget + 1));
             assert!(observed.peak_frames <= 1);
             assert!(observed.reservations <= 1);
         }
-        let (height, observed) =
-            crate::type_walk::tests::observe(None, || annotation_height(&root).unwrap());
+        let (height, observed) = submilli_front_end::type_walk::test_support::observe(None, || {
+            annotation_height(&root).unwrap()
+        });
         assert_eq!(height, 2);
         assert_eq!(observed.peak_frames, 1);
     }
@@ -1237,7 +1351,7 @@ mod tests {
             annotation(TypeAnnotationKind::Tuple(vec![leaf; 100_000])),
             deep,
         ]));
-        let (extent, observed) = crate::type_walk::tests::observe(None, || {
+        let (extent, observed) = submilli_front_end::type_walk::test_support::observe(None, || {
             measure_annotation(&root, u64::MAX, u32::MAX).unwrap()
         });
         assert_eq!(
@@ -1252,7 +1366,9 @@ mod tests {
             measure_annotation(&root, 3, u32::MAX).unwrap(),
             crate::type_size::TypeExtent { nodes: 4, depth: 4 }
         );
-        let (failure, _) = crate::type_walk::tests::observe(Some(1), || annotation_height(&root));
+        let (failure, _) = submilli_front_end::type_walk::test_support::observe(Some(1), || {
+            annotation_height(&root)
+        });
         assert!(matches!(failure, Err(CompilerFailure::Internal { .. })));
     }
 
@@ -1280,6 +1396,13 @@ mod tests {
                 },
                 pair.clone(),
             ),
+            (
+                TypeAnnotationKind::TemplateLiteral {
+                    parts: vec![String::new(), String::new(), String::new()],
+                    substitutions: pair.clone(),
+                },
+                pair.clone(),
+            ),
             (TypeAnnotationKind::Tuple(pair.clone()), pair.clone()),
             (TypeAnnotationKind::Union(pair.clone()), pair.clone()),
             (
@@ -1297,16 +1420,18 @@ mod tests {
             (
                 TypeAnnotationKind::Object {
                     fields: vec![annotation_field(first.clone())],
-                    index: Some(Box::new(crate::IndexSignatureAnnotation {
+                    indexes: vec![crate::IndexSignatureAnnotation {
+                        key: first.clone(),
                         value: second.clone(),
                         readonly: false,
                         span: second.span,
-                    })),
+                    }],
                 },
-                pair.clone(),
+                vec![first.clone(), first.clone(), second.clone()],
             ),
             (
                 TypeAnnotationKind::Function {
+                    generics: Default::default(),
                     params: vec![annotation_field(first.clone())],
                     return_type: Box::new(second.clone()),
                 },
@@ -1339,7 +1464,9 @@ mod tests {
         let root = annotation(TypeAnnotationKind::Array(Box::new(annotation(
             TypeAnnotationKind::BooleanLiteral(true),
         ))));
-        let (count, _) = crate::type_walk::tests::observe(Some(0), || annotation_nodes(&root, 10));
+        let (count, _) = submilli_front_end::type_walk::test_support::observe(Some(0), || {
+            annotation_nodes(&root, 10)
+        });
         assert!(
             matches!(count, Err(CompilerFailure::Internal { span: Some(s), .. }) if s == root.span)
         );
@@ -1357,7 +1484,8 @@ mod tests {
         }
         let (ast, diagnostics) = crate::parser::parse_checked(source, tokens, FileId(3)).unwrap();
         assert!(diagnostics.is_empty());
-        let (result, _) = crate::type_walk::tests::observe(Some(0), || check_syntax(&ast));
+        let (result, _) =
+            submilli_front_end::type_walk::test_support::observe(Some(0), || check_syntax(&ast));
         assert!(matches!(
             result,
             Err(CompilerFailure::Internal {
@@ -1398,6 +1526,49 @@ mod tests {
         assert!(!diagnostic.help.is_empty());
         let diagnostic = syntax_limit(&sum(10 * at_limit)).expect("a long chain is rejected");
         assert_eq!(diagnostic.span.start, chain_start);
+    }
+
+    #[test]
+    fn interface_index_keys_count_toward_syntax_height() {
+        // Inject the annotation directly: parser limits can reject this shape
+        // before the syntax validator whose interface traversal is under test.
+        let ast = |depth| {
+            let mut key = annotation(TypeAnnotationKind::StringLiteral("key".into()));
+            for _ in 0..depth {
+                key = annotation(TypeAnnotationKind::Array(Box::new(key)));
+            }
+            let span = key.span;
+            let mut ast = Ast::new();
+            let root = ast
+                .try_push_stmt(crate::Stmt {
+                    span,
+                    kind: StmtKind::InterfaceDecl {
+                        name: crate::Ident {
+                            name: "Keys".into(),
+                            span,
+                        },
+                        generics: vec![],
+                        extends: vec![],
+                        doc: None,
+                        members: vec![InterfaceMember::IndexSignature(
+                            crate::IndexSignatureAnnotation {
+                                key,
+                                value: annotation(TypeAnnotationKind::BooleanLiteral(true)),
+                                readonly: false,
+                                span,
+                            },
+                        )],
+                    },
+                })
+                .unwrap();
+            ast.top_level.push(root);
+            ast
+        };
+        assert!(check_syntax(&ast(MAX_SYNTAX_HEIGHT - 2)).is_ok());
+        assert!(matches!(
+            check_syntax(&ast(MAX_SYNTAX_HEIGHT - 1)),
+            Err(CompilerFailure::Limit { .. })
+        ));
     }
 
     #[test]
@@ -1708,5 +1879,130 @@ mod tests {
             ),
             Err(CompilerFailure::Limit { .. })
         ));
+    }
+
+    #[test]
+    fn zero_parameter_spread_calls_count_authored_argument_height() {
+        let call_with_authored_spread = |arg_levels: u32| {
+            let mut ta = TypedAst::new();
+            let inner = negations(&mut ta, arg_levels);
+            let call_span = Span {
+                file: FileId(0),
+                start: 10,
+                end: 20,
+            };
+            ta.record_authored_arguments(call_span, vec![crate::TypedArrayElement::Spread(inner)]);
+            ta.try_push_expr(TypedExpr {
+                kind: TypedExprKind::Call {
+                    mangled: crate::mangle::prelude("zero"),
+                    args: Vec::new(),
+                    type_predicate: None,
+                },
+                span: call_span,
+                ty: Type::Number,
+            })
+            .unwrap();
+            ta
+        };
+        check_typed(
+            &call_with_authored_spread(MAX_TYPED_HEIGHT - 1),
+            CompilerStage::Codegen,
+        )
+        .unwrap();
+        assert!(matches!(
+            check_typed(
+                &call_with_authored_spread(MAX_TYPED_HEIGHT),
+                CompilerStage::Codegen
+            ),
+            Err(CompilerFailure::Limit { .. })
+        ));
+
+        let chain_call_with_authored_spread = |links: usize, arg_levels: u32| {
+            let mut ta = TypedAst::new();
+            let base = ta
+                .try_push_expr(TypedExpr {
+                    kind: TypedExprKind::Undefined,
+                    span: Span::at(FileId(0)),
+                    ty: Type::Unknown,
+                })
+                .unwrap();
+            let inner = negations(&mut ta, arg_levels);
+            let mut parts: Vec<TypedChainPart> = (0..links - 1)
+                .map(|_| TypedChainPart::NonNull {
+                    result_ty: Type::Unknown,
+                    span: Span::at(FileId(0)),
+                })
+                .collect();
+            let call_span = Span {
+                file: FileId(0),
+                start: 30,
+                end: 40,
+            };
+            ta.record_authored_arguments(call_span, vec![crate::TypedArrayElement::Spread(inner)]);
+            parts.push(TypedChainPart::Call {
+                args: Vec::new(),
+                optional: true,
+                result_ty: Type::Unknown,
+                union_signature: None,
+                span: call_span,
+            });
+            ta.try_push_expr(TypedExpr {
+                kind: TypedExprKind::OptionalChain { base, parts },
+                span: Span::at(FileId(0)),
+                ty: Type::Unknown,
+            })
+            .unwrap();
+            ta
+        };
+        let within_chain = MAX_TYPED_HEIGHT - 1 - 400;
+        check_typed(
+            &chain_call_with_authored_spread(400, within_chain),
+            CompilerStage::Codegen,
+        )
+        .unwrap();
+        assert!(matches!(
+            check_typed(
+                &chain_call_with_authored_spread(400, within_chain + 1),
+                CompilerStage::Codegen,
+            ),
+            Err(CompilerFailure::Limit { .. })
+        ));
+
+        // End-to-end check on a compiler-stack thread: syntax nesting stays
+        // well below `MAX_SYNTAX_HEIGHT`, while template lowering inside
+        // `zero(...mkEmpty(...))` exceeds `MAX_TYPED_HEIGHT`.
+        std::thread::Builder::new()
+            .stack_size(crate::compiler_limits::COMPILER_STACK_BYTES)
+            .spawn(|| {
+                let build_source = |levels: usize| {
+                    let mut expr = String::from("s");
+                    let suffix = "-${s}".repeat(120);
+                    for _ in 0..levels {
+                        expr = format!("zero(...mkEmpty(`${{{expr}}}{suffix}`))");
+                    }
+                    format!(
+                        "type EmptyTuple = Parameters<() => void>;\n\
+                         function zero(): string {{ return \"\"; }}\n\
+                         function mkEmpty(_s: string): EmptyTuple {{ return ([] as unknown) as EmptyTuple; }}\n\
+                         function main(): string {{ const s = \"\"; return {expr}; }}"
+                    )
+                };
+                let shallow = build_source(3);
+                assert!(crate::compile_script(&shallow, "test.ts", FileId(0), &[], &[]).is_ok());
+
+                let deep = build_source(6);
+                assert!(syntax_limit(&deep).is_none());
+                let diagnostics = crate::compile_script(&deep, "test.ts", FileId(0), &[], &[])
+                    .expect_err("lowered spread call nesting exceeds limit");
+                assert!(
+                    diagnostics.iter().any(|d| d
+                        .message
+                        .contains("lowered expression nesting exceeds the compiler limit")),
+                    "expected lowered expression height diagnostic, got: {diagnostics:?}",
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

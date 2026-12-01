@@ -71,7 +71,9 @@ pub(super) fn create_clone_repository(
     if location.dir.entries()?.next().is_some() {
         bail!("git.clone: destination must be empty");
     }
-    initialize_repository(&location, &placement, job, branch)
+    let (permit, mut snapshot) = initialize_repository(&location, &placement, job, branch)?;
+    snapshot.mark_fresh_worktree();
+    Ok((permit, snapshot))
 }
 
 fn initialize_repository(
@@ -202,9 +204,22 @@ pub(super) fn clone_repository(
     job: &Job,
     url: &str,
     branch: &str,
+    depth: super::FetchDepth,
+    single_branch: bool,
 ) -> Result<()> {
     operations::add_remote(snapshot, "origin", url)?;
-    let fetched = transport::fetch(snapshot, job, "origin", branch)?;
+    let depth = match depth {
+        super::FetchDepth::Default => super::FetchDepth::Shallow(super::DEFAULT_SHALLOW_DEPTH),
+        explicit => explicit,
+    };
+    let scope = if !single_branch {
+        transport::FetchScope::AllBranches
+    } else if branch.is_empty() {
+        transport::FetchScope::DefaultBranchOnly
+    } else {
+        transport::FetchScope::Branch(branch)
+    };
+    let fetched = transport::fetch_with_scope(snapshot, job, "origin", scope, depth)?;
     let branch = if branch.is_empty() {
         fetched.default_branch.as_deref().ok_or_else(|| {
             wasmtime::Error::msg(
@@ -219,7 +234,7 @@ pub(super) fn clone_repository(
         json!({"path":job.path,"remote":transport::canonical_url(url)?,"remoteName":"origin","branch":branch}),
     )?;
     let next = operations::resolve_tree(snapshot, &format!("refs/remotes/origin/{branch}"))?;
-    operations::replace_worktree(snapshot, &next)?;
+    operations::checkout_fresh_worktree(snapshot, &next)?;
     operations::create_branch(snapshot, branch, &format!("refs/remotes/origin/{branch}"))?;
     snapshot.write_head(branch)
 }
@@ -243,6 +258,15 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
         "remotes" => super::remotes(vfs, job, ()).map(|_| ()),
         "log" => super::log(vfs, job, args.first().cloned().unwrap_or(Value::Null)).map(|_| ()),
         "diff" => super::diff(vfs, job, args.first().cloned().unwrap_or(Value::Null)).map(|_| ()),
+        "ls" => super::ls(
+            vfs,
+            job,
+            super::ListArguments {
+                revision: text(0)?,
+                path: args.get(1).and_then(Value::as_str).unwrap_or("").to_owned(),
+            },
+        )
+        .map(|_| ()),
         "show" => super::show(
             vfs,
             job,
@@ -258,7 +282,15 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
             })?;
             super::add(vfs, job, serde_json::from_value(paths.clone())?)
         }
-        "commit" => super::commit(vfs, job, text(0)?).map(|_| ()),
+        "commit" => super::commit(
+            vfs,
+            job,
+            super::CommitArguments {
+                message: text(0)?,
+                allow_empty: super::allow_empty(args.get(1).unwrap_or(&Value::Null))?,
+            },
+        )
+        .map(|_| ()),
         "createBranch" => super::create_branch(
             vfs,
             job,
@@ -290,6 +322,7 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
             super::FetchArguments {
                 remote: text(0)?,
                 branch: text(1)?,
+                depth: super::fetch_depth("fetch", args.get(2).unwrap_or(&Value::Null))?,
             },
         )
         .map(|_| ()),
@@ -297,6 +330,16 @@ pub(super) fn run(vfs: &crate::runtime::Vfs, job: &Job, op: &str, args: &[Value]
             vfs,
             job,
             super::FetchArguments {
+                remote: text(0)?,
+                branch: text(1)?,
+                depth: super::fetch_depth("pull", args.get(2).unwrap_or(&Value::Null))?,
+            },
+        )
+        .map(|_| ()),
+        "push" => super::push(
+            vfs,
+            job,
+            super::PushArguments {
                 remote: text(0)?,
                 branch: text(1)?,
             },

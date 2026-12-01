@@ -58,18 +58,25 @@ pub(super) fn follow_reference(
     bail!("git: symbolic reference nesting limit exceeded")
 }
 
-pub(super) struct FetchGraph<'a>(Ancestors<'a>);
+pub(super) struct FetchGraph<'a> {
+    ancestors: Ancestors<'a>,
+    has_refs: bool,
+}
 
 pub(super) fn validate_fetch_graph(snapshot: &Snapshot) -> Result<FetchGraph<'_>> {
-    let mut graph = FetchGraph(Ancestors::empty(snapshot)?);
+    let mut graph = FetchGraph {
+        ancestors: Ancestors::empty(snapshot)?,
+        has_refs: false,
+    };
     snapshot.meter_packed_references()?;
     for reference in snapshot.repo.references()?.all()? {
         snapshot.check_cancelled()?;
         snapshot.meter.syscalls(1);
         snapshot.meter.elements(1);
         let reference = reference.map_err(|error| wasmtime::Error::msg(error.to_string()))?;
+        graph.has_refs = true;
         graph
-            .0
+            .ancestors
             .charge(reference.name().as_bstr().len() as u64 + 128)?;
         let id = follow_reference(snapshot, reference)?;
         graph.include(id)?;
@@ -79,19 +86,27 @@ pub(super) fn validate_fetch_graph(snapshot: &Snapshot) -> Result<FetchGraph<'_>
 }
 
 impl FetchGraph<'_> {
+    pub(super) fn has_refs(&self) -> bool {
+        self.has_refs
+    }
+
+    pub(super) fn is_shallow(&self) -> bool {
+        !self.ancestors.shallow.is_empty()
+    }
+
     pub(super) fn include(&mut self, mut id: gix::ObjectId) -> Result<()> {
-        self.0.snapshot.check_cancelled()?;
-        if !self.0.snapshot.repo.has_object(id) {
+        self.ancestors.snapshot.check_cancelled()?;
+        if !self.ancestors.snapshot.repo.has_object(id) {
             return Ok(());
         }
         // Gix peels local annotated tags itself. Bound every root's chain,
         // including cycles in corrupt native objects, before it can do so.
         for _ in 0..64 {
-            self.0.snapshot.check_cancelled()?;
-            let object = self.0.snapshot.repo.find_object(id)?;
-            self.0.charge(object.data.len() as u64)?;
+            self.ancestors.snapshot.check_cancelled()?;
+            let object = self.ancestors.snapshot.repo.find_object(id)?;
+            self.ancestors.charge(object.data.len() as u64)?;
             if object.kind != gix::objs::Kind::Tag {
-                return self.0.enqueue(id);
+                return self.ancestors.enqueue(id);
             }
             id = object.into_tag().target_id()?.detach();
         }
@@ -99,15 +114,15 @@ impl FetchGraph<'_> {
     }
 
     pub(super) fn validate_pending(&mut self) -> Result<()> {
-        while let Some(id) = self.0.pending.pop_front() {
-            self.0.snapshot.check_cancelled()?;
-            if !self.0.snapshot.repo.has_object(id) {
+        while let Some(id) = self.ancestors.pending.pop_front() {
+            self.ancestors.snapshot.check_cancelled()?;
+            if !self.ancestors.snapshot.repo.has_object(id) {
                 continue;
             }
-            let object = self.0.snapshot.repo.find_object(id)?;
-            self.0.charge(object.data.len() as u64)?;
+            let object = self.ancestors.snapshot.repo.find_object(id)?;
+            self.ancestors.charge(object.data.len() as u64)?;
             match object.kind {
-                gix::objs::Kind::Commit => self.0.enqueue_parents(&object.into_commit())?,
+                gix::objs::Kind::Commit => self.ancestors.enqueue_parents(&object.into_commit())?,
                 gix::objs::Kind::Tag => bail!("git: commit parent must identify a commit"),
                 _ => {}
             }
@@ -120,7 +135,7 @@ pub(super) struct Ancestors<'a> {
     snapshot: &'a Snapshot,
     pending: VecDeque<gix::ObjectId>,
     seen: HashSet<gix::ObjectId>,
-    shallow: Option<gix::shallow::Commits>,
+    shallow: Vec<gix::ObjectId>,
     bytes: u64,
 }
 
@@ -133,18 +148,18 @@ impl<'a> Ancestors<'a> {
 
     fn empty(snapshot: &'a Snapshot) -> Result<Self> {
         snapshot.check_cancelled()?;
-        let shallow = snapshot.repo.shallow_commits()?;
-        let mut walk = Self {
+        let shallow = snapshot.shallow_commits()?;
+        let bytes = (shallow.len() as u64).saturating_mul(128);
+        if bytes > snapshot.max_bytes {
+            return Err(super::storage::memory_limit("history resource"));
+        }
+        Ok(Self {
             snapshot,
             pending: VecDeque::new(),
             seen: HashSet::new(),
-            bytes: 0,
+            bytes,
             shallow,
-        };
-        if let Some(shallow) = &walk.shallow {
-            walk.charge(shallow.len() as u64 * 128)?;
-        }
-        Ok(walk)
+        })
     }
 
     pub(super) fn next(&mut self) -> Result<Option<gix::Commit<'a>>> {
@@ -156,11 +171,7 @@ impl<'a> Ancestors<'a> {
         // Charge even skipped log entries: compact native objects can otherwise
         // expand into enormous parent frontiers or consume unbounded decode work.
         self.charge(commit.data.len() as u64)?;
-        if self
-            .shallow
-            .as_ref()
-            .is_none_or(|boundary| boundary.binary_search(&id).is_err())
-        {
+        if self.shallow.binary_search(&id).is_err() {
             self.enqueue_parents(&commit)?;
         }
         Ok(Some(commit))
@@ -193,6 +204,275 @@ impl<'a> Ancestors<'a> {
     /// work against fuel.
     fn charge(&mut self, bytes: u64) -> Result<()> {
         self.snapshot.meter.parse(bytes);
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > self.snapshot.max_bytes {
+            return Err(super::storage::memory_limit("history resource"));
+        }
+        Ok(())
+    }
+}
+
+/// One page of history starting at `start`, in the same newest-first order as
+/// `log`, without touching the store's HEAD cursor.
+pub(super) fn commit_page(
+    snapshot: &Snapshot,
+    start: gix::ObjectId,
+    offset: u64,
+    limit: u64,
+) -> Result<Vec<gix::ObjectId>> {
+    let mut walk = BoundedWalk::start(snapshot, start)?;
+    let wanted = page_span(offset, limit);
+    let mut order = Vec::new();
+    order
+        .try_reserve_exact(wanted)
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    while order.len() < wanted {
+        let Some(id) = walk.pop()? else {
+            break;
+        };
+        if !walk.is_shallow_boundary(id) {
+            walk.enqueue_parents(id)?;
+        }
+        order.push(id);
+    }
+    let page = page_slice(&order, offset, limit)?;
+    snapshot.record_algorithm_fuel(crate::runtime::fuel::ELEM.cost(page.len() as u64))?;
+    Ok(page)
+}
+
+/// Commits that changed `entry_at`'s path, using `git log -- <path>`'s default
+/// simplification: a commit is kept when its entry differs from every parent,
+/// and a merge that matches one parent follows only that parent.
+///
+/// A shallow boundary is treated as a root: its missing parents are grafted
+/// away, so a file present there counts as introduced at that commit.
+pub(super) fn file_history_page(
+    snapshot: &Snapshot,
+    start: gix::ObjectId,
+    offset: u64,
+    limit: u64,
+    mut entry_at: impl FnMut(
+        &Snapshot,
+        gix::ObjectId,
+        u64,
+    ) -> Result<(Option<(u32, gix::ObjectId)>, u64)>,
+) -> Result<Vec<gix::ObjectId>> {
+    let mut walk = BoundedWalk::start(snapshot, start)?;
+    let wanted = page_span(offset, limit);
+    let mut matches = Vec::new();
+    matches
+        .try_reserve_exact(wanted)
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    while matches.len() < wanted {
+        let Some(id) = walk.pop()? else {
+            break;
+        };
+        let decoded = walk.decode(id)?;
+        let tree = decoded.tree;
+        // A shallow boundary's parents are not in the repository. Git grafts
+        // them away, so the boundary is a root: the file's presence is a change.
+        let parents = if walk.is_shallow_boundary(id) {
+            Vec::new()
+        } else {
+            decoded.parents
+        };
+        let (entry, bytes) = entry_at(
+            snapshot,
+            tree,
+            snapshot.max_bytes.saturating_sub(walk.bytes),
+        )?;
+        walk.add_bytes(bytes)?;
+        if parents.is_empty() {
+            if entry.is_some() {
+                matches.push(id);
+            }
+            continue;
+        }
+        let mut matching_parent = None;
+        for parent in &parents {
+            let parent_tree = walk.decode(*parent)?.tree;
+            let parent_entry = if parent_tree == tree {
+                entry
+            } else {
+                let (parent_entry, bytes) = entry_at(
+                    snapshot,
+                    parent_tree,
+                    snapshot.max_bytes.saturating_sub(walk.bytes),
+                )?;
+                walk.add_bytes(bytes)?;
+                parent_entry
+            };
+            if parent_entry == entry {
+                matching_parent = Some(*parent);
+                break;
+            }
+        }
+        if let Some(parent) = matching_parent {
+            walk.enqueue(parent)?;
+        } else {
+            matches.push(id);
+            for parent in parents {
+                walk.enqueue(parent)?;
+            }
+        }
+    }
+    let page = page_slice(&matches, offset, limit)?;
+    snapshot.record_algorithm_fuel(crate::runtime::fuel::ELEM.cost(page.len() as u64))?;
+    Ok(page)
+}
+
+fn page_span(offset: u64, limit: u64) -> usize {
+    offset
+        .saturating_add(limit)
+        .saturating_add(1)
+        .min((super::log_cache::MAX_ENTRIES + 1) as u64) as usize
+}
+
+fn page_slice(order: &[gix::ObjectId], offset: u64, limit: u64) -> Result<Vec<gix::ObjectId>> {
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(order.len());
+    let end = start
+        .saturating_add(limit as usize)
+        .saturating_add(1)
+        .min(order.len());
+    let mut page = Vec::new();
+    page.try_reserve_exact(end - start)
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    page.extend_from_slice(&order[start..end]);
+    Ok(page)
+}
+
+fn parent_ids(snapshot: &Snapshot, commit: &gix::Commit<'_>) -> Result<Vec<gix::ObjectId>> {
+    let mut parents = Vec::new();
+    for token in commit.iter() {
+        snapshot.check_cancelled()?;
+        match token? {
+            gix::objs::commit::ref_iter::Token::Tree { .. } => {}
+            gix::objs::commit::ref_iter::Token::Parent { id } => parents.push(id),
+            _ => break,
+        }
+    }
+    Ok(parents)
+}
+
+#[derive(Clone)]
+struct DecodedCommit {
+    tree: gix::ObjectId,
+    parents: Vec<gix::ObjectId>,
+}
+
+struct BoundedWalk<'a> {
+    snapshot: &'a Snapshot,
+    pending: VecDeque<gix::ObjectId>,
+    seen: HashSet<gix::ObjectId>,
+    /// Commit headers already decoded and charged. A parent compared before it
+    /// is visited must not be decoded, or counted, a second time.
+    decoded: std::collections::HashMap<gix::ObjectId, DecodedCommit>,
+    bytes: u64,
+    visited: usize,
+    shallow: Vec<gix::ObjectId>,
+}
+
+impl<'a> BoundedWalk<'a> {
+    fn start(snapshot: &'a Snapshot, head: gix::ObjectId) -> Result<Self> {
+        snapshot.check_cancelled()?;
+        let shallow = snapshot.shallow_commits()?;
+        if shallow.len() > super::log_cache::MAX_ENTRIES {
+            bail!("git: history resource limit exceeded");
+        }
+        let bytes = 128 * shallow.len() as u64;
+        if bytes > snapshot.max_bytes {
+            return Err(super::storage::memory_limit("history resource"));
+        }
+        let mut walk = Self {
+            snapshot,
+            pending: VecDeque::new(),
+            seen: HashSet::new(),
+            decoded: std::collections::HashMap::new(),
+            bytes,
+            visited: 0,
+            shallow,
+        };
+        // Grow with the frontier. A full 16,384-slot reservation belongs to the
+        // HEAD cache, which admits it; this one-shot walk must not allocate it
+        // before the byte cap can refuse.
+        walk.enqueue(head)?;
+        Ok(walk)
+    }
+
+    fn is_shallow_boundary(&self, id: gix::ObjectId) -> bool {
+        self.shallow.binary_search(&id).is_ok()
+    }
+
+    fn pop(&mut self) -> Result<Option<gix::ObjectId>> {
+        self.snapshot.check_cancelled()?;
+        let Some(id) = self.pending.pop_front() else {
+            return Ok(None);
+        };
+        if self.visited == super::log_cache::MAX_ENTRIES {
+            bail!("git: history resource limit exceeded");
+        }
+        self.visited += 1;
+        self.decode(id)?;
+        Ok(Some(id))
+    }
+
+    /// The commit's tree and parents. A repeated id returns the first decode.
+    fn decode(&mut self, id: gix::ObjectId) -> Result<DecodedCommit> {
+        if let Some(decoded) = self.decoded.get(&id) {
+            return Ok(decoded.clone());
+        }
+        if self.decoded.len() == super::log_cache::MAX_ENTRIES {
+            bail!("git: history resource limit exceeded");
+        }
+        let commit = super::object::commit(
+            self.snapshot,
+            id,
+            self.snapshot.max_bytes.saturating_sub(self.bytes),
+        )?;
+        self.add_bytes(commit.data.len() as u64)?;
+        let decoded = DecodedCommit {
+            tree: commit.tree_id()?.detach(),
+            parents: parent_ids(self.snapshot, &commit)?,
+        };
+        self.decoded
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        self.decoded.insert(id, decoded.clone());
+        Ok(decoded)
+    }
+
+    fn enqueue_parents(&mut self, id: gix::ObjectId) -> Result<()> {
+        let parents = self.decode(id)?.parents.clone();
+        for parent in parents {
+            self.enqueue(parent)?;
+        }
+        Ok(())
+    }
+
+    fn enqueue(&mut self, id: gix::ObjectId) -> Result<()> {
+        self.snapshot
+            .record_algorithm_fuel(crate::runtime::fuel::ELEM.cost(1))?;
+        if self.seen.contains(&id) {
+            return Ok(());
+        }
+        if self.seen.len() == super::log_cache::MAX_ENTRIES {
+            bail!("git: history resource limit exceeded");
+        }
+        self.add_bytes(128)?;
+        self.seen
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        self.pending
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        self.seen.insert(id);
+        self.pending.push_back(id);
+        Ok(())
+    }
+
+    fn add_bytes(&mut self, bytes: u64) -> Result<()> {
         self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > self.snapshot.max_bytes {
             return Err(super::storage::memory_limit("history resource"));
@@ -404,7 +684,7 @@ mod tests {
             &[gix::ObjectId::null(gix::hash::Kind::Sha1)],
             "shallow",
         );
-        std::fs::write(snapshot.repo.shallow_file(), format!("{head}\n")).unwrap();
+        std::fs::write(snapshot.repo.shallow_file().unwrap(), format!("{head}\n")).unwrap();
         let mut walk = Ancestors::new(&snapshot, head).unwrap();
         assert_eq!(walk.next().unwrap().unwrap().id, head);
         assert!(walk.next().unwrap().is_none());

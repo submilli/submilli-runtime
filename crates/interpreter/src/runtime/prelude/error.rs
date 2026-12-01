@@ -65,10 +65,12 @@ pub(crate) enum BuiltinErrorClass {
     Reference,
     PermissionDenied,
     Timeout,
+    MissingValue,
+    NoAnswer,
 }
 
 impl BuiltinErrorClass {
-    const SUBCLASSES: [Self; 8] = [
+    const SUBCLASSES: [Self; 10] = [
         Self::Range,
         Self::QuotaExceeded,
         Self::Type,
@@ -77,6 +79,8 @@ impl BuiltinErrorClass {
         Self::Reference,
         Self::PermissionDenied,
         Self::Timeout,
+        Self::MissingValue,
+        Self::NoAnswer,
     ];
 
     pub(crate) fn name_text(self) -> &'static str {
@@ -90,6 +94,8 @@ impl BuiltinErrorClass {
             Self::Reference => "ReferenceError",
             Self::PermissionDenied => "PermissionDeniedError",
             Self::Timeout => "TimeoutError",
+            Self::MissingValue => "MissingValueError",
+            Self::NoAnswer => "NoAnswerError",
         }
     }
 
@@ -106,16 +112,18 @@ impl BuiltinErrorClass {
             | Self::Syntax
             | Self::Uri
             | Self::Reference
-            | Self::Timeout => &[],
+            | Self::Timeout
+            | Self::MissingValue => &[],
             Self::PermissionDenied => &["caller", "capability", "reason"],
+            Self::NoAnswer => &["reason"],
         }
     }
 
     /// Whether the constructor takes `ErrorOptions` after the message, as the
-    /// standard classes do. `PermissionDeniedError`'s trailing parameters are
-    /// its own fields.
+    /// standard classes do. `PermissionDeniedError`'s and `NoAnswerError`'s
+    /// trailing parameters are their own fields.
     fn takes_options(self) -> bool {
-        self != Self::PermissionDenied
+        !matches!(self, Self::PermissionDenied | Self::NoAnswer)
     }
 
     fn vtable(self, handles: &crate::runtime::host::HostAbiHandles) -> Global {
@@ -129,6 +137,8 @@ impl BuiltinErrorClass {
             Self::Reference => handles.reference_error_vtable,
             Self::PermissionDenied => handles.permission_denied_vtable,
             Self::Timeout => handles.timeout_vtable,
+            Self::MissingValue => handles.missing_value_vtable,
+            Self::NoAnswer => handles.no_answer_vtable,
         }
     }
 
@@ -141,8 +151,10 @@ impl BuiltinErrorClass {
             | Self::Syntax
             | Self::Uri
             | Self::Reference
-            | Self::Timeout => handles.error_field_names,
+            | Self::Timeout
+            | Self::MissingValue => handles.error_field_names,
             Self::PermissionDenied => handles.permission_denied_field_names,
+            Self::NoAnswer => handles.no_answer_field_names,
         }
     }
 
@@ -156,7 +168,9 @@ impl BuiltinErrorClass {
             | Self::Uri
             | Self::Reference
             | Self::PermissionDenied
-            | Self::Timeout => handles.error_subclass_type.clone(),
+            | Self::Timeout
+            | Self::MissingValue
+            | Self::NoAnswer => handles.error_subclass_type.clone(),
         }
     }
 }
@@ -173,8 +187,11 @@ pub(crate) struct ErrorHost {
     pub reference_vtable: Global,
     pub permission_denied_vtable: Global,
     pub timeout_vtable: Global,
+    pub missing_value_vtable: Global,
+    pub no_answer_vtable: Global,
     pub field_names: Global,
     pub permission_denied_field_names: Global,
+    pub no_answer_field_names: Global,
     pub tag: Tag,
 }
 
@@ -330,6 +347,9 @@ pub(crate) fn install_store_bound(
     let mut pd_names = ERROR_FIELDS.to_vec();
     pd_names.extend(BuiltinErrorClass::PermissionDenied.own_fields());
     let permission_denied_field_names = field_names_global(store, &pd_names)?;
+    let mut no_answer_names = ERROR_FIELDS.to_vec();
+    no_answer_names.extend(BuiltinErrorClass::NoAnswer.own_fields());
+    let no_answer_field_names = field_names_global(store, &no_answer_names)?;
 
     let slots = build_error_vtable(store, intr)?;
     let pre = StructRefPre::new(&mut *store, intr.error_vtable.clone());
@@ -377,6 +397,8 @@ pub(crate) fn install_store_bound(
         reference_vtable,
         permission_denied_vtable,
         timeout_vtable,
+        missing_value_vtable,
+        no_answer_vtable,
     ] = BuiltinErrorClass::SUBCLASSES.map(|class| {
         install_subclass_vtable(
             linker,
@@ -398,8 +420,11 @@ pub(crate) fn install_store_bound(
         reference_vtable: reference_vtable?,
         permission_denied_vtable: permission_denied_vtable?,
         timeout_vtable: timeout_vtable?,
+        missing_value_vtable: missing_value_vtable?,
+        no_answer_vtable: no_answer_vtable?,
         field_names,
         permission_denied_field_names,
+        no_answer_field_names,
         tag,
     })
 }
@@ -466,6 +491,13 @@ fn build_error_vtable(
         intr.to_string_fn.clone(),
         |mut caller, params, results| {
             Box::new(async move {
+                if let Some(value) =
+                    super::vtable::object_override(&mut caller, abi_arg(params, 0)?, "toString")
+                        .await?
+                {
+                    *abi_result(results, 0)? = value;
+                    return Ok(());
+                }
                 let name = payload_units(
                     &mut caller,
                     abi_arg(params, 0)?,
@@ -498,8 +530,15 @@ fn build_error_vtable(
     let to_json = host_func_async(
         &mut *store,
         intr.to_json_fn.clone(),
-        |mut caller, _params, results| {
+        |mut caller, params, results| {
             Box::new(async move {
+                if let Some(value) =
+                    super::vtable::object_override(&mut caller, abi_arg(params, 0)?, "toJson")
+                        .await?
+                {
+                    *abi_result(results, 0)? = value;
+                    return Ok(());
+                }
                 let units: Vec<u16> = "{}".encode_utf16().collect();
                 let st = write_submilli_string_struct_units(&mut caller, &units)?;
                 *abi_result(results, 0)? = Val::AnyRef(Some(st.to_anyref()));
@@ -614,6 +653,8 @@ pub(crate) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         BuiltinErrorClass::Reference,
         BuiltinErrorClass::PermissionDenied,
         BuiltinErrorClass::Timeout,
+        BuiltinErrorClass::MissingValue,
+        BuiltinErrorClass::NoAnswer,
     ] {
         let mut init_params = vec![object_ref.clone()];
         init_params.extend(ctor_params(class, &string_ref, &nullable_object));
@@ -628,12 +669,21 @@ pub(crate) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         payload_array(caller, abi_arg(params, 0)?, "Error#constructor_init")?;
                     let (message, cause, own) =
                         constructor_arguments(caller, class, &params[1..]).await?;
-                    payload.set(&mut *caller, CAUSE_SLOT, cause)?;
+                    payload.set(&mut *caller, CAUSE_SLOT, cause.value)?;
                     payload.set(&mut *caller, MESSAGE_SLOT, message)?;
                     let name = name_string(caller, class)?;
                     payload.set(&mut *caller, NAME_SLOT, name)?;
                     for (i, own) in own.iter().enumerate() {
                         payload.set(&mut *caller, OWN_SLOT_BASE + i as u32, *own)?;
+                    }
+                    if cause.given {
+                        // Codegen gave the instance its own optional `cause`
+                        // name, absent until marked.
+                        let receiver =
+                            as_struct(caller, abi_arg(params, 0)?, "Error#constructor_init")?;
+                        let names = super::object::field_array(caller, &receiver, 1)?;
+                        let name = names.get(&mut *caller, CAUSE_SLOT)?;
+                        super::object::mark_field_present(caller, &name)?;
                     }
                     Ok(())
                 })
@@ -669,19 +719,35 @@ fn ctor_params(class: BuiltinErrorClass, string: &ValType, options: &ValType) ->
     params
 }
 
-/// Split a constructor's arguments into its message, its `cause` (the
-/// options' `cause`, or `undefined`), and its own fields.
+/// An error's `cause` and whether it was given. As in JavaScript, options
+/// with a `cause` property give the error its own `cause`, even one holding
+/// `undefined`; without one, `"cause" in error` is `false`.
+struct Cause {
+    value: Val,
+    given: bool,
+}
+
+impl Cause {
+    fn none(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Self> {
+        Ok(Self {
+            value: super::undefined::value(caller)?,
+            given: false,
+        })
+    }
+}
+
+/// Split a constructor's arguments into its message, its cause (from the
+/// options), and its own fields.
 async fn constructor_arguments<'a>(
     caller: &mut Caller<'_, StoreData>,
     class: BuiltinErrorClass,
     args: &'a [Val],
-) -> wasmtime::Result<(Val, Val, &'a [Val])> {
+) -> wasmtime::Result<(Val, Cause, &'a [Val])> {
     let (message, rest) = args
         .split_first()
         .ok_or_else(|| fatal_host_error("Error construction is missing its message"))?;
     if !class.takes_options() {
-        let cause = super::undefined::value(caller)?;
-        return Ok((*message, cause, rest));
+        return Ok((*message, Cause::none(caller)?, rest));
     }
     let [options] = rest else {
         return Err(fatal_host_error(
@@ -691,13 +757,21 @@ async fn constructor_arguments<'a>(
     Ok((*message, cause_option(caller, options).await?, &[]))
 }
 
-/// `options.cause`, or `undefined` when the options or their `cause` are
-/// absent. A getter runs, as JavaScript reads the option.
-async fn cause_option(caller: &mut Caller<'_, StoreData>, options: &Val) -> wasmtime::Result<Val> {
-    if super::undefined::is_nullish(caller, options)? {
-        return super::undefined::value(caller);
+/// `options.cause` when the options have a `cause` property; a getter runs,
+/// as JavaScript reads the option.
+async fn cause_option(
+    caller: &mut Caller<'_, StoreData>,
+    options: &Val,
+) -> wasmtime::Result<Cause> {
+    if super::undefined::is_nullish(caller, options)?
+        || !super::object::has_property(caller, options, "cause")?
+    {
+        return Cause::none(caller);
     }
-    super::object::read_property(caller, options, "cause").await
+    Ok(Cause {
+        value: super::object::read_property(caller, options, "cause").await?,
+        given: true,
+    })
 }
 
 async fn construct_with_arguments(
@@ -823,7 +897,7 @@ pub(crate) fn construct_from_message(
         let st = write_submilli_string_struct_units(&mut *caller, &units)?;
         vals.push(Val::AnyRef(Some(st.to_anyref())));
     }
-    let cause = super::undefined::value(caller)?;
+    let cause = Cause::none(caller)?;
     construct_struct(
         caller,
         class,
@@ -853,18 +927,18 @@ fn construct_struct(
     caller: &mut Caller<'_, StoreData>,
     class: BuiltinErrorClass,
     message: &Val,
-    cause: Val,
+    cause: Cause,
     own_fields: &[Val],
 ) -> wasmtime::Result<Rooted<StructRef>> {
     validate_own_field_count(class, own_fields.len())?;
     let handles = abi(caller)?;
     let name = name_string(caller, class)?;
-    let mut payload_vals = vec![cause, *message, name];
+    let mut payload_vals = vec![cause.value, *message, name];
     payload_vals.extend_from_slice(own_fields);
     let pre = ArrayRefPre::new(&mut *caller, handles.object_fields_type.clone());
     let payload = ArrayRef::new_fixed(&mut *caller, &pre, &payload_vals)?;
     let vtable = class.vtable(&handles).get(&mut *caller);
-    let field_names = class.field_names(&handles).get(&mut *caller);
+    let field_names = instance_field_names(caller, class, &handles, cause.given)?;
     let pre = StructRefPre::new(&mut *caller, class.struct_type(&handles));
     let st = StructRef::new(
         &mut *caller,
@@ -878,6 +952,40 @@ fn construct_struct(
         ],
     )?;
     Ok(st)
+}
+
+/// An instance's field names: the class's shared names, except for its own
+/// optional `cause` name, present when the options gave a cause and otherwise
+/// absent until a store to `cause` marks it.
+fn instance_field_names(
+    caller: &mut Caller<'_, StoreData>,
+    class: BuiltinErrorClass,
+    handles: &crate::runtime::host::HostAbiHandles,
+    cause_given: bool,
+) -> wasmtime::Result<Val> {
+    let shared = match class.field_names(handles).get(&mut *caller) {
+        Val::AnyRef(Some(any)) => any.unwrap_array(&mut *caller)?,
+        other => {
+            return Err(fatal_host_error(format!(
+                "malformed Error field names global {other:?}"
+            )));
+        }
+    };
+    let mut names = Vec::new();
+    for slot in 0..shared.len(&*caller)? {
+        names.push(shared.get(&mut *caller, slot)?);
+    }
+    let cause = names
+        .get_mut(CAUSE_SLOT as usize)
+        .ok_or_else(|| fatal_host_error("Error field names lack `cause`"))?;
+    *cause = super::object::optional_field_name(caller, cause, cause_given)?;
+    let field_names_type = super::super::intrinsic_types::intrinsic_types(&mut *caller)?
+        .field_names
+        .clone();
+    let pre = ArrayRefPre::new(&mut *caller, field_names_type);
+    Ok(Val::AnyRef(Some(
+        ArrayRef::new_fixed(&mut *caller, &pre, &names)?.to_anyref(),
+    )))
 }
 
 fn name_string(
@@ -930,7 +1038,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("Error"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 fields: BTreeMap::from([
                     (
                         "cause".to_string(),
@@ -940,6 +1048,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             readonly: false,
                             optional: true,
                             method: false,
+                            over_prototype: false,
+                            abstract_property: false,
                             doc: doc(
                                 "/** The error that led to this one, passed as `new Error(message, { cause })`; `undefined` when none was. */",
                             ),
@@ -953,6 +1063,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             readonly: false,
                             optional: false,
                             method: false,
+                            over_prototype: false,
+                            abstract_property: false,
                             doc: doc(
                                 "/** The human-readable message passed to `new Error(message)`. */",
                             ),
@@ -966,6 +1078,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             readonly: false,
                             optional: false,
                             method: false,
+                            over_prototype: false,
+                            abstract_property: false,
                             doc: doc(
                                 "/** The error class name. Defaults to `\"Error\"`; subclasses conventionally set `this.name` in their constructor. */",
                             ),
@@ -980,9 +1094,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 constructor_visibility: crate::Visibility::Public,
                 statics: BTreeMap::from([(
                     "isError".to_string(),
-                    MethodSig {
+                    MethodSig { overloads: Vec::new(),
                         optional: false,
-                        generics: Vec::new(),
+                        generics: Default::default(),
                         params: vec![Param::with_default(
                             "value", Type::Unknown, crate::DefaultValue::Undefined,
                         )],
@@ -990,6 +1104,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         predicate: Some(crate::TypePredicate {
                             parameter_index: 0,
                             asserted_type: Type::prelude_error_class(),
+                        kind: crate::PredicateKind::Guard,
                         }),
                         doc: doc(
                             "/**\n * Returns `true` when `value` is an `Error` instance (including subclasses). The static-typed true branch narrows `value` to `Error`.\n * @param value The value to test.\n */",
@@ -1013,9 +1128,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "ErrorOptions".to_string(),
             mangled_name: crate::mangle::prelude("ErrorOptions"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface {
+            kind: TypeKind::Interface { extends: Vec::new(),
                 index: None,
-                generics: Vec::new(),
+                more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::new(),
                 properties: BTreeMap::from([(
                     "cause".to_string(),
@@ -1027,6 +1143,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc("/** The error that led to the new one, stored as its `cause`. */"),
                     },
                 )]),
+                call: None,
+                construct: None,
                 dispatch: crate::Dispatch::VTable,
                 doc: doc(
                     "/** Options for an error constructor, as in `new Error(message, { cause })`. */",
@@ -1042,7 +1160,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("RangeError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -1070,7 +1188,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("QuotaExceededError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -1098,7 +1216,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("TimeoutError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -1120,13 +1238,41 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     );
 
     defs.types.insert(
+        "MissingValueError".to_string(),
+        TypeSymbol {
+            name: "MissingValueError".to_string(),
+            mangled_name: crate::mangle::prelude("MissingValueError"),
+            declaration_span: Span::at(crate::FileId::PRELUDE),
+            kind: TypeKind::Class {
+                generics: Default::default(),
+                // No own fields — `cause`/`message`/`name` are inherited from `Error`.
+                fields: BTreeMap::new(),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::new(),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: message_and_options_params(),
+                constructor_visibility: crate::Visibility::Public,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                extends: Some(crate::ClassExtends::plain(crate::mangle::prelude("Error"))),
+                implements: Vec::new(),
+                doc: doc(
+                    "/** A read found no value (`extends Error`): an array or string index out of range, a key a record does not have, or a regex group that did not take part in the match. Check the read where it happens: `r[k] ?? fallback`, `k in r`, or `a.at(i)`. */",
+                ),
+            },
+        },
+    );
+
+    defs.types.insert(
         "TypeError".to_string(),
         TypeSymbol {
             name: "TypeError".to_string(),
             mangled_name: crate::mangle::prelude("TypeError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -1154,7 +1300,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("PermissionDeniedError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 // Own fields beyond the inherited `cause`/`message`/`name`. BTreeMap
                 // (name) order fixes the payload slots — keep
                 // `BuiltinErrorClass::PermissionDenied.own_fields()` in sync.
@@ -1167,6 +1313,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             readonly: false,
                             optional: false,
                             method: false,
+                            over_prototype: false,
+                            abstract_property: false,
                             doc: doc(
                                 "/** The Package the denied call was attributed to (e.g. `\"main\"`). */",
                             ),
@@ -1180,6 +1328,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             readonly: false,
                             optional: false,
                             method: false,
+                            over_prototype: false,
+                            abstract_property: false,
                             doc: doc(
                                 "/** The denied capability name (e.g. `\"fs.read\"`, `\"http.get\"`). */",
                             ),
@@ -1193,6 +1343,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             readonly: false,
                             optional: false,
                             method: false,
+                            over_prototype: false,
+                            abstract_property: false,
                             doc: doc("/** The policy-supplied denial reason. */"),
                         },
                     ),
@@ -1221,13 +1373,59 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     );
 
     defs.types.insert(
+        "NoAnswerError".to_string(),
+        TypeSymbol {
+            name: "NoAnswerError".to_string(),
+            mangled_name: crate::mangle::prelude("NoAnswerError"),
+            declaration_span: Span::at(crate::FileId::PRELUDE),
+            kind: TypeKind::Class {
+                generics: Default::default(),
+                // Own field beyond the inherited `cause`/`message`/`name`. Keep
+                // `BuiltinErrorClass::NoAnswer.own_fields()` in sync.
+                fields: BTreeMap::from([(
+                    "reason".to_string(),
+                    crate::FieldSig {
+                        ty: no_answer_reason_type(),
+                        visibility: crate::Visibility::Public,
+                        readonly: false,
+                        optional: false,
+                        method: false,
+                        over_prototype: false,
+                        abstract_property: false,
+                        doc: doc(
+                            "/** Why there is no answer: `\"declined\"` (the person said no; `message` holds what they said, if anything), `\"expired\"` (nobody answered before the deadline), or `\"unanswerable\"` (this run cannot ask anyone). */",
+                        ),
+                    },
+                )]),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::new(),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: vec![
+                    Param::new("message", Type::String),
+                    Param::new("reason", no_answer_reason_type()),
+                ],
+                constructor_visibility: crate::Visibility::Public,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                extends: Some(crate::ClassExtends::plain(crate::mangle::prelude("Error"))),
+                implements: Vec::new(),
+                doc: doc(
+                    "/** A question `ask` (`submilli:human`) put to a person got no answer (`extends Error`, `name` = `\"NoAnswerError\"`). Branch on `reason`; for `\"declined\"`, `message` holds what the person said instead. Catch it to carry on without the answer: `catch (e: NoAnswerError)`. */",
+                ),
+            },
+        },
+    );
+
+    defs.types.insert(
         "SyntaxError".to_string(),
         TypeSymbol {
             name: "SyntaxError".to_string(),
             mangled_name: crate::mangle::prelude("SyntaxError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -1255,7 +1453,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("URIError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -1283,7 +1481,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("ReferenceError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -1303,6 +1501,16 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             },
         },
     );
+}
+
+/// `NoAnswerError.reason`: why a question got no answer.
+fn no_answer_reason_type() -> crate::Type {
+    crate::Type::union(
+        crate::runtime::host::NoAnswerReason::ALL
+            .iter()
+            .map(|reason| crate::Type::StringLiteral(reason.as_str().to_string()))
+            .collect(),
+    )
 }
 
 /// The standard error constructor's `(message?, options?)`.
@@ -1340,6 +1548,8 @@ mod tests {
             (BuiltinErrorClass::Error, 1),
             (BuiltinErrorClass::PermissionDenied, 0),
             (BuiltinErrorClass::PermissionDenied, 4),
+            (BuiltinErrorClass::NoAnswer, 0),
+            (BuiltinErrorClass::NoAnswer, 2),
         ] {
             let error = validate_own_field_count(class, invalid).unwrap_err();
             assert!(error.is::<crate::runtime::host::FatalHostError>());

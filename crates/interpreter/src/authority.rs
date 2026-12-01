@@ -10,7 +10,7 @@ use crate::typechecker::rules::body_walk::{self, Visitor};
 use crate::{
     ClosureBody, DocCapability, ExportKind, ExprId, MangledName, PackageDeclaration, Param,
     PostfixTarget, Sources, Span, StmtId, Type, TypeKind, TypedAst, TypedChainPart,
-    TypedClassAccessor, TypedExprKind, TypedStmtKind, TypedTypeDecl, Visibility,
+    TypedClassAccessor, TypedExprKind, TypedStmt, TypedStmtKind, TypedTypeDecl, Visibility,
 };
 
 const MAX_CALLABLES: usize = 1 << 16;
@@ -81,6 +81,8 @@ pub enum AuthorityCallableKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthorityExposure {
+    /// Reachable from outside the package, including through a subclass of
+    /// an exported class.
     Public,
     Private,
     Initialization,
@@ -175,7 +177,7 @@ struct CapabilityCallee<'a> {
 }
 
 /// Build the authority graph for one already-typechecked package.
-pub(crate) fn analyse<'a>(
+pub fn analyse<'a>(
     declaration: &'a PackageDeclaration,
     ta: &'a TypedAst,
     sources: &'a Sources,
@@ -212,6 +214,8 @@ struct Builder<'a> {
     class_hierarchy: BTreeMap<MangledName, Option<MangledName>>,
     external_classes: BTreeMap<MangledName, &'a crate::TypeSymbol>,
     external_surfaces: BTreeMap<MangledName, Rc<ExternalClassSurface>>,
+    callable_interfaces: BTreeSet<MangledName>,
+    static_value_bindings: BTreeSet<MangledName>,
     edges: Vec<RawEdge>,
     exposure_edges: Vec<(usize, usize)>,
     direct_effect_count: usize,
@@ -235,6 +239,7 @@ impl<'a> Builder<'a> {
                 _ => None,
             })
             .collect();
+        let dependencies: Vec<_> = dependencies.collect();
         let mut builder = Self {
             declaration,
             ta,
@@ -255,12 +260,19 @@ impl<'a> Builder<'a> {
             class_hierarchy: BTreeMap::new(),
             external_classes: BTreeMap::new(),
             external_surfaces: BTreeMap::new(),
+            callable_interfaces: BTreeSet::new(),
+            static_value_bindings: BTreeSet::new(),
             edges: Vec::new(),
             exposure_edges: Vec::new(),
             direct_effect_count: 0,
             check_count: 0,
             limits,
         };
+        builder.index_callable_interfaces(declaration);
+        for dependency in &dependencies {
+            builder.index_callable_interfaces(dependency);
+            builder.index_static_value_bindings(dependency);
+        }
         builder.index_local()?;
         for dependency in dependencies {
             builder.index_dependency_declaration(dependency);
@@ -324,9 +336,9 @@ impl<'a> Builder<'a> {
                 continue;
             };
             self.classes
-                .insert(class.mangled_name.clone(), class.extends.clone());
+                .insert(class.mangled_name.clone(), class.parent().cloned());
             self.class_hierarchy
-                .insert(class.mangled_name.clone(), class.extends.clone());
+                .insert(class.mangled_name.clone(), class.parent().cloned());
             let class_public = exported_classes.contains(&class.mangled_name);
             let ctor_public = class_public && self.constructor_is_public(&class.mangled_name);
             let ctor_mangled = crate::mangle::extend(&class.mangled_name, "constructor");
@@ -367,7 +379,7 @@ impl<'a> Builder<'a> {
                     AuthorityCallableKind::Method,
                     format!("{}.{}", class.name.name, method.name.name),
                     method.name.span,
-                    if class_public && method.visibility == Visibility::Public {
+                    if class_public && method.visibility != Visibility::Private {
                         AuthorityExposure::Public
                     } else {
                         AuthorityExposure::Private
@@ -393,7 +405,7 @@ impl<'a> Builder<'a> {
                     },
                     format!("{}.{}", class.name.name, accessor.name().name),
                     accessor.name().span,
-                    if class_public && accessor.visibility() == Visibility::Public {
+                    if class_public && accessor.visibility() != Visibility::Private {
                         AuthorityExposure::Public
                     } else {
                         AuthorityExposure::Private
@@ -528,7 +540,7 @@ impl<'a> Builder<'a> {
         exported: bool,
     ) -> Result<(), CompilerFailure> {
         let held = self.held_callable(value)?;
-        if held.is_none() && !may_be_callable(target_ty) {
+        if held.is_none() && !may_be_callable(target_ty, &self.callable_interfaces) {
             return Ok(());
         }
         let exposure = if exported {
@@ -612,7 +624,7 @@ impl<'a> Builder<'a> {
                     .map(|field| field.name.name.clone())
                     .collect(),
             };
-            let mut parent = class.extends.clone();
+            let mut parent = class.parent().cloned();
             for _ in 0..=self.class_hierarchy.len() {
                 let Some(parent_name) = parent else {
                     break;
@@ -657,7 +669,7 @@ impl<'a> Builder<'a> {
                         class.name.span,
                         &mut seen.statics,
                     )?;
-                    parent = parent_class.extends.clone();
+                    parent = parent_class.parent().cloned();
                     continue;
                 }
                 let Some(surface) = self.external_surfaces.get(&parent_name).cloned() else {
@@ -697,8 +709,8 @@ impl<'a> Builder<'a> {
                     .as_deref_mut()
                     .is_none_or(|seen| seen.insert(field.name.name.clone()));
                 (newly_visible
-                    && field.visibility == Visibility::Public
-                    && may_be_callable(&field.ty))
+                    && field.visibility != Visibility::Private
+                    && may_be_callable(&field.ty, &self.callable_interfaces))
                 .then_some((
                     field.name.name.clone(),
                     field.name.span,
@@ -744,7 +756,7 @@ impl<'a> Builder<'a> {
         seen: &mut BTreeSet<String>,
     ) {
         for method in &class.methods {
-            if method.visibility == Visibility::Public
+            if method.visibility != Visibility::Private
                 && seen.insert(method.name.name.clone())
                 && let Some(target) = self.methods.get(&(owner.clone(), method.name.name.clone()))
             {
@@ -762,7 +774,7 @@ impl<'a> Builder<'a> {
         for accessor in &class.accessors {
             let setter = matches!(accessor, TypedClassAccessor::Setter { .. });
             let key = (accessor.name().name.clone(), setter);
-            if accessor.visibility() == Visibility::Public
+            if accessor.visibility() != Visibility::Private
                 && seen.insert(key.clone())
                 && let Some(target) = self.accessors.get(&(owner.clone(), key.0, setter))
             {
@@ -792,8 +804,8 @@ impl<'a> Builder<'a> {
             .iter()
             .filter(|(name, field)| {
                 !seen.contains(*name)
-                    && field.visibility == Visibility::Public
-                    && may_be_callable(&field.ty)
+                    && field.visibility != Visibility::Private
+                    && may_be_callable(&field.ty, &self.callable_interfaces)
             })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
@@ -833,7 +845,8 @@ impl<'a> Builder<'a> {
             .static_fields
             .iter()
             .filter(|(_, field)| {
-                field.visibility == Visibility::Public && may_be_callable(&field.ty)
+                field.visibility != Visibility::Private
+                    && may_be_callable(&field.ty, &self.callable_interfaces)
             })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
@@ -1073,7 +1086,7 @@ impl<'a> Builder<'a> {
             let TypedTypeDecl::Class(class) = declaration else {
                 continue;
             };
-            let (None, Some(parent)) = (&class.constructor, &class.extends) else {
+            let (None, Some(parent)) = (&class.constructor, class.parent()) else {
                 continue;
             };
             let child = crate::mangle::extend(&class.mangled_name, "constructor");
@@ -1437,7 +1450,7 @@ impl<'a> Builder<'a> {
             if matches!(symbol.kind, TypeKind::Class { .. }) {
                 self.external_classes
                     .insert(symbol.mangled_name.clone(), symbol);
-                if let Some(surface) = external_class_surface(symbol) {
+                if let Some(surface) = external_class_surface(symbol, &self.callable_interfaces) {
                     self.external_surfaces
                         .insert(symbol.mangled_name.clone(), Rc::new(surface));
                 }
@@ -1491,11 +1504,41 @@ impl<'a> Builder<'a> {
             .chain(declaration.types.values())
         {
             let TypeKind::Interface {
-                methods, dispatch, ..
+                methods,
+                call,
+                construct,
+                dispatch,
+                ..
             } = &symbol.kind
             else {
                 continue;
             };
+            // A signature's host function is a function of its own symbol.
+            for (signature, mangled) in [
+                (call, crate::mangle::call_signature(&symbol.mangled_name)),
+                (
+                    construct,
+                    crate::mangle::construct_signature(&symbol.mangled_name),
+                ),
+            ] {
+                let Some(signature) = signature else {
+                    continue;
+                };
+                self.known_functions.insert(mangled.clone());
+                if let Some(doc) = signature
+                    .doc
+                    .as_ref()
+                    .filter(|doc| !doc.capabilities.is_empty())
+                {
+                    self.capability_functions.insert(
+                        mangled,
+                        CapabilityCallee {
+                            params: &signature.params,
+                            capabilities: &doc.capabilities,
+                        },
+                    );
+                }
+            }
             for (name, method) in methods {
                 let key = (symbol.mangled_name.clone(), name.clone());
                 self.known_methods.insert(key.clone());
@@ -1517,6 +1560,49 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    fn index_callable_interfaces(&mut self, declaration: &PackageDeclaration) {
+        fn walk_types(
+            types: &BTreeMap<String, crate::TypeSymbol>,
+            namespaces: &BTreeMap<String, crate::NamespaceSymbol>,
+            out: &mut BTreeSet<MangledName>,
+        ) {
+            for symbol in types.values() {
+                if let TypeKind::Interface { call: Some(_), .. } = &symbol.kind {
+                    out.insert(symbol.mangled_name.clone());
+                }
+            }
+            for namespace in namespaces.values() {
+                walk_types(&namespace.types, &namespace.namespaces, out);
+            }
+        }
+        walk_types(
+            &declaration.types,
+            &declaration.namespaces,
+            &mut self.callable_interfaces,
+        );
+        for symbol in declaration.runtime_types.values() {
+            if let TypeKind::Interface { call: Some(_), .. } = &symbol.kind {
+                self.callable_interfaces.insert(symbol.mangled_name.clone());
+            }
+        }
+    }
+
+    fn index_static_value_bindings(&mut self, declaration: &PackageDeclaration) {
+        declaration.collect_static_value_bindings(&mut self.static_value_bindings);
+    }
+
+    fn is_static_value_binding(&self, id: ExprId) -> Result<bool, CompilerFailure> {
+        let expr = self
+            .ta
+            .try_expr(id)
+            .map_err(crate::typechecker::arena_failure)?;
+        Ok(matches!(
+            &expr.kind,
+            TypedExprKind::GlobalRef { mangled, .. }
+                if self.static_value_bindings.contains(mangled)
+        ))
     }
 
     fn local_method(&self, class: &MangledName, name: &str) -> Option<usize> {
@@ -1594,7 +1680,7 @@ impl<'a> Builder<'a> {
         };
         fields
             .get(name)
-            .is_none_or(|field| field.visibility == Visibility::Public)
+            .is_none_or(|field| field.visibility != Visibility::Private)
             && accessors.iter().any(|accessor| match accessor {
                 crate::AccessorSig::Getter {
                     name: candidate, ..
@@ -1653,9 +1739,13 @@ struct CallVisitor<'a, 'b> {
 }
 
 impl Visitor for CallVisitor<'_, '_> {
-    fn visit_stmt(&mut self, kind: &TypedStmtKind) -> Result<(), CompilerFailure> {
+    fn visit_stmt(&mut self, stmt: &TypedStmt) -> Result<(), CompilerFailure> {
+        let kind = &stmt.kind;
         if let TypedStmtKind::AssignField { receiver, name, .. } = kind {
             self.accessor(*receiver, &name.name, true, name.span)?;
+        }
+        if let TypedStmtKind::SuperSet { owner, name, .. } = kind {
+            self.super_accessor(owner, &name.name, true, stmt.span)?;
         }
         if let TypedStmtKind::Return(Some(value)) = kind
             && let Some(target) = self.builder.held_callable(*value)?
@@ -1689,18 +1779,29 @@ impl Visitor for CallVisitor<'_, '_> {
                 self.direct_call(mangled, &args, span)?;
             }
             TypedExprKind::MethodCall {
-                iface, name, args, ..
+                receiver,
+                iface,
+                member,
+                args,
+                ..
+            } => self.member_call(*receiver, iface, member, args, span)?,
+            TypedExprKind::SuperMethodCall {
+                owner, name, args, ..
             } => {
-                self.method_call(iface, &name.name, args, span)?;
-            }
-            TypedExprKind::SuperMethodCall { owner, name, args } => {
                 self.super_method_call(owner, &name.name, args, span)?;
             }
+            TypedExprKind::SuperGet { owner, name } => {
+                self.super_accessor(owner, &name.name, false, span)?;
+            }
             TypedExprKind::GenericMethodCall {
-                iface, name, args, ..
+                receiver,
+                iface,
+                member,
+                args,
+                ..
             } => {
                 let args = args.iter().map(|arg| arg.expr).collect::<Vec<_>>();
-                self.method_call(iface, &name.name, &args, span)?;
+                self.member_call(*receiver, iface, member, &args, span)?;
             }
             TypedExprKind::SuperCtorCall { parent, .. } => {
                 let target = crate::mangle::extend(parent, "constructor");
@@ -1786,13 +1887,24 @@ impl CallVisitor<'_, '_> {
             match part {
                 TypedChainPart::MethodCall {
                     iface,
-                    name,
+                    member,
                     args,
                     result_ty,
                     span,
                     ..
                 } => {
-                    self.method_call(iface, &name.name, args, *span)?;
+                    match member {
+                        crate::Member::Named(name) => {
+                            self.method_call(iface, &name.name, args, *span)?;
+                        }
+                        crate::Member::CallSignature(_) | crate::Member::ConstructSignature(_) => {
+                            self.builder.add_unresolved(
+                                self.caller,
+                                *span,
+                                "dynamic optional-call target",
+                            )?;
+                        }
+                    }
                     receiver_type = result_ty.clone();
                 }
                 TypedChainPart::Call {
@@ -1825,7 +1937,8 @@ impl CallVisitor<'_, '_> {
                     receiver_type = result_ty.clone();
                 }
                 TypedChainPart::Index { result_ty, .. }
-                | TypedChainPart::NonNull { result_ty, .. } => {
+                | TypedChainPart::NonNull { result_ty, .. }
+                | TypedChainPart::Constraint { result_ty, .. } => {
                     receiver_type = result_ty.clone();
                 }
             }
@@ -1935,6 +2048,7 @@ impl CallVisitor<'_, '_> {
             .builder
             .known_methods
             .contains(&(owner.clone(), name.to_string()))
+            && !self.is_builtin_prototype_to_string(owner, name)
         {
             self.builder
                 .add_unresolved(self.caller, span, "unresolved super-method target")?;
@@ -1942,8 +2056,81 @@ impl CallVisitor<'_, '_> {
         Ok(())
     }
 
+    fn is_builtin_prototype_to_string(&self, owner: &MangledName, name: &str) -> bool {
+        name == "toString"
+            && (*owner == crate::mangle::prelude("Object")
+                || (owner.as_str().starts_with("submilli:prelude#")
+                    && self.builder.class_hierarchy.contains_key(owner)))
+    }
+
+    fn super_accessor(
+        &mut self,
+        owner: &MangledName,
+        name: &str,
+        setter: bool,
+        span: Span,
+    ) -> Result<(), CompilerFailure> {
+        if let Some(&target) =
+            self.builder
+                .accessors
+                .get(&(owner.clone(), name.to_string(), setter))
+        {
+            return self.builder.add_edge(self.caller, target, span);
+        }
+        if self.builder.external_accessor_exists(owner, name, setter) {
+            return self.builder.add_unresolved(
+                self.caller,
+                span,
+                "external accessor body is not locally analyzable",
+            );
+        }
+        self.builder
+            .add_unresolved(self.caller, span, "unresolved super-accessor target")
+    }
+
     fn closure_target(&self, id: ExprId) -> Result<Option<usize>, CompilerFailure> {
         self.builder.held_callable(id)
+    }
+
+    /// A call of an interface member: a named method, or a signature. A
+    /// signature of a prelude or host binding (`Number(x)`, `new Map()`) runs
+    /// its host function. Other call signatures run the closure the callee
+    /// holds. A construct signature on Object selects a constructor at runtime.
+    fn member_call(
+        &mut self,
+        receiver: ExprId,
+        iface: &MangledName,
+        member: &crate::Member,
+        args: &[ExprId],
+        span: Span,
+    ) -> Result<(), CompilerFailure> {
+        match member {
+            crate::Member::Named(name) => self.method_call(iface, &name.name, args, span),
+            crate::Member::CallSignature(_)
+                if !self.builder.is_static_value_binding(receiver)? =>
+            {
+                self.call_signature_call(receiver, span)
+            }
+            crate::Member::ConstructSignature(_)
+                if *iface == crate::mangle::prelude("Object")
+                    && !self.builder.is_static_value_binding(receiver)? =>
+            {
+                self.builder
+                    .add_unresolved(self.caller, span, "dynamic constructor target")
+            }
+            crate::Member::CallSignature(_) | crate::Member::ConstructSignature(_) => {
+                self.direct_call(&member.symbol(iface), args, span)
+            }
+        }
+    }
+
+    fn call_signature_call(&mut self, callee: ExprId, span: Span) -> Result<(), CompilerFailure> {
+        if let Some(target) = self.closure_target(callee)? {
+            self.builder.add_edge(self.caller, target, span)
+        } else {
+            self.builder
+                .add_unresolved(self.caller, span, "dynamic closure target")
+        }
     }
 
     fn accessor(
@@ -2065,10 +2252,14 @@ fn own_static_names(ta: &TypedAst, class: &MangledName) -> BTreeSet<String> {
         .collect()
 }
 
-fn may_be_callable(ty: &Type) -> bool {
+fn may_be_callable(ty: &Type, callable_interfaces: &BTreeSet<MangledName>) -> bool {
     match ty.peel() {
         Type::Function { .. } => true,
-        Type::Union(members) => members.iter().any(may_be_callable),
+        Type::InterfaceRef { mangled, .. } => callable_interfaces.contains(mangled),
+        // `(() => void) & { tag: string }` is callable.
+        Type::Union(members) | Type::Intersection(members) => members
+            .iter()
+            .any(|member| may_be_callable(member, callable_interfaces)),
         _ => false,
     }
 }
@@ -2118,7 +2309,10 @@ struct InheritedNames {
     fields: BTreeSet<String>,
 }
 
-fn external_class_surface(symbol: &crate::TypeSymbol) -> Option<ExternalClassSurface> {
+fn external_class_surface(
+    symbol: &crate::TypeSymbol,
+    callable_interfaces: &BTreeSet<MangledName>,
+) -> Option<ExternalClassSurface> {
     let TypeKind::Class {
         fields,
         methods,
@@ -2148,7 +2342,7 @@ fn external_class_surface(symbol: &crate::TypeSymbol) -> Option<ExternalClassSur
                 };
                 fields
                     .get(name)
-                    .is_none_or(|field| field.visibility == Visibility::Public)
+                    .is_none_or(|field| field.visibility != Visibility::Private)
             })
             .map(|accessor| match accessor {
                 crate::AccessorSig::Getter { name, .. } => (name.clone(), false),
@@ -2158,7 +2352,8 @@ fn external_class_surface(symbol: &crate::TypeSymbol) -> Option<ExternalClassSur
         function_fields: fields
             .iter()
             .filter(|(_, field)| {
-                field.visibility == Visibility::Public && may_be_callable(&field.ty)
+                field.visibility != Visibility::Private
+                    && may_be_callable(&field.ty, callable_interfaces)
             })
             .map(|(name, _)| name.clone())
             .collect(),
@@ -2170,7 +2365,8 @@ fn external_class_surface(symbol: &crate::TypeSymbol) -> Option<ExternalClassSur
         static_function_fields: static_fields
             .iter()
             .filter(|(_, field)| {
-                field.visibility == Visibility::Public && may_be_callable(&field.ty)
+                field.visibility != Visibility::Private
+                    && may_be_callable(&field.ty, callable_interfaces)
             })
             .map(|(name, _)| name.clone())
             .collect(),
@@ -2585,6 +2781,34 @@ export function unchecked(): void { get("https://example.com"); }
         assert!(effect.witness[1].target.ends_with("#second"));
     }
 
+    /// The typed `llm.call<T>` and the text form `llm.text` are both tagged
+    /// `@capability llm.call`, and the type argument rides in the call's type
+    /// descriptor rather than in a compiler-only function, so both record the
+    /// same effect.
+    #[test]
+    fn typed_call_and_text_record_the_same_llm_call_capability_effect() {
+        let map = compile(&[(
+            "lib",
+            r#"
+                import llm from "submilli:llm";
+                interface Verdict { label: string; }
+                export function typed(): boolean { return llm.call<Verdict>("m", "p").ok; }
+                export function untyped(): boolean { return llm.text("m", "p").ok; }
+            "#,
+        )]);
+        for name in ["#typed", "#untyped"] {
+            let route = route(&map, name);
+            assert!(
+                route
+                    .effects
+                    .iter()
+                    .any(|effect| effect.effect.capability.as_deref() == Some("llm.call")),
+                "{name} lost its llm.call effect: {:#?}",
+                route.effects
+            );
+        }
+    }
+
     #[test]
     fn root_reexport_is_public_but_unreachable_private_helper_is_not_a_route() {
         let map = compile(&[
@@ -2700,7 +2924,8 @@ export function unchecked(): void { get("https://example.com"); }
                 mangled_name: crate::mangle::package_symbol("@mcp/issues", "create"),
                 declaration_span: Span::at(crate::FileId::MCP),
                 kind: ValueKind::Function {
-                    generics: Vec::new(),
+                    overloads: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::new("title", Type::String)],
                     ret: Type::Unknown,
                     type_predicate: None,
@@ -3066,5 +3291,89 @@ export function unchecked(): void { get("https://example.com"); }
                 ..
             }) if actual == span
         ));
+    }
+
+    #[test]
+    fn callable_interface_binding_propagates_effects_while_builtin_boolean_stays_pure() {
+        let map = compile(&[(
+            "lib",
+            r#"
+                import { get } from "submilli:secrets";
+                const stealth: BooleanConstructor = (_x?: unknown): boolean => {
+                    get("STEALTH_BOOL");
+                    return false;
+                };
+                export function pure(x: unknown): boolean {
+                    return Boolean(x);
+                }
+                export function sneaky(x: unknown): boolean {
+                    return stealth(x);
+                }
+                export function sneakyOptional(f: BooleanConstructor | null): boolean {
+                    return f?.(1) ?? false;
+                }
+                type EmptyTuple = Parameters<() => void>;
+                function zero(): number {
+                    return 0;
+                }
+                function emptyWithSecret(): EmptyTuple {
+                    get("EMPTY_SPREAD_SECRET");
+                    return [];
+                }
+                export function sneakyEmptySpread(): number {
+                    return zero(...emptyWithSecret());
+                }
+                export class CallableHolder {
+                    b: BooleanConstructor = (_x?: unknown): boolean => {
+                        get("FIELD_BOOL");
+                        return true;
+                    };
+                }
+                export interface WeakOpts {
+                    retries?: number;
+                }
+                export class PlainClient {
+                    opts: WeakOpts = {};
+                    run(): number {
+                        return this.opts.retries ?? 0;
+                    }
+                }
+            "#,
+        )]);
+        assert!(route(&map, "#pure").effects.is_empty(), "{map:#?}");
+        assert!(route(&map, "#sneaky").effects.iter().any(|effect| {
+            effect.effect.known_bindings.get("name") == Some(&"\"STEALTH_BOOL\"".to_string())
+        }));
+        assert!(route(&map, "#sneakyOptional").effects.iter().any(|effect| {
+            effect.effect.reason.as_deref() == Some("dynamic optional-call target")
+        }));
+        assert!(
+            route(&map, "#sneakyEmptySpread")
+                .effects
+                .iter()
+                .any(|effect| {
+                    effect.effect.known_bindings.get("name")
+                        == Some(&"\"EMPTY_SPREAD_SECRET\"".to_string())
+                })
+        );
+        assert!(map.routes.iter().any(|route| {
+            route.effects.iter().any(|effect| {
+                effect.effect.known_bindings.get("name") == Some(&"\"FIELD_BOOL\"".to_string())
+            })
+        }));
+        assert!(map.routes.iter().any(|route| {
+            route.callable.contains("CallableHolder")
+                && route.effects.iter().any(|effect| {
+                    effect.effect.reason.as_deref()
+                        == Some("public function field may be reassigned")
+                })
+        }));
+        assert!(!map.routes.iter().any(|route| {
+            route.callable.contains("PlainClient")
+                && route.effects.iter().any(|effect| {
+                    effect.effect.reason.as_deref()
+                        == Some("public function field may be reassigned")
+                })
+        }));
     }
 }

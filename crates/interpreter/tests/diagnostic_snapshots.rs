@@ -120,7 +120,7 @@ fn b2_intrinsic_arity_lifts_signature() {
 
 #[test]
 fn b2_number_coercion_type_mismatch_lifts_signature() {
-    insta::assert_snapshot!(render_inside_main("  let x = Number(42);"));
+    insta::assert_snapshot!(render_inside_main("  let x = Number(null);"));
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn b4_missing_main_help() {
 
 #[test]
 fn b4_let_missing_initializer_help() {
-    insta::assert_snapshot!(render_inside_main("  let x: number;"));
+    insta::assert_snapshot!(render_inside_main("  let x: number;\n  console.log(x);"));
 }
 
 #[test]
@@ -421,4 +421,28 @@ function main(): void {
 }
 ";
     insta::assert_snapshot!(render_all(source));
+}
+
+#[test]
+fn regex_group_reads_are_strings() {
+    for read in [
+        "match[1]",
+        "match[-1]",
+        "match[\"1\"]",
+        "match[index]",
+        "match[0 + 0]",
+        "match?.[1]",
+    ] {
+        let output = render_all(&format!(
+            "function read(match: RegExpExecArray, index: number): string {{\n  return {read};\n}}\nfunction main(): void {{}}\n"
+        ));
+        assert!(!output.contains("error"), "{read}: {output}");
+    }
+}
+
+#[test]
+fn record_read_unrelated_undefined_keeps_existing_help() {
+    insta::assert_snapshot!(render_all(
+        "function read(v: { x: number } | undefined): void {\n  console.log(v.x);\n}\nfunction main(): void {}\n"
+    ));
 }

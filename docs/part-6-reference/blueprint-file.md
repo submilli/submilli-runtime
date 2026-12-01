@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "d281b55ddd833f4ee25f911cba4f5dd458d6630c448ea986e66b3084b215750a"
+  contentHash: "0535e6b18dca68653b821e5d4be24b13f7a672023757bde24e857760a90609af"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -24,6 +24,7 @@ errors that refuse a file when it is linted or registered.
 | [`allow_insecure_http`](#allow_insecure_http) | boolean | no | `false` |
 | [`idle_timeout`](#idle_timeout) | duration | no | `24h` |
 | [`tool_call_timeout`](#tool_call_timeout) | duration | no | `10m` |
+| [`approval_timeout`](#approval_timeout) | duration | no | the server's `approval_timeout`, `24h` by default |
 | [`vfs`](#vfs) | mode name or map | no | `ephemeral` |
 | [`secrets`](#secrets) | map | no | empty |
 | [`variables`](#variables) | map | no | empty |
@@ -45,7 +46,7 @@ refused. The same rule applies to MCP and auth-proxy header maps,
 auth-proxy query maps, and paths in `vfs.mounts`.
 
 ```text
-error: case.yaml: blueprint parse error: unknown field `permision`, expected one of `kind`, `name`, `allow_insecure_http`, `idle_timeout`, `tool_call_timeout`, `vfs`, `secrets`, `variables`, `packages`, `auth_proxy`, `git`, `default`, `permissions`, `mcp`, `llm`, `embedding` at line 3 column 1
+error: case.yaml: blueprint parse error: unknown field `permision`, expected one of `kind`, `name`, `allow_insecure_http`, `idle_timeout`, `tool_call_timeout`, `approval_timeout`, `vfs`, `secrets`, `variables`, `packages`, `auth_proxy`, `git`, `default`, `permissions`, `mcp`, `llm`, `embedding` at line 3 column 1
 ```
 
 ```text
@@ -224,6 +225,20 @@ restart starts a fresh timeout when it reconstructs an unresolved call. A
 committed timeout replays as `TimeoutError` and later calls still fail without
 waiting. See
 [Application tools](/docs/reference/http-api#application-tools).
+
+## approval_timeout
+
+| | |
+| --- | --- |
+| Type | duration, a whole number followed by `s`, `m` or `h`, longer than `0s` |
+| Default | the server's [`approval_timeout`](/docs/reference/server-settings), `24h` by default |
+
+How long a call an `ask-human` or `ask-admin` rule matches waits for the
+person's or an administrator's decision. With none in time, the call throws
+`PermissionDeniedError` with `source` `human` or `admin`, and later calls
+still wait. The time a run waits does not count against
+`max_execution_time`. As with `tool_call_timeout`, the bound applies per
+attempt of a durable run. See [Approvals](/docs/reference/permissions#approvals).
 
 ## vfs
 
@@ -596,10 +611,11 @@ error: case.yaml: invalid git config: must be nonempty and contain no control ch
 | Default | `deny` |
 
 The action for a capability check that no [`permissions`](#permissions)
-rule matches.
+rule matches. `ask-human` is accepted as a deprecated spelling of `deny`,
+and `blueprint lint` warns about it. `ask-admin` is refused.
 
 ```text
-error: case.yaml: blueprint parse error: default: unknown variant `block`, expected one of … at line 2 column 10
+error: case.yaml: blueprint parse error: default: unknown variant `block`, expected `deny` or `allow` at line 2 column 10
 ```
 
 ## permissions
@@ -612,7 +628,7 @@ program, or a Package name for that Package's own calls.
 | `name` | string, non-empty | no |
 | `capability` | string, non-empty | yes |
 | `filter` | filter expression | no |
-| `action` | `allow`, `deny` | yes |
+| `action` | `allow`, `deny`, `ask-human`, `ask-admin` | yes |
 
 `name` is an optional label for the rule. It must be unique within a caller's
 list (`blueprint lint` reports a repeat as an error). It gives the rule a
@@ -729,6 +745,7 @@ name `llm.models()` returns.
 | `context_window` | non-negative integer | no | unknown | Returned by `models()` as `contextWindow` |
 | `output_reserve` | non-negative integer | no | 64,000 reserved, no output cap sent | Output tokens per prompt |
 | `description` | string | no | none | One line of at most 512 characters, with no control or invisible formatting characters. Returned by `models()` |
+| `pricing` | [pricing](#model-pricing) | no | the built-in price, if any | Dollars per million tokens: `input` and `output`, and optionally `cache_read` and `cache_write` |
 
 `output_reserve` is counted against the run's and the server's token budgets
 for each prompt, with the prompt's estimated size, before the prompt is
@@ -755,6 +772,29 @@ model:
 ```text
 error: case.yaml: invalid llm config: caller 'main': permission filter names undeclared llm model 'gpt-9'; declare it under 'llm.models:' or filter on one of: m
 ```
+
+### Model pricing
+
+`pricing` sets what a model costs, in US dollars per million tokens, for the
+[run cost](/docs/reference/http-api#run-cost). An LLM model takes `input` and
+`output`, and optionally `cache_read` and `cache_write`, which default to
+`input`. An embedding model takes `input`. Amounts are decimals with at most 12
+places.
+
+```yaml title="blueprint.yaml (fragment)"
+llm:
+  models:
+    claude-sonnet-4-6:
+      provider: anthropic
+      pricing: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 }
+```
+
+A model without `pricing` takes its price from the built-in list, which holds
+list prices for exact model ids of the `anthropic`, `openai` and `google` LLM
+providers and the `openai`, `google` and `voyage` embedding providers. The list applies only to a
+provider with no `base_url`: behind a gateway or a compatible server, the same
+model id can cost something else. A model neither prices is reported with its
+usage and no amount.
 
 ## embedding
 
@@ -829,6 +869,7 @@ returns. Every field except `provider`, `model`, and `dimensions` is optional.
 | `description` | string | no | none | One line; at most 512 characters; no control or invisible formatting characters. Returned by `models()` |
 | `query_prompt_name` | string | no | none | `huggingface` with a `base_url` only; 1 to 128 printable characters. The prompt applied to queries |
 | `document_prompt_name` | string | no | none | `huggingface` with a `base_url` only; same limits. The prompt applied to documents |
+| `pricing` | [pricing](#model-pricing) | no | the built-in price, if any | `input`: dollars per million input tokens |
 
 Prompt names are refused on Hugging Face shared hosting (a provider without
 a `base_url`), because the shared router might truncate the text it prefixes

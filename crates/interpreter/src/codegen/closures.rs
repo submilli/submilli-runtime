@@ -38,7 +38,7 @@ use crate::codegen::intrinsics::IntrinsicTypeIndices;
 use crate::codegen::symbol_table::SymbolTable;
 use crate::{
     CapturedVar, ClosureBody, Dispatch, ExprId, Shape, Type, TypeKind, TypedAst, TypedParam,
-    ValueKind, ValueSymbol,
+    ValueSymbol,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -78,6 +78,8 @@ pub fn classify(sig: &Type) -> Result<ClosureSig, crate::compiler_error::Compile
 #[derive(Clone, Debug)]
 pub struct ClosureMeta {
     pub this_type: Option<Type>,
+    /// The closure's own type parameters, bound per call (`generic_binding`).
+    pub generics: crate::GenericParameters,
     pub self_name: Option<crate::Ident>,
     pub runtime_generics: Vec<String>,
     pub expr_id: ExprId,
@@ -99,18 +101,24 @@ pub fn collect_from_dependencies<'a>(
 ) -> Result<Vec<ClosureSig>, crate::compiler_error::CompilerFailure> {
     let mut out: Vec<ClosureSig> = Vec::new();
     for value_sym in values {
-        let ValueKind::Function { params, ret, .. } = &value_sym.kind else {
+        let Some(signatures) = value_sym.kind.function_signatures() else {
             continue;
         };
-        for p in params {
-            walk_type(&p.ty, &mut out)?;
+        for sig in signatures {
+            for p in &sig.params {
+                walk_type(&p.ty, &mut out)?;
+            }
+            walk_type(&sig.ret, &mut out)?;
         }
-        walk_type(ret, &mut out)?;
     }
     for shape in shapes {
         match shape {
-            crate::Shape::Object { fields, index } => {
-                if let Some(index) = index {
+            crate::Shape::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     walk_type(&index.value, &mut out)?;
                 }
                 for f in fields.values() {
@@ -141,12 +149,14 @@ pub fn collect_from_dependencies<'a>(
         {
             if *dispatch == Dispatch::VTable {
                 for (name, sig) in methods {
-                    if usage.is_interface_member_used(ty_sym, name) {
-                        dispatched_member_sigs(
-                            sig.params.iter().map(|p| &p.ty),
-                            &sig.ret,
-                            &mut out,
-                        )?;
+                    for sig in sig.signatures() {
+                        if usage.is_interface_member_used(ty_sym, name) {
+                            dispatched_member_sigs(
+                                sig.params.iter().map(|p| &p.ty),
+                                &sig.ret,
+                                &mut out,
+                            )?;
+                        }
                     }
                 }
                 for (name, prop) in properties {
@@ -156,8 +166,14 @@ pub fn collect_from_dependencies<'a>(
                 }
             } else {
                 for (name, sig) in methods {
-                    if usage.is_interface_member_used(ty_sym, name) {
-                        walk_signature_types(sig.params.iter().map(|p| &p.ty), &sig.ret, &mut out)?;
+                    for sig in sig.signatures() {
+                        if usage.is_interface_member_used(ty_sym, name) {
+                            walk_signature_types(
+                                sig.params.iter().map(|p| &p.ty),
+                                &sig.ret,
+                                &mut out,
+                            )?;
+                        }
                     }
                 }
                 for (name, prop) in properties {
@@ -182,7 +198,7 @@ pub fn collect_from_dependencies<'a>(
             // type to exist here even though the closure itself is built in
             // the producing package.
             for sig in methods.values() {
-                if sig.generics.is_empty() {
+                for sig in sig.signatures() {
                     dispatched_member_sigs(sig.params.iter().map(|p| &p.ty), &sig.ret, &mut out)?;
                 }
             }
@@ -224,17 +240,38 @@ pub fn class_member_sigs(
             walk_type(&p.ty, &mut out)?;
         }
         for method in &class.methods {
-            if method.generics.is_empty() {
-                dispatched_member_sigs(
-                    method.params.iter().map(|p| &p.ty),
-                    &method.return_type,
-                    &mut out,
-                )
-                .map_err(|error| error.with_span(method.name.span))?;
-            }
+            dispatched_member_sigs(
+                method.params.iter().map(|p| &p.ty),
+                &method.return_type,
+                &mut out,
+            )
+            .map_err(|error| error.with_span(method.name.span))?;
         }
         class_accessor_sigs(&class.accessors, &mut out)?;
-        inherited_dependency_sigs(class.extends.clone(), dependencies, &mut out)?;
+        inherited_dependency_sigs(class.parent().cloned(), dependencies, &mut out)?;
+    }
+    // A generic class method in a dependency can reach a consumer behind an
+    // interface or erased value without the consumer naming its overriding
+    // subclass; register its closure shape so generic rebinding (`closure_coercions`
+    // and `generic_binding`) recognizes its runtime arity.
+    for declaration in dependencies {
+        for symbol in declaration
+            .runtime_types
+            .values()
+            .chain(declaration.types.values())
+        {
+            if let TypeKind::Class { methods, .. } = &symbol.kind {
+                for sig in methods.values().filter(|sig| !sig.generics.is_empty()) {
+                    for sig in sig.signatures() {
+                        dispatched_member_sigs(
+                            sig.params.iter().map(|p| &p.ty),
+                            &sig.ret,
+                            &mut out,
+                        )?;
+                    }
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -321,7 +358,7 @@ fn inherited_dependency_sigs(
         }
         let Some(sym) = dependencies
             .iter()
-            .flat_map(|d| d.types.values())
+            .flat_map(|d| d.runtime_types.values().chain(d.types.values()))
             .find(|t| t.mangled_name == mangled)
         else {
             return Ok(());
@@ -336,7 +373,7 @@ fn inherited_dependency_sigs(
             return Ok(());
         };
         for sig in methods.values() {
-            if sig.generics.is_empty() {
+            for sig in sig.signatures() {
                 dispatched_member_sigs(sig.params.iter().map(|p| &p.ty), &sig.ret, out)?;
             }
         }
@@ -352,6 +389,11 @@ pub(crate) fn walk_type(
     out: &mut Vec<ClosureSig>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     match ty {
+        Type::TemplateLiteral { substitutions, .. } => {
+            for inner in substitutions {
+                walk_type(inner, out)?;
+            }
+        }
         Type::Refined { ty, .. } | Type::Readonly(ty) => walk_type(ty, out)?,
         Type::Function { params, ret, .. } => {
             out.push(classify(ty)?);
@@ -362,12 +404,16 @@ pub(crate) fn walk_type(
         }
         Type::Array(elem) => walk_type(elem, out)?,
         Type::Tuple(elements) => {
-            for e in elements {
+            for e in elements.all_types() {
                 walk_type(e, out)?;
             }
         }
-        Type::Object { fields, index } => {
-            if let Some(index) = index {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            for index in crate::stored_index_signatures(index, more_indexes) {
                 walk_type(&index.value, out)?;
             }
             for f in fields.values() {
@@ -388,7 +434,7 @@ pub(crate) fn walk_type(
                 walk_type(a, out)?;
             }
         }
-        Type::Union(members) => {
+        Type::Union(members) | Type::Intersection(members) => {
             for m in members {
                 walk_type(m, out)?;
             }
@@ -410,6 +456,10 @@ pub(crate) fn walk_type(
         | Type::Error
         | Type::TypeVar(_)
         | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
         | Type::Unknown
         | Type::NonPrimitive
         | Type::NumberEnum { .. }
@@ -509,6 +559,13 @@ where
                 mutable: false,
             },
             FieldType {
+                element_type: StorageType::Val(ValType::Ref(RefType {
+                    nullable: false,
+                    heap_type: HeapType::Concrete(intrinsics.raw_index_array),
+                })),
+                mutable: false,
+            },
+            FieldType {
                 element_type: StorageType::Val(ValType::I64),
                 mutable: true,
             },
@@ -535,12 +592,13 @@ where
 
 /// Must run after `box_types::emit` so env-field lookups for boxed captures resolve.
 pub fn emit_env_types(
+    generic: bool,
     metas: &[ClosureMeta],
     types: &mut TypeSection,
     symbols: &mut SymbolTable,
     next_type_idx: &mut u32,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    ensure_index_capacity(*next_type_idx, Some(metas.len()), 2)?;
+    ensure_index_capacity(*next_type_idx, Some(metas.len()), 5)?;
     let string = symbols
         .string_type_idx()
         .ok_or_else(|| crate::codegen::internal_failure("string intrinsic"))?;
@@ -586,8 +644,18 @@ pub fn emit_env_types(
             mutable: false,
         },
     ]);
-    symbols.this_environment_type = Some(*next_type_idx);
+    let wrapper = *next_type_idx;
+    symbols.this_environment_type = Some(wrapper);
     *next_type_idx += 1;
+    let intr = symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics"))?;
+    super::this_binding::declare_null_receiver(types, intr, wrapper);
+    symbols.null_receiver_type = Some(*next_type_idx);
+    *next_type_idx += 1;
+    if generic {
+        super::generic_binding::declare_environment_type(types, symbols, next_type_idx)?;
+    }
     for meta in metas {
         let mut fields: Vec<FieldType> = meta
             .captured
@@ -837,6 +905,24 @@ pub(super) fn ensure_index_capacity(
     Ok(())
 }
 
+/// One shared cell survives generic instantiation: aliases observe deletion of
+/// the function's own `length` even when they hold different callable adapters.
+pub(super) fn emit_property_state(
+    emitter: &mut super::function_emitter::FunctionEmitter,
+    ctx: &super::CodegenCtx,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let intr = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+    emitter.instruction(wasm_encoder::Instruction::I32Const(0));
+    emitter.instruction(wasm_encoder::Instruction::ArrayNewFixed {
+        array_type_index: intr.raw_index_array,
+        array_size: 1,
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,6 +930,7 @@ mod tests {
     #[test]
     fn dependency_collection_checks_nested_callable_types() {
         let signature = Type::Function {
+            generics: Default::default(),
             params: vec![Type::Number; 256],
             ret: Box::new(Type::Void),
             predicate: None,

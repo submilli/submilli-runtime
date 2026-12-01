@@ -72,6 +72,7 @@ fn huge_source_context_and_many_diagnostics_share_limits() {
 #[test]
 fn invalid_rest_signature_is_checked_but_display_never_panics() {
     let ty = Type::Function {
+        generics: Default::default(),
         params: Vec::new(),
         optional: 0,
         ret: Box::new(Type::Number),
@@ -106,6 +107,7 @@ fn type_depth_boundary_and_wide_types_abbreviate() {
     let wide = Type::Tuple(submilli_engine::TupleType {
         elements: vec![Type::Number; 100_000],
         optional: 0,
+        variadic: None,
     });
     let rendered = wide.render_checked(RenderLimits::default()).unwrap();
     assert!(rendered.truncated);

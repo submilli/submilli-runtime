@@ -7,7 +7,7 @@ use interpreter::docs_view::Availability;
 use serde_json::{Value, json};
 use submilli_shared::docs_scope::{self, DocsScope, PackageView};
 
-use interpreter::packages::CatalogEntry;
+use interpreter::packages::{CatalogEntry, DocAudience};
 
 use crate::mcp::McpCatalog;
 
@@ -25,7 +25,9 @@ impl Fetch<'_> {
     fn package_docs(self, name: &str) -> String {
         match self {
             Fetch::Mcp => {
-                format!("Fetch it with submilli__typescript__packages__docs(\"{name}\")")
+                format!(
+                    "Fetch it with submilli__typescript__packages__docs({{\"names\":[\"{name}\"]}})"
+                )
             }
             Fetch::Rest(blueprint) => {
                 format!("Fetch it from `GET /v1/blueprints/{blueprint}/packages/docs?name={name}`")
@@ -108,7 +110,10 @@ pub(crate) fn lookup_with_catalog(name: &str, catalog: &McpCatalog) -> DocLookup
         return match catalog.package(name) {
             Some(pkg) => DocLookup::Mcp {
                 description: pkg.description(),
-                declarations: interpreter::packages::render_declarations(&pkg.defs),
+                declarations: interpreter::packages::render_declarations_for(
+                    &pkg.defs,
+                    DocAudience::Agent,
+                ),
             },
             None => DocLookup::McpUnknown,
         };
@@ -143,7 +148,10 @@ pub(crate) fn lookup_for_session(
         return match tools {
             Some(tools) => DocLookup::Mcp {
                 description: tools_description(tools, scope.tools()),
-                declarations: interpreter::packages::render_declarations(tools),
+                declarations: interpreter::packages::render_declarations_for(
+                    tools,
+                    DocAudience::Agent,
+                ),
             },
             None => DocLookup::Unknown {
                 message: "`@tools` is unavailable: this session declares no application tools \
@@ -173,11 +181,106 @@ pub(crate) fn lookup_for_session(
     fallback_lookup(name, &union_candidates(catalog, scope), scope)
 }
 
+/// Render an alternate view after the same lookup and capability projection as full docs.
+pub(crate) enum DocsView<'a> {
+    Index,
+    Functions(&'a [String]),
+}
+
+pub(crate) fn lookup_docs_view(
+    name: &str,
+    catalog: &McpCatalog,
+    scope: &DocsScope,
+    tools: Option<&interpreter::PackageDeclaration>,
+    view: DocsView<'_>,
+) -> DocLookup {
+    let mut lookup = lookup_for_session(name, catalog, scope, tools);
+    if matches!(
+        lookup,
+        DocLookup::Unknown { .. } | DocLookup::McpUnknown | DocLookup::InvalidDocumentation { .. }
+    ) {
+        return lookup;
+    }
+    let canonical = match &lookup {
+        DocLookup::CorrectedHost { canonical, .. } => canonical.as_str(),
+        _ => name,
+    };
+    let mcp = canonical
+        .strip_prefix("@mcp/")
+        .and_then(|_| catalog.package(canonical));
+    let declaration = if canonical == interpreter::runtime::TOOLS_PACKAGE {
+        tools
+    } else if let Some(package) = &mcp {
+        Some(&package.defs)
+    } else {
+        scope
+            .stdlib()
+            .declaration(canonical)
+            .or_else(|| scope.package(canonical).map(|package| &package.declaration))
+    };
+    let Some(declaration) = declaration else {
+        return DocLookup::Unknown {
+            message: "Use builtins__docs for language built-ins".into(),
+            suggestion: None,
+        };
+    };
+    let text = match view {
+        DocsView::Functions(names) => {
+            match interpreter::docs_view::select_documentation(declaration, names) {
+                Ok(selected) => interpreter::packages::render_selected_declarations(&selected),
+                Err(message) => {
+                    return DocLookup::Unknown {
+                        message,
+                        suggestion: None,
+                    };
+                }
+            }
+        }
+        DocsView::Index => interpreter::docs_view::function_index(declaration),
+    };
+    match &mut lookup {
+        DocLookup::Host {
+            declarations,
+            description,
+        }
+        | DocLookup::CorrectedHost {
+            declarations,
+            description,
+            ..
+        }
+        | DocLookup::Mcp {
+            declarations,
+            description,
+        } => {
+            *declarations = text;
+            if matches!(view, DocsView::Functions(_)) {
+                description.clear();
+            }
+        }
+        DocLookup::Registry {
+            declarations,
+            documentation,
+            description,
+        } => {
+            *declarations = text;
+            if matches!(view, DocsView::Functions(_)) {
+                documentation.clear();
+                description.clear();
+            }
+        }
+        _ => {}
+    }
+    lookup
+}
+
 fn host_lookup(name: &str, scope: &DocsScope) -> Option<DocLookup> {
-    scope.stdlib().docs(name).map(|doc| DocLookup::Host {
-        description: doc.description,
-        declarations: doc.declarations,
-    })
+    scope
+        .stdlib()
+        .docs_for(name, DocAudience::Agent)
+        .map(|doc| DocLookup::Host {
+            description: doc.description,
+            declarations: doc.declarations,
+        })
 }
 
 /// A bare standard-library tail (`fs` for `submilli:fs`) is that module: serve
@@ -185,7 +288,10 @@ fn host_lookup(name: &str, scope: &DocsScope) -> Option<DocLookup> {
 /// is a miss that lists every full name. `None` when the name is not a tail.
 fn bare_stdlib_lookup(name: &str, extra: &[String], scope: &DocsScope) -> Option<DocLookup> {
     use interpreter::packages::BareNameMatch;
-    match scope.stdlib().match_bare_name(name, extra) {
+    match scope
+        .stdlib()
+        .match_bare_name_for(name, extra, DocAudience::Agent)
+    {
         BareNameMatch::Unique(doc) => Some(DocLookup::CorrectedHost {
             canonical: doc.name,
             description: doc.description,
@@ -237,6 +343,15 @@ fn union_candidates(catalog: &McpCatalog, scope: &DocsScope) -> Vec<String> {
 
 /// `packages.docs` body — the same shape over MCP and REST (REST adds a status
 /// code; see `handlers::packages`).
+pub(crate) fn batch_docs_entry(name: &str, lookup: DocLookup) -> Value {
+    let found = !matches!(
+        &lookup,
+        DocLookup::McpUnknown | DocLookup::Unknown { .. } | DocLookup::InvalidDocumentation { .. }
+    );
+    let text = docs_markdown(&lookup).unwrap_or_else(|| docs_json(name, lookup).to_string());
+    serde_json::json!({ "name": name, "found": found, "text": text })
+}
+
 pub(crate) fn docs_json(name: &str, lookup: DocLookup) -> Value {
     match lookup {
         DocLookup::Host {
@@ -615,7 +730,10 @@ fn registry_lookup(package: &PackageView) -> DocLookup {
     match &package.documentation {
         Ok(documentation) => DocLookup::Registry {
             description: package.summary(),
-            declarations: package.declarations.clone(),
+            declarations: interpreter::packages::render_declarations_for(
+                &package.declaration,
+                DocAudience::Agent,
+            ),
             documentation: documentation.clone(),
         },
         Err(errors) => DocLookup::InvalidDocumentation {
@@ -650,6 +768,50 @@ fn docs_body_markdown(intro: &str, declarations: &str) -> String {
     out.push_str(declarations.trim());
     out.push_str("\n```\n");
     out
+}
+
+#[cfg(test)]
+mod agent_docs_tests {
+    use super::*;
+
+    #[test]
+    fn registry_docs_omit_capability_tags_in_json_and_markdown() {
+        let declaration = interpreter::compile_package(
+            "@test/notes",
+            interpreter::ModulePath::from("lib"),
+            &[interpreter::PackageSourceModule {
+                path: interpreter::ModulePath::from("lib"),
+                source: "/** Read a note. Restricted to /notes.txt.\n * @param path The note path.\n * @capability notes.test/read { path }\n * @returns The note.\n */\nexport function read(path: string): string { return path; }",
+            }],
+            &[],
+        ).unwrap().declaration;
+        let package = PackageView {
+            name: "@test/notes".into(),
+            version: "0.0.0-test".into(),
+            description: "Test package.".into(),
+            keywords: Vec::new(),
+            declarations: interpreter::packages::render_declarations(&declaration),
+            declaration,
+            documentation: Ok("Readme stays unchanged.".into()),
+            usable: true,
+        };
+        assert!(package.declarations.contains("@capability notes.test/read"));
+        let lookup = registry_lookup(&package);
+        let markdown = docs_markdown(&lookup).unwrap();
+        let json = docs_json("@test/notes", lookup);
+        for text in [markdown.as_str(), json["declarations"].as_str().unwrap()] {
+            assert!(!text.contains("@capability"), "{text}");
+            assert!(text.contains("Restricted to /notes.txt."), "{text}");
+            assert!(text.contains("@param path The note path."), "{text}");
+            assert!(text.contains("@returns The note."), "{text}");
+            assert!(
+                text.contains("function read(path: string): string;"),
+                "{text}"
+            );
+        }
+        assert!(markdown.starts_with("Readme stays unchanged.\n\n"));
+        assert!(package.declarations.contains("@capability notes.test/read"));
+    }
 }
 
 #[cfg(test)]
@@ -796,7 +958,8 @@ mod policy_visibility_tests {
         for (policy, expected) in [
             ("", [false, false, false, false, false]),
             ("default: allow", [true, true, true, false, true]),
-            ("default: ask-human", [true, true, true, false, true]),
+            // A deprecated spelling of `deny`: it shows nothing.
+            ("default: ask-human", [false, false, false, false, false]),
             (
                 "permissions:\n  main:\n    - capability: http.get\n      action: ask-human",
                 [true, false, false, false, false],

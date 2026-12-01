@@ -27,6 +27,7 @@ pub(super) fn connect(
 
 fn seed_dependencies(dependencies: &[&crate::PackageDeclaration], flow: &mut Flow) {
     for dependency in dependencies {
+        dependency.collect_static_value_bindings(&mut flow.static_value_bindings);
         for (name, ty) in &dependency.runtime_globals {
             if ty == &Type::Unknown {
                 flow.widened.insert(Place::Global(name.clone()));
@@ -205,7 +206,8 @@ fn connect_statements(
                 flow.value(*value, Place::Global(mangled.clone()));
             }
             TypedStmtKind::AssignIndex { value, .. } => flow.value(*value, Place::Element),
-            TypedStmtKind::AssignField { name, value, .. } => {
+            TypedStmtKind::AssignField { name, value, .. }
+            | TypedStmtKind::SuperSet { name, value, .. } => {
                 flow.value(*value, Place::Field(name.name.clone()));
             }
             TypedStmtKind::NarrowRegion {
@@ -225,6 +227,11 @@ fn connect_closures(
     flow: &mut Flow,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     for id in ast.expr_ids().map_err(crate::codegen::arena_failure)? {
+        // A placeholder can reuse the real closure's parameter identities.
+        // Only the real body has reads and determines their cell storage.
+        if ast.placeholder_closures.contains(&id) {
+            continue;
+        }
         match &ast
             .try_expr(id)
             .map_err(crate::codegen::arena_failure)?
@@ -267,6 +274,7 @@ fn connect_reads(
     seed_imported_callbacks(ast, dependencies, flow)?;
     for id in ast.expr_ids().map_err(crate::codegen::arena_failure)? {
         connect_expression(ast, id, flow)?;
+        seed_logical_storage(ast, id, flow)?;
         seed_imported_read(ast, dependencies, id, flow)?;
         seed_never_read(ast, id, flow)?;
         if let Some(name) = locals.reads.get(&id) {
@@ -285,6 +293,55 @@ fn connect_reads(
     Ok(())
 }
 
+/// Keep both short-circuit outcomes when the authored type omits a value the
+/// left operand can produce.
+fn seed_logical_storage(
+    ast: &TypedAst,
+    id: ExprId,
+    flow: &mut Flow,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let expr = ast.try_expr(id).map_err(crate::codegen::arena_failure)?;
+    let TypedExprKind::Binary { op, lhs, rhs } = expr.kind else {
+        return Ok(());
+    };
+    if !matches!(op, BinOp::And | BinOp::Or) {
+        return Ok(());
+    }
+    let lhs_ty = &ast.try_expr(lhs).map_err(crate::codegen::arena_failure)?.ty;
+    if lhs_ty.any_member(&|member| matches!(member, Type::InterfaceRef { .. })) {
+        // A structural interface can hold a boxed falsy primitive.
+        flow.widened.insert(Place::Expr(lhs));
+    }
+    if op == BinOp::And
+        && expr.ty == ast.try_expr(rhs).map_err(crate::codegen::arena_failure)?.ty
+        && generic_primitive_intersection_can_be_falsy(lhs_ty)
+    {
+        // An alternate front end can give `a && b` only the type of `b` even
+        // when `a` is a narrowed parameter (`T & false`, `T & number`, etc.).
+        flow.widened.insert(Place::Expr(id));
+    }
+    Ok(())
+}
+
+fn generic_primitive_intersection_can_be_falsy(ty: &Type) -> bool {
+    use crate::typechecker::infer::narrowing::{TruthinessClass, truthiness_class};
+
+    match ty.without_aliases() {
+        Type::Union(members) => members
+            .iter()
+            .any(generic_primitive_intersection_can_be_falsy),
+        Type::Intersection(members) => {
+            !matches!(
+                truthiness_class(ty),
+                TruthinessClass::AlwaysTruthy | TruthinessClass::Dynamic
+            ) && members
+                .iter()
+                .any(|member| matches!(member.peel(), Type::TypeVar(_) | Type::GenericParam { .. }))
+        }
+        _ => false,
+    }
+}
+
 /// A read typed `never` still yields what its binding, field or element
 /// holds: tsc types `[]` as `never[]`, which an alias can fill, and lets a
 /// write store such an element anywhere. The read is wide, so what consumes it
@@ -300,6 +357,7 @@ fn seed_never_read(
         TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
             | TypedExprKind::FieldAccess { .. }
+            | TypedExprKind::SuperGet { .. }
             | TypedExprKind::IndexAccess { .. }
     );
     if is_read && matches!(expr.ty, Type::Never) {
@@ -562,9 +620,9 @@ fn connect_expression(
             flow.value(*rhs, target);
         }
         TypedExprKind::Unary { op, operand } if !matches!(op, crate::UnOp::Not) => {
-            // TypeScript gives `~object` and `~T` a number result, but an
-            // object conversion or generic instantiation can produce a bigint.
-            if matches!(op, crate::UnOp::BitNot)
+            // TypeScript gives `~object`, `-object`, `~T` and `-T` a number
+            // result, but conversion or generic instantiation can produce a bigint.
+            if matches!(op, crate::UnOp::BitNot | crate::UnOp::Neg)
                 && !matches!(
                     ast.try_expr(*operand)
                         .map_err(crate::codegen::arena_failure)?
@@ -622,46 +680,56 @@ fn connect_expression(
             }
         }
         TypedExprKind::InterfacePropertyAccess {
-            receiver, iface, ..
+            receiver,
+            iface,
+            name,
         } => {
+            if super::deletable_match_metadata(iface, &name.name) {
+                flow.widened.insert(target.clone());
+            }
             if super::dynamic_member_interface(iface) {
                 flow.value(*receiver, target);
             }
         }
-        TypedExprKind::MethodCall { name, args, .. }
-        | TypedExprKind::SuperMethodCall { name, args, .. } => {
-            if let TypedExprKind::MethodCall { receiver, .. } = &ast
-                .try_expr(id)
-                .map_err(crate::codegen::arena_failure)?
-                .kind
-            {
-                flow.value(*receiver, target.clone());
-            }
-            flow.edge(Place::Method(name.name.clone()), target);
-            for declaration in &ast.types {
-                if let crate::TypedTypeDecl::Class(class) = declaration {
-                    for method in class
-                        .methods
-                        .iter()
-                        .filter(|method| method.name.name == name.name)
-                    {
-                        for (arg, param) in args.iter().zip(&method.params) {
-                            flow.value(*arg, Place::Local(param.name.clone()));
-                        }
+        TypedExprKind::MethodCall {
+            receiver,
+            member,
+            args,
+            ..
+        } => {
+            flow.value(*receiver, target.clone());
+            match member {
+                crate::Member::Named(name) => method_call_flow(ast, flow, name, args, target),
+                crate::Member::CallSignature(_) => {
+                    if !flow.is_static_value_binding(ast, *receiver)? {
+                        flow.widened.insert(target.clone());
+                        flow.edge(Place::CallbackReturn, target);
                     }
                 }
+                crate::Member::ConstructSignature(_) => {}
             }
+        }
+        TypedExprKind::SuperMethodCall { name, args, .. } => {
+            method_call_flow(ast, flow, name, args, target);
         }
         TypedExprKind::GenericMethodCall {
             receiver,
-            name,
+            member,
             args,
             return_cast,
             ..
         } => {
             flow.value(*receiver, target.clone());
             flow.value(*receiver, Place::Element);
-            flow.edge(Place::Method(name.name.clone()), target.clone());
+            if let Some(name) = member.as_named() {
+                flow.edge(Place::Method(name.name.clone()), target.clone());
+            }
+            if matches!(member, crate::Member::CallSignature(_))
+                && !flow.is_static_value_binding(ast, *receiver)?
+            {
+                flow.widened.insert(target.clone());
+                flow.edge(Place::CallbackReturn, target.clone());
+            }
             if return_cast.is_some() {
                 flow.widened.insert(target.clone());
                 flow.edge(Place::Element, target);
@@ -674,6 +742,14 @@ fn connect_expression(
             flow.widened.insert(target.clone());
             flow.edge(Place::CallbackReturn, target);
         }
+        TypedExprKind::IntrinsicCall {
+            kind: crate::Intrinsic::JsonStringify,
+            ..
+        } if ast.widened_missing_reads.contains_key(&id) => {
+            // A held missing JSON text must stay wide through captured locals
+            // and their narrowing regions, just as an indexed read does.
+            flow.widened.insert(target);
+        }
         TypedExprKind::IndexAccess { receiver, .. }
             if ast
                 .try_expr(*receiver)
@@ -685,6 +761,13 @@ fn connect_expression(
             flow.widened.insert(target.clone());
             flow.edge(Place::Element, target.clone());
             flow.value(*receiver, target);
+        }
+        TypedExprKind::DeleteField { name, .. } => {
+            // A required field can disappear through an optional structural view.
+            flow.widened.insert(Place::Field(name.name.clone()));
+        }
+        TypedExprKind::SuperGet { name, .. } => {
+            flow.edge(Place::Field(name.name.clone()), target);
         }
         TypedExprKind::FieldAccess { receiver, name } => {
             flow.widened.insert(target.clone());
@@ -711,6 +794,32 @@ fn connect_expression(
         _ => {}
     };
     Ok(())
+}
+
+/// A call of the method `name`: its result is what a method of that name
+/// returns, and its arguments reach the parameters of each class method so
+/// named.
+fn method_call_flow(
+    ast: &TypedAst,
+    flow: &mut Flow,
+    name: &crate::Ident,
+    args: &[ExprId],
+    target: Place,
+) {
+    flow.edge(Place::Method(name.name.clone()), target);
+    for declaration in &ast.types {
+        if let crate::TypedTypeDecl::Class(class) = declaration {
+            for method in class
+                .methods
+                .iter()
+                .filter(|method| method.name.name == name.name)
+            {
+                for (arg, param) in args.iter().zip(&method.params) {
+                    flow.value(*arg, Place::Local(param.name.clone()));
+                }
+            }
+        }
+    }
 }
 
 fn connect_returns(
@@ -806,20 +915,34 @@ fn connect_optional_chain(
                 flow.edge(Place::Field(name.name.clone()), step.clone());
                 flow.edge(receiver.clone(), step.clone());
             }
-            crate::TypedChainPart::InterfaceProperty { iface, .. } => {
+            crate::TypedChainPart::InterfaceProperty { iface, name, .. } => {
+                if super::deletable_match_metadata(iface, &name.name) {
+                    flow.widened.insert(step.clone());
+                }
                 if super::dynamic_member_interface(iface) {
                     flow.edge(receiver.clone(), step.clone());
                 }
             }
-            crate::TypedChainPart::MethodCall { name, .. } => {
+            crate::TypedChainPart::MethodCall { member, .. } => {
                 flow.edge(receiver.clone(), step.clone());
-                flow.edge(Place::Method(name.name.clone()), step.clone());
+                match member {
+                    crate::Member::Named(name) => {
+                        flow.edge(Place::Method(name.name.clone()), step.clone());
+                    }
+                    crate::Member::CallSignature(_) => {
+                        flow.widened.insert(step.clone());
+                        flow.edge(Place::CallbackReturn, step.clone());
+                    }
+                    crate::Member::ConstructSignature(_) => {}
+                }
             }
             crate::TypedChainPart::Call { .. } => {
                 flow.widened.insert(step.clone());
                 flow.edge(Place::CallbackReturn, step.clone());
             }
-            crate::TypedChainPart::NonNull { .. } => flow.edge(receiver.clone(), step.clone()),
+            crate::TypedChainPart::NonNull { .. } | crate::TypedChainPart::Constraint { .. } => {
+                flow.edge(receiver.clone(), step.clone());
+            }
         }
         receiver = step.clone();
         if index + 1 == parts.len() {

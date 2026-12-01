@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { codePane } from "./code";
+import { logPane } from "./log";
 import { frame, readSession } from "./steps";
 import { chatSession, plainSession } from "./testdata";
 import { INITIAL_UI, type UiState } from "./ui";
@@ -141,6 +142,35 @@ describe("the code pane at the latest event", () => {
     const pane = codePane(frame(chatSession(), { ...INITIAL_UI, sel: "d2.1", program: 2 }));
     expect(pane.sub).toBe("Program 2 · Run 2");
     expect(active(pane)).toBe(4);
+  });
+
+  it("resolves every decision group of a multi-decision call back to its program line and bytes", () => {
+    const data = plainSession();
+    // Turn run 10's call 0 (line 3, 1200 B) into a two-decision call (`10.1` and `10.2`)
+    // split across two decision groups, like `Repository.clone` checking `branch: ""` then `branch: "main"`.
+    for (const e of data.events) {
+      const ev = (e.body as { event?: { kind?: string; call_index?: number; record?: { call_index?: number } } }).event;
+      if (e.decision === 2 && ev?.record) ev.record.call_index = 0;
+    }
+    data.events = data.events.filter((e) => {
+      const ev = (e.body as { event?: { kind?: string; call_index?: number } }).event;
+      return !(ev && (ev.kind === "call-started" || ev.kind === "call-finished") && ev.call_index === 1);
+    });
+    data.runs[10] = {
+      ...data.runs[10],
+      decisions: [
+        { ...data.runs[10].decisions[0], refs: ["10.1"], capability: "git.clone" },
+        { ...data.runs[10].decisions[0], refs: ["10.2"], capability: "git.clone" },
+      ],
+    };
+    const log = logPane(frame(data, { ...INITIAL_UI, open: { r10: true } }));
+    const decisions = log.rows.find((r) => r.n === 10)!.decisions;
+    expect(decisions.map((d) => [d.ref, d.line, d.meta])).toEqual([
+      ["10.1", 3, "blueprint v2 · program line 3 · 1.2 kB fetched"],
+      ["10.2", 3, "blueprint v2 · program line 3 · 1.2 kB fetched"],
+    ]);
+    expect(active(codePane(frame(data, { ...INITIAL_UI, sel: "d10.1", program: 10 })))).toBe(3);
+    expect(active(codePane(frame(data, { ...INITIAL_UI, sel: "d10.2", program: 10 })))).toBe(3);
   });
 });
 

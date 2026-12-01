@@ -1,5 +1,6 @@
 //! Validates source metadata before inference consumes a caller-supplied AST.
 
+use crate::lower_local_types::display_type_name;
 use crate::{FileId, Span, ast::*, source::SourceError};
 
 pub(crate) fn validate(ast: &Ast, source: &str, file: FileId) -> Result<(), SourceError> {
@@ -162,7 +163,7 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    fn statement_metadata(&self, stmt: &Stmt) -> Result<(), SourceError> {
+    fn statement_metadata(&mut self, stmt: &'a Stmt) -> Result<(), SourceError> {
         self.span(stmt.span)?;
         match &stmt.kind {
             StmtKind::Let { name, doc, .. } | StmtKind::Const { name, doc, .. } => {
@@ -208,7 +209,7 @@ impl<'a> Validator<'a> {
                 ..
             } => {
                 self.span(name.span)?;
-                self.idents(generics)?;
+                self.type_parameters(generics)?;
                 self.doc(doc)?;
             }
             StmtKind::EnumDecl { name, members, doc } => {
@@ -249,10 +250,10 @@ impl<'a> Validator<'a> {
             } => {
                 self.span(*module_span)?;
                 self.doc(doc)?;
-                match kind {
-                    ImportKind::Named(specs) => self.specifiers(specs)?,
-                    ImportKind::Namespace { local_name } => self.span(local_name.span)?,
+                if let Some(local_name) = kind.namespace() {
+                    self.span(local_name.span)?;
                 }
+                self.specifiers(kind.named())?;
             }
             StmtKind::ExportFrom { specs, source, doc } => {
                 self.specifiers(specs)?;
@@ -277,6 +278,17 @@ impl<'a> Validator<'a> {
     fn idents(&self, names: &[Ident]) -> Result<(), SourceError> {
         for name in names {
             self.span(name.span)?;
+        }
+        Ok(())
+    }
+
+    fn type_parameters(
+        &mut self,
+        parameters: &'a [crate::TypeParameterAnnotation],
+    ) -> Result<(), SourceError> {
+        for parameter in parameters {
+            self.span(parameter.span)?;
+            self.optional(&parameter.constraint)?;
         }
         Ok(())
     }
@@ -317,7 +329,7 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    fn interface_metadata(&self, member: &InterfaceMember) -> Result<(), SourceError> {
+    fn interface_metadata(&mut self, member: &'a InterfaceMember) -> Result<(), SourceError> {
         match member {
             InterfaceMember::IndexSignature(index) => self.span(index.span)?,
             InterfaceMember::Method {
@@ -327,7 +339,12 @@ impl<'a> Validator<'a> {
                 ..
             } => {
                 self.span(name.span)?;
-                self.idents(generics)?;
+                self.type_parameters(generics)?;
+                self.doc(doc)?;
+            }
+            InterfaceMember::CallSignature { doc, .. } => self.doc(doc)?,
+            InterfaceMember::ConstructSignature { generics, doc, .. } => {
+                self.type_parameters(generics)?;
                 self.doc(doc)?;
             }
             InterfaceMember::Property { name, doc, .. } => {
@@ -338,7 +355,7 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    fn class_metadata(&self, member: &ClassMember) -> Result<(), SourceError> {
+    fn class_metadata(&mut self, member: &'a ClassMember) -> Result<(), SourceError> {
         match member {
             ClassMember::Field {
                 name,
@@ -365,7 +382,7 @@ impl<'a> Validator<'a> {
             } => {
                 self.span(name.span)?;
                 self.modifiers(modifiers)?;
-                self.idents(generics)?;
+                self.type_parameters(generics)?;
                 self.doc(doc)?;
             }
             ClassMember::Constructor { doc, .. } => self.doc(doc)?,
@@ -421,7 +438,8 @@ impl<'a> Validator<'a> {
 
     fn name(&self, name: &Ident) -> Result<(), SourceError> {
         let text = name.span.text(self.source, self.file)?;
-        if text != name.name {
+        // A lifted local type keeps its source name before its block suffix.
+        if text != display_type_name(&name.name) {
             return Err(SourceError::InvalidSpan {
                 span: name.span,
                 reason: "type name does not match its source",
@@ -452,7 +470,9 @@ impl<'a> Validator<'a> {
         if let Some(predicate) = predicate {
             self.span(predicate.span)?;
             self.span(predicate.param.span)?;
-            self.annotation(&predicate.asserted)?;
+            if let Some(asserted) = &predicate.asserted {
+                self.annotation(asserted)?;
+            }
         }
         Ok(())
     }
@@ -474,8 +494,23 @@ impl<'a> Validator<'a> {
     fn interface_member(&mut self, member: &'a InterfaceMember) -> Result<(), SourceError> {
         self.interface_metadata(member)?;
         match member {
-            InterfaceMember::IndexSignature(index) => self.annotation(&index.value)?,
+            InterfaceMember::IndexSignature(index) => {
+                self.annotation(&index.key)?;
+                self.annotation(&index.value)?;
+            }
             InterfaceMember::Method {
+                params,
+                return_type,
+                span,
+                ..
+            }
+            | InterfaceMember::CallSignature {
+                params,
+                return_type,
+                span,
+                ..
+            }
+            | InterfaceMember::ConstructSignature {
                 params,
                 return_type,
                 span,
@@ -551,22 +586,42 @@ impl<'a> Validator<'a> {
                 | TypeAnnotationKind::Optional(inner)
                 | TypeAnnotationKind::Readonly(inner)
                 | TypeAnnotationKind::KeyOf(inner) => self.annotation(inner)?,
+                TypeAnnotationKind::IndexedAccess { object, index } => {
+                    self.annotation(object)?;
+                    self.annotation(index)?;
+                }
+                TypeAnnotationKind::TemplateLiteral {
+                    parts,
+                    substitutions,
+                } => {
+                    if parts.len() != substitutions.len().saturating_add(1) {
+                        return Err(SourceError::InvalidSpan {
+                            span: annotation.span,
+                            reason: "template type has inconsistent parts and substitutions",
+                        });
+                    }
+                    for substitution in substitutions {
+                        self.annotation(substitution)?;
+                    }
+                }
                 TypeAnnotationKind::Tuple(members) | TypeAnnotationKind::Union(members) => {
                     for member in members {
                         self.annotation(member)?;
                     }
                 }
-                TypeAnnotationKind::Object { fields, index } => {
+                TypeAnnotationKind::Object { fields, indexes } => {
                     for field in fields {
                         self.span(field.name.span)?;
                         self.annotation(&field.ty)?;
                     }
-                    if let Some(index) = index {
+                    for index in indexes {
                         self.span(index.span)?;
+                        self.annotation(&index.key)?;
                         self.annotation(&index.value)?;
                     }
                 }
                 TypeAnnotationKind::Function {
+                    generics: _,
                     params,
                     return_type,
                 } => {

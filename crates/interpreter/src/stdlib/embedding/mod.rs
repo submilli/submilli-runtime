@@ -1,7 +1,7 @@
 //! `submilli:embedding` — remote text embeddings from inside a Submilli program.
 //!
 //! Rust host functions registered directly under the package name. Each op runs
-//! `check_security_call` before anything leaves the process; the one gated
+//! the security gate before anything leaves the process; the one gated
 //! capability is `embedding.embed`, cataloged in [`crate::stdlib::capabilities`]
 //! — keep it in sync when adding or removing a gate (see AGENTS.md).
 //!
@@ -56,8 +56,8 @@ use crate::stdlib::abi::{
     raw_bytes_field, string_field,
 };
 use crate::stdlib::shared::{
-    audit_quota_denial, check_security_call, filters_candidate, mark_filtered, optional_number,
-    preflight_models, sanitize_description,
+    audit_quota_denial, check_and_approve_call, check_candidate, filters_candidate, mark_filtered,
+    optional_number, preflight_models, sanitize_description,
 };
 
 pub use crate::runtime::EMBEDDING_MODULE_NAME as MODULE_NAME;
@@ -73,14 +73,6 @@ const E_DIMENSIONS: usize = 3;
 const E_IDENTITY: usize = 4;
 const E_MODEL: usize = 5;
 const E_INPUT_TOKENS: usize = 6;
-
-// `$EmbeddingModelBacking` field indices (0 is the vtable).
-const M_NAME: usize = 1;
-const M_DESCRIPTION: usize = 2;
-const M_DIMENSIONS: usize = 3;
-const M_MAX_INPUT_TOKENS: usize = 4;
-const M_MAX_INPUT_BYTES: usize = 5;
-const M_IDENTITY: usize = 6;
 
 #[derive(serde::Serialize)]
 struct EmbedRequest {
@@ -165,22 +157,8 @@ const EMBEDDINGS_VIEW: HostView = HostView {
     ],
 };
 
-const EMBEDDING_MODEL_VIEW: HostView = HostView {
-    module: MODULE_NAME,
-    interface: "EmbeddingModel",
-    backing: model_backing_struct,
-    properties: &[
-        ("name", M_NAME),
-        ("description", M_DESCRIPTION),
-        ("dimensions", M_DIMENSIONS),
-        ("maxInputTokens", M_MAX_INPUT_TOKENS),
-        ("maxInputBytes", M_MAX_INPUT_BYTES),
-        ("identity", M_IDENTITY),
-    ],
-};
-
 /// The host-backed interfaces this package's values are.
-pub(crate) const HOST_VIEWS: &[&HostView] = &[&EMBEDDINGS_VIEW, &EMBEDDING_MODEL_VIEW];
+pub(crate) const HOST_VIEWS: &[&HostView] = &[&EMBEDDINGS_VIEW];
 
 fn install_methods(
     linker: &mut Linker<StoreData>,
@@ -248,7 +226,7 @@ async fn embed(
     purpose: &str,
 ) -> wasmtime::Result<Val> {
     let elements = crate::runtime::prelude::collection::read_array_vals(caller, texts)?;
-    let ticket = gate(caller, model, elements.len())?;
+    let ticket = gate(caller, model, elements.len()).await?;
 
     let budget = execution_budget(caller);
     let limits = budget.limits();
@@ -287,6 +265,12 @@ async fn embed(
     } else {
         budget.restore_spend(response.used, response.held, response.requests);
     }
+    // Live or restored, a billed call is the run's: a resumed attempt lists it too.
+    if let Some(billed) = response.billed {
+        caller
+            .data_mut()
+            .note_model_call(ModelCallUsage::embedding(model, billed.input_tokens));
+    }
     let batch = response.result.map_err(NativeError::into_error)?;
     build_embeddings(caller, batch)
 }
@@ -297,8 +281,19 @@ struct EmbeddingResponse {
     used: u64,
     held: u64,
     requests: u64,
+    /// Present when the provider billed the call, which an error can also be.
+    /// Defaulted so a history recorded before the field existed still decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    billed: Option<Billed>,
     #[serde(skip)]
     settlement: Option<EmbeddingSettlement>,
+}
+
+/// The usage of a call the provider billed. `None` input means it billed an
+/// unreported count.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Billed {
+    input_tokens: Option<u64>,
 }
 
 /// Retain live reservation cleanup if storing the outcome fails. Replay has no
@@ -361,12 +356,13 @@ async fn call_provider(
         reserved: estimate,
         settlements: settlements.to_vec(),
     };
+    let mut billed = None;
     let result = match dispatched {
         // The provider returned a batch, so the dispatch ran. A short or long
         // row count is a guest error, not an absent call: the budget still
         // settles the batch's tokens.
         Ok(batch) if batch.count() != texts.len() => {
-            note_embedding_usage(caller, ticket, model, batch.input_tokens());
+            billed = Some(record_embedding_usage(caller, ticket, batch.input_tokens()));
             Err(throw(EmbeddingError::Malformed {
                 alias: model.to_string(),
                 reason: EmbeddingMalformedReason::CountMismatch,
@@ -385,8 +381,11 @@ async fn call_provider(
                 }))
                 .with_size(received)
             });
-            note_embedding_usage(caller, ticket, model, batch.input_tokens());
-            fuel::settle(&mut *caller, fuel::IO, received)?;
+            billed = Some(record_embedding_usage(caller, ticket, batch.input_tokens()));
+            if let Err(error) = fuel::settle(&mut *caller, fuel::IO, received) {
+                note_unrecorded(caller, model, billed.as_ref());
+                return Err(error);
+            }
             Ok(batch)
         }
         Err(error) => {
@@ -396,13 +395,16 @@ async fn call_provider(
                 .iter()
                 .fold(0u64, |sum, part| sum.saturating_add(part.reported));
             if reported > 0 {
-                note_embedding_usage(caller, ticket, model, Some(reported));
+                billed = Some(record_embedding_usage(caller, ticket, Some(reported)));
             }
             Err(quota_throw(caller, ticket, model, error))
         }
     };
     let result = match result {
-        Err(error) if crate::runtime::host::ends_the_run(&error) => return Err(error),
+        Err(error) if crate::runtime::host::ends_the_run(&error) => {
+            note_unrecorded(caller, model, billed.as_ref());
+            return Err(error);
+        }
         result => result.map_err(|error| NativeError::capture(&error)),
     };
     Ok(EmbeddingResponse {
@@ -410,45 +412,56 @@ async fn call_provider(
         used,
         held,
         requests,
+        billed,
         settlement: Some(settlement),
     })
 }
 
-/// Record the usage the call log keeps, and the same counts for the embedder.
+/// Record the usage the call log keeps, and return it for the recorded outcome.
 ///
-/// Only `call_provider` may call this. Replay restores the recorded outcome
-/// without entering that action.
-fn note_embedding_usage(
+/// The run's model-call list is appended by `embed`, after the effect returns,
+/// so a replayed attempt lists the call too.
+fn record_embedding_usage(
     caller: &mut wasmtime::Caller<'_, StoreData>,
     ticket: Option<CallTicket>,
-    model: &str,
     input_tokens: Option<u64>,
-) {
+) -> Billed {
     record_usage(
         &*caller,
         ticket,
         ModelUsage {
             input_tokens,
-            output_tokens: None,
+            ..ModelUsage::default()
         },
     );
-    caller
-        .data_mut()
-        .note_model_call(ModelCallUsage::embedding(model, input_tokens));
+    Billed { input_tokens }
+}
+
+/// List a billed call whose action fails, so no outcome reaches `embed`.
+fn note_unrecorded(
+    caller: &mut wasmtime::Caller<'_, StoreData>,
+    model: &str,
+    billed: Option<&Billed>,
+) {
+    if let Some(billed) = billed {
+        caller
+            .data_mut()
+            .note_model_call(ModelCallUsage::embedding(model, billed.input_tokens));
+    }
 }
 
 /// The capability check, run before any bytes leave the process. The context is
 /// exactly `model` and `input_count`; input text is never in it.
-fn gate(
+async fn gate(
     caller: &mut wasmtime::Caller<'_, StoreData>,
     model: &str,
     input_count: usize,
 ) -> wasmtime::Result<Option<CallTicket>> {
-    check_security_call(
-        caller,
-        CAPABILITY,
-        serde_json::json!({ "model": model, "input_count": input_count }),
-    )
+    check_and_approve_call(caller, CAPABILITY, gate_context(model, input_count)).await
+}
+
+fn gate_context(model: &str, input_count: usize) -> serde_json::Value {
+    serde_json::json!({ "model": model, "input_count": input_count })
 }
 
 /// Bound the call by count and total bytes, then read the texts. The count is
@@ -573,7 +586,11 @@ async fn models(caller: &mut wasmtime::Caller<'_, StoreData>) -> wasmtime::Resul
 /// call: a listing that threw on the first forbidden alias would itself disclose
 /// that the operator configured it.
 fn may_embed(caller: &mut wasmtime::Caller<'_, StoreData>, model: &str) -> wasmtime::Result<bool> {
-    let keeps = filters_candidate(gate(caller, model, 0).map(|_| ()))?;
+    let keeps = filters_candidate(check_candidate(
+        &mut *caller,
+        CAPABILITY,
+        gate_context(model, 0),
+    ))?;
     if !keeps {
         mark_filtered(&*caller);
     }
@@ -665,22 +682,6 @@ fn embeddings_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<Stru
     )
 }
 
-fn model_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
-    let intr = build_intrinsic_types(engine)?;
-    backing_struct(
-        engine,
-        &intr,
-        vec![
-            string_field(&intr),          // name
-            nullable_object_field(&intr), // description
-            f64_field(),                  // dimensions
-            nullable_object_field(&intr), // maxInputTokens
-            f64_field(),                  // maxInputBytes
-            string_field(&intr),          // identity
-        ],
-    )
-}
-
 /// Seal `batch`: copy its vectors into a packed byte array in the GC heap and
 /// hand the guest a backing struct that holds it in a hidden field.
 ///
@@ -748,18 +749,24 @@ fn build_model(
     };
     let max_input_tokens = optional_number(caller, model.max_input_tokens.map(|n| n as f64))?;
     let identity = string_val(caller, &model.identity)?;
-    let ty = model_backing_struct(caller.engine())?;
-    abi::new_backing(
+    let dimensions_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, model.dimensions as f64)?
+            .to_anyref(),
+    ));
+    let max_input_bytes_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, model.max_input_bytes as f64)?
+            .to_anyref(),
+    ));
+    abi::new_object(
         caller,
-        ty,
-        &[
-            name,
-            description,
-            Val::F64((model.dimensions as f64).to_bits()),
-            max_input_tokens,
-            Val::F64((model.max_input_bytes as f64).to_bits()),
-            identity,
-        ],
+        std::collections::BTreeMap::from([
+            ("name".to_string(), name),
+            ("description".to_string(), description),
+            ("dimensions".to_string(), dimensions_value),
+            ("maxInputTokens".to_string(), max_input_tokens),
+            ("maxInputBytes".to_string(), max_input_bytes_value),
+            ("identity".to_string(), identity),
+        ]),
     )
 }
 
@@ -1115,7 +1122,7 @@ mod tests {
         assert!(embeddings.get("vectors").is_none(), "{embeddings}");
         assert_eq!(
             models,
-            r#"[{"name":"mock","dimensions":4,"maxInputBytes":10,"identity":"emb1:mock"}]"#
+            r#"[{"dimensions":4,"identity":"emb1:mock","maxInputBytes":10,"name":"mock"}]"#
         );
     }
 

@@ -317,8 +317,6 @@ pub async fn execute(
         Ok(bound) => bound,
         Err(error) => return run_refusal_response(&session_id, error),
     };
-    // A session with application tools runs its programs detached from the
-    // request, so a run can wait on the harness across requests.
     let tools = match session_tools(&state, &session_id, &bound).await {
         Ok(tools) => tools,
         Err(error) => return session_state_response(error),
@@ -350,7 +348,8 @@ pub async fn execute(
             vfs_source: execute::VfsSource::Rest,
             run_entry: "session",
             idempotency_key: key.as_deref(),
-            tools: None,
+            // Recovery gives each attempt its own suspension.
+            suspension: None,
         };
         return match crate::recovery::admit(&state, inputs).await {
             Ok(id) => match super::durable_runs::wait(&state, &id).await {
@@ -367,31 +366,10 @@ pub async fn execute(
             Reserved::Answered(response) => return response,
         },
     };
-    if let Some(tools) = tools {
-        return run_detached(
-            &state, session_id, bound, req.code, key, guard, tools, audit,
-        )
-        .await;
-    }
-
-    let outcome = run(
-        &state,
-        &session_id,
-        bound,
-        &req.code,
-        key.as_deref(),
-        audit,
-        None,
+    run_detached(
+        &state, session_id, bound, req.code, key, guard, tools, audit,
     )
-    .await;
-    // Serialize once and hand the same bytes to the ledger and the caller, so a
-    // replay cannot drift from what the original client received.
-    let finished = crate::handlers::runs::finished_body(&outcome.response);
-    if let Some(guard) = guard {
-        let outcome_recordable = true;
-        settle(guard, &outcome, &finished, outcome_recordable).await;
-    }
-    stored_body_response(&session_id, StatusCode::OK, finished.body)
+    .await
 }
 
 /// Observe the original reservation without reopening its execution environment.
@@ -425,7 +403,7 @@ async fn durable_retry(
         RunStatus::Expired => return Err(Refusal::Expired),
         RunStatus::Indeterminate(_) => return Err(Refusal::Indeterminate),
         RunStatus::Queued | RunStatus::Running if !run.is_durable() => {
-            return Err(Refusal::InProgress);
+            return Err(Refusal::Indeterminate);
         }
         _ => {}
     }
@@ -452,8 +430,8 @@ pub(crate) fn durable_wait_response(
 /// Settle the key a run held: record `finished` when the program ran and its
 /// outcome may be recorded, release the key when nothing reached the runner
 /// (caching a transient failure would pin it to the key forever), and
-/// otherwise leave the key indeterminate by dropping the guard armed, since the
-/// program ran but what it did cannot be told.
+/// otherwise mark the key indeterminate, since the program ran but what it did
+/// cannot be told.
 async fn settle(
     mut guard: ReservationGuard,
     outcome: &execute::ExecuteOutcome,
@@ -468,7 +446,7 @@ async fn settle(
         }
         guard.complete(outcome.response.output()).await;
     } else {
-        drop(guard);
+        guard.abandon().await;
     }
 }
 
@@ -489,9 +467,9 @@ async fn reserve(
     code: &str,
     audit: &crate::audit::ExecutionAudit,
 ) -> Reserved {
-    // A run that is still going may have finished by the time it is looked up;
-    // its outcome is then recorded, and a second look finds it.
-    for _ in 0..2 {
+    // A run that just settled may retire its in-memory entry between lookup
+    // and attachment; its outcome is already recorded, so the next pass replays it.
+    loop {
         match state
             .idempotency()
             .prepare(
@@ -513,6 +491,7 @@ async fn reserve(
             }
             Reservation::Attached(run_id) => {
                 let Some(entry) = state.session_manager().runs().get(&run_id) else {
+                    state.idempotency().detach(&run_id);
                     continue;
                 };
                 if let Some(refused) = note_duplicate(state, session_id).await {
@@ -523,7 +502,6 @@ async fn reserve(
             }
         }
     }
-    Reserved::Answered(refusal_response(session_id, &Refusal::InProgress))
 }
 
 async fn replay_response(
@@ -572,11 +550,12 @@ async fn session_tools(
     state.session_manager().tools(session_id).await
 }
 
-/// Runs `code` in its own task, so it can outlive this request while it waits on
-/// the harness, and answers with the run's first settled state: suspended at a
-/// tool call, or finished. Everything that follows a run (its audit record, its
-/// last-run, its idempotency outcome) happens in that task, exactly once,
-/// whoever is listening.
+/// Runs `code` in its own task, so in-flight work outlives client disconnects,
+/// waits across requests when tools or approvals suspend it, and shares its
+/// live `RunEntry` with idempotent retries. Answers with the run's first
+/// settled state: suspended at a call, or finished. Everything that follows a
+/// run (its audit record, its last-run, its idempotency outcome) happens in
+/// that task, exactly once, whoever is listening.
 #[allow(clippy::too_many_arguments)]
 async fn run_detached(
     state: &AppState,
@@ -585,7 +564,7 @@ async fn run_detached(
     code: String,
     key: Option<String>,
     guard: Option<ReservationGuard>,
-    tools: SessionTools,
+    tools: Option<SessionTools>,
     audit: Arc<crate::audit::ExecutionAudit>,
 ) -> axum::response::Response {
     let shutdown = state.graceful_shutdown();
@@ -597,11 +576,21 @@ async fn run_detached(
     };
     let registry = Arc::clone(state.session_manager().runs());
     let (cancel, cancelled) = tokio::sync::oneshot::channel();
-    let entry = registry.insert(&audit.id, &session_id, cancel);
+    let can_suspend = tools.is_some() || bound.blueprint.asks();
+    let entry = registry.insert_session(&audit.id, &session_id, cancel, can_suspend);
     if let Some(guard) = &guard {
-        guard.attach_run(&entry.id);
+        guard.attach_run();
     }
-    let tools = run_tools(state, &entry, &session_id, &bound, &tools, cancelled);
+    let suspension = execute::RunSuspension {
+        tools: tools
+            .as_ref()
+            .map(|tools| run_tools(state, &entry, &session_id, &bound.blueprint, tools)),
+        approvals: bound
+            .blueprint
+            .asks()
+            .then(|| approval_provider(state, &entry, &session_id, &bound.blueprint, &audit)),
+        cancel: Some(cancelled),
+    };
     // The record ends with the run, not with this request.
     audit.hand_off();
     let supervised = Supervised {
@@ -614,7 +603,7 @@ async fn run_detached(
         key,
         guard,
         audit,
-        tools,
+        suspension,
     };
     supervised.spawn(admitted, shutdown.draining());
     // A client going away does not end this handler (`graceful_shutdown::run`
@@ -637,7 +626,7 @@ struct Supervised {
     key: Option<String>,
     guard: Option<ReservationGuard>,
     audit: Arc<crate::audit::ExecutionAudit>,
-    tools: execute::RunTools,
+    suspension: execute::RunSuspension,
 }
 
 impl Supervised {
@@ -671,7 +660,7 @@ impl Supervised {
             &self.code,
             self.key.as_deref(),
             Arc::clone(&self.audit),
-            Some(self.tools),
+            Some(self.suspension),
         )
         .await;
         // A run that never reached the runner has no one else to end its record.
@@ -694,9 +683,8 @@ fn run_tools(
     state: &AppState,
     entry: &Arc<crate::runs::RunEntry>,
     session_id: &str,
-    bound: &BoundSession,
+    blueprint: &submilli_blueprint::Blueprint,
     tools: &SessionTools,
-    cancelled: tokio::sync::oneshot::Receiver<()>,
 ) -> execute::RunTools {
     let (declaration, warnings) = crate::app_tools::declaration(tools);
     execute::RunTools {
@@ -706,11 +694,27 @@ fn run_tools(
         }),
         provider: Arc::new(crate::runs::SuspendingToolProvider {
             entry: Arc::clone(entry),
-            timeout: bound.blueprint.tool_call_timeout,
+            timeout: blueprint.tool_call_timeout,
             touch: session_touch(state, session_id),
         }),
-        cancel: Some(cancelled),
     }
+}
+
+/// The approver of a run's asked calls: each suspends the run until it is
+/// decided, or its time under `blueprint` runs out.
+pub(crate) fn approval_provider(
+    state: &AppState,
+    entry: &Arc<crate::runs::RunEntry>,
+    session_id: &str,
+    blueprint: &submilli_blueprint::Blueprint,
+    audit: &Arc<crate::audit::ExecutionAudit>,
+) -> Arc<dyn interpreter::runtime::ApprovalProvider> {
+    Arc::new(crate::runs::SuspendingApprovalProvider {
+        entry: Arc::clone(entry),
+        timeout: state.approval_timeout(blueprint),
+        touch: session_touch(state, session_id),
+        audit: Arc::clone(audit),
+    })
 }
 
 /// Marks `session_id` active, for a run that suspends in it.
@@ -861,7 +865,7 @@ pub(crate) async fn run(
     code: &str,
     idempotency_key: Option<&str>,
     audit: Arc<crate::audit::ExecutionAudit>,
-    tools: Option<execute::RunTools>,
+    suspension: Option<execute::RunSuspension>,
 ) -> execute::ExecuteOutcome {
     let BoundSession {
         blueprint_name,
@@ -882,7 +886,7 @@ pub(crate) async fn run(
             vfs_source: execute::VfsSource::Rest,
             run_entry: "session",
             idempotency_key,
-            tools,
+            suspension,
         },
     )
     .await

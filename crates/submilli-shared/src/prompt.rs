@@ -12,7 +12,7 @@ use submilli_blueprint::{Action, Blueprint, DefaultAction, FieldMatch, FilterExp
 
 /// The canonical LLM-facing prompt, embedded at build time. We serve its
 /// `## The prompt` section as the `execute` tool description.
-const LLM_PROMPT_DOC: &str = include_str!("../../../llm-prompt.md");
+const LLM_PROMPT_DOC: &str = include_str!("../llm-prompt.md");
 
 /// The caller id of the user's script — the one the prompt describes.
 const MAIN_CALLER: &str = "main";
@@ -26,6 +26,9 @@ const HTTP_MODULE: &str = "submilli:http";
 /// its model the same thing. Keep them here, not inline, so the two surfaces
 /// can't drift.
 pub mod tools {
+    pub const PACKAGES_INDEX: &str = "Read package readmes and function descriptions for names: string[]. Fetch selected declarations with packages__functions.";
+    pub const PACKAGES_FUNCTIONS: &str = "Fetch function or type declarations and all referenced package types. Supply requests: [{name, functions}] to select from multiple packages in one call.";
+
     pub const PACKAGES_SEARCH: &str = "Search available packages by name, description, or exported \
         symbol name — stdlib modules (e.g. \"submilli:crypto\"), this blueprint's declared registry \
         packages (e.g. \"@submilli/github\"), and its discovered @mcp/<server> packages (results \
@@ -33,18 +36,14 @@ pub mod tools {
         available package. A query matching nothing returns the available-package catalog and a \
         pointer to the built-ins tool rather than an empty list.";
 
-    pub const PACKAGES_DOCS: &str = "Return the type declarations (a TypeScript `.d.ts`-style \
-        listing of every exported function and type) plus a one-line description for a package — \
-        an importable stdlib module (e.g. \"submilli:crypto\"), a registry package, or an \
-        @mcp/<server> package. Read these before importing a package: the signatures are the \
-        contract. A name that is a language built-in rather than a package (e.g. \"Temporal\") \
-        is served here too, tagged \"source\": \"builtin\" — use it directly, with no `import`. \
-        A bare standard-library name (e.g. \"fs\") is not a package name. When the blueprint \
-        shows that module, it is served with `name` set to the real package (`submilli:fs`), \
-        `requested_name` to the name you passed, and `correction` saying that name is wrong. \
-        Import `name`, never `requested_name`. A standard-library short name shared by several \
-        packages, or a module the blueprint hides, is a structured { error }. Any other unknown \
-        name also returns a structured { error }, with `did_you_mean` when a close one exists.";
+    pub const PACKAGES_DOCS: &str = "Read documentation and TypeScript declarations for `names: string[]` \
+        in one call. Before your first program, fetch every module or package you will import; \
+        use the returned signatures rather than guessing Node or TypeScript APIs. Returns \
+        { results: [{ name, found, text }] } in request order, retaining duplicates. Unknown \
+        names have found=false and an explanation in text; other entries still succeed. \
+        Accepts stdlib names (e.g. submilli:fs), registry packages, @mcp/<server>, and built-ins \
+        (e.g. Temporal, used without an import). A bare stdlib name such as fs resolves when \
+        visible and its text identifies the canonical import name submilli:fs.";
 
     pub const BUILTINS_LIST: &str = "List the language built-ins that are always in scope without \
         an `import`, returning { types, namespaces }. Use this to discover names before fetching \
@@ -84,6 +83,8 @@ pub fn prompt_template() -> &'static str {
     body.split("\n---").next().unwrap_or(body).trim()
 }
 
+const FUNCTION_DOCS_GUIDANCE: &str = " Then call `submilli__typescript__packages__functions` with `requests: [{name, functions}]` to fetch the functions you will use and their referenced types; the package docs above are an index, not signatures.";
+
 /// Discovery vocabulary exposed by the consumer of the prompt.
 #[derive(Clone, Copy)]
 pub enum PromptSurface {
@@ -94,6 +95,15 @@ pub enum PromptSurface {
 /// The `execute` tool description for a blueprint: the canonical prompt with
 /// policy-dependent library listings and guidance resolved.
 pub fn execute_tool_description(blueprint: &Blueprint, surface: PromptSurface) -> String {
+    execute_tool_description_with_function_docs(blueprint, surface, false)
+}
+
+/// Render discovery instructions for clients exposing selective function docs.
+pub fn execute_tool_description_with_function_docs(
+    blueprint: &Blueprint,
+    surface: PromptSurface,
+    function_docs: bool,
+) -> String {
     let scope = DocsScope::for_blueprint(blueprint, &[]);
     let http_visible = scope.allows(HTTP_MODULE);
     let sandbox = if scope.allows("submilli:fs") || scope.allows("submilli:code") {
@@ -113,13 +123,13 @@ pub fn execute_tool_description(blueprint: &Blueprint, surface: PromptSurface) -
     let http_access = if http_visible {
         format!(
             "Network (`submilli:http`): {}.",
-            http_access_phrase(blueprint, http_visible)
+            http_access_phrase(blueprint, http_visible, surface)
         )
     } else {
         String::new()
     };
     let [search, docs, builtins] = surface.discovery_tools();
-    prompt_template()
+    let description = prompt_template()
         .replace("{stdlib_modules}", &stdlib_modules_phrase(&scope))
         .replace("{sandbox}", &sandbox)
         .replace(
@@ -162,7 +172,24 @@ pub fn execute_tool_description(blueprint: &Blueprint, surface: PromptSurface) -
                 ""
             },
         )
+        .replace(
+            "{approval_guidance}",
+            // Only a REST session can wait for an approver; MCP refuses the call.
+            if matches!(surface, PromptSurface::Rest) && blueprint.asks() {
+                APPROVAL_GUIDANCE
+            } else {
+                ""
+            },
+        )
         .replace("{t_search}", search)
+        .replace(
+            "{function_docs}",
+            if function_docs {
+                FUNCTION_DOCS_GUIDANCE
+            } else {
+                ""
+            },
+        )
         .replace("{t_docs}", docs)
         .replace("{t_builtins_docs}", builtins)
         .replace(
@@ -172,39 +199,80 @@ pub fn execute_tool_description(blueprint: &Blueprint, surface: PromptSurface) -
             } else {
                 ""
             },
-        )
+        );
+    collapse_blank_lines(&description)
 }
 
-const TOOLS_GUIDANCE: &str = "\n\nThe application may offer its own tools as the `@tools` package. \
+/// Each conditional block's placeholder sits on its own template line, so one
+/// that resolves to nothing leaves a run of blank lines behind; a paragraph
+/// break is one. A Windows checkout may give the template CRLF line breaks,
+/// which come out as LF.
+fn collapse_blank_lines(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let mut out = String::with_capacity(text.len());
+    let mut newlines = 0;
+    for ch in text.trim().chars() {
+        if ch == '\n' {
+            newlines += 1;
+            if newlines > 2 {
+                continue;
+            }
+        } else {
+            newlines = 0;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+const TOOLS_GUIDANCE: &str = "The application may offer its own tools as the `@tools` package. \
 Call `{t_search}` with `@tools` to see whether this session has them, and `{t_docs}` for their \
 signatures, then `import tools from \"@tools\"`. The application answers each call, which may \
 take a while: a call it refuses throws `PermissionDeniedError`, one it fails throws `Error`, \
 and one it does not answer in time throws `TimeoutError`.";
 
-const GIT_GUIDANCE: &str = "\n\nGit is available as `submilli:git`. Read its package docs before use; \
-    init, clone, fetch/pull, and commit require their respective Git capabilities. \
-    Other local operations need no Git capability. Push is not available.";
+const APPROVAL_GUIDANCE: &str = "Some calls under this blueprint need approval before \
+they run. In a session, the person you are working for, or an administrator, decides, and the \
+call waits until they do. Approved, it runs as usual. Declined, or not decided in time, it throws \
+`PermissionDeniedError`, and that answer is final like any denial. A one-off execute can't wait, \
+so there such a call throws `PermissionDeniedError` at once.";
 
-const LLM_GUIDANCE: &str = r#"Model calls (`submilli:llm`): `call(model, prompt)` returns a
-`Completion`; `call<T>` returns a checked `T`. `ok` is not "nothing
-threw" — a truncated or filtered completion is `ok: false` **and still
-carries `text`**, so `if (!r.ok) continue` drops usable output. Token
-counts may be `undefined`: indeterminate, not free. `batch` is
-bounded-concurrent, one result per prompt, positionally. Models are
-operator-declared — `models()` lists them, and `contextWindow` /
-`description` are `undefined` when undeclared, so filtering drops those."#;
+const GIT_GUIDANCE: &str = "Git is available as `submilli:git`. Read its package docs before use. \
+    Opening a repository requires `git.open`, inspection requires `git.read`, and staging, \
+    branching, and remote configuration require `git.write`. init, clone, fetch/pull, push, and commit \
+    require their respective Git capabilities. A repository handle does not carry those grants. \
+    `clone` defaults to shallow single-branch history (`depth: 50`, `singleBranch: true`), and \
+    initial `fetch` into an empty repository defaults to shallow history (`depth: 50`), while \
+    later `fetch` and `pull` preserve existing shallow or full history; pass `{ depth }` or `{ full: false }` \
+    for a shallow fetch, `{ singleBranch: false }` on `clone` to fetch all remote branches, or \
+    `{ full: true }` for full history (unshallowing a shallow repository, and fetching all branches on `clone` unless `branch` or `singleBranch: true` is specified). \
+    Force push is not supported.";
 
-const EMBEDDING_GUIDANCE: &str = r#"
+const LLM_GUIDANCE: &str = r#"Model calls (`submilli:llm`): `text(model, prompt)` returns a
+`Completion<string>` — `{ ok: true, value }` or `{ ok: false, reason, message }`
+— so check `ok` before reading `value`; `texts(model, prompts)` returns one per
+prompt. For a checked value write the type: `call<T>(model, prompt)` sends a
+schema for `T` and returns `Completion<T>` with `value` checked field by field;
+a response that is not JSON or does not fit `T` is `ok: false` with
+`reason: "invalid-output"`, never a throw. `call` needs `T`: write it, or let
+the expected type supply it. `batch<T>(model, prompts)` returns one
+`Completion<T>` per prompt, positionally, each checked on its own, at a bounded
+concurrency. `text` and `call` take a last optional `files` (paths of PDFs,
+images or text files to send with the prompt; each needs `fs.read`); in `texts`
+and `batch` a prompt may be `{ prompt, files }` to send its own files. `ok` is not "nothing threw": a truncated or filtered text
+completion is `ok: false` **and still carries `text`**, so
+`if (!r.ok) continue` drops usable output. Token counts may be absent:
+indeterminate, not free.
+Models are operator-declared — `models()` lists them, and `contextWindow` /
+`description` are absent when undeclared, so filtering drops those."#;
 
-Embeddings (`submilli:embedding`): `embed(model, texts, purpose)` turns
+const EMBEDDING_GUIDANCE: &str = r#"Embeddings (`submilli:embedding`): `embed(model, texts, purpose)` turns
 text into vectors through an operator-declared alias; `models()` lists
 the aliases with their `dimensions` and `maxInputBytes`. Pass `"query"`
 or `"document"` as the purpose. An input over the limit is rejected, not
 truncated, so size chunks from `maxInputBytes`."#;
 
-const SESSION_GUIDANCE: &str = r#"
-
-Session state (`submilli:session`): a key-value store scoped to this
+const SESSION_GUIDANCE: &str = r#"Session state (`submilli:session`): a key-value store scoped to this
 session — `set(key, value)` writes, `get<T>(key)` reads it back checked
 against `T` (throws a catchable `TypeError` on a shape mismatch),
 `has`/`remove`/`list` round it out. There is no `set<T>`; the value's
@@ -228,7 +296,9 @@ impl PromptSurface {
 const HTTP_GUIDANCE: &str = r#"When making outbound HTTP, do NOT construct `Authorization` headers
 or include API keys in query strings. The operator's policy
 configures an `auth_proxy` that injects credentials transparently —
-just hit the URL."#;
+just hit the URL. An HTTP 401/403 or "authentication required" response
+means credentials are not configured for that host: do not hunt for
+tokens or build auth headers — stop and report it."#;
 
 fn stdlib_modules_phrase(scope: &DocsScope) -> String {
     [
@@ -268,14 +338,13 @@ const MCP_PACKAGES_EXAMPLE: &str = r#"  import github from "@mcp/github";
 /// Resolve `{mcp_packages}`: empty when the blueprint declares no MCP servers,
 /// else a short note explaining discovery of available `@mcp/<server>` packages and how to
 /// consume their tools — use a typed result directly, cast only for `unknown`.
-/// Injected only when relevant, so the no-MCP prompt stays terse. Starts with a
-/// blank line so it slots cleanly between paragraphs.
+/// Injected only when relevant, so the no-MCP prompt stays terse.
 fn mcp_packages_phrase(blueprint: &Blueprint) -> String {
     if blueprint.mcp.is_empty() {
         return String::new();
     }
     format!(
-        "\n\nMCP servers are configured. Call `{{t_search}}` with `@mcp/` to find \
+        "MCP servers are configured. Call `{{t_search}}` with `@mcp/` to find \
          currently available packages; unauthenticated or unreachable servers are omitted. \
          Call `{{t_docs}}` with an available package \
          name for its tools and signatures, then `import` it. Most tools are \
@@ -293,11 +362,14 @@ fn mcp_packages_phrase(blueprint: &Blueprint) -> String {
 /// compiler. Blueprint-independent.
 fn builtins_phrase() -> String {
     let b = interpreter::packages::builtins();
-    format!(
-        "{}; namespaces {}",
-        b.types.join(", "),
-        b.namespaces.join(", ")
-    )
+    let types = b.types.join(", ");
+    let Some((last, rest)) = b.namespaces.split_last() else {
+        return types;
+    };
+    if rest.is_empty() {
+        return format!("{types}, and the namespace {last}");
+    }
+    format!("{types}, and the namespaces {} and {last}", rest.join(", "))
 }
 
 /// Describe the bound blueprint's VFS configuration for the sandbox section.
@@ -366,13 +438,14 @@ enum HostScope {
 
 /// Resolve the `{http_access}` placeholder: a terse summary of which hosts the
 /// `main` script may reach with each HTTP method, derived from the blueprint's
-/// `allow` rules. The server treats `ask-human` as deny and is deny-by-default,
-/// so only explicit `allow` rules grant access — and a policy-free blueprint
-/// reaches nothing. Under `default: allow` the posture inverts: every method
+/// `allow` rules. A request an `ask-human` or `ask-admin` rule matches waits for
+/// approval, and the server is deny-by-default, so only explicit `allow` rules
+/// grant access outright — and a policy-free blueprint reaches nothing. Under `default: allow` the posture inverts: every method
 /// reaches any host unless a `deny` rule carves it out, which is too varied to
 /// summarize per-method, so we state the posture instead.
-/// `http_visible` is whether the blueprint's programs see `submilli:http`.
-fn http_access_phrase(blueprint: &Blueprint, http_visible: bool) -> String {
+/// `http_visible` is whether the blueprint's programs see `submilli:http`. Only
+/// the REST surface can ask an approver.
+fn http_access_phrase(blueprint: &Blueprint, http_visible: bool, surface: PromptSurface) -> String {
     if blueprint.default_action == Some(DefaultAction::Allow) {
         return "any host, any method (allow-by-default; specific `deny` rules may \
                 carve out hosts or methods)"
@@ -395,7 +468,14 @@ fn http_access_phrase(blueprint: &Blueprint, http_visible: bool) -> String {
         }
     }
     if groups.is_empty() && http_visible {
-        return "subject to policy; approval rules do not authorize execution automatically".into();
+        return match surface {
+            PromptSurface::Rest => {
+                "only with approval: each request waits for its approver's decision".into()
+            }
+            PromptSurface::Mcp => {
+                "none: requests need approval, which can't be asked for over MCP".into()
+            }
+        };
     }
     if groups.is_empty() {
         return "none — `submilli:http` is blocked by policy".into();
@@ -529,7 +609,7 @@ mod tests {
 
     fn phrase(blueprint: &Blueprint) -> String {
         let http_visible = DocsScope::for_blueprint(blueprint, &[]).allows(HTTP_MODULE);
-        http_access_phrase(blueprint, http_visible)
+        http_access_phrase(blueprint, http_visible, PromptSurface::Rest)
     }
 
     #[test]
@@ -582,10 +662,7 @@ mod tests {
         assert!(!template.starts_with("\n## The prompt"));
 
         let rendered = execute_tool_description(&Blueprint::default(), PromptSurface::Mcp);
-        assert!(!rendered.contains("{vfs_mode}"));
-        assert!(!rendered.contains("{http_access}"));
-        assert!(!rendered.contains("{builtins}"));
-        assert!(!rendered.contains("{mcp_packages}"));
+        assert_rendered_cleanly(&rendered);
     }
 
     #[test]
@@ -601,14 +678,7 @@ mod tests {
         ] {
             assert!(!denied.contains(hidden), "{hidden}: {denied}");
         }
-        for placeholder in [
-            "{stdlib_modules}",
-            "{sandbox}",
-            "{http_guidance}",
-            "{http_access}",
-        ] {
-            assert!(!denied.contains(placeholder));
-        }
+        assert_rendered_cleanly(&denied);
         for action in ["allow", "ask-human"] {
             let blueprint = blueprint_with(&format!(
                 "    - capability: http.get\n      action: {action}\n"
@@ -651,7 +721,7 @@ mod tests {
             for text in [
                 "submilli:llm",
                 "Model calls",
-                "call(model, prompt)",
+                "text(model, prompt)",
                 "call<T>",
                 "contextWindow",
                 "models()",
@@ -740,8 +810,8 @@ mod tests {
                 for text in [
                     "submilli:git",
                     "Git is available",
-                    "init, clone, fetch/pull",
-                    "Push is not available",
+                    "init, clone, fetch/pull, push",
+                    "Force push is not supported",
                 ] {
                     assert_eq!(
                         prompt.contains(text),
@@ -769,6 +839,151 @@ mod tests {
         let rest = execute_tool_description(&denied, PromptSurface::Rest);
         assert!(!rest.contains("@tools"));
         assert!(!rest.contains("{tools_package}"));
+    }
+
+    #[test]
+    fn approval_guidance_is_its_own_paragraph_on_rest_only() {
+        let asks = blueprint_with("    - capability: http.get\n      action: ask-human\n");
+        let rest = execute_tool_description(&asks, PromptSurface::Rest);
+        assert!(
+            rest.contains("\n\nSome calls under this blueprint need approval"),
+            "{rest}"
+        );
+        let mcp = execute_tool_description(&asks, PromptSurface::Mcp);
+        assert!(!mcp.contains("Some calls under this blueprint"), "{mcp}");
+    }
+
+    /// The template's placeholder names: `{name}` tokens, which code braces
+    /// such as `{ page_index: page }` never match.
+    fn template_placeholders() -> Vec<&'static str> {
+        prompt_template()
+            .split('{')
+            .skip(1)
+            .filter_map(|after| {
+                let (name, _) = after.split_once('}')?;
+                (!name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+                    .then_some(name)
+            })
+            .collect()
+    }
+
+    /// The rendered prompt has no blank-line run and no unresolved placeholder.
+    fn assert_rendered_cleanly(rendered: &str) {
+        assert!(!rendered.contains("\n\n\n"), "{rendered}");
+        let placeholders = template_placeholders();
+        // An empty scan would make every check below vacuous.
+        assert!(placeholders.contains(&"llm_guidance"), "{placeholders:?}");
+        for name in placeholders {
+            let placeholder = format!("{{{name}}}");
+            assert!(
+                !rendered.contains(&placeholder),
+                "{placeholder}: {rendered}"
+            );
+        }
+    }
+
+    /// Every conditional block at once: each is its own paragraph and nothing
+    /// is left unresolved.
+    #[test]
+    fn every_conditional_block_renders_as_its_own_paragraph() {
+        let yaml = r#"
+name: t
+llm:
+  providers:
+    test:
+      type: anthropic
+  models:
+    m:
+      provider: test
+embedding:
+  providers:
+    test:
+      type: huggingface
+      base_url: https://hf.example.com
+  models:
+    docs:
+      provider: test
+      model: bge
+      dimensions: 4
+git:
+  identity:
+    name: Agent
+    email: agent@example.com
+mcp:
+  linear:
+    url: https://x/mcp
+permissions:
+  main:
+    - capability: http.get
+      action: ask-human
+    - capability: fs.read
+      action: allow
+    - capability: session.read
+      action: allow
+    - capability: session.write
+      action: allow
+    - capability: llm.call
+      action: allow
+    - capability: embedding.embed
+      action: allow
+    - capability: tools.call
+      action: allow
+"#;
+        let blueprint = submilli_blueprint::parse(yaml).expect("valid blueprint");
+        let rendered = execute_tool_description(&blueprint, PromptSurface::Rest);
+        assert_rendered_cleanly(&rendered);
+        for paragraph in [
+            "MCP servers are configured.",
+            "The application may offer its own tools",
+            "Git is available as `submilli:git`.",
+            "Some calls under this blueprint need approval",
+            "When making outbound HTTP",
+            "Sandbox: File system",
+            "Session state (`submilli:session`)",
+            "Embeddings (`submilli:embedding`)",
+            "Model calls (`submilli:llm`)",
+            "Do the work in one program",
+        ] {
+            assert!(
+                rendered.contains(&format!("\n\n{paragraph}")),
+                "{paragraph}: {rendered}"
+            );
+        }
+        assert!(
+            rendered.contains(".\nNetwork (`submilli:http`)"),
+            "{rendered}"
+        );
+    }
+
+    /// Placeholders that resolve to nothing leave no blank-line runs, on either
+    /// side of the one block that is present, or with none present.
+    #[test]
+    fn empty_placeholders_collapse_to_one_paragraph_break() {
+        for (rule_lines, present) in [
+            (
+                "    - capability: session.read\n      action: allow\n",
+                "\n\nSession state (`submilli:session`)",
+            ),
+            (
+                "    - capability: http.get\n      action: allow\n",
+                "\n\nNetwork (`submilli:http`)",
+            ),
+        ] {
+            let blueprint = blueprint_with(rule_lines);
+            for surface in [PromptSurface::Mcp, PromptSurface::Rest] {
+                let rendered = execute_tool_description(&blueprint, surface);
+                assert_rendered_cleanly(&rendered);
+                assert!(rendered.contains(present), "{present}: {rendered}");
+            }
+        }
+        for surface in [PromptSurface::Mcp, PromptSurface::Rest] {
+            assert_rendered_cleanly(&execute_tool_description(&Blueprint::default(), surface));
+        }
+    }
+
+    #[test]
+    fn crlf_line_breaks_collapse_like_lf() {
+        assert_eq!(collapse_blank_lines("a\r\n\r\n\r\n\r\nb\r\nc"), "a\n\nb\nc");
     }
 
     #[test]
@@ -829,11 +1044,15 @@ mod tests {
             phrase(&Blueprint::default()),
             "none — `submilli:http` is blocked by policy"
         );
-        // Approval keeps discovery visible without promising runtime authorization.
+        // Approval keeps discovery visible; a request runs once it is approved.
         let bp = blueprint_with("    - capability: http.get\n      action: ask-human\n");
         assert_eq!(
             phrase(&bp),
-            "subject to policy; approval rules do not authorize execution automatically"
+            "only with approval: each request waits for its approver's decision"
+        );
+        assert_eq!(
+            http_access_phrase(&bp, true, PromptSurface::Mcp),
+            "none: requests need approval, which can't be asked for over MCP"
         );
     }
 

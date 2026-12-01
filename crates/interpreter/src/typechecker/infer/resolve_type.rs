@@ -1,4 +1,5 @@
 use crate::compiler_error::CompilerFailure;
+use crate::lower_local_types::{display_type_name, written_type_args};
 use crate::{Package, Type, TypeAnnotation, TypeAnnotationKind, TypeKind, TypeSymbol};
 
 use super::Inferer;
@@ -67,8 +68,10 @@ impl<'a> Inferer<'a> {
                     &generics,
                     &resolved_args,
                 );
-            sub.apply(&ty, &self.type_limits)
-                .map_err(super::type_limit_at(span))?
+            let body = sub
+                .apply(&ty, &self.type_limits)
+                .map_err(super::type_limit_at(span))?;
+            self.normalize_at(&body, span)?
         };
         let alias = Type::alias_ty(
             package,
@@ -171,7 +174,7 @@ impl<'a> Inferer<'a> {
     fn resolve_class_reference(
         &mut self,
         class: ClassName,
-        generics: &[String],
+        generics: &crate::GenericParameters,
         args: &[TypeAnnotation],
         span: crate::Span,
     ) -> Result<Type, CompilerFailure> {
@@ -289,7 +292,7 @@ impl<'a> Inferer<'a> {
 
     fn resolve_and_check_type(&mut self, annot: &TypeAnnotation) -> Result<Type, CompilerFailure> {
         let resolved = self.resolve_type_inner(annot)?;
-        self.check_callable_type(&resolved, annot.span);
+        self.check_named_type_constraints(&resolved, annot.span)?;
         Ok(resolved)
     }
 
@@ -423,12 +426,13 @@ impl<'a> Inferer<'a> {
                     // Identity = the declaring symbol's mangled name; no change
                     // needed here, `mangled_name` carries the public/internal form.
                     let mangled = sym.mangled_name.clone();
+                    let shown = display_type_name(text);
                     return Ok(match &sym.kind {
                         TypeKind::NumberEnum { .. } => {
                             if !args.is_empty() {
                                 self.error(
                                     annot.span,
-                                    format!("enum `{text}` is not a generic type"),
+                                    format!("enum `{shown}` is not a generic type"),
                                 );
                                 return Ok(Type::Error);
                             }
@@ -438,7 +442,7 @@ impl<'a> Inferer<'a> {
                             if !args.is_empty() {
                                 self.error(
                                     annot.span,
-                                    format!("enum `{text}` is not a generic type"),
+                                    format!("enum `{shown}` is not a generic type"),
                                 );
                                 return Ok(Type::Error);
                             }
@@ -446,10 +450,12 @@ impl<'a> Inferer<'a> {
                         }
                         TypeKind::Interface { generics, .. } => {
                             if args.len() != generics.len() {
+                                let written =
+                                    generics.select_names(written_type_args(text, generics));
                                 let header = self.render_help(
-                                    format_definition::format_interface_header(text, generics),
+                                    format_definition::format_interface_header(shown, &written),
                                 );
-                                let plural = if generics.len() == 1 {
+                                let plural = if written.len() == 1 {
                                     "argument"
                                 } else {
                                     "arguments"
@@ -458,10 +464,10 @@ impl<'a> Inferer<'a> {
                                     annot.span,
                                     format!(
                                         "interface `{}` expects {} type {}, got {}",
-                                        text,
-                                        generics.len(),
+                                        shown,
+                                        written.len(),
                                         plural,
-                                        args.len(),
+                                        written_type_args(text, args).len(),
                                     ),
                                     vec![header],
                                 );
@@ -556,10 +562,11 @@ impl<'a> Inferer<'a> {
                 if let Some(member_ty) = self.enum_member_type(text, args, annot.span) {
                     return Ok(member_ty);
                 }
-                let help: Vec<String> = self
-                    .closest_type_name(text)
+                let mut help: Vec<String> = self
+                    .closest_type_name(name)
                     .map(|s| vec![format!("did you mean `{}`?", s)])
                     .unwrap_or_default();
+                help.extend(self.package_type_import_help(text));
                 self.error_with_help(annot.span, format!("unknown type `{text}`"), help);
                 Type::Error
             }
@@ -696,13 +703,14 @@ impl<'a> Inferer<'a> {
                 Type::Tuple(crate::types::TupleType {
                     elements: resolved,
                     optional,
+                    variadic: None,
                 })
             }
             TypeAnnotationKind::Optional(inner) => {
                 Type::union(vec![self.resolve_type(inner)?, Type::Undefined])
             }
             TypeAnnotationKind::Readonly(operand) => readonly_of(self.resolve_type(operand)?),
-            TypeAnnotationKind::Object { fields, index } => {
+            TypeAnnotationKind::Object { fields, indexes } => {
                 let mut resolved: std::collections::BTreeMap<String, crate::ObjectField> =
                     std::collections::BTreeMap::new();
                 for field in fields {
@@ -735,49 +743,30 @@ impl<'a> Inferer<'a> {
                             method: field.method,
                         });
                 }
-                let index = index
-                    .as_ref()
-                    .map(|annotation| self.resolve_index_signature(annotation))
-                    .transpose()?;
-                self.check_index_fields(&resolved, index.as_ref(), annot.span)?;
+                let indexes = self.resolve_index_signatures(indexes)?;
+                self.check_index_fields(&resolved, &indexes, annot.span)?;
+                let (index, more_indexes) = crate::split_index_signatures(indexes);
                 Type::Object {
+                    more_indexes,
                     index,
                     fields: resolved,
                 }
             }
             TypeAnnotationKind::Function {
+                generics,
                 params,
                 return_type,
             } => {
-                self.report_duplicate_params(params.iter().map(|f| &f.name));
-                // A function type is a signature, whose type queries take no
-                // narrowing, as tsc gives each signature its own flow.
-                let in_flow = std::mem::replace(&mut self.type_queries_see_narrowing, false);
-                let resolved = params
-                    .iter()
-                    .map(|f| {
-                        self.resolve_type(&f.ty)
-                            .map(|ty| crate::ObjectField::widen_optional(f.optional, ty))
-                    })
-                    .collect::<Result<Vec<Type>, _>>()
-                    // The return position is the one place `void` belongs.
-                    .and_then(|params| Ok((params, self.resolve_type(return_type)?)));
-                self.type_queries_see_narrowing = in_flow;
-                let (resolved_params, resolved_ret) = resolved?;
-                let has_rest = params.last().is_some_and(|f| f.rest);
-                Type::Function {
-                    params: resolved_params,
-                    ret: Box::new(resolved_ret),
-                    // Predicate types not supported in function-type annotations (only in function/arrow bodies).
-                    predicate: None,
-                    has_rest,
-                    optional: params
-                        .iter()
-                        .rev()
-                        .skip_while(|p| p.rest)
-                        .take_while(|p| p.optional)
-                        .count(),
+                let own = self.push_function_type_generics(generics)?;
+                let resolved = self.resolve_function_annotation(params, return_type);
+                if own.is_some() {
+                    self.pop_body_generics();
                 }
+                let mut resolved = resolved?;
+                if let (Some(own), Type::Function { generics: slot, .. }) = (own, &mut resolved) {
+                    *slot = own;
+                }
+                resolved
             }
             TypeAnnotationKind::Union(members) => {
                 let resolved: Vec<Type> = members
@@ -786,13 +775,120 @@ impl<'a> Inferer<'a> {
                     .collect::<Result<_, _>>()?;
                 Type::union(resolved)
             }
+            TypeAnnotationKind::TemplateLiteral {
+                parts,
+                substitutions,
+            } => {
+                let mut holes = Vec::new();
+                for annotation in substitutions {
+                    let ty = self.resolve_type(annotation)?;
+                    let ty = super::records::finite_string_keys(&ty, self.resolver())
+                        .map_or(ty.clone(), |keys| {
+                            Type::union(keys.into_iter().map(Type::StringLiteral).collect())
+                        });
+                    if !valid_template_hole(&ty) && !matches!(ty.peel(), Type::Error) {
+                        self.error(annotation.span, "template substitution must be string, number, bigint, boolean, null, or undefined".into());
+                    }
+                    holes.push(ty);
+                }
+                let template = Type::TemplateLiteral {
+                    parts: parts.clone(),
+                    substitutions: holes,
+                };
+                crate::property_keys::normalize_template(template, &mut self.type_limits.budget())
+                    .map_err(super::type_limit_at(annot.span))?
+            }
             TypeAnnotationKind::StringLiteral(s) => Type::StringLiteral(s.clone()),
             TypeAnnotationKind::NumberLiteral(v) => Type::NumberLiteral(*v),
             TypeAnnotationKind::BigIntLiteral(digits) => crate::types::bigint_literal_type(digits),
             TypeAnnotationKind::BooleanLiteral(b) => Type::BooleanLiteral(*b),
             TypeAnnotationKind::KeyOf(operand) => self.resolve_keyof(operand)?,
+            TypeAnnotationKind::IndexedAccess { object, index } => {
+                self.resolve_indexed_access(object, index)?
+            }
             TypeAnnotationKind::TypeOf { path } => self.resolve_typeof(path)?,
         })
+    }
+
+    /// A function type annotation's parameters and return type.
+    fn resolve_function_annotation(
+        &mut self,
+        params: &[crate::TypeAnnotationField],
+        return_type: &TypeAnnotation,
+    ) -> Result<Type, CompilerFailure> {
+        self.report_duplicate_params(params.iter().map(|f| &f.name));
+        // A function type is a signature, whose type queries take no
+        // narrowing, as tsc gives each signature its own flow.
+        let in_flow = std::mem::replace(&mut self.type_queries_see_narrowing, false);
+        let resolved = params
+            .iter()
+            .map(|f| {
+                self.resolve_type(&f.ty)
+                    .map(|ty| crate::ObjectField::widen_optional(f.optional, ty))
+            })
+            .collect::<Result<Vec<Type>, _>>()
+            // The return position is the one place `void` belongs.
+            .and_then(|params| Ok((params, self.resolve_type(return_type)?)));
+        self.type_queries_see_narrowing = in_flow;
+        let (resolved_params, resolved_ret) = resolved?;
+        let has_rest = params.last().is_some_and(|f| f.rest);
+        let resolved_function = Type::Function {
+            generics: Default::default(),
+            params: resolved_params,
+            ret: Box::new(resolved_ret),
+            // Predicate types not supported in function-type annotations (only in function/arrow bodies).
+            predicate: None,
+            has_rest,
+            optional: params
+                .iter()
+                .rev()
+                .skip_while(|p| p.rest)
+                .take_while(|p| p.optional)
+                .count(),
+        };
+        Ok(resolved_function)
+    }
+
+    /// Brings a function type's own type parameters into scope for its
+    /// parameters, return type and bounds, and returns them resolved; `None`
+    /// when it has none. A name that shadows a type parameter already in
+    /// scope is renamed, so the function type's `TypeVar`s differ from every
+    /// type parameter around it (the `Type::Function` bound-name contract).
+    /// Pop with [`Self::pop_body_generics`] when this returns `Some`.
+    pub(super) fn push_function_type_generics(
+        &mut self,
+        annotations: &[crate::TypeParameterAnnotation],
+    ) -> Result<Option<crate::GenericParameters>, CompilerFailure> {
+        if annotations.is_empty() {
+            return Ok(None);
+        }
+        let mut names = Vec::with_capacity(annotations.len());
+        let mut frame = std::collections::BTreeMap::new();
+        for annotation in annotations {
+            let name = self.fresh_function_type_parameter(&annotation.name, &names);
+            frame.insert(annotation.name.clone(), Type::TypeVar(name.clone()));
+            names.push(name);
+        }
+        let mut parameters = crate::GenericParameters::unconstrained(names);
+        self.generics_in_scope.push(parameters.clone());
+        self.body_instantiations.push(frame);
+        for (annotation, name) in annotations.iter().zip(parameters.names.clone()) {
+            if let Some(constraint) = &annotation.constraint {
+                match self.resolve_type(constraint) {
+                    Ok(bound) => {
+                        parameters.constraints.insert(name, bound);
+                    }
+                    Err(failure) => {
+                        self.pop_body_generics();
+                        return Err(failure);
+                    }
+                }
+            }
+        }
+        if let Some(frame) = self.generics_in_scope.last_mut() {
+            *frame = parameters.clone();
+        }
+        Ok(Some(parameters))
     }
 
     /// `typeof x` — the type of the value `x`, read from the value namespace.
@@ -884,7 +980,11 @@ impl<'a> Inferer<'a> {
             (TypeofRoot::Enum { .. }, [member]) => {
                 self.error(
                     member.span,
-                    format!("no variant `{}` on enum `{name}`", member.name),
+                    format!(
+                        "no variant `{}` on enum `{}`",
+                        member.name,
+                        display_type_name(name)
+                    ),
                 );
                 Type::Error
             }
@@ -905,7 +1005,7 @@ impl<'a> Inferer<'a> {
     /// `typeof` of a name that is only a type: a whole enum, a class, or another
     /// named type.
     fn reject_typeof_of_type(&mut self, root: &crate::Ident, kind: &TypeofRoot) {
-        let name = &root.name;
+        let name = display_type_name(&root.name);
         let (what, help) = match kind {
             TypeofRoot::Enum { .. } => (
                 "an enum type",
@@ -939,21 +1039,31 @@ impl<'a> Inferer<'a> {
         };
         Some(match &symbol.kind {
             crate::ValueKind::Let { ty, .. } | crate::ValueKind::Const { ty, .. } => ty.clone(),
-            crate::ValueKind::Function {
-                params,
-                ret,
-                type_predicate,
-                ..
-            } => Type::Function {
-                params: params
-                    .iter()
-                    .map(super::expr::callable_parameter_type)
-                    .collect(),
-                ret: Box::new(ret.clone()),
-                predicate: type_predicate.clone().map(Box::new),
-                has_rest: params.last().is_some_and(|p| p.rest),
-                optional: crate::package_declaration::optional_parameter_count(params),
-            },
+            crate::ValueKind::Function { .. } => {
+                let signatures = symbol
+                    .kind
+                    .function_signatures()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|sig| Type::Function {
+                        generics: sig.generics,
+                        params: sig
+                            .params
+                            .iter()
+                            .map(super::expr::callable_parameter_type)
+                            .collect(),
+                        ret: Box::new(sig.ret),
+                        predicate: sig.predicate.map(Box::new),
+                        has_rest: sig.params.last().is_some_and(|p| p.rest),
+                        optional: crate::package_declaration::optional_parameter_count(&sig.params),
+                    })
+                    .collect::<Vec<_>>();
+                if signatures.len() == 1 {
+                    signatures.into_iter().next().unwrap()
+                } else {
+                    Type::intersection(signatures)
+                }
+            }
         })
     }
 
@@ -967,10 +1077,14 @@ impl<'a> Inferer<'a> {
         span: crate::Span,
     ) -> Result<Option<Type>, CompilerFailure> {
         Ok(match ty.peel() {
-            Type::Object { fields, index } => fields
+            Type::Object { fields, .. } => fields
                 .get(field)
                 .map(crate::types::ObjectField::read_ty)
-                .or_else(|| index.as_ref().map(crate::IndexSignature::read_ty)),
+                .or_else(|| {
+                    self.resolver()
+                        .index_for_name(ty, field)
+                        .map(|index| index.read_ty())
+                }),
             Type::InterfaceRef { .. } => {
                 let Some((sig, bindings, _, _)) = self.lookup_interface_property(ty, field) else {
                     return Ok(None);
@@ -984,57 +1098,110 @@ impl<'a> Inferer<'a> {
         })
     }
 
-    /// `keyof T` as the union of `T`'s member names, resolved eagerly to string literal
-    /// types. Matches TypeScript: methods count as members alongside properties, and
-    /// `keyof` of a type with no members is `never` — which `Type::union` already
-    /// produces from an empty vector. `unknown` has no members either.
-    ///
-    /// Only concrete operands are supported. `keyof T` for a type parameter has no
-    /// eager answer and would need a deferred type node, so it is rejected by name
-    /// rather than resolved to something narrower than it should be.
+    /// `keyof T`: for a concrete `T` the union of its member names, as
+    /// [`utility_types::keyof_type`](super::utility_types::keyof_type) reads
+    /// them; over a type parameter the symbolic [`Type::KeyOf`], which
+    /// instantiation evaluates.
     fn resolve_keyof(&mut self, operand: &TypeAnnotation) -> Result<Type, CompilerFailure> {
         let resolved = self.resolve_type(operand)?;
-        if matches!(resolved.peel(), Type::Unknown) {
-            return Ok(Type::Never);
+        // Over a type parameter the key set is unknown until instantiation,
+        // and over a later declaration until its members are bound.
+        if let Some(ty) = self.defer_if_pending(
+            "keyof",
+            std::slice::from_ref(&resolved),
+            operand.span,
+            || Type::KeyOf(Box::new(resolved.clone())),
+        ) {
+            return Ok(ty);
         }
-        if self.resolver().index_signature(&resolved).is_some() {
-            return Ok(Type::String);
+        if super::utility_types::holds_type_parameter(&resolved) {
+            return Ok(Type::KeyOf(Box::new(resolved)));
         }
-        let Some(names) = self.member_names_of(&resolved) else {
-            if !matches!(resolved.peel(), Type::Error) {
-                self.error_with_help(
-                    operand.span,
-                    format!("`keyof` needs an object type or interface, got `{resolved}`"),
-                    keyof_help(&resolved),
-                );
-            }
-            return Ok(Type::Error);
-        };
-        Ok(Type::union(
-            names.into_iter().map(Type::StringLiteral).collect(),
-        ))
+        if let Some(keys) = super::utility_types::keyof_type(&resolved, self.resolver()) {
+            return Ok(keys);
+        }
+        if !matches!(resolved.peel(), Type::Error) {
+            self.error(
+                operand.span,
+                format!("`keyof` needs an object type or interface, got `{resolved}`"),
+            );
+        }
+        Ok(Type::Error)
     }
 
-    /// The member names `keyof` reports, or `None` if the type has no member list to
-    /// read. Interfaces flatten inherited members at declaration time, so the two maps
-    /// on the symbol are the whole surface.
-    fn member_names_of(&self, ty: &Type) -> Option<Vec<String>> {
-        match ty.peel() {
-            Type::Object { fields, .. } => Some(fields.keys().cloned().collect()),
-            Type::InterfaceRef { .. } => {
-                let (mangled, _package, name, _args) = ty.interface_routing()?;
-                let sym = self.lookup_structural_type(&mangled, name)?;
-                let TypeKind::Interface {
-                    methods,
-                    properties,
-                    ..
-                } = &sym.kind
-                else {
-                    return None;
-                };
-                Some(properties.keys().chain(methods.keys()).cloned().collect())
+    /// `T[K]`: the type of `T`'s property `K`, as tsc computes it. A type
+    /// computation, not a read: `Record<string, V>[string]` is `V`.
+    fn resolve_indexed_access(
+        &mut self,
+        object: &TypeAnnotation,
+        index: &TypeAnnotation,
+    ) -> Result<Type, CompilerFailure> {
+        let object_ty = self.resolve_type(object)?;
+        let index_ty = self.resolve_type(index)?;
+        let operands = [object_ty.clone(), index_ty.clone()];
+        if let Some(ty) = self.defer_if_pending("T[K]", &operands, index.span, || {
+            Type::indexed_access(object_ty.clone(), index_ty.clone())
+        }) {
+            return Ok(ty);
+        }
+        // Over a type parameter the property is unknown until instantiation.
+        if super::utility_types::holds_type_parameter(&object_ty)
+            || super::utility_types::holds_type_parameter(&index_ty)
+        {
+            // Its key is checked against `keyof T` with the other written
+            // constraints (`check_named_type_constraints`).
+            return Ok(Type::indexed_access(object_ty, index_ty));
+        }
+        let property =
+            match super::utility_types::index_access_type(&object_ty, &index_ty, self.resolver()) {
+                Ok(ty) => ty,
+                Err(message) => {
+                    self.error(index.span, message);
+                    return Ok(Type::Error);
+                }
+            };
+        self.settle_written_form(property, "T[K]", index.span)
+    }
+
+    /// A form's evaluation where it is written. One still naming a later
+    /// declaration stays lazy and is checked once every declaration is bound;
+    /// one naming the declaration being bound (`interface J { b: I["a"] }`
+    /// with `I["a"]` being `J["b"]`) is a cycle; any other is evaluated to the
+    /// end, reporting why it has none.
+    pub(super) fn settle_written_form(
+        &mut self,
+        ty: Type,
+        operator: &str,
+        span: crate::Span,
+    ) -> Result<Type, CompilerFailure> {
+        let mut current = ty;
+        let mut seen = Vec::new();
+        loop {
+            if let Some(ty) =
+                self.defer_if_pending(operator, std::slice::from_ref(&current), span, || {
+                    current.clone()
+                })
+            {
+                return Ok(ty);
             }
-            _ => None,
+            // Follow a chain of forms (`I["a"]` is `J["b"]`, which is
+            // `K["c"]`) one step at a time, so one reaching the declaration
+            // being bound is reported as the cycle it is.
+            let Some(step) = super::utility_types::evaluate_step(&current, self.resolver()) else {
+                return self.normalize_at(&current, span);
+            };
+            if seen.contains(&current) {
+                self.error(span, super::utility_types::refers_to_itself(&current));
+                return Ok(Type::Error);
+            }
+            seen.push(current);
+            match step {
+                Ok(next) => current = next,
+                Err(reason) => {
+                    self.error(span, reason);
+                    return Ok(Type::Error);
+                }
+            }
         }
     }
 }
@@ -1058,8 +1225,12 @@ impl Inferer<'_> {
             _ => return None,
         };
         let variants = super::comparable::enum_variant_values(&sym.kind)?;
+        let shown = display_type_name(enum_text);
         if !args.is_empty() {
-            self.error(span, format!("enum member `{text}` is not a generic type"));
+            self.error(
+                span,
+                format!("enum member `{shown}.{member}` is not a generic type"),
+            );
             return Some(Type::Error);
         }
         let Some((_, value)) = variants.iter().find(|(name, _)| name == member) else {
@@ -1067,7 +1238,7 @@ impl Inferer<'_> {
                 super::expr::enum_variant_help(enum_text, variants.iter().map(|(name, _)| name));
             self.error_with_help(
                 span,
-                format!("no variant `{member}` on enum `{enum_text}`"),
+                format!("no variant `{member}` on enum `{shown}`"),
                 help,
             );
             return Some(Type::Error);
@@ -1103,18 +1274,6 @@ impl TypeofRoot {
     }
 }
 
-/// Why `keyof` of a type parameter has no answer: its key set is not known.
-fn keyof_help(operand: &Type) -> Vec<String> {
-    if !matches!(operand.peel(), Type::TypeVar(_) | Type::GenericParam { .. }) {
-        return Vec::new();
-    }
-    vec![
-        "`keyof` of a type parameter is not supported: generics are erased, so `keyof` \
-         needs a concrete object type"
-            .to_string(),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1132,10 +1291,14 @@ mod tests {
             mangled_name: crate::mangle::package_symbol("test:ns", "SearchResult"),
             declaration_span: Span::at(crate::FileId(0)),
             kind: TypeKind::Interface {
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
                 index: None,
-                generics: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::new(),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
@@ -1145,10 +1308,14 @@ mod tests {
             mangled_name: crate::mangle::package_symbol("test:ns", "Box"),
             declaration_span: Span::at(crate::FileId(0)),
             kind: TypeKind::Interface {
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
                 index: None,
-                generics: vec!["T".to_string()],
+                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 methods: BTreeMap::new(),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
@@ -1158,7 +1325,7 @@ mod tests {
             mangled_name: crate::mangle::package_symbol("test:ns", "ResultList"),
             declaration_span: Span::at(crate::FileId(0)),
             kind: TypeKind::Alias {
-                generics: Vec::new(),
+                generics: Default::default(),
                 ty: Type::Array(Box::new(Type::interface_ref(
                     crate::Package("test:ns".to_string()),
                     "SearchResult",
@@ -1180,7 +1347,8 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("test:ns", "searchJson"),
                 declaration_span: Span::at(crate::FileId(0)),
                 kind: ValueKind::Function {
-                    generics: Vec::new(),
+                    overloads: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::new("query", Type::String)],
                     ret: Type::Array(Box::new(Type::interface_ref(
                         crate::Package("test:ns".to_string()),
@@ -1563,14 +1731,16 @@ mod tests {
     }
 
     #[test]
-    fn keyof_rejects_an_operand_with_no_members() {
+    fn keyof_of_a_primitive_reads_its_interface() {
+        // As in tsc, `keyof number` is the keys of `Number`, so `"x"` is
+        // rejected and `"toFixed"` accepted.
         let (_ta, diags) = run("function main(): void { const k: keyof number = \"x\"; }");
         assert!(
-            diags
-                .iter()
-                .any(|d| d.message.contains("needs an object type or interface")),
-            "expected a `keyof` operand diagnostic: {diags:?}"
+            diags.iter().any(|d| d.message.contains("got `\"x\"`")),
+            "expected `\"x\"` rejected: {diags:?}"
         );
+        let (_ta, diags) = run("function main(): void { const k: keyof number = \"toFixed\"; }");
+        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     }
 
     /// `keyof` is contextual, not reserved — TypeScript allows it as an identifier.
@@ -1628,8 +1798,9 @@ mod tests {
         methods.insert(
             "get".to_string(),
             MethodSig {
+                overloads: Vec::new(),
                 optional: false,
-                generics: Vec::new(),
+                generics: Default::default(),
                 params: Vec::new(),
                 ret: t(),
                 predicate: None,
@@ -1639,8 +1810,9 @@ mod tests {
         methods.insert(
             "put".to_string(),
             MethodSig {
+                overloads: Vec::new(),
                 optional: false,
-                generics: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::new("v", t())],
                 ret: Type::Void,
                 predicate: None,
@@ -1654,7 +1826,7 @@ mod tests {
                 mangled_name: mangled,
                 declaration_span: Span::at(crate::FileId(0)),
                 kind: TypeKind::Class {
-                    generics: vec!["T".to_string()],
+                    generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
                     methods,
@@ -1763,5 +1935,53 @@ mod invariant_tests {
                 Err(CompilerFailure::Internal { .. })
             ));
         });
+    }
+}
+
+/// Whether a form over a type parameter may fill a template hole, as tsc
+/// decides from its constraint: a string mapping always (`on${Capitalize<K>}`),
+/// a filter of a valid hole (`id_${Extract<keyof T, string>}`), and `T[K]` or
+/// `ReturnType<F>` as leniently as a bare `T`. An object utility
+/// (`Partial<T>`), a parameter list and a bare `keyof T`, which may hold a
+/// `symbol`, may not.
+fn valid_form_hole(form: &Type) -> bool {
+    use super::utility_types::{Utility, deferred_application};
+    match form {
+        Type::KeyOf(_) => false,
+        Type::IndexedAccess { .. } => true,
+        _ => match deferred_application(form) {
+            Some((utility, _)) if utility.is_string_mapping() => true,
+            Some((Utility::Extract, [operand, filter])) => {
+                valid_template_hole(filter) || valid_template_hole(operand)
+            }
+            Some((Utility::Exclude | Utility::NonNullable | Utility::NoInfer, [operand, ..])) => {
+                valid_template_hole(operand)
+            }
+            Some((Utility::ReturnType, _)) => true,
+            _ => false,
+        },
+    }
+}
+
+fn valid_template_hole(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::String
+        | Type::StringLiteral(_)
+        | Type::Number
+        | Type::NumberLiteral(_)
+        | Type::BigInt
+        | Type::BigIntLiteral(_)
+        | Type::Boolean
+        | Type::BooleanLiteral(_)
+        | Type::Null
+        | Type::Undefined
+        | Type::TypeVar(_)
+        | Type::GenericParam { .. }
+        | Type::Never => true,
+        form if form.is_type_operator() => valid_form_hole(form),
+        Type::TemplateLiteral { substitutions, .. } | Type::Union(substitutions) => {
+            substitutions.iter().all(valid_template_hole)
+        }
+        _ => false,
     }
 }

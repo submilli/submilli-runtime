@@ -1501,7 +1501,7 @@ async fn a_model_token_quota_refusal_continues_the_call_whose_gate_allowed_it() 
     let source = r#"
 import llm from "submilli:llm";
 function main(): string {
-  try { llm.call("open", "hello"); } catch (e: QuotaExceededError) { return "refused"; }
+  try { llm.text("open", "hello"); } catch (e: QuotaExceededError) { return "refused"; }
   return "answered";
 }
 "#;
@@ -1838,7 +1838,7 @@ function main(): string {
 async fn a_model_call_keeps_its_prompts_reply_and_token_usage() {
     let source = r#"
 import llm from "submilli:llm";
-function main(): string { return llm.call("open", "what is two plus two").text ?? ""; }
+function main(): string { const r = llm.text("open", "what is two plus two"); return r.ok ? r.value : ""; }
 "#;
     let outcome = run(
         source,
@@ -1862,6 +1862,7 @@ function main(): string { return llm.call("open", "what is two plus two").text ?
         Some(submilli_engine::runtime::ModelUsage {
             input_tokens: Some(10),
             output_tokens: Some(10),
+            ..submilli_engine::runtime::ModelUsage::default()
         })
     );
 }
@@ -1914,6 +1915,7 @@ function main(): string {
         Some(submilli_engine::runtime::ModelUsage {
             input_tokens: Some(7),
             output_tokens: None,
+            ..submilli_engine::runtime::ModelUsage::default()
         })
     );
 }
@@ -1926,6 +1928,7 @@ async fn a_failed_embed_call_keeps_the_usage_its_sent_batches_reported() {
             Some(submilli_engine::runtime::ModelUsage {
                 input_tokens: Some(4),
                 output_tokens: None,
+                ..submilli_engine::runtime::ModelUsage::default()
             }),
         ),
         ("open-embed-dark", None),
@@ -1960,7 +1963,7 @@ async fn a_model_batch_keeps_each_outcomes_own_failure_and_usage() {
     let source = r#"
 import llm from "submilli:llm";
 function main(): string {
-  const done = llm.batch("open", ["fine", "refuse me"]);
+  const done = llm.texts("open", ["fine", "refuse me"]);
   return done.map((c) => c.ok ? "ok" : (c.reason ?? "?")).join(",");
 }
 "#;
@@ -2003,6 +2006,7 @@ function main(): string {
         Some(submilli_engine::runtime::ModelUsage {
             input_tokens: Some(13),
             output_tokens: None,
+            ..submilli_engine::runtime::ModelUsage::default()
         })
     );
 }
@@ -2012,7 +2016,7 @@ async fn a_model_call_that_fails_whole_records_its_kind_and_the_fields_to_raise_
     let source = r#"
 import llm from "submilli:llm";
 function main(): string {
-  try { llm.call("open", "transport down"); } catch (e) { return "caught"; }
+  try { llm.text("open", "transport down"); } catch (e) { return "caught"; }
   return "answered";
 }
 "#;
@@ -2242,7 +2246,8 @@ function main(): string {
   const lines = read("/a.txt").lines.length;
   const stored = session.get<string>("k");
   const body = get("https://example.test/x").body;
-  const answer = llm.call("open", "ping").text ?? "";
+  const reply = llm.text("open", "ping");
+  const answer = reply.ok ? reply.value : "";
   run("1");
   return (text ?? "").length.toString() + ":" + lines.toString() + ":" + (stored ?? "") + ":" + body + ":" + answer;
 }
@@ -2278,6 +2283,16 @@ function main(): string {
             "a read keeps its contents: {call:#?}"
         );
     }
+    let code_read = outcome.call("code.read");
+    assert_eq!(
+        code_read.request.as_ref().map(|r| &r.meta),
+        Some(&json!({ "path": "/a.txt", "offset": 1, "limit": 200 }))
+    );
+    assert!(
+        body_text(code_read.response.as_ref().and_then(|r| r.body.as_ref()))
+            .is_some_and(|text| text.contains("\"line\":1") && text.contains("\"text\":\"one\"")),
+        "{code_read:#?}"
+    );
     assert!(outcome.call("session.read").response.is_some());
     // The program makes one request and it does not redirect, so the one `http.get` call
     // is the request's own. A redirect hop would be a further, payload-less call.
@@ -2303,4 +2318,226 @@ function main(): string {
     }
     let check = outcome.call("test.com/op");
     assert!(check.request.is_none() && check.response.is_none());
+}
+
+#[tokio::test]
+async fn code_operations_record_requests_and_responses_without_effects_or_fuel_change() {
+    let helper_pkg = r#"
+import { read } from "submilli:code";
+export function firstLine(path: string): string {
+  return read(path, 1, 1).lines[0].text;
+}
+"#;
+    let source = r#"
+import * as fs from "submilli:fs";
+import * as code from "submilli:code";
+import { firstLine } from "@pied-piper/editor";
+
+function main(): string {
+  fs.mkdir("/src", { recursive: true });
+  fs.writeText("/.gitignore", "ignored.ts\n");
+  fs.writeText("/ignored.ts", "needle ignored\n");
+  fs.writeText("/src/other.ts", "unrelated content\n");
+  fs.writeText("/src/app.ts", "alpha\nneedle one\nomega\n");
+  fs.writeText("/src/peer.ts", "alpha\nneedle two\nomega\n");
+  fs.writeText("/denied.txt", "blocked\n");
+
+  const fromPkg = firstLine("/src/app.ts");
+  const hits = code.search("needle", { path: "/src" });
+  const globbed = code.glob("src/*.ts");
+  const listed = code.tree("/src", 2);
+  const fileDiff = code.diffFiles("/src/app.ts", "/src/peer.ts");
+  const textDiff = code.diffText("before\n", "after\n");
+  const edited = code.edit("/src/app.ts", "needle one", "needle edited");
+  const inserted = code.insertAt("/src/app.ts", 1, "// header\n");
+  const patch = code.diffText("// header\nalpha\nneedle edited\nomega\n", "// header\nalpha\nneedle patched\nomega\n");
+  const patched = code.applyPatch("/src/app.ts", patch);
+  const readBack = code.read("/src/app.ts", 2, 2);
+
+  let denied = "no";
+  try { code.read("/denied.txt"); } catch (e: PermissionDeniedError) { denied = "yes"; }
+
+  return [
+    fromPkg,
+    hits.matches.length.toString(),
+    globbed.entries.length.toString(),
+    listed.entries.length.toString(),
+    fileDiff.includes("-needle one").toString(),
+    textDiff.includes("+after").toString(),
+    edited.changed.toString(),
+    inserted.changed.toString(),
+    patched.changed.toString(),
+    readBack.lines[1].text,
+    denied,
+  ].join("|");
+}
+"#;
+    let make_setup = |record| Setup {
+        deny: vec![Deny {
+            caller: None,
+            capability: "fs.read",
+            path: Some("/denied.txt"),
+        }],
+        record,
+        packages: vec![("@pied-piper/editor", helper_pkg)],
+        ..Setup::default()
+    };
+
+    let plain = run(source, make_setup(None)).await;
+    let recorded = run(source, make_setup(recording())).await;
+    let capped = run(
+        source,
+        make_setup(Some(DecisionLogConfig {
+            max_payload_bytes: 24,
+            ..DecisionLogConfig::default()
+        })),
+    )
+    .await;
+
+    assert_eq!(
+        plain.result,
+        Ok("alpha|2|3|3|true|true|true|true|true|needle patched|yes".to_owned())
+    );
+    assert_eq!(recorded.result, plain.result);
+    assert_eq!(recorded.audits, plain.audits);
+    assert_eq!(recorded.consulted, plain.consulted);
+    assert_eq!(recorded.fuel, plain.fuel);
+    assert_eq!(recorded.memory_peak, plain.memory_peak);
+    assert_eq!(recorded.host_attached, plain.host_attached);
+
+    for capability in [
+        "code.search",
+        "code.glob",
+        "code.tree",
+        "code.diffFiles",
+        "code.diffText",
+        "code.edit",
+        "code.insertAt",
+        "code.applyPatch",
+    ] {
+        let call = recorded.call(capability);
+        assert_eq!(call.outcome, Some(CallOutcome::Returned), "{capability}");
+        assert!(call.request.is_some(), "{capability} request");
+        let response = call.response.as_ref().expect("response payload");
+        assert!(!response.truncated);
+        let text = body_text(response.body.as_ref()).expect("UTF-8 response");
+        assert_eq!(response.bytes, text.len() as u64, "{capability}");
+    }
+
+    let search = recorded.call("code.search");
+    assert_eq!(search.request.as_ref().unwrap().meta["pattern"], "needle");
+    assert_eq!(search.request.as_ref().unwrap().meta["path"], "/src");
+    let search_json: Value =
+        serde_json::from_str(body_text(search.response.as_ref().unwrap().body.as_ref()).unwrap())
+            .unwrap();
+    assert_eq!(search_json["matches"].as_array().unwrap().len(), 2);
+    assert!(
+        !search_json.to_string().contains("unrelated content")
+            && !search_json.to_string().contains("ignored.ts"),
+        "code.search response records only what crossed into guest code: {search_json}"
+    );
+
+    let glob_json: Value = serde_json::from_str(
+        body_text(
+            recorded
+                .call("code.glob")
+                .response
+                .as_ref()
+                .unwrap()
+                .body
+                .as_ref(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(glob_json["entries"].as_array().unwrap().len(), 3);
+
+    let tree_json: Value = serde_json::from_str(
+        body_text(
+            recorded
+                .call("code.tree")
+                .response
+                .as_ref()
+                .unwrap()
+                .body
+                .as_ref(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(tree_json["entries"].as_array().unwrap().len(), 3);
+
+    let diff_files = body_text(
+        recorded
+            .call("code.diffFiles")
+            .response
+            .as_ref()
+            .unwrap()
+            .body
+            .as_ref(),
+    )
+    .unwrap();
+    assert!(diff_files.contains("-needle one") && diff_files.contains("+needle two"));
+
+    let code_reads: Vec<_> = recorded
+        .calls()
+        .iter()
+        .filter(|call| call.capability == "code.read")
+        .collect();
+    assert_eq!(code_reads.len(), 3);
+    assert_eq!(code_reads[0].caller, "@pied-piper/editor");
+    assert_eq!(
+        package_place(code_reads[0]),
+        Some(("@pied-piper/editor", "lib", Some("firstLine"), 4))
+    );
+    assert_eq!(code_reads[1].caller, "main");
+    assert_eq!(code_reads[1].outcome, Some(CallOutcome::Returned));
+    assert_eq!(code_reads[2].outcome, Some(CallOutcome::Failed));
+    assert_eq!(
+        code_reads[2].request.as_ref().unwrap().meta["path"],
+        "/denied.txt"
+    );
+    assert!(code_reads[2].response.is_none());
+
+    let whole_search = recorded.call("code.search").response.as_ref().unwrap();
+    let capped_search = capped.call("code.search").response.as_ref().unwrap();
+    assert!(capped_search.truncated);
+    assert_eq!(
+        body_text(capped_search.body.as_ref()).map(str::len),
+        Some(24)
+    );
+    assert_eq!(capped_search.bytes, whole_search.bytes);
+    assert_eq!(capped_search.digest, whole_search.digest);
+}
+
+#[tokio::test]
+async fn code_diff_text_with_lone_surrogates_preserves_guest_units_and_records_lossy_text() {
+    let source = r#"
+import { diffText } from "submilli:code";
+function main(): string {
+  const diff = diffText(String.fromCharCode(0xd800) + "a\n", String.fromCharCode(0xd801) + "b\n");
+  let sawFirst = false;
+  let sawSecond = false;
+  for (let i = 0; i < diff.length; i++) {
+    const unit = diff.charCodeAt(i);
+    if (unit === 0xd800) sawFirst = true;
+    if (unit === 0xd801) sawSecond = true;
+  }
+  return sawFirst.toString() + ":" + sawSecond.toString();
+}
+"#;
+    let outcome = run(
+        source,
+        Setup {
+            record: recording(),
+            ..Setup::default()
+        },
+    )
+    .await;
+    assert_eq!(outcome.result, Ok("true:true".to_owned()));
+    let call = outcome.call("code.diffText");
+    assert_eq!(call.outcome, Some(CallOutcome::Returned));
+    let response = call.response.as_ref().expect("diffText response");
+    let text = body_text(response.body.as_ref()).expect("lossy UTF-8 text");
+    assert!(text.contains('\u{fffd}'), "{text:?}");
 }

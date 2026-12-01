@@ -6,6 +6,7 @@
 
 use crate::compiler_error::CompilerFailure;
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
@@ -25,13 +26,56 @@ use super::generic::{
     substitute_typevars,
 };
 
+const MAX_PARTIAL_RUNTIME_TEST_OUTCOMES: usize = 16;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RuntimeTestMode {
     General,
     AllowAliasRefs,
 }
 
+/// Cached dependency summary for a [`Type`] whose runtime-test walk stopped at
+/// one or more enclosing declarations in `active`.
+pub(in crate::typechecker) struct PartialRuntimeTestOutcome {
+    blocked: BTreeSet<MangledName>,
+    expanded: BTreeSet<MangledName>,
+}
+
+#[derive(Default)]
+struct RuntimeTestSubtree {
+    blocked: BTreeSet<MangledName>,
+    expanded: BTreeSet<MangledName>,
+    open_cycle_depth: Option<usize>,
+}
+
+impl RuntimeTestSubtree {
+    fn merge(&mut self, child: Self) {
+        self.blocked.extend(child.blocked);
+        self.expanded.extend(child.expanded);
+        self.open_cycle_depth = match (self.open_cycle_depth, child.open_cycle_depth) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+    }
+
+    fn close_declaration(&mut self, id: MangledName) {
+        self.blocked.remove(&id);
+        self.expanded.insert(id);
+    }
+}
+
+#[derive(Default)]
+struct RuntimeTestWalk {
+    active: BTreeSet<MangledName>,
+    in_progress: BTreeMap<(Type, BTreeSet<MangledName>), usize>,
+}
+
 /// A static member found by [`Inferer::class_static_in_chain`].
+// This transient result owns declaration metadata; boxing both variants would
+// add an allocation to every static-member lookup.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum StaticResolution {
     Method(MethodSig, Visibility),
     Field(FieldSig),
@@ -41,7 +85,7 @@ pub(super) enum StaticResolution {
 pub(in crate::typechecker) struct PendingImplements {
     class_name: String,
     mangled: MangledName,
-    generic_names: Vec<String>,
+    generic_names: crate::GenericParameters,
     /// Each target's annotation span and resolved type. Non-interface targets
     /// are already diagnosed and ride along as `Type::Error`.
     targets: Vec<(Span, Type)>,
@@ -122,17 +166,13 @@ impl<'a> Inferer<'a> {
     pub(super) fn bind_class(
         &mut self,
         name: Ident,
-        generics: Vec<Ident>,
+        generics: Vec<crate::TypeParameterAnnotation>,
         extends: Option<TypeAnnotation>,
         implements: Vec<TypeAnnotation>,
         members: Vec<ClassMember>,
         doc: Option<crate::DocComment>,
     ) -> Result<(), CompilerFailure> {
-        let generic_names: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
-        // Push class-level generics so member annotations can name them. Generic
-        // classes are not otherwise resolved in v1 (rejected as type args in
-        // `resolve_type`), but a `class Box<T> { value: T }` still binds cleanly.
-        self.push_signature_generics(generic_names.clone());
+        let generic_names = self.push_declared_generics(&generics)?;
 
         let mangled = self.mangle_top_symbol(&name.name)?;
         let extends_clause = match self.resolve_extends_target(extends.as_ref())? {
@@ -220,6 +260,8 @@ impl<'a> Inferer<'a> {
                             readonly: modifiers.readonly.is_some(),
                             optional: false,
                             method: false,
+                            over_prototype: false,
+                            abstract_property: false,
                             doc: f_doc.clone(),
                         },
                     );
@@ -237,12 +279,8 @@ impl<'a> Inferer<'a> {
                     if self.reject_bad_static_name(&statics, &static_fields, m_name, &name) {
                         continue;
                     }
-                    let m_generic_names: Vec<String> =
-                        m_generics.iter().map(|g| g.name.clone()).collect();
-                    self.push_signature_generics(m_generic_names.clone());
-                    let resolved_params: Vec<Param> = self.resolve_params(params)?;
-                    let resolved_ret = self.resolve_type(return_type)?;
-                    self.pop_signature_generics();
+                    let (m_generic_names, resolved_params, resolved_ret) =
+                        self.resolve_method_signature(m_generics, params, Some(return_type))?;
                     if self.reject_class_generic_in_static(
                         m_name,
                         &generic_names,
@@ -254,6 +292,7 @@ impl<'a> Inferer<'a> {
                     statics.insert(
                         m_name.name.clone(),
                         MethodSig {
+                            overloads: Vec::new(),
                             optional: *optional,
                             generics: m_generic_names,
                             params: resolved_params,
@@ -285,6 +324,8 @@ impl<'a> Inferer<'a> {
                             readonly: modifiers.readonly.is_some(),
                             optional: *optional,
                             method: *method_signature,
+                            over_prototype: false,
+                            abstract_property: false,
                             doc: f_doc.clone(),
                         },
                     );
@@ -302,41 +343,8 @@ impl<'a> Inferer<'a> {
                     if self.reject_duplicate_member(&fields, &methods, m_name, &name) {
                         continue;
                     }
-                    let m_generic_names: Vec<String> =
-                        m_generics.iter().map(|g| g.name.clone()).collect();
-                    // Method-level generics on class methods have no codegen
-                    // (the vtable slot would get a stub body that traps) —
-                    // reject at bind time instead of at runtime. Class-level
-                    // generics (`class Box<T>`) are fine.
-                    if let Some(g) = m_generics.first() {
-                        self.error_with_help(
-                            g.span,
-                            format!(
-                                "type parameters on class instance methods are not \
-                                 supported yet (`{}<{}>`)",
-                                m_name.name, g.name
-                            ),
-                            vec![format!(
-                                "move it to a top-level generic function \
-                                 (`function {}<{}>(self: {}, …)`), or make it \
-                                 `static {}<{}>(…)` — statics may declare their own \
-                                 type parameters",
-                                m_name.name,
-                                g.name,
-                                if generic_names.is_empty() {
-                                    name.name.clone()
-                                } else {
-                                    format!("{}<{}>", name.name, generic_names.join(", "))
-                                },
-                                m_name.name,
-                                g.name
-                            )],
-                        );
-                    }
-                    self.push_signature_generics(m_generic_names.clone());
-                    let resolved_params: Vec<Param> = self.resolve_params(params)?;
-                    let resolved_ret = self.resolve_type(return_type)?;
-                    self.pop_signature_generics();
+                    let (m_generic_names, resolved_params, resolved_ret) =
+                        self.resolve_method_signature(m_generics, params, Some(return_type))?;
                     self.check_conversion_method(
                         "class",
                         m_name,
@@ -347,6 +355,7 @@ impl<'a> Inferer<'a> {
                     methods.insert(
                         m_name.name.clone(),
                         MethodSig {
+                            overloads: Vec::new(),
                             optional: *optional,
                             generics: m_generic_names,
                             params: resolved_params,
@@ -372,7 +381,7 @@ impl<'a> Inferer<'a> {
                     }
                     seen_constructor = true;
                     constructor_visibility = *visibility;
-                    constructor = self.resolve_parameter_types(params)?;
+                    constructor = self.with_method_signature(|this| this.resolve_params(params))?;
                     // Parameter properties declare a field with the param's type.
                     for (decl, resolved) in params.iter().zip(constructor.iter()) {
                         let Some(modifiers) = &decl.modifiers else {
@@ -411,6 +420,8 @@ impl<'a> Inferer<'a> {
                                 readonly: modifiers.readonly.is_some(),
                                 optional: false,
                                 method: false,
+                                over_prototype: false,
+                                abstract_property: false,
                                 doc: None,
                             },
                         );
@@ -464,6 +475,8 @@ impl<'a> Inferer<'a> {
                                     readonly: true,
                                     optional: false,
                                     method: false,
+                                    over_prototype: false,
+                                    abstract_property: false,
                                     doc: None,
                                 });
                             accessor_sigs.push(AccessorSig::Getter {
@@ -490,6 +503,8 @@ impl<'a> Inferer<'a> {
                                     readonly: false,
                                     optional: false,
                                     method: false,
+                                    over_prototype: false,
+                                    abstract_property: false,
                                     doc: None,
                                 });
                             accessor_sigs.push(AccessorSig::Setter {
@@ -577,17 +592,17 @@ impl<'a> Inferer<'a> {
         // both sides, so `Box<T> implements Container<T>` still matches member
         // for member while `Box<T> implements Container<string>` is caught —
         // instantiating with bare `TypeVar`s would make both pass.
+        let opaque = self.push_body_generics(pending.generic_names.clone())?;
+        self.pop_body_generics();
         let class_args: Vec<Type> = pending
             .generic_names
             .iter()
-            .map(|name| self.fresh_generic_param(name))
+            .map(|name| {
+                opaque.get(name).cloned().ok_or_else(|| {
+                    super::inference_failure("class parameter has no body instantiation")
+                })
+            })
             .collect::<Result<_, _>>()?;
-        let opaque: BTreeMap<String, Type> = pending
-            .generic_names
-            .iter()
-            .cloned()
-            .zip(class_args.iter().cloned())
-            .collect();
         for (span, iface_ty) in &pending.targets {
             // Peeled to agree with `resolve_implements_targets`, which admits an
             // aliased interface. An unpeeled match reads `type N = Named` as a
@@ -685,6 +700,9 @@ impl<'a> Inferer<'a> {
                          writable (a non-`readonly` field, or a \
                          `set {member}(value: {ty})` accessor)"
                     ));
+                }
+                ImplementsFailure::Signature(signature) => {
+                    clauses.push(format!("its instances have no signature `{signature}`"));
                 }
                 ImplementsFailure::OptionalityMismatch { member, ty } => {
                     clauses.push(format!("member `{member}` is optional"));
@@ -1413,8 +1431,9 @@ impl<'a> Inferer<'a> {
                         &self.type_limits,
                     )))
                 }
-                // A class that redeclares the property's other half but not this
-                // one still leaves this half inherited from further up.
+                // Keep walking past a class that declares only the other half so
+                // override checks still validate against the originating slot's
+                // signature; runtime descriptor clearing is handled separately.
                 None => ControlFlow::Continue(()),
             }
         })
@@ -1453,10 +1472,31 @@ impl<'a> Inferer<'a> {
         let child_fn = substitute_typevars(&method_fn_type(&child_sig), &opaque, &self.type_limits)
             .map_err(type_limit_at(member.span))?;
         let parent_fn = method_fn_type(&parent_sig);
+        // A generic method's slot takes its type arguments; one inherited
+        // from a method without type parameters doesn't, so its override
+        // would run without them.
+        if !child_sig.generics.is_empty() && parent_sig.generics.is_empty() {
+            self.error_with_help(
+                member.span,
+                format!(
+                    "method `{}` declares type parameters, but the method it overrides does not",
+                    member.name
+                ),
+                vec![
+                    format!("inherited: {parent_fn}"),
+                    "declare the type parameters on the inherited method too, or give the \
+                     override a different name"
+                        .to_string(),
+                ],
+            );
+            return Ok(());
+        }
         // TypeScript lets an override declare fewer parameters, as any function
-        // may. Here the override fills the inherited method's vtable slot, whose
-        // Wasm signature is fixed, so it must declare them all.
-        if child_sig.params.len() < parent_sig.params.len() {
+        // may. Submilli requires a non-rest override to spell at least the
+        // inherited parameter count (an override with a rest parameter accepts
+        // trailing inherited arguments there).
+        let child_has_rest = child_sig.params.last().is_some_and(|p| p.rest);
+        if !child_has_rest && child_sig.params.len() < parent_sig.params.len() {
             self.error_with_help(
                 member.span,
                 format!(
@@ -1731,6 +1771,26 @@ impl<'a> Inferer<'a> {
         &self,
         child_ty: &Type,
     ) -> Option<crate::InterfaceNarrowingTest> {
+        if let Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } = child_ty.peel()
+        {
+            let mut non_shape_carriers = self.primitive_interface_carriers(child_ty);
+            non_shape_carriers.extend(self.collection_interface_carriers(child_ty, "", fields));
+            return Some(crate::InterfaceNarrowingTest {
+                members: fields.clone(),
+                index: index.clone(),
+                more_indexes: more_indexes.clone(),
+                methods: Default::default(),
+                call: None,
+                shape_allowed: true,
+                non_shape_carriers,
+                nullable: false,
+                undefined: false,
+            });
+        }
         let (interface_ty, nullable, undefined) = match child_ty.peel() {
             Type::InterfaceRef { .. } => (child_ty.peel(), false, false),
             Type::Union(members) => {
@@ -1769,14 +1829,31 @@ impl<'a> Inferer<'a> {
             return None;
         };
         let target = interface_ty.clone();
-        let non_shape_carriers =
-            self.non_shape_interface_carriers(&target, package, name, dispatch, &members);
+        let call = self.resolver().interface_signature(
+            mangled,
+            name,
+            args,
+            super::assignable::Signature::Call,
+        );
+        let non_shape_carriers = self.non_shape_interface_carriers(
+            &target,
+            package,
+            name,
+            dispatch,
+            &members,
+            call.as_ref(),
+        );
+        let (index, more_indexes) =
+            crate::split_index_signatures(self.resolver().index_signatures(interface_ty));
         Some(crate::InterfaceNarrowingTest {
-            index: self.resolver().index_signature(interface_ty),
+            more_indexes,
+            index,
             members,
             methods: methods.keys().cloned().collect(),
+            call,
             shape_allowed: *dispatch == crate::Dispatch::VTable
-                || non_shape_carriers.contains(&crate::InterfaceCarrier::ObjectShape),
+                || non_shape_carriers.contains(&crate::InterfaceCarrier::ObjectShape)
+                || super::assignable::is_wrapper_interface(interface_ty),
             non_shape_carriers,
             nullable,
             undefined,
@@ -1790,10 +1867,20 @@ impl<'a> Inferer<'a> {
         name: &str,
         dispatch: &crate::Dispatch,
         members: &std::collections::BTreeMap<String, crate::ObjectField>,
+        call: Option<&Type>,
     ) -> std::collections::BTreeSet<crate::InterfaceCarrier> {
         let mut carriers = self.primitive_interface_carriers(target);
         carriers.extend(self.collection_interface_carriers(target, name, members));
         carriers.extend(self.direct_interface_carriers(package, name, dispatch));
+        if let Some(call) = call {
+            if matches!(call.peel(), Type::Function { .. })
+                && super::assignable(call, target, self.resolver())
+            {
+                carriers.insert(crate::InterfaceCarrier::Function(call.clone()));
+            }
+        } else if super::assignable::interface_may_hold_function(target, self.resolver()) {
+            carriers.insert(crate::InterfaceCarrier::FunctionAny);
+        }
         carriers
     }
 
@@ -1826,7 +1913,9 @@ impl<'a> Inferer<'a> {
             Type::InterfaceRef { args, .. } => args.as_slice(),
             _ => &[],
         };
-        let candidates = runtime_carrier_candidates(members);
+        // Only inspect nested member types when compatibility depends on
+        // the collection's type arguments.
+        let candidates = LazyCell::new(|| runtime_carrier_candidates(members));
         let mut carriers =
             self.array_and_set_interface_carriers(target, name, target_args, &candidates, members);
         carriers.extend(self.map_interface_carriers(
@@ -1877,8 +1966,9 @@ impl<'a> Inferer<'a> {
         // candidate is `void`.
         let index_constrains_members = self
             .resolver()
-            .index_signature(target)
-            .is_some_and(|index| !matches!(index.value.peel(), Type::Unknown));
+            .index_signatures(target)
+            .iter()
+            .any(|index| !matches!(index.value.peel(), Type::Unknown));
         if index_constrains_members
             || self.carrier_members_mention_parameters(&mangled, name, target_members)
         {
@@ -1931,7 +2021,7 @@ impl<'a> Inferer<'a> {
         target: &Type,
         name: &str,
         target_args: &[Type],
-        candidates: &[Type],
+        candidates: &LazyCell<Vec<Type>, impl FnOnce() -> Vec<Type>>,
         members: &std::collections::BTreeMap<String, crate::ObjectField>,
     ) -> std::collections::BTreeSet<crate::InterfaceCarrier> {
         let mut carriers = std::collections::BTreeSet::new();
@@ -1955,35 +2045,31 @@ impl<'a> Inferer<'a> {
             // only the matching instantiations and validate their contents.
             let array_fit =
                 self.carrier_fit(&Type::Array(Box::new(Type::Unknown)), target, members);
-            let array_matches = array_fit.matching(candidates, |element| {
-                let array = Type::Array(Box::new(element.clone()));
-                let tuple = Type::Tuple(vec![element.clone()].into());
-                super::assignable(&array, target, self.resolver())
-                    || super::assignable(&tuple, target, self.resolver())
-            });
-            if array_matches.len() == candidates.len() {
-                carriers.insert(crate::InterfaceCarrier::ArrayAny);
-            } else {
-                carriers.extend(
-                    array_matches.into_iter().map(|element| {
-                        crate::InterfaceCarrier::Array(Type::Array(Box::new(element)))
-                    }),
-                );
-            }
+            carriers.extend(array_fit.unary_carriers(
+                candidates,
+                crate::InterfaceCarrier::ArrayAny,
+                |element| crate::InterfaceCarrier::Array(Type::Array(Box::new(element))),
+                |element| {
+                    let array = Type::Array(Box::new(element.clone()));
+                    let tuple = Type::Tuple(vec![element.clone()].into());
+                    super::assignable(&array, target, self.resolver())
+                        || super::assignable(&tuple, target, self.resolver())
+                },
+            ));
             let set_fit = self.carrier_fit(
                 &Type::prelude_interface("Set".to_string(), vec![Type::Unknown]),
                 target,
                 members,
             );
-            let set_matches = set_fit.matching(candidates, |element| {
-                let set = Type::prelude_interface("Set".to_string(), vec![element.clone()]);
-                super::assignable(&set, target, self.resolver())
-            });
-            if set_matches.len() == candidates.len() {
-                carriers.insert(crate::InterfaceCarrier::SetAny);
-            } else {
-                carriers.extend(set_matches.into_iter().map(crate::InterfaceCarrier::Set));
-            }
+            carriers.extend(set_fit.unary_carriers(
+                candidates,
+                crate::InterfaceCarrier::SetAny,
+                crate::InterfaceCarrier::Set,
+                |element| {
+                    let set = Type::prelude_interface("Set".to_string(), vec![element.clone()]);
+                    super::assignable(&set, target, self.resolver())
+                },
+            ));
         }
         carriers
     }
@@ -1993,7 +2079,7 @@ impl<'a> Inferer<'a> {
         target: &Type,
         name: &str,
         target_args: &[Type],
-        candidates: &[Type],
+        candidates: &LazyCell<Vec<Type>, impl FnOnce() -> Vec<Type>>,
         members: &std::collections::BTreeMap<String, crate::ObjectField>,
     ) -> std::collections::BTreeSet<crate::InterfaceCarrier> {
         let mut carriers = std::collections::BTreeSet::new();
@@ -2067,7 +2153,10 @@ impl<'a> Inferer<'a> {
                 "RegExp" => {
                     carriers.insert(crate::InterfaceCarrier::RegExp);
                 }
-                "RegExpMatch" => {
+                "RegExpMatchArray" => {
+                    carriers.insert(crate::InterfaceCarrier::RegExpMatchArray);
+                }
+                "RegExpExecArray" => {
                     carriers.insert(crate::InterfaceCarrier::RegExpMatch);
                 }
                 "Temporal.Instant" => {
@@ -2124,39 +2213,84 @@ impl<'a> Inferer<'a> {
         // A type holding an error type belongs to an expression whose error
         // stops compilation, or to one inferred only to bind type
         // parameters early (see `literal_prebinding`), which codegen never
-        // reaches; neither needs a runtime test.
-        if super::literal_prebinding::holds_error_type(ty) {
+        // reaches; neither needs a runtime test. Once a type limit is already
+        // pending, compilation will fail at its owning checkpoint.
+        if super::literal_prebinding::holds_error_type(ty) || self.type_limits.limit_reached() {
             return Ok(());
         }
-        self.record_runtime_type_test_inner(ty, RuntimeTestMode::General, &mut BTreeSet::new())?;
+        let mut walk = RuntimeTestWalk::default();
+        self.record_runtime_type_test_inner(ty, RuntimeTestMode::General, &mut walk)?;
         Ok(())
+    }
+
+    fn upgrade_runtime_type_test_for_alias_refs(&mut self, key: &Type, mode: RuntimeTestMode) {
+        if mode == RuntimeTestMode::AllowAliasRefs
+            && matches!(
+                self.typed_ast.runtime_type_tests.get(key),
+                Some(crate::FieldNarrowingTest::Representation)
+            )
+            && crate::typed_ast::field_runtime_type_is_testable(key)
+        {
+            self.typed_ast
+                .runtime_type_tests
+                .insert(key.clone(), crate::FieldNarrowingTest::Shape(key.clone()));
+        }
     }
 
     fn record_runtime_type_test_inner(
         &mut self,
         ty: &Type,
         mode: RuntimeTestMode,
-        active_interfaces: &mut BTreeSet<MangledName>,
-    ) -> Result<(), CompilerFailure> {
+        walk: &mut RuntimeTestWalk,
+    ) -> Result<RuntimeTestSubtree, CompilerFailure> {
         let key = super::generic::erase_generic_params(ty.peel());
-        if let Some(existing) = self.typed_ast.runtime_type_tests.get(&key) {
-            if mode == RuntimeTestMode::AllowAliasRefs
-                && matches!(existing, crate::FieldNarrowingTest::Representation)
-                && crate::typed_ast::field_runtime_type_is_testable(&key)
-            {
-                self.typed_ast
-                    .runtime_type_tests
-                    .insert(key.clone(), crate::FieldNarrowingTest::Shape(key));
-            }
-            return Ok(());
+        if self.complete_runtime_type_tests.contains(&key) {
+            self.upgrade_runtime_type_test_for_alias_refs(&key, mode);
+            return Ok(RuntimeTestSubtree::default());
         }
-        // Break recursive interface discovery conservatively. A later outer
+        let in_progress_key = (key.clone(), walk.active.clone());
+        if let Some(&target_depth) = walk.in_progress.get(&in_progress_key) {
+            self.upgrade_runtime_type_test_for_alias_refs(&key, mode);
+            return Ok(RuntimeTestSubtree {
+                blocked: BTreeSet::new(),
+                expanded: BTreeSet::new(),
+                open_cycle_depth: Some(target_depth),
+            });
+        }
+        if let Some((blocked, expanded)) =
+            self.partial_runtime_type_tests
+                .get(&key)
+                .and_then(|outcomes| {
+                    outcomes
+                        .iter()
+                        .find(|outcome| {
+                            outcome.blocked.is_subset(&walk.active)
+                                && walk.active.is_disjoint(&outcome.expanded)
+                        })
+                        .map(|outcome| (outcome.blocked.clone(), outcome.expanded.clone()))
+                })
+        {
+            self.upgrade_runtime_type_test_for_alias_refs(&key, mode);
+            return Ok(RuntimeTestSubtree {
+                blocked,
+                expanded,
+                open_cycle_depth: None,
+            });
+        }
+        if !self.type_limits.spend_work(1) {
+            return Err(self.pending_limit_or(type_limit_unlocated(TypeTooLarge::Work)));
+        }
+        // Break exact `(Type, active)` cycles conservatively. A later outer
         // call replaces this placeholder with the resolved descriptor.
+        let my_depth = walk.in_progress.len();
+        walk.in_progress.insert(in_progress_key.clone(), my_depth);
         self.typed_ast
             .runtime_type_tests
-            .insert(key.clone(), crate::FieldNarrowingTest::Representation);
-        self.record_runtime_test_dependencies(&key, active_interfaces)?;
-        self.record_runtime_class_fields(&key, active_interfaces)?;
+            .entry(key.clone())
+            .or_insert(crate::FieldNarrowingTest::Representation);
+        let mut subtree = RuntimeTestSubtree::default();
+        self.record_runtime_test_dependencies(&key, walk, &mut subtree)?;
+        self.record_runtime_class_fields(&key, walk, &mut subtree)?;
         let testable = if mode == RuntimeTestMode::AllowAliasRefs {
             crate::typed_ast::field_runtime_type_is_testable(&key)
         } else {
@@ -2164,38 +2298,57 @@ impl<'a> Inferer<'a> {
         };
         let test = if let Some(members) = self.enum_runtime_members(&key) {
             crate::FieldNarrowingTest::Shape(members)
-        } else if let Some(interface) = self.interface_narrowing_test(&key) {
-            let interface_identity = match key.peel() {
-                Type::InterfaceRef { mangled, .. } => Some(mangled.clone()),
+        } else if let Some(interface) = match self.typed_ast.runtime_type_tests.get(&key) {
+            Some(crate::FieldNarrowingTest::Interface(existing)) => Some(existing.clone()),
+            _ => self.interface_narrowing_test(&key),
+        } {
+            self.typed_ast.runtime_type_tests.insert(
+                key.clone(),
+                crate::FieldNarrowingTest::Interface(interface.clone()),
+            );
+            let interface_ref = match key.peel() {
+                ty @ Type::InterfaceRef { .. } => Some(ty.clone()),
                 Type::Union(members) => members.iter().find_map(|member| match member.peel() {
-                    Type::InterfaceRef { mangled, .. } => Some(mangled.clone()),
+                    ty @ Type::InterfaceRef { .. } => Some(ty.clone()),
                     _ => None,
                 }),
                 _ => None,
             };
+            let interface_identity = match &interface_ref {
+                Some(Type::InterfaceRef { mangled, .. }) => Some(mangled.clone()),
+                _ => None,
+            };
             if let Some(identity) = interface_identity.as_ref()
-                && !active_interfaces.insert(identity.clone())
+                && !walk.active.insert(identity.clone())
             {
-                self.record_generic_interface_validators(&interface, identity)?;
+                subtree.blocked.insert(identity.clone());
+                if let Some(blocked_ref) = interface_ref.as_ref() {
+                    self.record_generic_validator_key(blocked_ref)?;
+                }
                 crate::FieldNarrowingTest::Interface(interface)
             } else {
-                if let Some(index) = &interface.index {
-                    self.record_runtime_type_test_inner(
+                let mut inner_subtree = RuntimeTestSubtree::default();
+                for index in
+                    crate::stored_index_signatures(&interface.index, &interface.more_indexes)
+                {
+                    inner_subtree.merge(self.record_runtime_type_test_inner(
                         &index.value,
                         RuntimeTestMode::AllowAliasRefs,
-                        active_interfaces,
-                    )?;
+                        walk,
+                    )?);
                 }
                 for member in interface.members.values() {
-                    self.record_runtime_type_test_inner(
+                    inner_subtree.merge(self.record_runtime_type_test_inner(
                         &member.ty,
                         RuntimeTestMode::AllowAliasRefs,
-                        active_interfaces,
-                    )?;
+                        walk,
+                    )?);
                 }
                 if let Some(identity) = interface_identity {
-                    active_interfaces.remove(&identity);
+                    walk.active.remove(&identity);
+                    inner_subtree.close_declaration(identity);
                 }
+                subtree.merge(inner_subtree);
                 crate::FieldNarrowingTest::Interface(interface)
             }
         } else if testable {
@@ -2203,8 +2356,37 @@ impl<'a> Inferer<'a> {
         } else {
             crate::FieldNarrowingTest::Representation
         };
-        self.typed_ast.runtime_type_tests.insert(key, test);
-        Ok(())
+        walk.in_progress.remove(&in_progress_key);
+        let keep_existing_shape = matches!(test, crate::FieldNarrowingTest::Representation)
+            && matches!(
+                self.typed_ast.runtime_type_tests.get(&key),
+                Some(crate::FieldNarrowingTest::Shape(_))
+            );
+        if !keep_existing_shape {
+            self.typed_ast.runtime_type_tests.insert(key.clone(), test);
+        }
+        if subtree
+            .open_cycle_depth
+            .is_some_and(|depth| depth >= my_depth)
+        {
+            subtree.open_cycle_depth = None;
+        }
+        if subtree.open_cycle_depth.is_none() {
+            if subtree.blocked.is_empty() {
+                self.partial_runtime_type_tests.remove(&key);
+                self.complete_runtime_type_tests.insert(key);
+            } else if !self.complete_runtime_type_tests.contains(&key) {
+                let outcomes = self.partial_runtime_type_tests.entry(key).or_default();
+                if outcomes.len() >= MAX_PARTIAL_RUNTIME_TEST_OUTCOMES {
+                    outcomes.remove(0);
+                }
+                outcomes.push(PartialRuntimeTestOutcome {
+                    blocked: subtree.blocked.clone(),
+                    expanded: subtree.expanded.clone(),
+                });
+            }
+        }
+        Ok(subtree)
     }
 
     pub(super) fn enum_runtime_members(&self, ty: &Type) -> Option<Type> {
@@ -2236,7 +2418,8 @@ impl<'a> Inferer<'a> {
     fn record_runtime_class_fields(
         &mut self,
         ty: &Type,
-        active: &mut BTreeSet<MangledName>,
+        walk: &mut RuntimeTestWalk,
+        subtree: &mut RuntimeTestSubtree,
     ) -> Result<(), CompilerFailure> {
         let Type::ClassRef { mangled, args, .. } = ty else {
             return Ok(());
@@ -2246,10 +2429,12 @@ impl<'a> Inferer<'a> {
         if self.invalid_class_hierarchies.contains(mangled) {
             return Ok(());
         }
-        if !active.insert(mangled.clone()) {
+        if !walk.active.insert(mangled.clone()) {
+            subtree.blocked.insert(mangled.clone());
             self.typed_ast
                 .runtime_class_fields
-                .insert(ty.clone(), Type::Never);
+                .entry(ty.clone())
+                .or_insert(Type::Never);
             return Ok(());
         }
         let mut fields = BTreeMap::new();
@@ -2328,106 +2513,203 @@ impl<'a> Inferer<'a> {
         self.typed_ast
             .runtime_field_guards
             .insert(ty.clone(), guards.clone());
+        let mut class_subtree = RuntimeTestSubtree::default();
         for guard in guards {
-            self.record_runtime_type_test_inner(
+            class_subtree.merge(self.record_runtime_type_test_inner(
                 &guard.target,
                 RuntimeTestMode::AllowAliasRefs,
-                active,
-            )?;
+                walk,
+            )?);
         }
         let shape = Type::Object {
             index: None,
+            more_indexes: Vec::new(),
             fields,
         };
         self.typed_ast
             .runtime_class_fields
             .insert(ty.clone(), shape.clone());
-        self.record_runtime_type_test_inner(&shape, RuntimeTestMode::AllowAliasRefs, active)?;
-        active.remove(mangled);
+        class_subtree.merge(self.record_runtime_type_test_inner(
+            &shape,
+            RuntimeTestMode::AllowAliasRefs,
+            walk,
+        )?);
+        walk.active.remove(mangled);
+        class_subtree.close_declaration(mangled.clone());
+        subtree.merge(class_subtree);
         Ok(())
     }
 
     fn record_runtime_test_dependencies(
         &mut self,
         ty: &Type,
-        active_interfaces: &mut BTreeSet<MangledName>,
+        walk: &mut RuntimeTestWalk,
+        subtree: &mut RuntimeTestSubtree,
     ) -> Result<(), CompilerFailure> {
-        let mut record = |dependency: &Type| {
-            self.record_runtime_type_test_inner(
+        let mut record = |dependency: &Type, subtree: &mut RuntimeTestSubtree| {
+            let child = self.record_runtime_type_test_inner(
                 dependency,
                 RuntimeTestMode::AllowAliasRefs,
-                active_interfaces,
-            )
+                walk,
+            )?;
+            subtree.merge(child);
+            Ok::<(), CompilerFailure>(())
         };
         match ty.peel() {
-            Type::Array(element) => record(element)?,
+            Type::Array(element) => record(element, subtree)?,
             Type::Tuple(elements) => {
-                for element in elements {
-                    record(element)?;
+                for element in elements.all_types() {
+                    record(element, subtree)?;
                 }
             }
             Type::Union(elements) | Type::ClassRef { args: elements, .. } => {
                 for element in elements {
-                    record(element)?;
+                    record(element, subtree)?;
                 }
             }
-            Type::Object { fields, index } => {
-                if let Some(i) = index {
-                    record(&i.value)?;
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                for i in crate::stored_index_signatures(index, more_indexes) {
+                    record(&i.value, subtree)?;
                 }
                 for field in fields.values() {
-                    record(&field.ty)?;
+                    record(&field.ty, subtree)?;
                 }
             }
             Type::Function { params, ret, .. } => {
                 for param in params {
-                    record(param)?;
+                    record(param, subtree)?;
                 }
-                record(ret)?;
+                record(ret, subtree)?;
+            }
+            Type::AliasRef { mangled, args, .. } => {
+                let mut arg_subtree = RuntimeTestSubtree::default();
+                for arg in args {
+                    arg_subtree.merge(self.record_runtime_type_test_inner(
+                        arg,
+                        RuntimeTestMode::AllowAliasRefs,
+                        walk,
+                    )?);
+                }
+                if super::utility_types::utility(mangled).is_some() {
+                    let mut operand_decls = BTreeSet::new();
+                    for arg in args {
+                        collect_type_declarations(arg, &mut operand_decls);
+                    }
+                    if walk.active.is_disjoint(&operand_decls) {
+                        walk.active.extend(operand_decls.iter().cloned());
+                        let expanded =
+                            super::assignable::expand_alias_ref(ty.peel(), self.resolver());
+                        let mut utility_subtree = if &expanded == ty.peel() {
+                            RuntimeTestSubtree::default()
+                        } else {
+                            self.record_runtime_type_test_inner(
+                                &expanded,
+                                RuntimeTestMode::AllowAliasRefs,
+                                walk,
+                            )?
+                        };
+                        for decl in operand_decls {
+                            walk.active.remove(&decl);
+                            utility_subtree.close_declaration(decl);
+                        }
+                        subtree.merge(arg_subtree);
+                        subtree.merge(utility_subtree);
+                    } else {
+                        arg_subtree
+                            .blocked
+                            .extend(operand_decls.intersection(&walk.active).cloned());
+                        subtree.merge(arg_subtree);
+                    }
+                } else if walk.active.insert(mangled.clone()) {
+                    let expanded = super::assignable::expand_alias_ref(ty.peel(), self.resolver());
+                    let mut alias_subtree = if &expanded == ty.peel() {
+                        RuntimeTestSubtree::default()
+                    } else {
+                        self.record_runtime_type_test_inner(
+                            &expanded,
+                            RuntimeTestMode::AllowAliasRefs,
+                            walk,
+                        )?
+                    };
+                    walk.active.remove(mangled);
+                    alias_subtree.close_declaration(mangled.clone());
+                    subtree.merge(arg_subtree);
+                    subtree.merge(alias_subtree);
+                } else {
+                    arg_subtree.blocked.insert(mangled.clone());
+                    self.record_generic_validator_key(ty.peel())?;
+                    subtree.merge(arg_subtree);
+                }
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn record_generic_interface_validators(
-        &mut self,
-        interface: &crate::InterfaceNarrowingTest,
-        identity: &MangledName,
-    ) -> Result<(), CompilerFailure> {
-        let mut references = BTreeSet::new();
-        for member in interface.members.values() {
-            collect_interface_instantiations(&member.ty, identity, &mut references);
-        }
-        for reference in references {
-            let Type::InterfaceRef {
+    fn record_generic_validator_key(&mut self, blocked_ty: &Type) -> Result<(), CompilerFailure> {
+        let generic_key = match blocked_ty.peel() {
+            Type::AliasRef {
+                package,
                 mangled,
                 name,
-                args,
                 ..
-            } = &reference
-            else {
-                continue;
-            };
-            let Some(symbol) = self.resolver().lookup(mangled, name) else {
-                continue;
-            };
-            let TypeKind::Interface { generics, .. } = &symbol.kind else {
-                continue;
-            };
-            if args.is_empty() {
-                continue;
+            } if super::utility_types::utility(mangled).is_none() => {
+                let Some(symbol) = self.resolver().lookup(mangled, name) else {
+                    return Ok(());
+                };
+                let TypeKind::Alias { generics, .. } = &symbol.kind else {
+                    return Ok(());
+                };
+                if generics.is_empty() {
+                    return Ok(());
+                }
+                Type::AliasRef {
+                    package: package.clone(),
+                    mangled: mangled.clone(),
+                    name: name.clone(),
+                    args: generics.iter().cloned().map(Type::TypeVar).collect(),
+                }
             }
-            let mut key = reference.clone();
-            if let Type::InterfaceRef { args, .. } = &mut key {
-                *args = generics.iter().cloned().map(Type::TypeVar).collect();
+            Type::InterfaceRef {
+                package,
+                mangled,
+                name,
+                ..
+            } => {
+                let Some(symbol) = self.resolver().lookup(mangled, name) else {
+                    return Ok(());
+                };
+                let TypeKind::Interface { generics, .. } = &symbol.kind else {
+                    return Ok(());
+                };
+                if generics.is_empty() {
+                    return Ok(());
+                }
+                Type::InterfaceRef {
+                    package: package.clone(),
+                    mangled: mangled.clone(),
+                    name: name.clone(),
+                    args: generics.iter().cloned().map(Type::TypeVar).collect(),
+                }
             }
-            self.record_runtime_type_test_inner(
-                &key,
-                RuntimeTestMode::AllowAliasRefs,
-                &mut BTreeSet::new(),
-            )?;
+            _ => return Ok(()),
+        };
+        if !self
+            .recorded_generic_validator_keys
+            .insert(generic_key.clone())
+        {
+            return Ok(());
         }
+        let mut generic_walk = RuntimeTestWalk::default();
+        self.record_runtime_type_test_inner(
+            &generic_key,
+            RuntimeTestMode::AllowAliasRefs,
+            &mut generic_walk,
+        )?;
         Ok(())
     }
 
@@ -2461,14 +2743,9 @@ impl<'a> Inferer<'a> {
         let TypeKind::Class { generics, .. } = &sym.kind else {
             return Ok(BTreeMap::new());
         };
-        generics
-            .clone()
-            .into_iter()
-            .map(|g| {
-                let opaque = self.fresh_generic_param(&g)?;
-                Ok((g, opaque))
-            })
-            .collect()
+        let bindings = self.push_body_generics(generics.clone())?;
+        self.pop_body_generics();
+        Ok(bindings)
     }
 
     /// The mangled name of a class declared with `name`, if it resolves to a class.
@@ -2848,15 +3125,14 @@ impl<'a> Inferer<'a> {
         })
     }
 
-    /// Walk the `extends` chain to the class that declares the requested half of
-    /// accessor `prop` and `extract` its type, substituted at the declaring
-    /// class's bindings.
+    /// Walk the `extends` chain to the nearest class declaring `prop` and
+    /// `extract` the requested accessor half, substituted at that class's
+    /// bindings.
     ///
-    /// The two halves inherit independently, matching the vtable layout: a class
-    /// that declares only `set prop` leaves `get prop` in the slot its ancestor
-    /// filled, and a parent-typed receiver reads it. So a level declaring only
-    /// the other half is not the end of the search. A plain data field of the
-    /// same name *is* — it shadows any inherited accessor outright.
+    /// As in JavaScript, declaring one accessor half (`get` or `set`) on a
+    /// class replaces the whole prototype descriptor for `prop`: the other half
+    /// is absent rather than inherited from an ancestor. A plain data field of
+    /// the same name also stops the search.
     fn find_accessor(
         &self,
         class_mangled: &MangledName,
@@ -2880,10 +3156,9 @@ impl<'a> Inferer<'a> {
                     super::generic::substitute_typevars(&ty, bindings, &self.type_limits),
                 ));
             }
-            // An accessor synthesizes a `fields` entry for typing, so the data-field
-            // shadow only applies where this level declares neither half.
-            let declares_other_half = accessors.iter().any(|a| a.name() == prop);
-            if fields.contains_key(prop) && !declares_other_half {
+            // Any own declaration of `prop` — either a data field or the other
+            // half of an accessor — owns the whole property on this class.
+            if fields.contains_key(prop) || accessors.iter().any(|a| a.name() == prop) {
                 return ControlFlow::Break(None);
             }
             ControlFlow::Continue(())
@@ -3401,7 +3676,7 @@ impl<'a> Inferer<'a> {
             &sig.ret,
             super::expr::CallLift::Method {
                 receiver_ty: &parent_ty,
-                name: &name.name,
+                member: crate::MemberKey::Named(&name.name),
                 sig: &sig,
             },
             &args,
@@ -3412,6 +3687,7 @@ impl<'a> Inferer<'a> {
                 owner,
                 name,
                 args: typed_args,
+                type_args: Vec::new(),
             },
             sig.ret,
         ))
@@ -3610,9 +3886,6 @@ impl<'a> Inferer<'a> {
                 );
             };
             let mangled = sym.mangled_name.clone();
-            self.typed_ast
-                .runtime_class_parameters
-                .insert(mangled.clone(), class_generics.clone());
 
             // Static bodies run without an instance: checked before `current_class`
             // is set so `this`/`super` get the static-specific rejections — and
@@ -3694,6 +3967,7 @@ impl<'a> Inferer<'a> {
 
             let decl = TypedClassDecl {
                 name: name.clone(),
+                generics: class_generics.clone(),
                 fields: typed_fields,
                 static_methods: static_sigs
                     .keys()
@@ -3729,9 +4003,7 @@ impl<'a> Inferer<'a> {
                 constructor: typed_ctor,
                 methods: typed_methods,
                 accessors,
-                // Codegen is generics-erased: the typed AST carries only the
-                // parent's name, never the extends args.
-                extends: parent.map(|e| e.parent),
+                extends: parent,
                 implements,
                 mangled_name: mangled,
                 doc,
@@ -3807,6 +4079,14 @@ impl<'a> Inferer<'a> {
             let typed_init = initializer
                 .map(|expr| {
                     let (typed, value_ty) = self.infer_expr(expr, Some(&body_ty))?;
+                    // A field whose type names `undefined`, or an optional
+                    // one, takes a missing value.
+                    let slot = if sig.optional {
+                        Type::union(vec![body_ty.clone(), Type::Undefined])
+                    } else {
+                        body_ty.clone()
+                    };
+                    self.absorb_missing_into(typed, &slot)?;
                     if !super::assignable(&value_ty, &body_ty, self.resolver())
                         && !matches!(value_ty, Type::Error)
                     {
@@ -3835,6 +4115,8 @@ impl<'a> Inferer<'a> {
                 initializer: typed_init,
                 auto_assigned: false,
                 method_signature: sig.method,
+                over_prototype: false,
+                abstract_property: sig.abstract_property,
                 narrowing_check: self.narrowing_check_for(mangled, &name.name),
                 doc: doc.clone(),
             });
@@ -3868,6 +4150,8 @@ impl<'a> Inferer<'a> {
                     initializer: None,
                     auto_assigned: true,
                     method_signature: false,
+                    over_prototype: false,
+                    abstract_property: false,
                     narrowing_check: self.narrowing_check_for(mangled, &param.name.name),
                     doc: None,
                 });
@@ -4341,17 +4625,28 @@ enum CarrierFit {
 }
 
 impl CarrierFit {
-    /// The candidates whose instantiation satisfies the target, trying each
-    /// with `satisfies` only when the fit is not already decided.
-    fn matching(self, candidates: &[Type], mut satisfies: impl FnMut(&Type) -> bool) -> Vec<Type> {
+    fn unary_carriers(
+        self,
+        candidates: &LazyCell<Vec<Type>, impl FnOnce() -> Vec<Type>>,
+        unrestricted: crate::InterfaceCarrier,
+        exact: impl FnMut(Type) -> crate::InterfaceCarrier,
+        mut satisfies: impl FnMut(&Type) -> bool,
+    ) -> BTreeSet<crate::InterfaceCarrier> {
         match self {
-            Self::None => Vec::new(),
-            Self::Every => candidates.to_vec(),
-            Self::TryEach => candidates
-                .iter()
-                .filter(|candidate| satisfies(candidate))
-                .cloned()
-                .collect(),
+            Self::None => BTreeSet::new(),
+            Self::Every => BTreeSet::from([unrestricted]),
+            Self::TryEach => {
+                let matching: Vec<_> = candidates
+                    .iter()
+                    .filter(|candidate| satisfies(candidate))
+                    .cloned()
+                    .collect();
+                if matching.len() == candidates.len() {
+                    BTreeSet::from([unrestricted])
+                } else {
+                    matching.into_iter().map(exact).collect()
+                }
+            }
         }
     }
 }
@@ -4381,7 +4676,7 @@ fn collect_runtime_carrier_candidates(ty: &Type, out: &mut Vec<Type>) {
     match ty {
         Type::Array(element) => collect_runtime_carrier_candidates(element, out),
         Type::Tuple(elements) => {
-            for element in elements {
+            for element in elements.all_types() {
                 collect_runtime_carrier_candidates(element, out);
             }
         }
@@ -4390,8 +4685,12 @@ fn collect_runtime_carrier_candidates(ty: &Type, out: &mut Vec<Type>) {
                 collect_runtime_carrier_candidates(element, out);
             }
         }
-        Type::Object { fields, index } => {
-            if let Some(index) = index {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            for index in crate::stored_index_signatures(index, more_indexes) {
                 collect_runtime_carrier_candidates(&index.value, out);
             }
             for field in fields.values() {
@@ -4415,44 +4714,22 @@ fn collect_runtime_carrier_candidates(ty: &Type, out: &mut Vec<Type>) {
     }
 }
 
-fn collect_interface_instantiations(ty: &Type, identity: &MangledName, out: &mut BTreeSet<Type>) {
-    match ty.peel() {
-        Type::InterfaceRef { mangled, .. } if mangled == identity => {
-            out.insert(ty.peel().clone());
-        }
-        Type::Array(element) => collect_interface_instantiations(element, identity, out),
-        Type::Tuple(elements) => {
-            for element in elements {
-                collect_interface_instantiations(element, identity, out);
+fn collect_type_declarations(ty: &Type, out: &mut BTreeSet<MangledName>) {
+    let mut stack = vec![ty];
+    while let Some(current) = stack.pop() {
+        match current.peel() {
+            Type::ClassRef { mangled, args, .. } | Type::InterfaceRef { mangled, args, .. } => {
+                out.insert(mangled.clone());
+                stack.extend(args.iter());
             }
-        }
-        Type::Union(elements) => {
-            for element in elements {
-                collect_interface_instantiations(element, identity, out);
+            Type::AliasRef { mangled, args, .. } => {
+                if super::utility_types::utility(mangled).is_none() {
+                    out.insert(mangled.clone());
+                }
+                stack.extend(args.iter());
             }
+            other => crate::type_size::for_each_child(other, |child| stack.push(child)),
         }
-        Type::Object { fields, index } => {
-            if let Some(index) = index {
-                collect_interface_instantiations(&index.value, identity, out);
-            }
-            for field in fields.values() {
-                collect_interface_instantiations(&field.ty, identity, out);
-            }
-        }
-        Type::Function { params, ret, .. } => {
-            for param in params {
-                collect_interface_instantiations(param, identity, out);
-            }
-            collect_interface_instantiations(ret, identity, out);
-        }
-        Type::InterfaceRef { args, .. }
-        | Type::ClassRef { args, .. }
-        | Type::AliasRef { args, .. } => {
-            for arg in args {
-                collect_interface_instantiations(arg, identity, out);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -4600,35 +4877,12 @@ pub(super) fn parent_hop(
 /// A method signature with the declaring class's type parameters substituted
 /// from `bindings` — param types, return, and the guard predicate's asserted
 /// type. Method-level generics and doc pass through unchanged.
-fn substitute_method_sig(
+pub(super) fn substitute_method_sig(
     sig: &MethodSig,
     bindings: &BTreeMap<String, Type>,
     limits: &TypeLimits,
 ) -> Result<MethodSig, TypeTooLarge> {
-    use super::generic::substitute_typevars;
-    Ok(MethodSig {
-        optional: sig.optional,
-        generics: sig.generics.clone(),
-        params: sig
-            .params
-            .iter()
-            .map(|p| {
-                Ok(Param {
-                    ty: substitute_typevars(&p.ty, bindings, limits)?,
-                    ..p.clone()
-                })
-            })
-            .collect::<Result<_, TypeTooLarge>>()?,
-        ret: substitute_typevars(&sig.ret, bindings, limits)?,
-        predicate: match &sig.predicate {
-            Some(p) => Some(crate::TypePredicate {
-                parameter_index: p.parameter_index,
-                asserted_type: substitute_typevars(&p.asserted_type, bindings, limits)?,
-            }),
-            None => None,
-        },
-        doc: sig.doc.clone(),
-    })
+    super::generic::instantiate_method_signature(sig, bindings, limits)
 }
 
 /// A class's own instance field `name`, if it is backed by a payload slot.
@@ -4785,6 +5039,7 @@ fn visibility_keyword(v: Visibility) -> &'static str {
     match v {
         Visibility::Public => "public",
         Visibility::Private => "private",
+        Visibility::Protected => "protected",
     }
 }
 
@@ -4804,6 +5059,7 @@ fn field_read_ty(field: &FieldSig) -> Type {
 /// [`super::assignable`]).
 fn method_fn_type(sig: &MethodSig) -> Type {
     Type::Function {
+        generics: sig.generics.clone(),
         params: sig.params.iter().map(|p| p.ty.clone()).collect(),
         ret: Box::new(sig.ret.clone()),
         predicate: None,
@@ -4878,12 +5134,15 @@ fn type_mentions_erased_parameter(ty: &Type) -> bool {
     match ty.peel() {
         Type::TypeVar(_) | Type::GenericParam { .. } => true,
         Type::Array(elem) => type_mentions_erased_parameter(elem),
-        Type::Tuple(elems) => elems.iter().any(type_mentions_erased_parameter),
+        Type::Tuple(elems) => elems.all_types().any(type_mentions_erased_parameter),
         Type::Union(elems) => elems.iter().any(type_mentions_erased_parameter),
-        Type::Object { fields, index } => {
-            index
-                .as_ref()
-                .is_some_and(|i| type_mentions_erased_parameter(&i.value))
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            crate::stored_index_signatures(index, more_indexes)
+                .any(|i| type_mentions_erased_parameter(&i.value))
                 || fields
                     .values()
                     .any(|field| type_mentions_erased_parameter(&field.ty))
@@ -5700,5 +5959,70 @@ mod review_regressions {
                 );
             });
         }
+    }
+
+    #[test]
+    fn diamond_under_active_cycle_memoizes_and_charges_work_budget() {
+        let mut source = String::from(
+            "interface S0 { leaf: Grow<number> | null }\n\
+             type Grow<U> = { d: S30; next: Grow<U[]> | null };\n\
+             class Parent { x: unknown = null; }\n\
+             class Child extends Parent { x: Grow<number> | null = null; }\n",
+        );
+        for k in 1..=30 {
+            let prev = k - 1;
+            source.push_str(&format!(
+                "interface T{k} {{ sub: S{prev} }}\ninterface S{k} {{ a: S{prev}; b: T{k} }}\n"
+            ));
+        }
+        with_source_inferer(&source, |tc| {
+            assert!(tc.signatures().unwrap());
+            assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
+            let child_mangled = tc.types.lookup("Child").unwrap().mangled_name.clone();
+            let child_ty = Type::class_ref(
+                crate::Package(tc.package_name.into()),
+                "Child",
+                child_mangled,
+                Vec::new(),
+            );
+            tc.type_limits = TypeLimits::with_work_allowance(50_000);
+            tc.record_runtime_type_test(&child_ty).unwrap();
+        });
+        with_source_inferer("", |tc| {
+            let mut nested = Type::Number;
+            for _ in 0..8 {
+                nested = Type::Array(Box::new(nested));
+            }
+            tc.type_limits = TypeLimits::with_work_allowance(4);
+            assert!(matches!(
+                tc.record_runtime_type_test(&nested),
+                Err(CompilerFailure::Limit { .. })
+            ));
+        });
+    }
+
+    #[test]
+    fn generic_interface_diamond_chain_back_to_root_stays_linear() {
+        let mut source = String::new();
+        for k in 0..23 {
+            let next = k + 1;
+            source.push_str(&format!(
+                "interface L{k}<T> {{ a: L{next}<T>; b: L{next}<T>; c: L0<T>; }}\n"
+            ));
+        }
+        source.push_str("interface L23<T> { a: (x: T) => void; b: (x: T) => void; c: L0<T>; }\n");
+        with_source_inferer(&source, |tc| {
+            assert!(tc.signatures().unwrap());
+            assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
+            let l5_mangled = tc.types.lookup("L5").unwrap().mangled_name.clone();
+            let l5_number = Type::InterfaceRef {
+                package: crate::Package(tc.package_name.into()),
+                mangled: l5_mangled,
+                name: "L5".into(),
+                args: vec![Type::Number],
+            };
+            tc.type_limits = TypeLimits::with_work_allowance(50_000);
+            tc.record_runtime_type_test(&l5_number).unwrap();
+        });
     }
 }

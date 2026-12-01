@@ -48,9 +48,11 @@ impl Inferer<'_> {
             self.type_params_bindable_by_later_arguments(args, arguments.inferred_generics)?;
         let diagnostics_before = self.diagnostics.len();
         let close_matches_before = sub.close_match_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         self.prebinding = true;
         let prebound = self.prebind_arguments(from_literal, arguments, &bindable, sub);
         self.prebinding = false;
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         prebound?;
         // A close match is checked where its argument is inferred for real.
         sub.forget_close_matches_after(close_matches_before);
@@ -225,7 +227,7 @@ impl Inferer<'_> {
 
     /// Each field of the object shapes of `ty` with the union of its types
     /// in the shapes that have it, or `None` when `ty` has no object shape.
-    fn field_slots(&self, ty: &Type) -> Option<BTreeMap<String, Type>> {
+    pub(super) fn field_slots(&self, ty: &Type) -> Option<BTreeMap<String, Type>> {
         let shapes = self.object_shapes(ty);
         if shapes.is_empty() {
             return None;
@@ -562,6 +564,9 @@ impl Inferer<'_> {
         let Type::Tuple(elements) = spread_ty.peel() else {
             return Ok(None);
         };
+        if elements.is_variadic() {
+            return Ok(None);
+        }
         for (slot, element) in slots.iter().zip(elements) {
             if holds_error_type(element) {
                 continue;
@@ -625,7 +630,9 @@ impl Inferer<'_> {
             other => vec![other],
         };
         let mut tuples = members.into_iter().filter_map(|member| match member {
-            Type::Tuple(tuple) if tuple.elements.len() == len => Some(tuple.elements.clone()),
+            Type::Tuple(tuple) if !tuple.is_variadic() && tuple.elements.len() == len => {
+                Some(tuple.elements.clone())
+            }
             _ => None,
         });
         match (tuples.next(), tuples.next()) {
@@ -672,11 +679,30 @@ impl Inferer<'_> {
     /// Whether `expr` writes nothing, so inferring it early can't make the
     /// code before it see a narrowing that only holds after it. A call may
     /// still drop narrowings of what its callee writes; seen early, that only
-    /// makes the code before it narrow less.
+    /// makes the code before it narrow less. Growing an evolving array is not
+    /// counted, although seen early it widens an earlier read of the array:
+    /// these callers stop at a write, and stopping at a later `xs.push(v)`
+    /// would lose the type parameter it binds (SUB-2121).
+    /// [`Self::changes_no_flow`] counts it.
     pub(super) fn writes_nothing(&self, expr: ExprId) -> Result<bool, CompilerFailure> {
+        self.writes_nothing_counting(expr, false)
+    }
+
+    /// Whether inferring `expr` changes no flow that a second inference of it
+    /// reads: it writes nothing and calls no method that may grow an evolving
+    /// array.
+    pub(super) fn changes_no_flow(&self, expr: ExprId) -> Result<bool, CompilerFailure> {
+        self.writes_nothing_counting(expr, true)
+    }
+
+    fn writes_nothing_counting(
+        &self,
+        expr: ExprId,
+        growth_writes: bool,
+    ) -> Result<bool, CompilerFailure> {
         let all = |this: &Self, exprs: &[ExprId]| -> Result<bool, CompilerFailure> {
             for &expr in exprs {
-                if !this.writes_nothing(expr)? {
+                if !this.writes_nothing_counting(expr, growth_writes)? {
                     return Ok(false);
                 }
             }
@@ -699,7 +725,9 @@ impl Inferer<'_> {
                 | ExprKind::Void { operand: inner }
                 | ExprKind::As { expr: inner, .. }
                 | ExprKind::InstanceOf { value: inner, .. }
-                | ExprKind::PostfixUnary { operand: inner, .. } => self.writes_nothing(*inner)?,
+                | ExprKind::PostfixUnary { operand: inner, .. } => {
+                    self.writes_nothing_counting(*inner, growth_writes)?
+                }
                 ExprKind::Binary { lhs, rhs, .. }
                 | ExprKind::IndexAccess {
                     receiver: lhs,
@@ -714,8 +742,14 @@ impl Inferer<'_> {
                 {
                     false
                 }
+                // Growing an evolving array widens its type after the call.
+                ExprKind::Call { .. } | ExprKind::OptionalChain { .. }
+                    if growth_writes && super::evolving::calls_growth_method(self.ast, expr)? =>
+                {
+                    false
+                }
                 ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-                    self.writes_nothing(*callee)? && all(self, args)?
+                    self.writes_nothing_counting(*callee, growth_writes)? && all(self, args)?
                 }
                 ExprKind::OptionalChain { base, parts } => {
                     let mut exprs = vec![*base];
@@ -805,13 +839,17 @@ pub(super) fn holds_error_type(ty: &Type) -> bool {
         Type::Array(elem) | Type::Readonly(elem) | Type::Refined { ty: elem, .. } => {
             holds_error_type(elem)
         }
-        Type::Tuple(tuple) => tuple.elements.iter().any(holds_error_type),
+        Type::Tuple(tuple) => tuple.all_types().any(holds_error_type),
         Type::Union(members) => members.iter().any(holds_error_type),
         Type::Function { params, ret, .. } => {
             params.iter().any(holds_error_type) || holds_error_type(ret)
         }
-        Type::Object { fields, index } => {
-            index.as_ref().is_some_and(|i| holds_error_type(&i.value))
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            crate::stored_index_signatures(index, more_indexes).any(|i| holds_error_type(&i.value))
                 || fields.values().any(|f| holds_error_type(&f.ty))
         }
         Type::InterfaceRef { args, .. }

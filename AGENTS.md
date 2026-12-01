@@ -9,7 +9,7 @@ This workspace contains the compiler/runtime (`interpreter`), CLI (`submilli`),
 HTTP/MCP server (`submilli-server`), supporting build/blueprint/policy/shared crates,
 and the conformance suite. Maintained TypeScript packages live in `packages/`.
 
-The runtime embeds [llm-prompt.md](llm-prompt.md) at compile time.
+The runtime embeds [llm-prompt.md](crates/submilli-shared/llm-prompt.md) at compile time.
 Package `docs/readme.md` files are build inputs and their examples are tested.
 Changes must build and test from this repository without private documentation.
 
@@ -149,6 +149,13 @@ Record justified invariant and poisoned-lock panics in SUB-633 as accepted
 exceptions, with their reasoning, rather than as removed panics or unresolved
 violations. Apply these exceptions when following review and no-panic workflows.
 
+`crates/submilli-front-end` holds a stricter bar, because ts-rust's product code
+depends on it. It forbids unsafe code, and clippy denies `unwrap`, `expect`,
+`panic!`, `unreachable!`, unchecked indexing and slicing, unchecked arithmetic
+and lossy casts outside tests (its `Cargo.toml` lists the lints). The invariant
+exceptions above don't apply there: make the state impossible, or return an
+error.
+
 ## Fuel for host functions
 
 Fuel bounds the CPU a program spends, wherever it spends it. Wasm instructions
@@ -267,10 +274,14 @@ must not run full suites. Neither `fix-issue` nor `launch-review-agents-loop`
 runs full suites at handoff.
 
 Do not run full suites locally, not even before opening a pull request; the
-[release skill](.agents/skills/release/SKILL.md) keeps its own gate. PR CI
+[release skill](.agents/skills/release/SKILL.md) keeps its own gate. Rust CI
 (`.github/workflows/ci.yml`) runs formatting, clippy, the full workspace tests,
-the TypeScript conformance suite and the package tests, and every PR waits for
-it, so a local full run only doubles the wait. After a rebase, rerun affected
+and the TypeScript conformance suite when Rust or its build/test inputs change.
+Package CI (`.github/workflows/packages.yml`) independently runs package tests
+and their Rust integration contracts when package or Rust inputs
+change. Both workflows report checks for every PR and skip expensive steps
+internally for unrelated changes. A local full run only doubles the wait.
+After a rebase, rerun affected
 checks only where the new base or a conflict resolution changed those areas.
 When CI fails, fix the cause, rerun the affected checks locally, and push again.
 
@@ -355,7 +366,7 @@ Run any additional package-specific checks documented by those packages, such as
 blueprint policy tests. Ordinary TypeScript package or documentation edits do not
 require Rust formatting or clippy. During development, documentation changes need
 only affected documentation checks. Embedded/build-input documentation (such as
-`llm-prompt.md` and package `docs/readme.md`) also needs its owning build/example
+`crates/submilli-shared/llm-prompt.md` and package `docs/readme.md`) also needs its owning build/example
 checks. For public book changes, use the documentation-site checks below. For
 agent instructions, commands, and skills, validate their frontmatter, referenced
 paths, and workflow consistency.

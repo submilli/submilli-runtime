@@ -84,10 +84,17 @@ pub struct PayloadRecord {
 /// Token counts a model provider reported for one call. Absent when not reported.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelUsage {
+    /// Every prompt token, cache included.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
+    /// The part of `input_tokens` read from the provider's prompt cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    /// The part of `input_tokens` written to the provider's prompt cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
 }
 
 /// One host call. Times are microseconds measured from the recorder's start.
@@ -253,11 +260,15 @@ pub fn mask_url(url: &str) -> String {
 /// `url` as text with its userinfo, if it has any, replaced by [`MASKED`].
 ///
 /// The mask is spliced into the text: the `url` crate percent-encodes the brackets of
-/// [`MASKED`] when it is set as a username. `None` when the text is not shaped as the
-/// splice expects.
+/// [`MASKED`] when it is set as a username. `None` when the URL lacks an authority (such
+/// as `user:secret@host/path` parsed as `scheme:opaque`) or is not shaped as the splice
+/// expects.
 fn with_masked_userinfo(mut url: url::Url) -> Option<String> {
+    if !url.has_authority() || url.cannot_be_a_base() {
+        return None;
+    }
     let has_userinfo = !url.username().is_empty() || url.password().is_some();
-    if !has_userinfo || !url.has_authority() {
+    if !has_userinfo {
         return Some(url.into());
     }
     let at = url.scheme().len().saturating_add("://".len());
@@ -544,14 +555,24 @@ mod tests {
         "tools.call",
         "agent.run",
         "skill.load",
+        "cost.report",
+        // A sensitive answer's value is left out; see `stdlib::human`.
+        "human.ask",
+        "git.open",
+        "git.init",
+        "git.clone",
+        "git.fetch",
+        "git.push",
+        "git.commit",
     ];
     /// The request is the decision's context; the response is kept for whole reads and
     /// session reads.
     const RESPONSE_ONLY: &[&str] = &["fs.read", "session.read", "session.list"];
-    /// Writes, git, secrets, bound configuration, and the reads whose results are deferred to playback
-    /// (`stat`, `peek`, `list`, and the streaming reads): timing and outcome only. A
-    /// secret's value is never kept. `fs.exists` and `fs.size` gate as `fs.stat` and do
-    /// keep their answer, which no class requires.
+    /// Writes, secrets, bound configuration, the policy-only git capabilities whose
+    /// methods record `git.<method>` calls (`git.read`, `git.write`), and the reads whose
+    /// results are deferred to playback (`stat`, `peek`, `list`, and the streaming reads):
+    /// timing and outcome only. A secret's value is never kept. `fs.exists` and `fs.size`
+    /// gate as `fs.stat` and do keep their answer, which no class requires.
     const TIMING_ONLY: &[&str] = &[
         "fs.stat",
         "fs.write",
@@ -560,10 +581,8 @@ mod tests {
         "fs.remove",
         "fs.move",
         "fs.copy",
-        "git.init",
-        "git.clone",
-        "git.fetch",
-        "git.commit",
+        "git.read",
+        "git.write",
         "secrets.get",
         "variables.get",
         "session.write",
@@ -634,6 +653,10 @@ mod tests {
             Some(crate::stdlib::skills::MODULE_NAME),
         ),
         (
+            "src/stdlib/code/install.rs",
+            Some(crate::stdlib::code::MODULE_NAME),
+        ),
+        (
             "src/stdlib/code/mod.rs",
             Some(crate::stdlib::code::MODULE_NAME),
         ),
@@ -641,6 +664,7 @@ mod tests {
             "src/stdlib/code/update.rs",
             Some(crate::stdlib::code::MODULE_NAME),
         ),
+        ("src/stdlib/cost.rs", Some(crate::stdlib::cost::MODULE_NAME)),
         (
             "src/stdlib/embedding/mod.rs",
             Some(crate::stdlib::embedding::MODULE_NAME),
@@ -669,6 +693,10 @@ mod tests {
         (
             "src/stdlib/llm/mod.rs",
             Some(crate::stdlib::llm::MODULE_NAME),
+        ),
+        (
+            "src/stdlib/human.rs",
+            Some(crate::stdlib::human::MODULE_NAME),
         ),
         (
             "src/stdlib/secrets.rs",
@@ -728,8 +756,15 @@ mod tests {
         let needles = [
             "check_security_call(",
             "check_security(",
+            "check_and_approve_call(",
+            "check_and_approve_call_refusing_main(",
+            "check_or_ask(",
+            "check_candidate(",
             "begin_call(",
+            "begin_operation(",
+            "begin_operation_call(",
             "begin_recorded_call(",
+            "decision_in_call(",
             "audit_entry_denial(",
             "audit_denial_in(",
             "authorize_capability(",
@@ -800,6 +835,20 @@ mod tests {
         assert_eq!(mask_url("notaurl?api_key=SECRET://x"), "[unparsable url]");
         assert_eq!(mask_url("not a url token=abc"), "[unparsable url]");
         assert_eq!(mask_url(""), "[unparsable url]");
+        // Schemeless or SCP-style credentials whose user matches RFC 3986 scheme syntax
+        // parse without an authority and must never pass through unmasked.
+        assert_eq!(
+            mask_url("oauth2:glpat-url-secret@gitlab.com/org/repo.git"),
+            "[unparsable url]"
+        );
+        assert_eq!(
+            mask_url("user:url-secret@github.com:org/repo.git"),
+            "[unparsable url]"
+        );
+        assert_eq!(
+            mask_url("foo:/user:url-secret@host/path"),
+            "[unparsable url]"
+        );
     }
 
     #[test]

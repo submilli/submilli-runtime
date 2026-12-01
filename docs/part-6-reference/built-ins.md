@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "2806850b7331d9063fc7d4e038779cf89e89c5dbdb815f2630e8b671301437ea"
+  contentHash: "8683aaaf49a00d9bcdcb5d7c9f34fa8a94e103e229c8243d3c32cecb2b597c1d"
   confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
@@ -23,7 +23,7 @@ modules are on [Standard library](/docs/reference/standard-library).
 `submilli builtins` prints the catalog:
 
 ```text
-Types: Array, BigInt, Boolean, Error, Map, Number, Object, PermissionDeniedError, QuotaExceededError, RangeError, Record, ReferenceError, RegExp, Set, String, SyntaxError, TextDecoder, TextEncoder, TypeError, URIError, Uint8Array
+Types: Array, BigInt, Boolean, Capitalize, Error, ErrorOptions, Exclude, Extract, Lowercase, Map, MissingValueError, NoInfer, NonNullable, Number, Object, Omit, Parameters, Partial, PermissionDeniedError, Pick, QuotaExceededError, RangeError, Readonly, ReadonlyMap, ReadonlySet, Record, ReferenceError, RegExp, Required, ReturnType, Set, String, SyntaxError, TextDecoder, TextEncoder, TimeoutError, TypeError, URIError, Uint8Array, Uncapitalize, Uppercase
 Namespaces: JSON, Math, Temporal
 ```
 
@@ -38,12 +38,15 @@ Namespaces: JSON, Math, Temporal
 | `Boolean` | Type | `true` and `false` |
 | `Object` | Type | The base of every object type, with `Object.keys`, `values`, `entries`, `hasOwn`, `is` |
 | `Record<K, V>` | Type | String-keyed objects ([Language](/docs/reference/language#recordstring-v-for-runtime-keys)) |
+| `Partial`, `Required`, `Readonly`, `Pick`, `Omit`, `Exclude`, `Extract`, `NonNullable`, `Parameters`, `ReturnType`, `NoInfer` | Type | TypeScript's utility types, over concrete types and type parameters |
+| `Uppercase`, `Lowercase`, `Capitalize`, `Uncapitalize` | Type | String literal case mappings |
 | `RegExp` | Type | Regular expressions, without lookaround or backreferences |
 | `Uint8Array` | Type | Byte arrays, with hex and base64 conversion |
 | `TextEncoder`, `TextDecoder` | Type | UTF-8 encoding and decoding |
 | `Error` | Error class | The base error class. `throw` takes `Error` and its subclasses |
 | `TypeError` | Error class | Failed runtime type checks: a failed `as` cast, `x!` on `null` or `undefined`, invalid UTF-8, an invalid URL |
-| `RangeError` | Error class | Out-of-range values: an array index, bigint division by zero, invalid Temporal values, and argument-size caps |
+| `RangeError` | Error class | Out-of-range values: an array index written past the end, bigint division by zero, invalid Temporal values, and argument-size caps |
+| `MissingValueError` | Error class | A read that finds no value and no check: an array or string index out of range, a key a record doesn't have, or a regex group that didn't take part ([Language](/docs/reference/language#recordstring-v-for-runtime-keys)). `JSON.stringify` of a value with no JSON text throws it too ([Language](/docs/reference/language#json-and-stored-values)) |
 | `SyntaxError` | Error class | Text that fails to parse: `JSON.parse`, `BigInt()`, `Uint8Array.fromHex`, `new RegExp()` |
 | `URIError` | Error class | A malformed `%` escape in `decodeURI`, or a lone surrogate in `encodeURI` |
 | `ReferenceError` | Error class | Reading or writing a module variable, static field, or parameter before its declaration or initialization has run |
@@ -121,7 +124,7 @@ These globals are in scope and are not in the `submilli builtins` catalog.
 | `WeakMap`, `WeakSet` | `Map`, `Set` |
 | `Promise`, `queueMicrotask`, `setTimeout`, `setInterval` | None. Calls are synchronous |
 | Typed arrays other than `Uint8Array`, `ArrayBuffer`, `DataView` | `Uint8Array` |
-| `Intl` | None. `localeCompare` compares UTF-16 code units |
+| `Intl` | None. `localeCompare` uses the Unicode root collation on every machine |
 | `globalThis`, `window` | None |
 | `fetch` | `submilli:http` |
 | `URL`, `URLSearchParams` | `submilli:url` |
@@ -205,7 +208,7 @@ A homogeneous array of `T`.
 | `findIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number` | Returns the index of the first element for which `callback` returns a truthy value, or `-1` if none match. |
 | `findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T \| undefined` | Returns the last element for which `callback` returns a truthy value, or `undefined` if none match. |
 | `findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number` | Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. |
-| `flat(depth?: number): T[]` | Flattens nested arrays up to `depth` levels into a new array. |
+| `flat<A, D extends number = 1>(this: A, depth?: D): FlatArray<A, D>[]` | Flattens nested arrays up to `depth` levels into a new array (default `1`). |
 | `flatMap<U>(callback: (arg0: T, arg1: number, arg2: T[]) => U[]): U[]` | Maps each element to an array via `callback`, then flattens the results one level. |
 | `forEach(callback: (arg0: T, arg1: number, arg2: T[]) => void): void` | Calls `callback(value, index, array)` once for each element in order. |
 | `includes(elem: T, fromIndex?: number): boolean` | Returns `true` if some element at or after `fromIndex` equals `elem`. |
@@ -255,6 +258,7 @@ Arbitrary-precision integer.
 | --- | --- |
 | `toJson(): string` | Returns the canonical decimal representation — JSON has no native bigint literal, so this matches `toString`. |
 | `toString(radix?: number): string` | Returns this bigint formatted in the given base. |
+| `valueOf(): bigint` | Returns this primitive value unchanged. |
 
 | Constant | Description |
 | --- | --- |
@@ -267,6 +271,7 @@ Constructor object for `bigint`.
 | Member | Description |
 | --- | --- |
 | `(value: string \| number): bigint` | Convert a `string` or `number` to a `bigint`. |
+| `fromString(value: string): bigint` | Parse a decimal string as a bigint. |
 
 ## `Boolean`
 
@@ -276,6 +281,7 @@ The boolean type — `true` or `false`.
 | --- | --- |
 | `toJson(): string` | Returns `"true"` or `"false"` — same as `toString` (booleans are JSON-native). |
 | `toString(): string` | Returns `"true"` or `"false"`. |
+| `valueOf(): boolean` | Returns this primitive value unchanged. |
 
 | Constant | Description |
 | --- | --- |
@@ -288,6 +294,16 @@ Constructor object for `boolean`.
 | Member | Description |
 | --- | --- |
 | `(value?: unknown): boolean` | Convert any value to a boolean by its truthiness: `false`, `0`, `NaN`, `""`, `0n`, `null` and `undefined` are `false`; everything else is `true`. |
+
+## `Capitalize`
+
+### `Capitalize`
+
+Convert first character of string literal type to uppercase.
+
+```typescript
+type Capitalize<S extends string> = intrinsic;
+```
 
 ## `Error`
 
@@ -308,6 +324,46 @@ Options for an error constructor, as in `new Error(message, { cause })`.
 | Member | Description |
 | --- | --- |
 | `cause?: unknown` | The error that led to the new one, stored as its `cause`. |
+
+## `Exclude`
+
+### `Exclude`
+
+Exclude from `T` those types that are assignable to `U`.
+
+```typescript
+type Exclude<T, U> = T extends U ? never : T;
+```
+
+## `Extract`
+
+### `Extract`
+
+Extract from `T` those types that are assignable to `U`.
+
+```typescript
+type Extract<T, U> = T extends U ? T : never;
+```
+
+## `FlatArray`
+
+### `FlatArray`
+
+The element type after flattening an array through `Depth` levels.
+
+```typescript
+type FlatArray<Arr, Depth extends number> = { done: Arr; recur: Arr extends ReadonlyArray<infer InnerArr> ? FlatArray<InnerArr, [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20][Depth]> : Arr; }[Depth extends -1 ? "done" : "recur"];
+```
+
+## `Lowercase`
+
+### `Lowercase`
+
+Convert string literal type to lowercase.
+
+```typescript
+type Lowercase<S extends string> = intrinsic;
+```
 
 ## `Map`
 
@@ -337,8 +393,45 @@ Constructor object for `Map`.
 
 | Member | Description |
 | --- | --- |
-| `groupBy<K, T>(items: readonly T[] \| Iterable<T> \| Iterator<T>, keySelector: (arg0: T, arg1: number) => K): Map<K, T[]>` | Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. |
 | `new <K, V>(entries?: readonly (readonly [K, V])[] \| Iterable<[K, V]> \| Iterator<[K, V]> \| null): Map<K, V>` | Construct a `Map<K, V>`, optionally from an iterable of `[K, V]` entries: `new Map([["a", 1]])`. |
+| `groupBy<K, T>(items: readonly T[] \| Iterable<T> \| Iterator<T>, keySelector: (arg0: T, arg1: number) => K): Map<K, T[]>` | Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. |
+
+## `MissingValueError`
+
+A read found no value (`extends Error`): an array or string index out of range, a key a record does not have, or a regex group that did not take part in the match.
+
+| Member | Description |
+| --- | --- |
+| `constructor(message?: string, options?: ErrorOptions)` |  |
+
+## `NoAnswerError`
+
+A question `ask` (`submilli:human`) put to a person got no answer (`extends Error`, `name` = `"NoAnswerError"`).
+
+| Member | Description |
+| --- | --- |
+| `reason: "declined" \| "expired" \| "unanswerable"` | Why there is no answer: `"declined"` (the person said no; `message` holds what they said, if anything), `"expired"` (nobody answered before the deadline), or `"unanswerable"` (this run cannot ask anyone). |
+| `constructor(message: string, reason: "declined" \| "expired" \| "unanswerable")` |  |
+
+## `NoInfer`
+
+### `NoInfer`
+
+Marker for non-inference type position: `T` is not inferred from it.
+
+```typescript
+type NoInfer<T> = intrinsic;
+```
+
+## `NonNullable`
+
+### `NonNullable`
+
+Exclude `null` and `undefined` from `T`.
+
+```typescript
+type NonNullable<T> = T & {};
+```
 
 ## `Number`
 
@@ -351,6 +444,7 @@ The IEEE-754 double-precision number type.
 | `toJson(): string` | Returns the JSON representation of this number. |
 | `toPrecision(precision?: number): string` | Formats to `precision` significant digits, switching to exponential form for very large or small values. |
 | `toString(radix?: number): string` | Returns this number formatted in the given base. |
+| `valueOf(): number` | Returns this primitive value unchanged. |
 
 | Constant | Description |
 | --- | --- |
@@ -370,7 +464,7 @@ Constructor object for `number`.
 | `readonly NEGATIVE_INFINITY: number` | Same value as `-Infinity`. |
 | `readonly NaN: number` | Same value as the global `NaN`. |
 | `readonly POSITIVE_INFINITY: number` | Same value as the global `Infinity`. |
-| `(value: string \| bigint \| undefined): number` | Convert a `string`, `bigint`, or `undefined` to a `number`. |
+| `(value?: number \| bigint \| string \| boolean): number` | Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`. |
 | `isFinite(value: unknown): boolean` | Returns `true` when `value` is neither `NaN` nor ±`Infinity`. |
 | `isInteger(value: unknown): boolean` | Returns `true` when `value` is a finite whole number. |
 | `isNaN(value: unknown): boolean` | Returns `true` when `value` is `NaN`. |
@@ -406,6 +500,36 @@ Constructor object for `Object` — the enumeration statics (`keys`/`values`/`en
 | `keys(obj: unknown): string[]` | Returns the object's field names in canonical sorted order (the same order JSON output uses). |
 | `values(obj: unknown): unknown[]` | Returns the object's field values, aligned with `Object.keys` order. |
 
+## `Omit`
+
+### `Omit`
+
+Construct a type with the properties of `T` except for those in type `K`.
+
+```typescript
+type Omit<T, K extends string | number> = Pick<T, Exclude<keyof T, K>>;
+```
+
+## `Parameters`
+
+### `Parameters`
+
+Obtain the parameters of a function type in a tuple.
+
+```typescript
+type Parameters<T extends (...args: never[]) => unknown> = T extends (...args: infer P) => unknown ? P : never;
+```
+
+## `Partial`
+
+### `Partial`
+
+Make all properties in `T` optional.
+
+```typescript
+type Partial<T> = { [P in keyof T]?: T[P] };
+```
+
 ## `PermissionDeniedError`
 
 The built-in permission-denial class (`extends Error`, `name` = `"PermissionDeniedError"`).
@@ -416,6 +540,16 @@ The built-in permission-denial class (`extends Error`, `name` = `"PermissionDeni
 | `capability: string` | The denied capability name (e.g. `"fs.read"`, `"http.get"`). |
 | `reason: string` | The policy-supplied denial reason. |
 | `constructor(message: string, caller: string, capability: string, reason: string)` |  |
+
+## `Pick`
+
+### `Pick`
+
+From `T`, pick a set of properties whose keys are in the union `K`.
+
+```typescript
+type Pick<T, K extends keyof T> = { [P in K]: T[P] };
+```
 
 ## `QuotaExceededError`
 
@@ -433,6 +567,16 @@ The built-in range-error class (`extends Error`, `name` = `"RangeError"`).
 | --- | --- |
 | `constructor(message?: string, options?: ErrorOptions)` |  |
 
+## `Readonly`
+
+### `Readonly`
+
+Make all properties in `T` readonly.
+
+```typescript
+type Readonly<T> = { readonly [P in keyof T]: T[P] };
+```
+
 ## `ReadonlyMap`
 
 ### `ReadonlyMap`
@@ -440,7 +584,7 @@ The built-in range-error class (`extends Error`, `name` = `"RangeError"`).
 A `Map` that can only be read: `get`, `has`, `size`, `forEach` and iteration, but not `set`, `delete` or `clear`.
 
 ```typescript
-type ReadonlyMap<K, V> = ReadonlyMap<K, V>;
+type ReadonlyMap<K, V> = Omit<Map<K, V>, "set" | "delete" | "clear" | "forEach"> & { forEach(callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void): void };
 ```
 
 ## `ReadonlySet`
@@ -450,17 +594,17 @@ type ReadonlyMap<K, V> = ReadonlyMap<K, V>;
 A `Set` that can only be read: `has`, `size`, `forEach`, iteration and the set algebra, but not `add`, `delete` or `clear`.
 
 ```typescript
-type ReadonlySet<T> = ReadonlySet<T>;
+type ReadonlySet<T> = Omit<Set<T>, "add" | "delete" | "clear" | "forEach"> & { forEach(callback: (value: T, value2: T, set: ReadonlySet<T>) => void): void };
 ```
 
 ## `Record`
 
 ### `Record`
 
-Record<K, V> accepts string keys.
+Record<K, V> accepts string, number, enum, literal-union, and template-pattern keys.
 
 ```typescript
-type Record<K extends string, V> = { [P in K]: V };
+type Record<K extends string | number, V> = { [P in K]: V };
 ```
 
 ## `ReferenceError`
@@ -486,7 +630,7 @@ Compiled regular expression.
 | `readonly source: string` | The original JS-source pattern (without the leading/trailing `/`). |
 | `readonly sticky: boolean` | `true` if the regex was constructed with the `y` flag (sticky / anchored at `lastIndex`). |
 | `readonly unicode: boolean` | `true` if the regex was constructed with the `u` flag. |
-| `exec(s: string): RegExpMatch \| null` | Find the next match in `s`. |
+| `exec(s: string): RegExpExecArray \| null` | Find the next match in `s`. |
 | `test(s: string): boolean` | Returns `true` if the pattern matches anywhere in `s`. |
 
 | Constant | Description |
@@ -499,8 +643,29 @@ Constructor object for `RegExp`.
 
 | Member | Description |
 | --- | --- |
+| `(source: string \| RegExp, flags?: string): RegExp` | Compile a pattern as `new RegExp` does. |
+| `new (source: string \| RegExp, flags?: string): RegExp` | Construct a fresh `RegExp` from a pattern string or an existing regex. |
 | `escape(string: string): string` | Returns `string` with every character that has a meaning in a pattern escaped, so `new RegExp(RegExp.escape(s))` matches `s` literally. |
-| `new (source: string, flags?: string): RegExp` | Construct a new `RegExp` from `source` and `flags`. |
+
+## `Required`
+
+### `Required`
+
+Make all properties in `T` required.
+
+```typescript
+type Required<T> = { [P in keyof T]-?: T[P] };
+```
+
+## `ReturnType`
+
+### `ReturnType`
+
+Obtain the return type of a function type.
+
+```typescript
+type ReturnType<T extends (...args: never[]) => unknown> = T extends (...args: never[]) => infer R ? R : never;
+```
 
 ## `Set`
 
@@ -557,9 +722,9 @@ The UTF-16 string type.
 | `isWellFormed(): boolean` | Returns `true` when the string contains no lone surrogates (it round-trips losslessly through UTF-8). |
 | `iterator(): Iterator<string>` | Returns an `Iterator<string>` of CODE POINTS — surrogate pairs arrive as one two-unit string. |
 | `lastIndexOf(search: string, fromIndex?: number): number` | Returns the index of the last occurrence of `search` at or before `fromIndex`, or `-1` if none. |
-| `localeCompare(other: string): number` | Compares this string with `other` in UTF-16 code-unit order. |
-| `match(re: string \| RegExp): RegExpMatch \| null` | Find the next match of `re` in this string. |
-| `matchAll(re: RegExp): RegExpMatch[]` | Find every non-overlapping match of `re` in this string. |
+| `localeCompare(other: string): number` | Compares this string with `other` by the Unicode root collation, the order `Intl.Collator` gives for the root or an English locale: lower case before upper case, accented letters beside their base letter. |
+| `match(re: string \| RegExp): RegExpMatchArray \| null` | Find the next match of `re` in this string. |
+| `matchAll(re: string \| RegExp): Iterator<RegExpExecArray>` | Find every non-overlapping match of `re` in this string. |
 | `normalize(form?: string): string` | Returns a new string in the specified Unicode normalization form. |
 | `padEnd(targetLength: number, padString?: string): string` | Pads this string with `padString` on the right until the result reaches `targetLength` code units. |
 | `padStart(targetLength: number, padString?: string): string` | Pads this string with `padString` on the left until the result reaches `targetLength` code units. |
@@ -582,6 +747,7 @@ The UTF-16 string type.
 | `trimLeft(): string` | The older name of `trimStart`: returns a new string with Unicode whitespace removed from the start. |
 | `trimRight(): string` | The older name of `trimEnd`: returns a new string with Unicode whitespace removed from the end. |
 | `trimStart(): string` | Returns a new string with Unicode whitespace removed from the start. |
+| `valueOf(): string` | Returns this primitive value unchanged. |
 
 | Constant | Description |
 | --- | --- |
@@ -593,7 +759,7 @@ Constructor object for `string`.
 
 | Member | Description |
 | --- | --- |
-| `(value: unknown): string` | Convert any value to its string representation: `"null"` and `"undefined"` for those values, otherwise the value's `toString()` method. |
+| `(value?: unknown): string` | Convert any value to its string representation: `"null"` and `"undefined"` for those values, otherwise the value's `toString()` method. |
 | `fromCharCode(...codes: number[]): string` | Builds a string from UTF-16 code units — one unit per argument. |
 | `fromCodePoint(...codePoints: number[]): string` | Builds a string from Unicode code points; astral code points (> U+FFFF) encode as surrogate pairs. |
 
@@ -710,7 +876,7 @@ Packed byte array.
 | `toJson(): string` | Returns this array's bytes as a standard (padded) base64 string wrapped in `"…"` (the JSON string form). |
 | `toReversed(): Uint8Array` | Returns a fresh copy with bytes reversed. |
 | `toSorted(compareFn?: (arg0: number, arg1: number) => number): Uint8Array` | Returns a fresh copy sorted via `compareFn`. |
-| `toString(): string` | Returns this array's bytes joined as a comma-separated decimal string — e.g. `Uint8Array.new([1, 2, 3]).toString() === "1,2,3"`. |
+| `toString(): string` | Returns this array's bytes joined as a comma-separated decimal string — e.g. `new Uint8Array([1, 2, 3]).toString() === "1,2,3"`. |
 | `values(): Iterator<number>` | Returns a live `Iterator<number>` of the bytes; writes during iteration are seen. |
 | `with(index: number, value: number): Uint8Array` | Returns a clone of this array with `value` converted to a byte and written at `index`. |
 
@@ -725,20 +891,42 @@ Constructor object for `Uint8Array`.
 | Member | Description |
 | --- | --- |
 | `readonly BYTES_PER_ELEMENT: number` | The size in bytes of each element: always `1`. |
+| `new (values?: number \| number[]): Uint8Array` | Build a new `Uint8Array`. |
 | `alloc(n: number): Uint8Array` | Allocate a zero-filled `Uint8Array` of length `n`. |
-| `fromArray(values: number[]): Uint8Array` | Build a new `Uint8Array` from `values` — canonical name for `Uint8Array.new(values)`. |
+| `fromArray(values: number[]): Uint8Array` | Build a new `Uint8Array` from `values` — canonical name for `new Uint8Array(values)`. |
 | `fromBase64(s: string, options?: Base64Options): Uint8Array` | Decode `s` as base64; `options.alphabet` picks standard vs URL-safe. |
 | `fromBytes(other: Uint8Array): Uint8Array` | Returns a deep copy of `other`. |
 | `fromHex(s: string): Uint8Array` | Decode `s` as a hex string. |
-| `new (values?: number \| number[]): Uint8Array` | Build a new `Uint8Array`. |
 | `of(...values: number[]): Uint8Array` | Build a `Uint8Array` from the supplied byte values — `Uint8Array.of(1, 2, 3)`. |
+
+## `Uncapitalize`
+
+### `Uncapitalize`
+
+Convert first character of string literal type to lowercase.
+
+```typescript
+type Uncapitalize<S extends string> = intrinsic;
+```
+
+## `Uppercase`
+
+### `Uppercase`
+
+Convert string literal type to uppercase.
+
+```typescript
+type Uppercase<S extends string> = intrinsic;
+```
 
 ## `JSON`
 
-| Function | Capability | Description |
-| --- | --- | --- |
-| `parse(text: string): unknown` |  | Parse a JSON string as unknown; use `JSON.parse(s) as T` to validate a target type. |
-| `stringify<T>(value: T, replacer?: null, space?: number \| string \| null): string \| undefined` |  | Serialize a value to a JSON string, or return undefined when it has no JSON representation. |
+The `JSON` value.
+
+| Member | Description |
+| --- | --- |
+| `parse(text: string): unknown` | Parse a JSON string as unknown; use `JSON.parse(s) as T` to validate a target type. |
+| `stringify(value: unknown, replacer?: null, space?: number \| string \| null): string` | Serialize a value to a JSON string. |
 
 ## `Math`
 
@@ -823,10 +1011,10 @@ A span of time, expressed as separate calendar (`years`/`months`/`weeks`/`days`)
 | `readonly weeks: number` | Calendar-weeks slot. |
 | `readonly years: number` | Calendar-years slot. |
 | `abs(): Temporal.Duration` | Returns a Duration with every slot's absolute value (a non-negative Duration). |
-| `add(d: Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Returns `this + d` as a new Duration. |
+| `add(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Returns `this + d` as a new Duration. |
 | `negated(): Temporal.Duration` | Returns a Duration with every field's sign flipped. |
 | `round(roundTo: string \| Temporal.DurationRoundOptions): Temporal.Duration` | Rounds this Duration — `round("hour")` (smallestUnit shorthand) or `round({ smallestUnit, largestUnit, roundingMode, roundingIncrement, relativeTo })`. |
-| `subtract(d: Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Returns `this - d` as a new Duration. |
+| `subtract(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Returns `this - d` as a new Duration. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toString(options?: Temporal.DurationToStringOptions): string` | Returns the ISO 8601 duration form (e.g. `"PT1H30M"`), optionally rounded/formatted. |
 | `total(totalOf: string \| Temporal.DurationTotalOptions): number` | Total length of this Duration in a unit — `total("hours")` or `total({ unit, relativeTo })`. |
@@ -838,7 +1026,7 @@ Options for `Temporal.Duration.compare(...)`.
 
 | Member | Description |
 | --- | --- |
-| `readonly relativeTo?: Temporal.PlainDate \| Temporal.ZonedDateTime` | Anchor (PlainDate or ZonedDateTime) — required to compare calendar durations. |
+| `readonly relativeTo?: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime` | Anchor (PlainDate or ZonedDateTime) — required to compare calendar durations. |
 
 ### `Temporal.DurationConstructor`
 
@@ -846,9 +1034,10 @@ Constructor object for `Temporal.Duration`.
 
 | Member | Description |
 | --- | --- |
-| `compare(a: Temporal.Duration \| Temporal.DurationFields, b: Temporal.Duration \| Temporal.DurationFields, options?: Temporal.DurationCompareOptions): number` | Compares two Durations: `-1`, `0`, or `1`. |
-| `from(item: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Build a Duration from an ISO 8601 string (e.g. `"PT1H30M"`), an existing Duration, or a fields bag (`{ hours: 1 }`). |
 | `new (fields: Temporal.DurationFields): Temporal.Duration` | Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). |
+| `compare(a: string \| Temporal.Duration \| Temporal.DurationFields, b: string \| Temporal.Duration \| Temporal.DurationFields, options?: Temporal.DurationCompareOptions): number` | Compares two Durations: `-1`, `0`, or `1`. |
+| `from(item: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Build a Duration from an ISO 8601 string (e.g. `"PT1H30M"`), an existing Duration, or a fields bag (`{ hours: 1 }`). |
+| `fromJson(value: unknown): Temporal.Duration` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.DurationFields`
 
@@ -874,7 +1063,7 @@ Options for `Temporal.Duration.round(...)`.
 | Member | Description |
 | --- | --- |
 | `readonly largestUnit?: string` | Largest unit to balance into (e.g. `"hour"`). |
-| `readonly relativeTo?: Temporal.PlainDate \| Temporal.ZonedDateTime` | Anchor (PlainDate or ZonedDateTime) — required to round calendar units. |
+| `readonly relativeTo?: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime` | Anchor (PlainDate or ZonedDateTime) — required to round calendar units. |
 | `readonly roundingIncrement?: number` | Round to a multiple of this increment (default 1). |
 | `readonly roundingMode?: string` | `"halfExpand"` (default), `"ceil"`, `"floor"`, `"trunc"`, `"halfEven"`, … |
 | `readonly smallestUnit?: string` | Smallest unit to keep (e.g. `"second"`). |
@@ -895,7 +1084,7 @@ Options for `Temporal.Duration.prototype.total(...)`.
 
 | Member | Description |
 | --- | --- |
-| `readonly relativeTo?: Temporal.PlainDate \| Temporal.ZonedDateTime` | Anchor (PlainDate or ZonedDateTime) — required for calendar units. |
+| `readonly relativeTo?: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime` | Anchor (PlainDate or ZonedDateTime) — required for calendar units. |
 | `readonly unit: string` | The unit to total into (e.g. `"hours"`, `"days"`). |
 
 ### `Temporal.Instant`
@@ -906,15 +1095,15 @@ A point in time, to nanosecond precision.
 | --- | --- |
 | `readonly epochMilliseconds: number` | Milliseconds since the Unix epoch (1970-01-01T00:00:00Z). |
 | `readonly epochNanoseconds: bigint` | Nanoseconds since the Unix epoch as a `bigint` (full precision). |
-| `add(d: Temporal.Duration \| Temporal.DurationFields): Temporal.Instant` | Returns a new Instant `d` later. |
-| `equals(other: Temporal.Instant): boolean` | `true` if `this` and `other` refer to the same instant. |
+| `add(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Instant` | Returns a new Instant `d` later. |
+| `equals(other: string \| Temporal.Instant \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` refer to the same instant. |
 | `round(roundTo: string \| Temporal.InstantRoundOptions): Temporal.Instant` | Rounds this Instant to the requested time unit and increment. |
-| `since(other: Temporal.Instant, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the Duration from `other` to `this` (positive if `this` is later). |
-| `subtract(d: Temporal.Duration \| Temporal.DurationFields): Temporal.Instant` | Returns a new Instant `d` earlier. |
+| `since(other: string \| Temporal.Instant \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the Duration from `other` to `this` (positive if `this` is later). |
+| `subtract(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Instant` | Returns a new Instant `d` earlier. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toString(): string` | Returns the ISO 8601 representation (e.g. `"2024-03-09T15:30:45.123Z"`). |
-| `toZonedDateTimeISO(tz: string): Temporal.ZonedDateTime` | Project this Instant onto the IANA time zone `tz`. |
-| `until(other: Temporal.Instant, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the Duration from `this` to `other` (positive if `other` is later). |
+| `toZonedDateTimeISO(tz: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` | Project this Instant onto the IANA time zone `tz`. |
+| `until(other: string \| Temporal.Instant \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the Duration from `this` to `other` (positive if `other` is later). |
 
 ### `Temporal.InstantConstructor`
 
@@ -922,10 +1111,11 @@ Constructor object for `Temporal.Instant`.
 
 | Member | Description |
 | --- | --- |
-| `compare(a: Temporal.Instant, b: Temporal.Instant): number` | Orders two Instants: -1, 0, or 1. |
-| `from(iso: string): Temporal.Instant` | Parse an ISO 8601 instant string (e.g. `"2024-03-09T15:30:45.123Z"`). |
+| `compare(a: string \| Temporal.Instant \| Temporal.ZonedDateTime, b: string \| Temporal.Instant \| Temporal.ZonedDateTime): number` | Orders two Instants: -1, 0, or 1. |
+| `from(item: string \| Temporal.Instant \| Temporal.ZonedDateTime): Temporal.Instant` | Parse an ISO 8601 instant string (e.g. `"2024-03-09T15:30:45.123Z"`). |
 | `fromEpochMilliseconds(ms: number): Temporal.Instant` | Construct an Instant from milliseconds since the Unix epoch. |
 | `fromEpochNanoseconds(ns: bigint): Temporal.Instant` | Construct an Instant from nanoseconds since the Unix epoch (full precision). |
+| `fromJson(value: unknown): Temporal.Instant` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.InstantRoundOptions`
 
@@ -956,17 +1146,17 @@ A calendar date (year, month, day) with no time or time zone.
 | `readonly weekOfYear: number` | ISO week number. |
 | `readonly year: number` | Calendar year. |
 | `readonly yearOfWeek: number` | ISO week-numbering year. |
-| `add(duration: Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDate` | Returns a new value with `duration` added. |
-| `equals(other: Temporal.PlainDate): boolean` | `true` if `this` and `other` denote the same value. |
-| `since(other: Temporal.PlainDate, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
-| `subtract(duration: Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDate` | Returns a new value with `duration` subtracted. |
+| `add(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDate` | Returns a new value with `duration` added. |
+| `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
+| `since(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
+| `subtract(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDate` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
-| `toPlainDateTime(time?: Temporal.PlainTime): Temporal.PlainDateTime` | Combines this date with `time` (default midnight) into a `PlainDateTime`. |
+| `toPlainDateTime(time?: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime): Temporal.PlainDateTime` | Combines this date with `time` (default midnight) into a `PlainDateTime`. |
 | `toPlainMonthDay(): Temporal.PlainMonthDay` | The month-and-day part as a `PlainMonthDay`. |
 | `toPlainYearMonth(): Temporal.PlainYearMonth` | The year-and-month part as a `PlainYearMonth`. |
 | `toString(): string` | The ISO 8601 string form. |
-| `toZonedDateTime(timeZoneOrOptions: string \| Temporal.PlainDateToZonedOptions): Temporal.ZonedDateTime` | Interprets this date in a time zone — pass a zone id (midnight) or `{ timeZone, plainTime? |
-| `until(other: Temporal.PlainDate, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
+| `toZonedDateTime(timeZoneOrOptions: string \| Temporal.ZonedDateTime \| Temporal.PlainDateToZonedOptions): Temporal.ZonedDateTime` | Interprets this date in a time zone — pass a zone id (midnight) or `{ timeZone, plainTime? |
+| `until(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
 | `with(fields: Temporal.PlainDateFields): Temporal.PlainDate` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
 
 ### `Temporal.PlainDateConstructor`
@@ -975,8 +1165,9 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
-| `compare(a: Temporal.PlainDate, b: Temporal.PlainDate): number` | Orders two values: -1, 0, or 1. |
-| `from(iso: string): Temporal.PlainDate` | Parse an ISO 8601 string into this Plain type. |
+| `compare(a: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, b: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime): number` | Orders two values: -1, 0, or 1. |
+| `from(item: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainDate` | Convert a Temporal value, ISO string, or ISO fields bag. |
+| `fromJson(value: unknown): Temporal.PlainDate` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.PlainDateFields`
 
@@ -1013,18 +1204,18 @@ A calendar date and wall-clock time with no time zone.
 | `readonly weekOfYear: number` | ISO week number. |
 | `readonly year: number` | Calendar year. |
 | `readonly yearOfWeek: number` | ISO week-numbering year. |
-| `add(duration: Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDateTime` | Returns a new value with `duration` added. |
-| `equals(other: Temporal.PlainDateTime): boolean` | `true` if `this` and `other` denote the same value. |
-| `since(other: Temporal.PlainDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
-| `subtract(duration: Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDateTime` | Returns a new value with `duration` subtracted. |
+| `add(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDateTime` | Returns a new value with `duration` added. |
+| `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
+| `since(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
+| `subtract(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDateTime` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(): Temporal.PlainDate` | The calendar-date part as a `PlainDate`. |
 | `toPlainMonthDay(): Temporal.PlainMonthDay` | The month-and-day part as a `PlainMonthDay`. |
 | `toPlainTime(): Temporal.PlainTime` | The wall-clock-time part as a `PlainTime`. |
 | `toPlainYearMonth(): Temporal.PlainYearMonth` | The year-and-month part as a `PlainYearMonth`. |
 | `toString(): string` | The ISO 8601 string form. |
-| `toZonedDateTime(timeZone: string): Temporal.ZonedDateTime` | Interprets this wall clock in `timeZone`, resolving DST gaps with `compatible` disambiguation. |
-| `until(other: Temporal.PlainDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
+| `toZonedDateTime(timeZone: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` | Interprets this wall clock in `timeZone`, resolving DST gaps with `compatible` disambiguation. |
+| `until(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
 | `with(fields: Temporal.PlainDateTimeFields): Temporal.PlainDateTime` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
 
 ### `Temporal.PlainDateTimeConstructor`
@@ -1033,8 +1224,9 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
-| `compare(a: Temporal.PlainDateTime, b: Temporal.PlainDateTime): number` | Orders two values: -1, 0, or 1. |
-| `from(iso: string): Temporal.PlainDateTime` | Parse an ISO 8601 string into this Plain type. |
+| `compare(a: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, b: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime): number` | Orders two values: -1, 0, or 1. |
+| `from(item: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainDateTime` | Convert a Temporal value, ISO string, or ISO fields bag. |
+| `fromJson(value: unknown): Temporal.PlainDateTime` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.PlainDateTimeFields`
 
@@ -1058,8 +1250,8 @@ Options for `PlainDate.toZonedDateTime`.
 
 | Member | Description |
 | --- | --- |
-| `readonly plainTime?: Temporal.PlainTime` | Wall-clock time; defaults to midnight when omitted. |
-| `readonly timeZone: string` | IANA time-zone id (e.g. `"America/New_York"`). |
+| `readonly plainTime?: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime` | Wall-clock time; defaults to midnight when omitted. |
+| `readonly timeZone: string \| Temporal.ZonedDateTime` | IANA time-zone id (e.g. `"America/New_York"`). |
 
 ### `Temporal.PlainMonthDay`
 
@@ -1070,7 +1262,7 @@ A calendar month and day with no year or time zone (e.g. `06-07`).
 | `readonly day: number` | Day of the month (1–31). |
 | `readonly month: number` | Calendar month (1–12). |
 | `readonly monthCode: string` | ISO month code, e.g. `"M06"`. |
-| `equals(other: Temporal.PlainMonthDay): boolean` | `true` if `this` and `other` denote the same value. |
+| `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainMonthDay \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(fields: Temporal.PlainMonthDayToDateFields): Temporal.PlainDate` | Adds a `year` to make a `PlainDate`; a Feb-29 month-day constrains to Feb-28 in a non-leap year. |
 | `toString(): string` | The ISO 8601 string form. |
@@ -1082,7 +1274,8 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
-| `from(iso: string): Temporal.PlainMonthDay` | Parse an ISO 8601 string into this Plain type. |
+| `from(item: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainMonthDay \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainMonthDay` | Convert a Temporal value, ISO string, or ISO fields bag. |
+| `fromJson(value: unknown): Temporal.PlainMonthDay` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.PlainMonthDayFields`
 
@@ -1113,13 +1306,13 @@ A wall-clock time (hour, minute, second, nanosecond) with no date or time zone.
 | `readonly minute: number` | Minute of the hour (0–59). |
 | `readonly nanosecond: number` | Nanoseconds within the second (0–999_999_999). |
 | `readonly second: number` | Second of the minute (0–59). |
-| `add(duration: Temporal.Duration \| Temporal.DurationFields): Temporal.PlainTime` | Returns a new value with `duration` added. |
-| `equals(other: Temporal.PlainTime): boolean` | `true` if `this` and `other` denote the same value. |
-| `since(other: Temporal.PlainTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
-| `subtract(duration: Temporal.Duration \| Temporal.DurationFields): Temporal.PlainTime` | Returns a new value with `duration` subtracted. |
+| `add(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainTime` | Returns a new value with `duration` added. |
+| `equals(other: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
+| `since(other: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
+| `subtract(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainTime` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toString(): string` | The ISO 8601 string form. |
-| `until(other: Temporal.PlainTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
+| `until(other: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
 | `with(fields: Temporal.PlainTimeFields): Temporal.PlainTime` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
 
 ### `Temporal.PlainTimeConstructor`
@@ -1128,8 +1321,9 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
-| `compare(a: Temporal.PlainTime, b: Temporal.PlainTime): number` | Orders two values: -1, 0, or 1. |
-| `from(iso: string): Temporal.PlainTime` | Parse an ISO 8601 string into this Plain type. |
+| `compare(a: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, b: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime): number` | Orders two values: -1, 0, or 1. |
+| `from(item: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainTime` | Convert a Temporal value, ISO string, or ISO fields bag. |
+| `fromJson(value: unknown): Temporal.PlainTime` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.PlainTimeFields`
 
@@ -1157,14 +1351,14 @@ A calendar year and month with no day or time zone (e.g. `2026-06`).
 | `readonly monthCode: string` | ISO month code, e.g. `"M06"`. |
 | `readonly monthsInYear: number` | Months in this year. |
 | `readonly year: number` | Calendar year. |
-| `add(duration: Temporal.Duration \| Temporal.DurationFields): Temporal.PlainYearMonth` | Returns a new value with `duration` added. |
-| `equals(other: Temporal.PlainYearMonth): boolean` | `true` if `this` and `other` denote the same value. |
-| `since(other: Temporal.PlainYearMonth, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
-| `subtract(duration: Temporal.Duration \| Temporal.DurationFields): Temporal.PlainYearMonth` | Returns a new value with `duration` subtracted. |
+| `add(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainYearMonth` | Returns a new value with `duration` added. |
+| `equals(other: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
+| `since(other: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
+| `subtract(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainYearMonth` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(fields: Temporal.PlainYearMonthToDateFields): Temporal.PlainDate` | Adds a `day` to make a `PlainDate`; the day constrains to the month length. |
 | `toString(): string` | The ISO 8601 string form. |
-| `until(other: Temporal.PlainYearMonth, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
+| `until(other: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
 | `with(fields: Temporal.PlainYearMonthFields): Temporal.PlainYearMonth` | Returns a copy with the listed fields replaced; unlisted fields are kept. |
 
 ### `Temporal.PlainYearMonthConstructor`
@@ -1173,8 +1367,9 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
-| `compare(a: Temporal.PlainYearMonth, b: Temporal.PlainYearMonth): number` | Orders two values: -1, 0, or 1. |
-| `from(iso: string): Temporal.PlainYearMonth` | Parse an ISO 8601 string into this Plain type. |
+| `compare(a: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime, b: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime): number` | Orders two values: -1, 0, or 1. |
+| `from(item: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainYearMonth` | Convert a Temporal value, ISO string, or ISO fields bag. |
+| `fromJson(value: unknown): Temporal.PlainYearMonth` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.PlainYearMonthFields`
 
@@ -1235,21 +1430,21 @@ An Instant paired with an IANA time zone.
 | `readonly weekOfYear: number` | ISO week number. |
 | `readonly year: number` | Calendar year in this time zone. |
 | `readonly yearOfWeek: number` | ISO week-numbering year. |
-| `add(d: Temporal.Duration \| Temporal.DurationFields): Temporal.ZonedDateTime` | Returns a new ZonedDateTime `d` later. |
-| `equals(other: Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` have the same instant **and** the same time-zone id. |
+| `add(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.ZonedDateTime` | Returns a new ZonedDateTime `d` later. |
+| `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` have the same instant **and** the same time-zone id. |
 | `round(roundTo: string \| Temporal.ZonedDateTimeRoundOptions): Temporal.ZonedDateTime` | Rounds this ZonedDateTime in its time zone, from day through nanosecond precision. |
-| `since(other: Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the calendar-aware Duration from `other` to `this`. |
+| `since(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the calendar-aware Duration from `other` to `this`. |
 | `startOfDay(): Temporal.ZonedDateTime` | Returns the first valid instant on this date in the current time zone. |
-| `subtract(d: Temporal.Duration \| Temporal.DurationFields): Temporal.ZonedDateTime` | Returns a new ZonedDateTime `d` earlier. |
+| `subtract(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.ZonedDateTime` | Returns a new ZonedDateTime `d` earlier. |
 | `toInstant(): Temporal.Instant` | Drops the time-zone, returns the underlying Instant. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(): Temporal.PlainDate` | The wall-clock calendar date in this time zone, as a tz-free `PlainDate`. |
 | `toPlainDateTime(): Temporal.PlainDateTime` | The wall-clock date and time in this time zone, as a tz-free `PlainDateTime`. |
 | `toPlainTime(): Temporal.PlainTime` | The wall-clock time in this time zone, as a tz-free `PlainTime` (with nanosecond precision). |
 | `toString(): string` | Returns the ISO 8601 form with bracketed tz (e.g. `"2024-03-09T12:00:00+00:00[UTC]"`). |
-| `until(other: Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the calendar-aware Duration from `this` to `other`. |
+| `until(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the calendar-aware Duration from `this` to `other`. |
 | `with(fields: Temporal.ZonedDateTimeFields): Temporal.ZonedDateTime` | Returns a copy with the listed wall-clock fields replaced (keeping the time zone); unlisted fields are kept. |
-| `withTimeZone(tz: string): Temporal.ZonedDateTime` | Same instant, different IANA time zone. |
+| `withTimeZone(tz: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` | Same instant, different IANA time zone. |
 
 ### `Temporal.ZonedDateTimeConstructor`
 
@@ -1257,8 +1452,9 @@ Constructor object for `Temporal.ZonedDateTime`.
 
 | Member | Description |
 | --- | --- |
-| `compare(a: Temporal.ZonedDateTime, b: Temporal.ZonedDateTime): number` | Orders two ZonedDateTimes by their exact instant: -1, 0, or 1. |
-| `from(iso: string): Temporal.ZonedDateTime` | Parse an ISO 8601 zoned datetime with bracketed tz (e.g. `"2026-01-15T10:00:00-05:00[America/New_York]"`). |
+| `compare(a: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime, b: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime): number` | Orders two ZonedDateTimes by their exact instant: -1, 0, or 1. |
+| `from(item: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.ZonedDateTime` | Parse an ISO 8601 zoned datetime with bracketed tz (e.g. `"2026-01-15T10:00:00-05:00[America/New_York]"`). |
+| `fromJson(value: unknown): Temporal.ZonedDateTime` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.ZonedDateTimeFields`
 
@@ -1289,11 +1485,11 @@ Options for `Temporal.ZonedDateTime.round(...)`.
 | Function | Capability | Description |
 | --- | --- | --- |
 | `instant(): Temporal.Instant` |  | The current wall-clock instant. |
-| `plainDateISO(tz?: string): Temporal.PlainDate` |  | Today's date in `tz`, or the system (local) zone if `tz` is omitted / undefined. |
-| `plainDateTimeISO(tz?: string): Temporal.PlainDateTime` |  | The current date and wall-clock time in `tz`, or the system (local) zone if `tz` is omitted / undefined. |
-| `plainTimeISO(tz?: string): Temporal.PlainTime` |  | The current wall-clock time in `tz`, or the system (local) zone if `tz` is omitted / undefined. |
+| `plainDateISO(tz?: string \| Temporal.ZonedDateTime): Temporal.PlainDate` |  | Today's date in `tz`, or the system (local) zone if `tz` is omitted / undefined. |
+| `plainDateTimeISO(tz?: string \| Temporal.ZonedDateTime): Temporal.PlainDateTime` |  | The current date and wall-clock time in `tz`, or the system (local) zone if `tz` is omitted / undefined. |
+| `plainTimeISO(tz?: string \| Temporal.ZonedDateTime): Temporal.PlainTime` |  | The current wall-clock time in `tz`, or the system (local) zone if `tz` is omitted / undefined. |
 | `timeZoneId(): string` |  | The system IANA time-zone id (or `"UTC"` if the system zone can't be detected). |
-| `zonedDateTime(tz?: string): Temporal.ZonedDateTime` |  | The current ZonedDateTime in `tz`, or the system zone if `tz` is undefined. |
-| `zonedDateTimeISO(tz?: string): Temporal.ZonedDateTime` |  | The current ZonedDateTime in `tz`, or the system zone if `tz` is omitted / undefined. |
+| `zonedDateTime(tz?: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` |  | The current ZonedDateTime in `tz`, or the system zone if `tz` is undefined. |
+| `zonedDateTimeISO(tz?: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` |  | The current ZonedDateTime in `tz`, or the system zone if `tz` is omitted / undefined. |
 
 <!-- /generated:builtins -->

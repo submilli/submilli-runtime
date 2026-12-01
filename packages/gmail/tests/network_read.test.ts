@@ -7,6 +7,9 @@ function main(): void {
     if (secrets.get("GOOGLE_ACCESS_TOKEN") === undefined) return;
     const profile = getProfile();
     assert(profile.emailAddress.length > 0, "profile has an email address");
-    const page = searchThreads("in:inbox", { limit: 1 });
-    assert(page.items.length <= 1, "search respects the requested bound");
+    const page = searchThreads("in:inbox", { limit: 2 });
+    assert(page.items.length <= 2, "search respects the requested bound");
+    for (const item of page.items) {
+        assert(typeof item.subject === "string", "search result carries a subject string");
+    }
 }

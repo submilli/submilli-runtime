@@ -17,6 +17,32 @@ use super::{Inferer, NamespaceBinding, ValueEntry};
 /// into the FQN registry under the package's name. Namespaced types use the same
 /// dotted key [`flatten_namespace_types`] gives the import-scoped namespace, so a
 /// `Temporal.Instant`-shaped `InterfaceRef` resolves identically through either.
+/// The checker's copy of a prelude symbol whose declaration carries a fact
+/// the checker types itself. `None` when the symbol can be used as declared.
+pub(in crate::typechecker) fn checker_view(sym: &crate::TypeSymbol) -> Option<crate::TypeSymbol> {
+    if super::records::prelude_index_is_descriptive(&sym.mangled_name) {
+        let mut stripped = sym.clone();
+        if let TypeKind::Interface {
+            index,
+            more_indexes,
+            ..
+        } = &mut stripped.kind
+        {
+            *index = None;
+            more_indexes.clear();
+        }
+        return Some(stripped);
+    }
+    if sym.mangled_name == crate::mangle::prelude("BigIntConstructor") {
+        let mut stripped = sym.clone();
+        if let TypeKind::Interface { methods, .. } = &mut stripped.kind {
+            methods.remove("fromString");
+        }
+        return Some(stripped);
+    }
+    None
+}
+
 pub(super) fn register_package_types<'a>(reg: &mut TypeRegistry<'a>, defs: &'a PackageDeclaration) {
     for (name, sym) in &defs.types {
         let _ = name;
@@ -106,6 +132,19 @@ impl<'a> Inferer<'a> {
                 super::inference_failure("typechecker requires prelude package declaration")
             })?;
         for (name, sym) in &prelude.types {
+            // `Function` and `JSON` are declared so a front end can see them.
+            // Binding the names would make them types the checker does not have.
+            if matches!(name.as_str(), "Function" | "JSON") {
+                continue;
+            }
+            if let Some(stripped) = checker_view(sym) {
+                self.types.insert(
+                    name.clone(),
+                    crate::mangle::PRELUDE_PACKAGE.to_string(),
+                    stripped,
+                );
+                continue;
+            }
             if matches!(
                 sym.kind,
                 TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. },
@@ -115,6 +154,11 @@ impl<'a> Inferer<'a> {
             }
         }
         for (name, sym) in &prelude.values {
+            // `JSON` would bind as a constructor (its type is an interface).
+            // `assert` is a declared function. Both stay compiler intrinsics.
+            if matches!(name.as_str(), "JSON" | "assert") {
+                continue;
+            }
             let is_constructor_binding = matches!(
                 &sym.kind,
                 ValueKind::Const {
@@ -220,6 +264,21 @@ impl<'a> Inferer<'a> {
         for module in test_modules.iter().flat_map(|test| test.modules.values()) {
             register_package_types(&mut self.type_registry, &module.declaration);
         }
+        // Front ends read the prelude declaration, including index signatures
+        // and `BigInt.fromString`. The checker types those itself. Its copy
+        // omits them so mapped types, `extends`, and constructor assignability
+        // stay as they were.
+        if let Some(prelude) = self
+            .packages_by_name
+            .get(crate::mangle::PRELUDE_PACKAGE)
+            .copied()
+        {
+            for sym in prelude.types.values() {
+                if let Some(stripped) = checker_view(sym) {
+                    self.type_registry.insert_owned(stripped);
+                }
+            }
+        }
     }
 
     pub(super) fn populate_imports(&mut self) -> Result<(), CompilerFailure> {
@@ -316,15 +375,11 @@ impl<'a> Inferer<'a> {
                 .imported_packages
                 .insert(pkg.package_name.clone());
 
-            match kind {
-                crate::ImportKind::Named(specs) => {
-                    for spec in specs {
-                        self.bind_named_import(pkg, &spec);
-                    }
-                }
-                crate::ImportKind::Namespace { local_name } => {
-                    self.bind_namespace_import(NamespaceMembers::from_package(pkg), &local_name);
-                }
+            for spec in kind.named() {
+                self.bind_named_import(pkg, spec);
+            }
+            if let Some(local_name) = kind.namespace() {
+                self.bind_namespace_import(NamespaceMembers::from_package(pkg), local_name);
             }
         }
 
@@ -366,18 +421,14 @@ impl<'a> Inferer<'a> {
             );
             return;
         };
-        match kind {
-            crate::ImportKind::Named(specs) => {
-                for spec in specs {
-                    self.bind_named_relative_import(module, &imported_module, &resolved, spec);
-                }
-            }
-            crate::ImportKind::Namespace { local_name } => {
-                self.bind_namespace_import(
-                    NamespaceMembers::from_module(self.package_name, &imported_module),
-                    local_name,
-                );
-            }
+        for spec in kind.named() {
+            self.bind_named_relative_import(module, &imported_module, &resolved, spec);
+        }
+        if let Some(local_name) = kind.namespace() {
+            self.bind_namespace_import(
+                NamespaceMembers::from_module(self.package_name, &imported_module),
+                local_name,
+            );
         }
     }
 
@@ -425,7 +476,7 @@ impl<'a> Inferer<'a> {
 
         if let Some(type_sym) = imported_module.exported_type(imported) {
             found = true;
-            if self.types.contains(&local.name) {
+            if self.types.blocking_type(&local.name).is_some() {
                 self.error(
                     local.span,
                     format!(
@@ -536,41 +587,36 @@ impl<'a> Inferer<'a> {
             .imported_packages
             .insert(test.owner.to_string());
         let declaration = &imported.declaration;
-        match kind {
-            crate::ImportKind::Named(specs) => {
-                for spec in specs {
-                    let name = spec.imported_name.name.as_str();
-                    if declaration.values.contains_key(name) || declaration.types.contains_key(name)
-                    {
-                        self.bind_named_import(declaration, spec);
-                    } else if imported.unexported.contains(name) {
-                        self.error_with_help(
-                            spec.imported_name.span,
-                            format!("`{name}` is not exported from `{specifier}`"),
-                            vec![format!(
-                                "add `export` to `{name}` in `src/{module_path}`; non-entry exports \
-                                 reach only this package's tests, never programs or `submilli docs`"
-                            )],
-                        );
-                    } else {
-                        let mut help = self.package_exports_help(declaration);
-                        if help.is_empty() {
-                            help.push(format!("`{specifier}` exports nothing"));
-                        }
-                        help.push(format!(
-                            "if the module re-exports `{name}` from another package, import it from that package"
-                        ));
-                        self.error_with_help(
-                            spec.imported_name.span,
-                            format!("module `{specifier}` does not export `{name}`"),
-                            help,
-                        );
-                    }
+        for spec in kind.named() {
+            let name = spec.imported_name.name.as_str();
+            if declaration.values.contains_key(name) || declaration.types.contains_key(name) {
+                self.bind_named_import(declaration, spec);
+            } else if imported.unexported.contains(name) {
+                self.error_with_help(
+                    spec.imported_name.span,
+                    format!("`{name}` is not exported from `{specifier}`"),
+                    vec![format!(
+                        "add `export` to `{name}` in `src/{module_path}`; non-entry exports \
+                         reach only this package's tests, never programs or `submilli docs`"
+                    )],
+                );
+            } else {
+                let mut help = self.package_exports_help(declaration);
+                if help.is_empty() {
+                    help.push(format!("`{specifier}` exports nothing"));
                 }
+                help.push(format!(
+                    "if the module re-exports `{name}` from another package, import it from that package"
+                ));
+                self.error_with_help(
+                    spec.imported_name.span,
+                    format!("module `{specifier}` does not export `{name}`"),
+                    help,
+                );
             }
-            crate::ImportKind::Namespace { local_name } => {
-                self.bind_namespace_import(NamespaceMembers::from_package(declaration), local_name);
-            }
+        }
+        if let Some(local_name) = kind.namespace() {
+            self.bind_namespace_import(NamespaceMembers::from_package(declaration), local_name);
         }
     }
 
@@ -633,19 +679,20 @@ impl<'a> Inferer<'a> {
 
     /// If an `import … from '<module>'` targets one of the built-in prelude
     /// namespaces, return its canonical name. Matches the module name
-    /// case-insensitively (`'temporal'` → `Temporal`) and any named specifier
-    /// exactly (`import { Temporal } from '…'`).
+    /// case-insensitively (`'temporal'` → `Temporal`). For named-only imports,
+    /// also matches named specifiers exactly (`import { Temporal } from '…'`).
     fn prelude_namespace_import(&self, module: &str, kind: &crate::ImportKind) -> Option<String> {
         let names = self.prelude_namespace_names();
         if let Some(found) = names.iter().find(|n| n.eq_ignore_ascii_case(module)) {
             return Some((*found).to_string());
         }
-        if let crate::ImportKind::Named(specs) = kind {
-            for spec in specs {
-                let imported = spec.imported_name.name.as_str();
-                if let Some(found) = names.iter().find(|n| **n == imported) {
-                    return Some((*found).to_string());
-                }
+        if kind.namespace().is_some() {
+            return None;
+        }
+        for spec in kind.named() {
+            let imported = spec.imported_name.name.as_str();
+            if let Some(found) = names.iter().find(|n| **n == imported) {
+                return Some((*found).to_string());
             }
         }
         None
@@ -657,15 +704,12 @@ impl<'a> Inferer<'a> {
     /// need real binding machinery, so they still error.
     fn prelude_import_is_noop(&self, kind: &crate::ImportKind) -> bool {
         let names = self.prelude_namespace_names();
-        match kind {
-            crate::ImportKind::Named(specs) => specs.iter().all(|spec| {
+        kind.namespace()
+            .is_none_or(|local_name| names.contains(&local_name.name.as_str()))
+            && kind.named().iter().all(|spec| {
                 spec.local_name.name == spec.imported_name.name
                     && names.contains(&spec.imported_name.name.as_str())
-            }),
-            crate::ImportKind::Namespace { local_name } => {
-                names.contains(&local_name.name.as_str())
-            }
-        }
+            })
     }
 
     fn prelude_namespace_help_list(&self) -> String {
@@ -722,7 +766,7 @@ impl<'a> Inferer<'a> {
 
         if let Some(type_sym) = pkg.types.get(imported) {
             found = true;
-            if self.types.contains(&local.name) {
+            if self.types.blocking_type(&local.name).is_some() {
                 self.error(
                     local.span,
                     format!(
@@ -842,14 +886,29 @@ impl<'a> Inferer<'a> {
         if names.is_empty() {
             return Vec::new();
         }
-        vec![format!(
+        let declarations = crate::packages::render_declarations(pkg);
+        let signatures: Vec<_> = declarations
+            .lines()
+            .filter(|line| {
+                line.starts_with("export ")
+                    || line.starts_with("declare ")
+                    || line.starts_with("function ")
+            })
+            .take(8)
+            .collect();
+        let mut help = vec![format!(
             "exports: {}",
             names
                 .iter()
-                .map(|n| format!("`{n}`"))
+                .take(12)
+                .map(|name| format!("`{name}`"))
                 .collect::<Vec<_>>()
-                .join(", "),
-        )]
+                .join(", ")
+        )];
+        if !signatures.is_empty() {
+            help.push(format!("module declarations:\n{}", signatures.join("\n")));
+        }
+        help
     }
 }
 

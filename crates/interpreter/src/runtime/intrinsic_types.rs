@@ -35,6 +35,9 @@ use crate::runtime::gc_singleton::{singleton_array, singleton_struct};
 #[derive(Clone)]
 pub(crate) struct IntrinsicTypes {
     pub undefined: StructType,
+    pub type_descriptor: StructType,
+    pub callable_shape: StructType,
+    pub frozen_array: StructType,
     pub raw_string: ArrayType,
     pub vtable: StructType,
     pub object: StructType,
@@ -520,7 +523,7 @@ pub(crate) fn build_intrinsic_types(engine: &Engine) -> wasmtime::Result<Intrins
                 StorageType::ValType(ValType::Ref(RefType::new(false, vtable.clone().into()))),
             ),
             FieldType::new(imm, StorageType::ValType(ValType::EXTERNREF)),
-            FieldType::new(mutv, StorageType::ValType(ValType::I32)),
+            FieldType::new(mutv, StorageType::ValType(ValType::F64)),
             FieldType::new(
                 imm,
                 StorageType::ValType(ValType::Ref(RefType::new(false, string.clone().into()))),
@@ -536,16 +539,17 @@ pub(crate) fn build_intrinsic_types(engine: &Engine) -> wasmtime::Result<Intrins
     let regex_match_box = singleton_struct(
         engine,
         NonFinal,
-        Some(object.clone()),
+        Some(array.clone()),
         vec![
             FieldType::new(
                 imm,
                 StorageType::ValType(ValType::Ref(RefType::new(false, vtable.clone().into()))),
             ),
             FieldType::new(
-                imm,
-                StorageType::ValType(ValType::Ref(RefType::new(false, string.clone().into()))),
+                mutv,
+                StorageType::ValType(ValType::Ref(RefType::new(false, raw_array.clone().into()))),
             ),
+            FieldType::new(mutv, StorageType::ValType(ValType::I32)),
             FieldType::new(imm, StorageType::ValType(ValType::I32)),
             FieldType::new(
                 imm,
@@ -553,19 +557,9 @@ pub(crate) fn build_intrinsic_types(engine: &Engine) -> wasmtime::Result<Intrins
             ),
             FieldType::new(
                 imm,
-                StorageType::ValType(ValType::Ref(RefType::new(
-                    false,
-                    regex_capture_array.clone().into(),
-                ))),
+                StorageType::ValType(ValType::Ref(RefType::new(true, object.clone().into()))),
             ),
-            FieldType::new(
-                imm,
-                StorageType::ValType(ValType::Ref(RefType::new(
-                    false,
-                    regex_capture_array.clone().into(),
-                ))),
-            ),
-            FieldType::new(mutv, StorageType::ValType(ValType::I64)),
+            FieldType::new(mutv, StorageType::ValType(ValType::I32)),
         ],
     )?;
 
@@ -641,8 +635,100 @@ pub(crate) fn build_intrinsic_types(engine: &Engine) -> wasmtime::Result<Intrins
         ],
     )?;
 
+    // `$TypeDescriptor`: `{vtable, test: $Closure, name: $string, schema: $string?, fromJson: $Closure?}`,
+    // what every generic call passes per type argument in its `$types`
+    // environment; a host function reads it with
+    // `stdlib::abi::read_type_argument`. Mirrors codegen index 52.
+    let type_descriptor = singleton_struct(
+        engine,
+        Final,
+        Some(object.clone()),
+        vec![
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(false, vtable.clone().into()))),
+            ),
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(false, closure.clone().into()))),
+            ),
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(false, string.clone().into()))),
+            ),
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(true, string.clone().into()))),
+            ),
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(true, closure.clone().into()))),
+            ),
+        ],
+    )?;
+
+    // `$CallableShape`: `$ObjectShape`'s fields, then the `$Closure` a call
+    // runs — a hybrid that `Object.assign(fn, props)` makes. Mirrors codegen
+    // index 53.
+    let callable_shape = singleton_struct(
+        engine,
+        Final,
+        Some(object_shape.clone()),
+        vec![
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(false, vtable.clone().into()))),
+            ),
+            FieldType::new(
+                mutv,
+                StorageType::ValType(ValType::Ref(RefType::new(
+                    false,
+                    field_names.clone().into(),
+                ))),
+            ),
+            FieldType::new(
+                mutv,
+                StorageType::ValType(ValType::Ref(RefType::new(
+                    false,
+                    object_fields.clone().into(),
+                ))),
+            ),
+            FieldType::new(mutv, StorageType::ValType(ValType::Ref(RefType::ANYREF))),
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(false, closure.clone().into()))),
+            ),
+        ],
+    )?;
+
+    // `$FrozenArray`: `$Array`'s fields, then the template object's `raw`
+    // (null on the `raw` array). Mirrors codegen index 54.
+    let frozen_array = singleton_struct(
+        engine,
+        Final,
+        Some(array.clone()),
+        vec![
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(false, vtable.clone().into()))),
+            ),
+            FieldType::new(
+                mutv,
+                StorageType::ValType(ValType::Ref(RefType::new(false, raw_array.clone().into()))),
+            ),
+            FieldType::new(mutv, StorageType::ValType(ValType::I32)),
+            FieldType::new(
+                imm,
+                StorageType::ValType(ValType::Ref(RefType::new(true, array.clone().into()))),
+            ),
+        ],
+    )?;
+
     Ok(IntrinsicTypes {
         undefined,
+        type_descriptor,
+        callable_shape,
+        frozen_array,
         raw_string,
         vtable,
         object,
@@ -770,6 +856,9 @@ mod tests {
         assert!(StructType::eq(&intr.boxed_number, &recovered_struct(4)));
         assert!(StructType::eq(&intr.boxed_boolean, &recovered_struct(5)));
         assert!(StructType::eq(&intr.undefined, &recovered_struct(51)));
+        assert!(StructType::eq(&intr.type_descriptor, &recovered_struct(52)));
+        assert!(StructType::eq(&intr.callable_shape, &recovered_struct(53)));
+        assert!(StructType::eq(&intr.frozen_array, &recovered_struct(54)));
         assert!(!StructType::eq(&intr.undefined, &intr.object));
         assert!(!StructType::eq(&intr.undefined, &intr.boxed_boolean));
         assert!(ArrayType::eq(&intr.field_names, &recovered_array(6)));

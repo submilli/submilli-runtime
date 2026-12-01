@@ -91,7 +91,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn(
         linker,
         MODULE_NAME,
-        crate::mangle::extend(&crate::mangle::prelude("BigIntConstructor"), "@call"),
+        crate::mangle::call_signature(&crate::mangle::prelude("BigIntConstructor")),
         FuncType::new(&engine, [obj_param], [bigint_ref]),
         |caller, params, results| {
             *abi_result(results, 0)? = bigint_ctor_call(caller, abi_arg(params, 0)?)?;
@@ -104,16 +104,21 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
 
 /// `BigInt(value)`: a `$string` parses as a decimal literal (trimmed; invalid
 /// text throws); a `$boxed_number` must be a finite integer (matching JS
-/// `BigInt(n)`), converted exactly for safe-range integers.
+/// `BigInt(n)`), converted exactly for safe-range integers. A string may be a
+/// `$string` subtype, such as a key `Object.keys` returns.
 fn bigint_ctor_call(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<Val> {
     let Val::AnyRef(Some(any)) = value else {
-        return Err(wasmtime::Error::msg("BigInt(value): value is null"));
+        return Err(crate::runtime::host::type_error(
+            "BigInt(value): value is null",
+        ));
     };
     let intr = intrinsic_types(&mut *caller)?;
     let Some(st) = any.as_struct(&mut *caller)? else {
-        return Err(wasmtime::Error::msg("BigInt(value): not a struct value"));
+        return Err(crate::runtime::host::type_error(
+            "BigInt(value): not a struct value",
+        ));
     };
-    if wasmtime::StructType::eq(&st.ty(&*caller)?, &intr.string) {
+    if st.matches_ty(&*caller, &intr.string)? {
         let s = crate::runtime::host::read_string_arg(caller, value, "BigInt(string)")?;
         let parsed = ops::parse_decimal(caller, &s, "BigInt(string)")?;
         return crate::runtime::prelude::bigint::ops::make_bigint_struct(caller, parsed);
@@ -126,7 +131,7 @@ fn bigint_ctor_call(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime
         let parsed = ops::integer_number(n, "BigInt(number)")?;
         return ops::make_bigint_struct(caller, parsed);
     }
-    Err(wasmtime::Error::msg(
+    Err(crate::runtime::host::type_error(
         "BigInt(value): expected a string or number",
     ))
 }
@@ -152,8 +157,8 @@ pub fn declare(defs: &mut PackageDeclaration) {
     );
     declare_method(
         defs,
-        "@call",
-        crate::mangle::extend(&crate::mangle::prelude("BigIntConstructor"), "@call"),
+        "BigInt",
+        crate::mangle::call_signature(&crate::mangle::prelude("BigIntConstructor")),
         vec![Param::new(
             "value",
             Type::Union(vec![Type::String, Type::Number]),
@@ -182,14 +187,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "BigInt".to_string(),
             mangled_name: crate::mangle::prelude("BigInt"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
+                    ("valueOf".to_string(), crate::runtime::prelude::value_of::signature(Type::BigInt)),
                     (
                         "toString".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "radix",
                                 Type::Number,
@@ -204,9 +210,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toJson".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -217,6 +223,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                 ]),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc(
                     "/** Arbitrary-precision integer. Literals use the `n` suffix: `42n`. */",
@@ -230,25 +238,38 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "BigIntConstructor".to_string(),
             mangled_name: crate::mangle::prelude("BigIntConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
-                methods: BTreeMap::from([(
-                    "@call".to_string(),
-                    MethodSig {
-                        optional: false,
-                        generics: Vec::new(),
-                        params: vec![Param::new(
-                            "value",
-                            Type::Union(vec![Type::String, Type::Number]),
-                        )],
-                        ret: Type::BigInt,
-                        predicate: None,
-                        doc: doc(
-                            "/**\n * Convert a `string` or `number` to a `bigint`.\n * - String input is parsed as a decimal of arbitrary length. Throws `Error` on a malformed string.\n * - Number input must be a finite integer. Throws on NaN, ±Inf, or non-integer values.\n */",
-                        ),
-                    },
-                )]),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
+                methods: BTreeMap::from([
+                    (
+                        "fromString".to_string(),
+                        MethodSig { overloads: Vec::new(),
+                            optional: false,
+                            generics: Default::default(),
+                            params: vec![Param::new("value", Type::String)],
+                            ret: Type::BigInt,
+                            predicate: None,
+                            doc: doc(
+                                "/** Parse a decimal string as a bigint. Throws `Error` on a malformed string. */",
+                            ),
+                        },
+                    ),
+                ]),
                 properties: BTreeMap::new(),
+                call: Some(MethodSig { overloads: Vec::new(),
+                            optional: false,
+                            generics: Default::default(),
+                            params: vec![Param::new(
+                                "value",
+                                Type::Union(vec![Type::String, Type::Number]),
+                            )],
+                            ret: Type::BigInt,
+                            predicate: None,
+                            doc: doc(
+                                "/**\n * Convert a `string` or `number` to a `bigint`.\n * - String input is parsed as a decimal of arbitrary length. Throws `Error` on a malformed string.\n * - Number input must be a finite integer. Throws on NaN, ±Inf, or non-integer values.\n */",
+                            ),
+                        }),
+                construct: None,
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `bigint`. Accessed via the global `BigInt` binding. */",

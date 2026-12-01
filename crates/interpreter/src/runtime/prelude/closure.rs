@@ -16,9 +16,15 @@ use crate::runtime::fuel;
 pub struct Closure {
     func: Func,
     env: Val,
+    native_length: Option<usize>,
+    length_deleted: bool,
 }
 
 impl Closure {
+    pub(crate) fn env(&self) -> Val {
+        self.env
+    }
+
     pub(crate) async fn call_with_receiver(
         &self,
         caller: &mut Caller<'_, StoreData>,
@@ -26,6 +32,8 @@ impl Closure {
         args: &[Val],
     ) -> wasmtime::Result<Val> {
         let bound = Self {
+            native_length: self.native_length,
+            length_deleted: self.length_deleted,
             func: self.func,
             env: bind_receiver(caller, self.env, receiver)?,
         };
@@ -50,10 +58,10 @@ impl Closure {
     }
 
     /// Whether `supplied` arguments can call this function through its
-    /// argument metadata: every parameter past them has a default or is the
-    /// rest parameter, and any beyond its parameters are dropped, as
-    /// JavaScript drops them. A function without argument metadata has neither
-    /// defaults nor a rest parameter, so only its arity matters.
+    /// argument metadata: every parameter past them has a default, is the rest
+    /// parameter, or has a trailing type accepting `undefined`, and any beyond
+    /// its parameters are dropped, as JavaScript drops them. A function without
+    /// argument metadata has none of those, so only its arity matters.
     pub(crate) fn accepts_arguments(
         &self,
         caller: &mut Caller<'_, StoreData>,
@@ -66,7 +74,7 @@ impl Closure {
         Ok(params
             .iter()
             .skip(supplied)
-            .all(|(default, rest)| *rest || default.is_some()))
+            .all(|param| param.rest || param.default.is_some() || param.accepts_undefined))
     }
 
     /// Whether this function declares `count` parameters, the last of them a
@@ -78,7 +86,7 @@ impl Closure {
     ) -> wasmtime::Result<bool> {
         Ok(
             super::arguments::metadata(caller, &self.env)?.is_some_and(|params| {
-                params.len() == count && params.last().is_some_and(|(_, rest)| *rest)
+                params.len() == count && params.last().is_some_and(|param| param.rest)
             }),
         )
     }
@@ -141,7 +149,7 @@ impl Closure {
     ) -> wasmtime::Result<usize> {
         let declared = self.declared_arity(caller)?;
         Ok(match super::arguments::metadata(caller, &self.env)? {
-            Some(params) if params.iter().any(|(_, rest)| *rest) => usize::MAX,
+            Some(params) if params.iter().any(|param| param.rest) => usize::MAX,
             Some(params) => params.len(),
             None => declared,
         })
@@ -152,11 +160,17 @@ impl Closure {
     /// alike, so an optional parameter ends the count too, where the
     /// JavaScript TypeScript emits for `x?` would count it.
     pub(crate) fn length(&self, caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<usize> {
+        if self.length_deleted {
+            return Ok(0);
+        }
+        if let Some(length) = self.native_length {
+            return Ok(length);
+        }
         let declared = self.declared_arity(caller)?;
         Ok(match super::arguments::metadata(caller, &self.env)? {
             Some(params) => params
                 .iter()
-                .take_while(|(default, rest)| default.is_none() && !*rest)
+                .take_while(|param| param.default.is_none() && !param.rest)
                 .count(),
             None => declared,
         })
@@ -254,11 +268,41 @@ fn reserve_arguments(
 /// original accepts, so arity checks and dynamic calls look through it.
 pub(crate) fn original(caller: &mut Caller<'_, StoreData>, val: Val) -> wasmtime::Result<Val> {
     let mut current = val;
-    while let Some(inner) = adapter_target(caller, &current)? {
+    loop {
+        // An adapter may wrap a hybrid, which holds the function it runs.
+        if let Some(function) = hybrid_closure(caller, &current)? {
+            current = function;
+        }
+        let Some(inner) = adapter_target(caller, &current)? else {
+            return Ok(current);
+        };
         fuel::charge(&mut *caller, fuel::ELEM, 1)?;
         current = inner;
     }
-    Ok(current)
+}
+
+/// The closure a hybrid carries, if `val` is one: `Object.assign(fn, props)`
+/// makes a `$CallableShape`, an object shape that holds the function.
+pub(crate) fn hybrid_closure(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+) -> wasmtime::Result<Option<Val>> {
+    let Val::AnyRef(Some(any)) = val else {
+        return Ok(None);
+    };
+    let Some(st) = any.as_struct(&mut *caller)? else {
+        return Ok(None);
+    };
+    let hybrid = crate::runtime::intrinsic_types::intrinsic_types(&mut *caller)?
+        .callable_shape
+        .clone();
+    if !st.matches_ty(&*caller, &hybrid)? {
+        return Ok(None);
+    }
+    Ok(Some(st.field(
+        &mut *caller,
+        crate::codegen::CALLABLE_SHAPE_CLOSURE as usize,
+    )?))
 }
 
 /// The function `val` wraps, if it is an adapter.
@@ -303,6 +347,9 @@ pub(crate) fn read(
     val: &Val,
     name: &str,
 ) -> wasmtime::Result<Closure> {
+    // A hybrid calls as the closure it holds.
+    let hybrid = hybrid_closure(caller, val)?;
+    let val = hybrid.as_ref().unwrap_or(val);
     let Val::AnyRef(Some(any)) = val else {
         return Err(wasmtime::Error::msg(format!(
             "{name} expects a closure, got {val:?}"
@@ -320,7 +367,31 @@ pub(crate) fn read(
         }
     };
     let env = st.field(&mut *caller, 2)?;
-    Ok(Closure { func, env })
+    let vtable = st.field(&mut *caller, 0)?;
+    let native_length = native_function_length(caller, vtable)?;
+    Ok(Closure {
+        func,
+        env,
+        native_length,
+        length_deleted: length_is_deleted(caller, val)?,
+    })
+}
+
+fn native_function_length(
+    caller: &mut Caller<'_, StoreData>,
+    vtable: Val,
+) -> wasmtime::Result<Option<usize>> {
+    let Val::AnyRef(Some(reference)) = vtable else {
+        return Ok(None);
+    };
+    let vtable = reference.unwrap_struct(&mut *caller)?;
+    if vtable.ty(&mut *caller)?.fields().len() <= 4 {
+        return Ok(None);
+    }
+    Ok(match vtable.field(&mut *caller, 4)? {
+        Val::I32(length) => usize::try_from(length).ok(),
+        _ => None,
+    })
 }
 
 pub(super) fn receiver_type(
@@ -420,6 +491,50 @@ pub(super) fn declare(defs: &mut PackageDeclaration) {
     );
 }
 
+/// Mutable property state is shared by the callable copies made by generic
+/// instantiation. It is GC-owned, so retaining it does not retain the function.
+pub(crate) fn new_property_state(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
+    let ty = super::map::raw_index_array_type(caller.engine())?;
+    let pre = wasmtime::ArrayRefPre::new(&mut *caller, ty);
+    Ok(Val::AnyRef(Some(
+        wasmtime::ArrayRef::new_fixed(&mut *caller, &pre, &[Val::I32(0)])?.to_anyref(),
+    )))
+}
+
+pub(crate) fn delete_length(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<()> {
+    let value = original(caller, *value)?;
+    property_state(caller, &value)?.set(&mut *caller, 0, Val::I32(1))
+}
+
+pub(crate) fn length_is_deleted(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<bool> {
+    let value = original(caller, *value)?;
+    match property_state(caller, &value)?.get(&mut *caller, 0)? {
+        Val::I32(flag) => Ok(flag != 0),
+        _ => Err(crate::runtime::host::fatal_host_error(
+            "invalid function property state",
+        )),
+    }
+}
+
+fn property_state(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<wasmtime::Rooted<wasmtime::ArrayRef>> {
+    let function = super::iterator::as_struct(caller, value, "function property state")?;
+    match function.field(&mut *caller, 3)? {
+        Val::AnyRef(Some(state)) => state.unwrap_array(&mut *caller),
+        _ => Err(crate::runtime::host::fatal_host_error(
+            "invalid function property state",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,6 +564,8 @@ mod tests {
             move |mut caller, _, _| {
                 Box::new(async move {
                     let invalid = Closure {
+                        native_length: None,
+                        length_deleted: false,
                         func: invalid,
                         env: Val::null_any_ref(),
                     };
@@ -462,6 +579,8 @@ mod tests {
                     assert!(invalid.call_dynamic(&mut caller, &[]).await.is_err());
                     assert!(invalid.call_void_args(&mut caller, &[]).await.is_err());
                     let healthy = Closure {
+                        native_length: None,
+                        length_deleted: false,
                         func: healthy,
                         env: Val::null_any_ref(),
                     };
@@ -499,10 +618,8 @@ mod tests {
             move |mut caller, _, _| {
                 Box::new(async move {
                     let ty = super::super::arguments::metadata_type(&mut caller)?;
-                    let encoded = crate::runtime::host::write_submilli_string_struct(
-                        &mut caller,
-                        "[[null,false]]",
-                    )?;
+                    let encoded =
+                        crate::runtime::host::write_submilli_string_struct(&mut caller, "[{}]")?;
                     let pre = wasmtime::StructRefPre::new(&mut caller, ty);
                     let wrapper = wasmtime::StructRef::new(
                         &mut caller,
@@ -515,7 +632,12 @@ mod tests {
                     )?;
                     let env = Val::AnyRef(Some(wrapper.to_anyref()));
                     let before = caller.data().tenant_limits.host_attached_bytes();
-                    let invalid = Closure { func: invalid, env };
+                    let invalid = Closure {
+                        native_length: None,
+                        length_deleted: false,
+                        func: invalid,
+                        env,
+                    };
                     for error in [
                         invalid.accepts_arguments(&mut caller, 0).unwrap_err(),
                         invalid.arguments_read(&mut caller).unwrap_err(),
@@ -533,7 +655,12 @@ mod tests {
                     }
                     assert!(matches!(wrapper.field(&mut caller, 2)?, Val::I64(0)));
                     assert_eq!(caller.data().tenant_limits.host_attached_bytes(), before);
-                    let healthy = Closure { func: healthy, env };
+                    let healthy = Closure {
+                        native_length: None,
+                        length_deleted: false,
+                        func: healthy,
+                        env,
+                    };
                     assert!(healthy.accepts_arguments(&mut caller, 1)?);
                     healthy
                         .call_dynamic(&mut caller, &[Val::null_any_ref()])

@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::typechecker::infer::module_symbols::ModuleSymbols;
+use crate::lower_local_types::{display_type_name, is_local_type_name};
 use crate::{
-    Diagnostic, ExportEntry, MangledName, Package, PackageDeclaration, Severity, Type, TypeKind,
-    TypeSymbol, ValueKind, ValueSymbol,
+    Diagnostic, ExportEntry, ExportKind, MangledName, ModulePath, Package, PackageDeclaration,
+    Severity, Type, TypeKind, TypeSymbol, TypedAst, ValueKind, ValueSymbol,
 };
 
 pub(crate) fn run(
@@ -27,22 +27,45 @@ pub(crate) fn run(
 /// Checks each module's exported signatures. A type any module of the package
 /// exports is public to every module: an importer's callers can import it from
 /// where it is declared.
-pub(in crate::typechecker) fn run_modules(
+pub(super) fn run_modules(
     package_name: &str,
     level: &str,
-    modules: &[(&ModuleSymbols, &[ExportEntry])],
+    typed_ast: &TypedAst,
+    package: &PackageDeclaration,
+    root_path: &ModulePath,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let exported_anywhere: BTreeSet<MangledName> = modules
-        .iter()
-        .flat_map(|(surface, exports)| exported_type_mangles(surface.exported_types(), exports))
+    let exported_anywhere: BTreeSet<MangledName> = package
+        .types
+        .values()
+        .chain(
+            typed_ast
+                .internal_modules
+                .values()
+                .flat_map(|module| module.types.values()),
+        )
+        .map(|symbol| symbol.mangled_name.clone())
+        .chain(
+            typed_ast
+                .exports
+                .iter()
+                .filter(|entry| entry.kind == ExportKind::Type)
+                .map(|entry| entry.target.clone()),
+        )
         .collect();
-    for (surface, _) in modules {
+    let mut modules: Vec<_> = typed_ast
+        .internal_modules
+        .iter()
+        .map(|(path, surface)| (path.clone(), &surface.values, &surface.types))
+        .collect();
+    modules.push((root_path.clone(), &package.values, &package.types));
+    modules.sort_by(|left, right| left.0.cmp(&right.0));
+    for (_, values, types) in modules {
         run_symbols(
             package_name,
             level,
-            surface.exported_values(),
-            surface.exported_types(),
+            values.values(),
+            types.values(),
             &exported_anywhere,
             diagnostics,
         );
@@ -60,22 +83,19 @@ fn run_symbols<'a>(
     for value in values {
         let mut used = BTreeMap::new();
         let (noun, usage) = match &value.kind {
-            ValueKind::Function {
-                params,
-                ret,
-                type_predicate,
-                ..
-            } => {
-                for param in params {
-                    collect_signature_named_types(package_name, &param.ty, &mut used);
-                }
-                collect_signature_named_types(package_name, ret, &mut used);
-                if let Some(predicate) = type_predicate {
-                    collect_signature_named_types(
-                        package_name,
-                        &predicate.asserted_type,
-                        &mut used,
-                    );
+            ValueKind::Function { .. } => {
+                for sig in value.kind.function_signatures().unwrap_or_default() {
+                    for param in &sig.params {
+                        collect_signature_named_types(package_name, &param.ty, &mut used);
+                    }
+                    collect_signature_named_types(package_name, &sig.ret, &mut used);
+                    if let Some(predicate) = &sig.predicate {
+                        collect_signature_named_types(
+                            package_name,
+                            &predicate.asserted_type,
+                            &mut used,
+                        );
+                    }
                 }
                 ("function", "signature")
             }
@@ -103,25 +123,34 @@ fn run_symbols<'a>(
         let mut used = BTreeMap::new();
         match &ty.kind {
             TypeKind::Interface {
+                extends,
                 methods,
+                call,
+                construct,
                 properties,
                 index,
+                more_indexes,
                 ..
             } => {
-                if let Some(index) = index {
+                for base in extends {
+                    collect_signature_named_types(package_name, base, &mut used);
+                }
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     collect_signature_named_types(package_name, &index.value, &mut used);
                 }
-                for method in methods.values() {
-                    for param in &method.params {
-                        collect_signature_named_types(package_name, &param.ty, &mut used);
-                    }
-                    collect_signature_named_types(package_name, &method.ret, &mut used);
-                    if let Some(predicate) = &method.predicate {
-                        collect_signature_named_types(
-                            package_name,
-                            &predicate.asserted_type,
-                            &mut used,
-                        );
+                for method in methods.values().chain(call).chain(construct) {
+                    for method in method.signatures() {
+                        for param in &method.params {
+                            collect_signature_named_types(package_name, &param.ty, &mut used);
+                        }
+                        collect_signature_named_types(package_name, &method.ret, &mut used);
+                        if let Some(predicate) = &method.predicate {
+                            collect_signature_named_types(
+                                package_name,
+                                &predicate.asserted_type,
+                                &mut used,
+                            );
+                        }
                     }
                 }
                 for property in properties.values() {
@@ -140,10 +169,12 @@ fn run_symbols<'a>(
                     collect_signature_named_types(package_name, &field.ty, &mut used);
                 }
                 for method in methods.values().chain(statics.values()) {
-                    for param in &method.params {
-                        collect_signature_named_types(package_name, &param.ty, &mut used);
+                    for method in method.signatures() {
+                        for param in &method.params {
+                            collect_signature_named_types(package_name, &param.ty, &mut used);
+                        }
+                        collect_signature_named_types(package_name, &method.ret, &mut used);
                     }
-                    collect_signature_named_types(package_name, &method.ret, &mut used);
                 }
                 for param in constructor {
                     collect_signature_named_types(package_name, &param.ty, &mut used);
@@ -188,6 +219,20 @@ fn diagnose_private_types(
         if exported_types.contains(&mangled) {
             continue;
         }
+        let local = is_local_type_name(&name);
+        let name = display_type_name(&name);
+        let help = if local {
+            format!(
+                "`{name}` is declared in a block: move it to the top level of this {} and \
+                 export it so callers can name the {}'s {}",
+                export_use.level, export_use.noun, export_use.usage,
+            )
+        } else {
+            format!(
+                "export `{name}` from this {} so callers can name the {}'s {}",
+                export_use.level, export_use.noun, export_use.usage,
+            )
+        };
         diagnostics.push(Diagnostic {
             severity: Severity::Error,
             span: export_use.span,
@@ -195,10 +240,7 @@ fn diagnose_private_types(
                 "exported {} `{}` uses private type `{name}` in its {}",
                 export_use.noun, export_use.exported_name, export_use.usage,
             ),
-            help: vec![format!(
-                "export `{name}` from this {} so callers can name the {}'s {}",
-                export_use.level, export_use.noun, export_use.usage,
-            )],
+            help: vec![help],
             notes: Vec::new(),
         });
     }
@@ -227,6 +269,11 @@ fn collect_signature_named_types(
     out: &mut BTreeMap<MangledName, String>,
 ) {
     match ty {
+        Type::TemplateLiteral { substitutions, .. } => {
+            for inner in substitutions {
+                collect_signature_named_types(package_name, inner, out);
+            }
+        }
         Type::InterfaceRef {
             mangled,
             package,
@@ -295,8 +342,12 @@ fn collect_signature_named_types(
                 collect_signature_named_types(package_name, &predicate.asserted_type, out);
             }
         }
-        Type::Object { fields, index } => {
-            if let Some(index) = index {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
+            for index in crate::stored_index_signatures(index, more_indexes) {
                 collect_signature_named_types(package_name, &index.value, out);
             }
             for field in fields.values() {
@@ -307,10 +358,24 @@ fn collect_signature_named_types(
             collect_signature_named_types(package_name, original, out);
             collect_signature_named_types(package_name, ty, out);
         }
-        Type::Array(elem) | Type::Readonly(elem) => {
+        Type::Array(elem) | Type::Readonly(elem) | Type::KeyOf(elem) => {
             collect_signature_named_types(package_name, elem, out);
         }
-        Type::Tuple(crate::types::TupleType { elements, .. }) | Type::Union(elements) => {
+        Type::IndexedAccess { object, index } => {
+            collect_signature_named_types(package_name, object, out);
+            collect_signature_named_types(package_name, index, out);
+        }
+        Type::Mapped { .. } | Type::Conditional { .. } | Type::Intersection(_) => {
+            crate::type_size::for_each_child(ty, |child| {
+                collect_signature_named_types(package_name, child, out);
+            });
+        }
+        Type::Tuple(tuple) => {
+            for element in tuple.all_types() {
+                collect_signature_named_types(package_name, element, out);
+            }
+        }
+        Type::Union(elements) => {
             for element in elements {
                 collect_signature_named_types(package_name, element, out);
             }

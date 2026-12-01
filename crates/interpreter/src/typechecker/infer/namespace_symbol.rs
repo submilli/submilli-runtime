@@ -14,11 +14,11 @@ pub(super) enum ChainResolution {
         mangled_prefix: MangledName,
     },
     Value {
-        value: ValueSymbol,
+        value: Box<ValueSymbol>,
         index: usize,
     },
     Type {
-        type_sym: TypeSymbol,
+        type_sym: Box<TypeSymbol>,
         index: usize,
     },
     NotFound {
@@ -82,13 +82,13 @@ impl<'a> Inferer<'a> {
             }
             if let Some(value) = current.value(&seg.name) {
                 return ChainResolution::Value {
-                    value: value.clone(),
+                    value: Box::new(value.clone()),
                     index: idx,
                 };
             }
             if let Some(type_sym) = current.type_symbol(&seg.name) {
                 return ChainResolution::Type {
-                    type_sym: type_sym.clone(),
+                    type_sym: Box::new(type_sym.clone()),
                     index: idx,
                 };
             }
@@ -121,11 +121,11 @@ impl<'a> Inferer<'a> {
                 let remaining = segments.len() - index - 1;
                 if remaining == 0 {
                     self.dispatch_namespace_value_call(
-                        &root, &segments, value, type_args, args, expected, span,
+                        &root, &segments, *value, type_args, args, expected, span,
                     )?
                 } else if remaining == 1 {
                     self.dispatch_constructor_static_call(
-                        &root, &segments, index, value, method, type_args, args, expected, span,
+                        &root, &segments, index, *value, method, type_args, args, expected, span,
                     )?
                 } else {
                     let prefix = path_string(&root, &segments[..=index]);
@@ -314,7 +314,11 @@ impl<'a> Inferer<'a> {
         let max_args = if has_rest { usize::MAX } else { params.len() };
         let min_args = super::expr::required_parameter_count(&params);
         let arity_ok = args.len() >= min_args && args.len() <= max_args;
-        if !arity_ok {
+        if !arity_ok
+            && !args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
             let path = path_string(root, segments);
             let msg = if has_rest {
                 format!(
@@ -340,20 +344,87 @@ impl<'a> Inferer<'a> {
             None
         };
         let mut typed_args: Vec<ExprId> = Vec::with_capacity(args.len().max(params.len()));
-        for (i, arg) in args.iter().enumerate() {
+        let mut spread_sources = Vec::with_capacity(args.len());
+        let mut dynamic_tuple = false;
+        let fixed_types = params
+            .iter()
+            .take(fixed_count)
+            .map(super::expr::callable_parameter_type)
+            .collect::<Vec<_>>();
+        let mut invalid_spread = false;
+        for arg in &args {
+            let i = typed_args.len();
+            if (i < fixed_count || !has_rest) && self.ast.call_spread_args.contains(arg) {
+                let (source, source_ty) = self.infer_expr(*arg, None)?;
+                if let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
+                    spread_sources.push(crate::TypedArrayElement::Spread(source));
+                    dynamic_tuple = true;
+                    typed_args.extend(self.project_checked_tuple_call_spread(
+                        source,
+                        tuple,
+                        &fixed_types,
+                        rest_elem_ty.as_ref(),
+                        i,
+                        span,
+                    )?);
+                    continue;
+                }
+                self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                invalid_spread = true;
+                spread_sources.push(crate::TypedArrayElement::Spread(source));
+                typed_args.push(source);
+                continue;
+            }
             let hint_owned: Option<Type> = if has_rest && i >= fixed_count {
                 rest_elem_ty.clone()
             } else {
                 params.get(i).map(super::expr::callable_parameter_type)
             };
-            let (typed_arg, _) = self.infer_expr(*arg, hint_owned.as_ref())?;
+            let typed_arg =
+                self.infer_call_argument(*arg, hint_owned.as_ref(), has_rest && i >= fixed_count)?;
+            spread_sources.push(if self.ast.call_spread_args.contains(arg) {
+                crate::TypedArrayElement::Spread(typed_arg)
+            } else {
+                crate::TypedArrayElement::Value(typed_arg)
+            });
             typed_args.push(typed_arg);
         }
-        if arity_ok {
-            self.fill_omitted_defaults(&params, args.len(), span, &mut typed_args)?;
+        let expanded_arity_ok = typed_args.len() >= min_args && typed_args.len() <= max_args;
+        if !expanded_arity_ok
+            && !invalid_spread
+            && args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
+            self.error(
+                span,
+                format!(
+                    "expected {min_args}-{max_args} argument(s), got {}",
+                    typed_args.len()
+                ),
+            );
         }
-        if arity_ok && let Some(elem_ty) = rest_elem_ty {
+        if expanded_arity_ok && !dynamic_tuple {
+            self.fill_omitted_defaults(&params, typed_args.len(), span, &mut typed_args)?;
+        }
+        if expanded_arity_ok
+            && !dynamic_tuple
+            && let Some(elem_ty) = rest_elem_ty
+        {
             self.pack_rest_tail(fixed_count, elem_ty, span, &mut typed_args)?;
+        }
+        if expanded_arity_ok && dynamic_tuple {
+            let rest = params.get(fixed_count).and_then(|p| p.ty.rest_element());
+            if fixed_types.is_empty() && rest.is_none() {
+                let elements = self.materialize_call_elements(&spread_sources)?;
+                self.typed_ast.record_authored_arguments(span, elements);
+                typed_args.clear();
+            } else {
+                typed_args =
+                    self.collect_call_arguments(&spread_sources, &fixed_types, rest, span)?;
+            }
         }
         let type_predicate = match &value.kind {
             ValueKind::Function { type_predicate, .. } => type_predicate.clone().map(Box::new),
@@ -400,9 +471,17 @@ impl<'a> Inferer<'a> {
             self.find_method(&recv_ty, &method.name)
         else {
             let prefix = path_string(root, &segments[..=ctor_index]);
-            self.error(
+            let help = if method.name == "new" {
+                vec![format!(
+                    "`{prefix}.new` is not a member; construct with `new {prefix}(…)`"
+                )]
+            } else {
+                Vec::new()
+            };
+            self.error_with_help(
                 method.span,
                 format!("no static method `{}` on `{}`", method.name, prefix),
+                help,
             );
             return Ok(error_call(ctor_value.mangled_name));
         };
@@ -412,7 +491,7 @@ impl<'a> Inferer<'a> {
                 self.infer_method_call(
                     receiver_expr,
                     iface_mangled,
-                    method,
+                    crate::Member::Named(method),
                     sig,
                     type_args,
                     args,
@@ -422,7 +501,7 @@ impl<'a> Inferer<'a> {
                 self.infer_generic_method_call(
                     receiver_expr,
                     iface_mangled,
-                    method,
+                    crate::Member::Named(method),
                     sig,
                     interface_bindings,
                     type_args,
@@ -457,6 +536,7 @@ impl<'a> Inferer<'a> {
             return None;
         }
         let fn_ty = Type::Function {
+            generics: Default::default(),
             params: sig
                 .params
                 .iter()

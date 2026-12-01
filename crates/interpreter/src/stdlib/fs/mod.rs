@@ -22,8 +22,6 @@ pub mod handles;
 mod install;
 mod summary;
 
-pub(crate) use install::HOST_VIEWS;
-
 use crate::runtime::filesystem::FilesystemError as PortError;
 
 use wasmtime::{
@@ -41,9 +39,9 @@ use crate::runtime::intrinsic_types::{build_intrinsic_types, intrinsic_types};
 use crate::runtime::prelude::iterator::{
     as_struct, build_closable_iterator, iter_done, iter_yield, next_closure_type, void_closure_type,
 };
-use crate::stdlib::abi::{self, backing_struct, externref_field, f64_field, string_field};
+use crate::stdlib::abi::{self, backing_struct, externref_field};
 use crate::stdlib::shared::{
-    check_security_call, quota_refusal, require_writable, write_target_trap,
+    check_and_approve_call, quota_refusal, require_writable, write_target_trap,
 };
 use handles::{BackendFileWriter, BackendReader, ChargedDirIter, kind_of};
 
@@ -52,113 +50,8 @@ pub const MODULE_NAME: &str = "submilli:fs";
 pub use declaration::package_declaration;
 pub use install::install;
 
-// `$StatBacking` field indices (0 is the vtable).
-const STAT_KIND: usize = 1;
-const STAT_SIZE: usize = 2;
-const STAT_MODIFIED_AT: usize = 3;
-
-// `$PeekBacking` field indices.
-const PEEK_PREVIEW: usize = 1;
-const PEEK_ENCODING: usize = 2;
-const PEEK_LINE_ENDING: usize = 3;
-const PEEK_SIZE: usize = 4;
-
-// `$DirEntryBacking` field indices.
-const ENTRY_KIND: usize = 1;
-const ENTRY_NAME: usize = 2;
-const ENTRY_PATH: usize = 3;
-const ENTRY_SIZE: usize = 4;
-
-// `$InfoBacking` field indices.
-const INFO_MODE: usize = 1;
-const INFO_SIZE_LIMIT: usize = 2;
-const INFO_ACCESS: usize = 3;
-const INFO_VOLUME: usize = 4;
-const INFO_MOUNTS: usize = 5;
-
-// `$MountInfoBacking` field indices.
-const MOUNT_PATH: usize = 1;
-const MOUNT_MODE: usize = 2;
-const MOUNT_VOLUME: usize = 3;
-const MOUNT_ACCESS: usize = 4;
-const MOUNT_SIZE_LIMIT: usize = 5;
-
 // `$FileWriterBacking`: vtable + the externref handle.
 const WRITER_HANDLE: usize = 1;
-
-fn stat_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
-    let intr = build_intrinsic_types(engine)?;
-    backing_struct(
-        engine,
-        &intr,
-        vec![
-            string_field(&intr), // kind
-            f64_field(),         // size
-            f64_field(),         // modifiedAt
-        ],
-    )
-}
-
-fn peek_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
-    let intr = build_intrinsic_types(engine)?;
-    backing_struct(
-        engine,
-        &intr,
-        vec![
-            string_field(&intr), // preview
-            string_field(&intr), // encoding
-            string_field(&intr), // lineEnding
-            f64_field(),         // size
-        ],
-    )
-}
-
-fn dir_entry_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
-    let intr = build_intrinsic_types(engine)?;
-    backing_struct(
-        engine,
-        &intr,
-        vec![
-            string_field(&intr), // kind
-            string_field(&intr), // name
-            string_field(&intr), // path
-            f64_field(),         // size
-            wasmtime::FieldType::new(Mutability::Const, StorageType::ValType(ValType::I64)), // nominal marker
-        ],
-    )
-}
-
-fn info_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
-    let intr = build_intrinsic_types(engine)?;
-    backing_struct(
-        engine,
-        &intr,
-        vec![
-            string_field(&intr),     // mode
-            f64_field(),             // sizeLimit
-            string_field(&intr),     // access
-            string_field(&intr),     // volume
-            abi::array_field(&intr), // mounts
-            wasmtime::FieldType::new(Mutability::Const, StorageType::ValType(ValType::I64)), // nominal marker
-        ],
-    )
-}
-
-fn mount_info_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> {
-    let intr = build_intrinsic_types(engine)?;
-    backing_struct(
-        engine,
-        &intr,
-        vec![
-            string_field(&intr), // path
-            string_field(&intr), // mode
-            string_field(&intr), // volume
-            string_field(&intr), // access
-            f64_field(),         // sizeLimit
-            wasmtime::FieldType::new(Mutability::Const, StorageType::ValType(ValType::I32)), // nominal marker
-        ],
-    )
-}
 
 /// `$FileWriterBacking` — vtable + the `externref` holding the
 /// [`BackendFileWriter`].
@@ -185,7 +78,7 @@ fn handle_env_struct(engine: &wasmtime::Engine) -> wasmtime::Result<StructType> 
 // Extracted op bodies
 // ---------------------------------------------------------------------------
 
-/// `info()`: the active VFS configuration as an `$InfoBacking`.
+/// `info()`: the active VFS configuration as a structural object.
 fn build_info(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
     let info = caller.data().vfs_info.clone();
     let mode = match info.mode {
@@ -200,10 +93,9 @@ fn build_info(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
     let volume = vfs.volume.unwrap_or_default();
     // Cloned out of the store, which the string writes below borrow mutably.
     let mounts = vfs.mounts;
-    let mount_ty = mount_info_backing_struct(caller.engine())?;
     let mut built = Vec::with_capacity(mounts.len());
     for mount in &mounts {
-        built.push(build_mount_info(caller, &mount_ty, mount)?);
+        built.push(build_mount_info(caller, mount)?);
     }
     let mounts = abi::new_array(caller, &built)?;
     // A named root's limit is the volume's, which the server shares in rather
@@ -212,25 +104,24 @@ fn build_info(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
     let mode = write_submilli_string_struct(caller, mode)?.to_anyref();
     let access = write_submilli_string_struct(caller, access)?.to_anyref();
     let volume = write_submilli_string_struct(caller, &volume)?.to_anyref();
-    let ty = info_backing_struct(caller.engine())?;
-    abi::new_backing(
+    let size_limit_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, size_limit)?.to_anyref(),
+    ));
+    abi::new_object(
         caller,
-        ty,
-        &[
-            Val::AnyRef(Some(mode)),
-            Val::F64(size_limit.to_bits()),
-            Val::AnyRef(Some(access)),
-            Val::AnyRef(Some(volume)),
-            mounts,
-            Val::I64(0),
-        ],
+        std::collections::BTreeMap::from([
+            ("mode".to_string(), Val::AnyRef(Some(mode))),
+            ("sizeLimit".to_string(), size_limit_value),
+            ("access".to_string(), Val::AnyRef(Some(access))),
+            ("volume".to_string(), Val::AnyRef(Some(volume))),
+            ("mounts".to_string(), mounts),
+        ]),
     )
 }
 
-/// One `info().mounts` entry as a `$MountInfoBacking`, fields in `MOUNT_*` order.
+/// One structural entry in `info().mounts`.
 fn build_mount_info(
     caller: &mut Caller<'_, StoreData>,
-    ty: &StructType,
     mount: &crate::runtime::filesystem::MountInfo,
 ) -> wasmtime::Result<Val> {
     let path = write_submilli_string_struct(caller, &mount.path)?.to_anyref();
@@ -238,22 +129,22 @@ fn build_mount_info(
     let volume = write_submilli_string_struct(caller, &mount.volume)?.to_anyref();
     let access = write_submilli_string_struct(caller, mount.access.as_str())?.to_anyref();
     let size_limit = size_limit_number(mount.maximum_bytes);
-    abi::new_backing(
+    let size_limit_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, size_limit)?.to_anyref(),
+    ));
+    abi::new_object(
         caller,
-        ty.clone(),
-        &[
-            Val::AnyRef(Some(path)),
-            Val::AnyRef(Some(mode)),
-            Val::AnyRef(Some(volume)),
-            Val::AnyRef(Some(access)),
-            Val::F64(size_limit.to_bits()),
-            Val::I32(0),
-        ],
+        std::collections::BTreeMap::from([
+            ("path".to_string(), Val::AnyRef(Some(path))),
+            ("mode".to_string(), Val::AnyRef(Some(mode))),
+            ("volume".to_string(), Val::AnyRef(Some(volume))),
+            ("access".to_string(), Val::AnyRef(Some(access))),
+            ("sizeLimit".to_string(), size_limit_value),
+        ]),
     )
 }
 
-/// `-1` stands for "no limit": the language has no `undefined`, so the field
-/// is always present.
+/// The public API uses `-1` to represent an unlimited volume.
 fn size_limit_number(limit: Option<u64>) -> f64 {
     limit.map_or(-1.0, |v| v as f64)
 }
@@ -270,11 +161,12 @@ async fn write(
     content: Vec<u8>,
 ) -> wasmtime::Result<()> {
     let bytes = content;
-    let ticket = check_security_call(
+    let ticket = check_and_approve_call(
         &mut *caller,
         "fs.write",
         serde_json::json!({"path": &path, "length": bytes.len()}),
-    )?;
+    )
+    .await?;
     let filesystem = caller.data().filesystem.clone();
     runtime_effects::execute(
         caller,
@@ -307,11 +199,12 @@ async fn write_text(
     content: String,
 ) -> wasmtime::Result<()> {
     let bytes = content.into_bytes();
-    let ticket = check_security_call(
+    let ticket = check_and_approve_call(
         &mut *caller,
         "fs.write",
         serde_json::json!({"path": &path, "length": bytes.len()}),
-    )?;
+    )
+    .await?;
     let filesystem = caller.data().filesystem.clone();
     runtime_effects::execute(
         caller,
@@ -344,11 +237,12 @@ async fn append(
     content: Vec<u8>,
 ) -> wasmtime::Result<()> {
     let bytes = content;
-    let ticket = check_security_call(
+    let ticket = check_and_approve_call(
         &mut *caller,
         "fs.write",
         serde_json::json!({"path": &path, "length": bytes.len()}),
-    )?;
+    )
+    .await?;
     let filesystem = caller.data().filesystem.clone();
     runtime_effects::execute(
         caller,
@@ -381,11 +275,12 @@ async fn append_text(
     content: String,
 ) -> wasmtime::Result<()> {
     let bytes = content.into_bytes();
-    let ticket = check_security_call(
+    let ticket = check_and_approve_call(
         &mut *caller,
         "fs.write",
         serde_json::json!({"path": &path, "length": bytes.len()}),
-    )?;
+    )
+    .await?;
     let filesystem = caller.data().filesystem.clone();
     runtime_effects::execute(
         caller,
@@ -412,22 +307,28 @@ async fn append_text(
     .await
 }
 
-/// `stat(path)`: a `$StatBacking`, or `undefined` when the path does not exist.
+/// `stat(path)`: metadata, or a guest error when the path does not exist.
 async fn stat_entry(caller: &mut Caller<'_, StoreData>, path: &str) -> wasmtime::Result<Val> {
     let observation = stat_path(caller, path, false).await?;
     let Some(stat) = &observation else {
-        return crate::runtime::prelude::undefined::value(caller);
+        return Err(wasmtime::Error::msg(format!(
+            "fs.stat {path}: path does not exist"
+        )));
     };
     let kind = write_submilli_string_struct(caller, &stat.kind)?.to_anyref();
-    let ty = stat_backing_struct(caller.engine())?;
-    abi::new_backing(
+    let size_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, stat.size)?.to_anyref(),
+    ));
+    let modified_at_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, stat.modified_ms)?.to_anyref(),
+    ));
+    abi::new_object(
         caller,
-        ty,
-        &[
-            Val::AnyRef(Some(kind)),
-            Val::F64(stat.size.to_bits()),
-            Val::F64(stat.modified_ms.to_bits()),
-        ],
+        std::collections::BTreeMap::from([
+            ("kind".to_string(), Val::AnyRef(Some(kind))),
+            ("size".to_string(), size_value),
+            ("modifiedAt".to_string(), modified_at_value),
+        ]),
     )
 }
 
@@ -439,7 +340,7 @@ async fn stat_path(
     path: &str,
     follow: bool,
 ) -> wasmtime::Result<Option<effects::FileStat>> {
-    // `stat` is declared `Stat | undefined` so a program can probe for absence. Resolution now
+    // Internal probes preserve absence for exists; the public stat wrapper throws. Resolution
     // opens the parent, so a missing *ancestor* fails here rather than at the metadata call
     // below — and answering that with a trap would break the contract every caller branches
     // on. Escapes still trap: unreachable-because-outside is not the same as absent.
@@ -487,7 +388,7 @@ async fn stat_path(
     .await
 }
 
-/// `peek(path)`: sniff the first ~256 bytes into a `$PeekBacking`.
+/// `peek(path)`: sniff the first ~256 bytes into a `structural preview object`.
 async fn peek_file(caller: &mut Caller<'_, StoreData>, path: &str) -> wasmtime::Result<Val> {
     let observation = runtime_effects::execute(
         caller,
@@ -532,16 +433,18 @@ async fn peek_file(caller: &mut Caller<'_, StoreData>, path: &str) -> wasmtime::
     let preview = write_submilli_string_struct(caller, &preview)?.to_anyref();
     let encoding = write_submilli_string_struct(caller, encoding)?.to_anyref();
     let line_ending = write_submilli_string_struct(caller, line_ending)?.to_anyref();
-    let ty = peek_backing_struct(caller.engine())?;
-    abi::new_backing(
+    let size_value = Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, observation.size as f64)?
+            .to_anyref(),
+    ));
+    abi::new_object(
         caller,
-        ty,
-        &[
-            Val::AnyRef(Some(preview)),
-            Val::AnyRef(Some(encoding)),
-            Val::AnyRef(Some(line_ending)),
-            Val::F64((observation.size as f64).to_bits()),
-        ],
+        std::collections::BTreeMap::from([
+            ("preview".to_string(), Val::AnyRef(Some(preview))),
+            ("encoding".to_string(), Val::AnyRef(Some(encoding))),
+            ("lineEnding".to_string(), Val::AnyRef(Some(line_ending))),
+            ("size".to_string(), size_value),
+        ]),
     )
 }
 
@@ -563,14 +466,16 @@ fn detect_encoding(buf: &[u8]) -> (&'static str, usize) {
 
 /// The shared `read`/`readText` path: gate, resolve, refuse directories, and
 /// load the whole file — or `None` when it exceeds `fs.maxReadSize` (the
-/// caller surfaces that as a guest `null`).
+/// public wrapper throws a RangeError).
 async fn read_whole_capped(
     caller: &mut Caller<'_, StoreData>,
     path: &str,
     op: &'static str,
 ) -> wasmtime::Result<Option<runtime_effects::OutcomeBytes>> {
     let ctx = format!("fs.{op}");
-    let ticket = check_security_call(&mut *caller, "fs.read", serde_json::json!({ "path": path }))?;
+    let ticket =
+        check_and_approve_call(&mut *caller, "fs.read", serde_json::json!({ "path": path }))
+            .await?;
     let label = if op == "read" {
         "fs.read"
     } else {
@@ -582,44 +487,78 @@ async fn read_whole_capped(
         path.to_owned(),
         move |caller, effect_id, path| {
             Box::pin(async move {
-                charge_path_work(caller, &[&path])?;
-                let filesystem = caller.data().filesystem.clone();
-                let work = begin_work(caller)?;
-                let meta = filesystem
-                    .metadata(&effect_id, Some(work.clone()), &path, true)
-                    .await
-                    .map_err(|e| backend_error(&ctx, &path, e))?;
-                if meta.is_dir() {
-                    wasmtime::bail!("{ctx} {}: path is a directory", path);
-                }
-                if meta.len() > caller.data().fs_max_read_size {
-                    record_payload(&*caller, ticket, Side::Response, || {
-                        Payload::meta(serde_json::json!({ "over_max_read_size": meta.len() }))
-                            .with_size(0)
-                    });
-                    return Ok(None);
-                }
-                // The size is known before the read, so the charge comes first.
-                fuel::charge(&mut *caller, fuel::IO, meta.len())?;
-                let bytes = filesystem
-                    .read(
-                        &effect_id,
-                        Some(work.clone()),
-                        &path,
-                        0,
-                        caller.data().fs_max_read_size,
-                    )
-                    .await
-                    .map_err(|e| backend_error(&ctx, &path, e))?;
-                record_payload(&*caller, ticket, Side::Response, || {
-                    Payload::meta(serde_json::Value::Null).with_body(&bytes)
-                });
-                work.settle(&mut *caller)?;
-                Ok(Some(runtime_effects::OutcomeBytes(bytes)))
+                let max = caller.data().fs_max_read_size;
+                Ok(
+                    match read_whole(caller, &effect_id, &path, &ctx, ticket, max).await? {
+                        WholeFile::Read(bytes) => Some(runtime_effects::OutcomeBytes(bytes)),
+                        WholeFile::TooLarge { .. } => None,
+                    },
+                )
             })
         },
     )
     .await
+}
+
+/// A whole-file read: its bytes, or a refusal because it held more than the
+/// bound, with the size it was found to have.
+pub(crate) enum WholeFile {
+    Read(Vec<u8>),
+    TooLarge { size: u64 },
+}
+
+/// Load the whole file at `path`, already gated under `fs.read` as `ticket`,
+/// unless it holds more than `max` bytes. Runs inside the caller's effect,
+/// which owns `effect_id`.
+pub(crate) async fn read_whole(
+    caller: &mut Caller<'_, StoreData>,
+    effect_id: &crate::runtime::durable::EffectId,
+    path: &str,
+    ctx: &str,
+    ticket: Option<CallTicket>,
+    max: u64,
+) -> wasmtime::Result<WholeFile> {
+    charge_path_work(caller, &[path])?;
+    let filesystem = caller.data().filesystem.clone();
+    let work = begin_work(caller)?;
+    let meta = filesystem
+        .metadata(effect_id, Some(work.clone()), path, true)
+        .await
+        .map_err(|e| backend_error(ctx, path, e))?;
+    if meta.is_dir() {
+        wasmtime::bail!("{ctx} {}: path is a directory", path);
+    }
+    if meta.len() > max {
+        record_payload(&*caller, ticket, Side::Response, || {
+            Payload::meta(serde_json::json!({ "over_limit": meta.len(), "limit": max }))
+                .with_size(0)
+        });
+        return Ok(WholeFile::TooLarge { size: meta.len() });
+    }
+    // The size is known before the read, so the charge comes first.
+    fuel::charge(&mut *caller, fuel::IO, meta.len())?;
+    let bytes = filesystem
+        .read(
+            effect_id,
+            Some(work.clone()),
+            path,
+            0,
+            max.saturating_add(1),
+        )
+        .await
+        .map_err(|e| backend_error(ctx, path, e))?;
+    // Detect growth since metadata instead of returning a truncated whole file.
+    if bytes.len() as u64 > max {
+        work.settle(&mut *caller)?;
+        return Ok(WholeFile::TooLarge {
+            size: bytes.len() as u64,
+        });
+    }
+    record_payload(&*caller, ticket, Side::Response, || {
+        Payload::meta(serde_json::Value::Null).with_body(&bytes)
+    });
+    work.settle(&mut *caller)?;
+    Ok(WholeFile::Read(bytes))
 }
 
 /// `readBytes(path, offset, length)`: validated random-access range read; may
@@ -820,23 +759,27 @@ async fn list_next(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmti
     let Some(entry) = &outcome else {
         return iter_done(caller);
     };
-    let size = entry.bytes as f64;
-    let kind = write_submilli_string_struct(caller, entry.kind)?.to_anyref();
-    let name = write_submilli_string_struct(caller, &entry.name)?.to_anyref();
-    let path = write_submilli_string_struct(caller, &entry.path)?.to_anyref();
-    let ty = dir_entry_backing_struct(caller.engine())?;
-    let entry = abi::new_backing(
-        caller,
-        ty,
-        &[
-            Val::AnyRef(Some(kind)),
-            Val::AnyRef(Some(name)),
-            Val::AnyRef(Some(path)),
-            Val::F64(size.to_bits()),
-            Val::I64(0),
-        ],
-    )?;
-    iter_yield(caller, entry)
+    fuel::settle_result(caller, |caller| {
+        let size = entry.bytes as f64;
+        let kind = write_submilli_string_struct(caller, entry.kind)?.to_anyref();
+        let name = write_submilli_string_struct(caller, &entry.name)?.to_anyref();
+        let path = write_submilli_string_struct(caller, &entry.path)?.to_anyref();
+        let entry = {
+            let size_value = Val::AnyRef(Some(
+                crate::runtime::host::write_boxed_number_struct(caller, size)?.to_anyref(),
+            ));
+            abi::new_object(
+                caller,
+                std::collections::BTreeMap::from([
+                    ("kind".to_string(), Val::AnyRef(Some(kind))),
+                    ("name".to_string(), Val::AnyRef(Some(name))),
+                    ("path".to_string(), Val::AnyRef(Some(path))),
+                    ("size".to_string(), size_value),
+                ]),
+            )
+        }?;
+        iter_yield(caller, entry)
+    })
 }
 
 /// The next entry of the directory `handle` holds, as one recorded effect.
@@ -1005,7 +948,22 @@ pub(crate) fn backend_error(op: &str, path: &str, error: PortError) -> wasmtime:
     match error {
         PortError::Execution(error) => error,
         PortError::Exhausted(_) => wasmtime::Trap::OutOfFuel.into(),
-        PortError::Containment(error) => write_target_trap(op, path, &error),
+        PortError::Containment(error) => {
+            if matches!(
+                op,
+                "fs.write" | "fs.writeText" | "fs.append" | "fs.appendText" | "fs.mkdir"
+            ) {
+                write_target_trap(op, path, &error)
+            } else if matches!(&error, ContainError::Io(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                wasmtime::Error::msg(format!("{op} {path}: file does not exist"))
+            } else {
+                crate::stdlib::shared::contain_trap(op, path, &error)
+            }
+        }
+        PortError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            wasmtime::Error::msg(format!("{op} {path}: file does not exist"))
+        }
         PortError::Quota(error) => quota_refusal(op, path, error),
         PortError::Backend(error) => crate::runtime::host::fatal_host_error(error),
         other => wasmtime::Error::msg(format!("{op} {path}: {other}")),
@@ -1117,11 +1075,11 @@ mod tests {
                 assert(fails(() => copy("a", "/alias/a", false)), "self-copy refused");
                 move("a", "/all/b");
                 assert(readText("/all/b") === "12345678", "same-volume move at quota");
-                assert(fails(() => remove("/all/users", true)), "aliased mount ancestor protected");
-                mkdir("tree", true);
+                assert(fails(() => remove("/all/users", { recursive: true })), "aliased mount ancestor protected");
+                mkdir("tree", { recursive: true });
                 assert(fails(() => copy("tree", "/alias/tree/child", true)), "descendant copy refused");
                 let found = false;
-                for (const entry of list(".", false)) { if (entry.name === "tree") found = entry.path === "/personal/tree"; }
+                for (const entry of list(".", { recursive: false })) { if (entry.name === "tree") found = entry.path === "/personal/tree"; }
                 assert(found, "listing uses cwd");
             }
         "#;
@@ -1146,7 +1104,7 @@ mod tests {
             r#"
             import { mkdir, writeText, readText, copy } from "submilli:fs";
             function main(): void {
-                mkdir("/tree", true);
+                mkdir("/tree", { recursive: true });
                 writeText("/tree/a", "hello");
                 copy("/tree", "/notes", true);
                 assert(readText("/notes/a") === "hello", "copy merges into mount root");
@@ -1171,6 +1129,32 @@ mod tests {
                 let text = "";
                 for (const line of lines("/short")) { text += line; }
                 assert(text === "ok", "a later reader still works");
+            }
+        "#;
+        let mut data = StoreData::with_vfs("test-run".into(), Vfs::tempdir().unwrap());
+        data.fs_max_read_size = 4;
+        run_with(source, data).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn whole_file_reads_throw_at_the_cap_and_missing_paths() {
+        let source = r#"
+            import fs from "submilli:fs";
+            function main(): void {
+                fs.writeText("/large", "12345");
+                fs.writeText("/exact", "1234");
+                let caught = 0;
+                try { fs.read("/large"); } catch (e: RangeError) { caught++; }
+                try { fs.readText("/large"); } catch (e: RangeError) { caught++; }
+                assert(caught === 2);
+                assert(fs.read("/exact").length === 4);
+                assert(fs.readText("/exact") === "1234");
+                assert(!fs.exists("/missing/file"));
+                let missing = 0;
+                try { fs.stat("/missing/file"); } catch (e) { missing++; }
+                try { fs.readText("/missing/file"); }
+                catch (e) { assert(e.message.includes("file does not exist")); assert(!e.message.includes("mkdir")); missing++; }
+                assert(missing === 2);
             }
         "#;
         let mut data = StoreData::with_vfs("test-run".into(), Vfs::tempdir().unwrap());
@@ -1223,13 +1207,16 @@ function main(): void {
  s.reset(info()); rejects(() => { const v = s.value; });
  const p = new PeekField(); p.reset(peek("/input.txt")); assert(p.value!.size === 4, "Peek");
  const e = new EntryField();
- for (const entry of list("/", false)) { if (entry.name === "input.txt") e.reset(entry); }
+ for (const entry of list("/", { recursive: false })) { if (entry.name === "input.txt") e.reset(entry); }
  assert(e.value!.name === "input.txt", "DirEntry");
  p.reset(e.value); rejects(() => { const v = p.value; });
  e.reset(peek("/input.txt")); rejects(() => { const v = e.value; });
  const w = new WriterField(); w.reset(writer("/output.txt")); w.value!.close();
  w.reset(info()); rejects(() => { const v = w.value; });
  const m = new MountField(); m.reset(info().mounts[0]); assert(m.value!.path === "/m", "MountInfo");
+ const mount = info().mounts[0];
+ assert((mount as Record<string, unknown>)["path"] === "/m", "mount record");
+ assert(Object.keys(mount).sort().join(",") === "access,mode,path,sizeLimit,volume", "mount fields");
  m.reset(info()); rejects(() => { const v = m.value; });
  i.reset(info().mounts[0]); rejects(() => { const v = i.value; });
 }
@@ -1308,12 +1295,12 @@ function main(): void {
         let source = r#"
             import { mkdir, writeText, list, DirEntry } from "submilli:fs";
             function main(): void {
-                mkdir("/d", false);
+                mkdir("/d", { recursive: false });
                 writeText("/d/a.txt", "a");
                 writeText("/d/b.txt", "b");
                 writeText("/d/c.txt", "c");
                 let count: number = 0;
-                for (const entry of list("/d", false)) {
+                for (const entry of list("/d", { recursive: false })) {
                     count = count + 1;
                     if (count === 1) {
                         break;
@@ -1607,7 +1594,7 @@ function main(): void {
         let vfs = Vfs::external(root.path().to_path_buf()).unwrap();
         let result = run_with_fuel(
             r#"import { remove, exists } from "submilli:fs";
-            function main(): void { remove("/tree", true); assert(!exists("/tree")); }"#,
+            function main(): void { remove("/tree", { recursive: true }); assert(!exists("/tree")); }"#,
             StoreData::with_vfs("test-run".into(), vfs.clone()),
             Some(9000),
         )
@@ -1765,7 +1752,7 @@ function main(): void {
         assert!(lines[100].starts_with("  f098  (file"), "{output}");
         assert_eq!(
             lines[101],
-            "  … 6 more not shown; iterate `list(\"/we \\\"quote\\\"\", false)` for every entry"
+            "  … 6 more not shown; iterate `list(\"/we \\\"quote\\\"\", { recursive: false })` for every entry"
         );
     }
 
@@ -1901,7 +1888,7 @@ function main(): void {
             }
             function main(): void {
                 writeText("/a.txt", "x".repeat(60));
-                remove("/a.txt", false);
+                remove("/a.txt", { recursive: false });
                 writeText("/b.txt", "y".repeat(60));
                 writeText("/c.txt", "z".repeat(30));
                 move("/c.txt", "/b.txt");
@@ -1969,7 +1956,7 @@ function main(): void {
             function main(): void {
                 writeText("/big.txt", "");
                 writeText("/big.txt", "x".repeat(10));
-                remove("/big.txt", false);
+                remove("/big.txt", { recursive: false });
                 writeText("/after.txt", "y".repeat(100));
             }
         "#;
@@ -1986,7 +1973,7 @@ function main(): void {
                 const w = writer("/w.bin");
                 w.writeBytes(new Uint8Array(60));
                 let temp = "";
-                for (const e of list("/", false)) { if (e.name.startsWith("w.bin.")) { temp = e.path; } }
+                for (const e of list("/", { recursive: false })) { if (e.name.startsWith("w.bin.")) { temp = e.path; } }
                 move(temp, "/kept.bin");
                 let failed = false;
                 try { w.close(); } catch (e) { failed = true; }
@@ -2012,8 +1999,8 @@ function main(): void {
                 const w = writer("/w.bin");
                 w.writeBytes(new Uint8Array(40000));
                 let temp = "";
-                for (const e of list("/", false)) { if (e.name.startsWith("w.bin.")) { temp = e.path; } }
-                remove(temp, false);
+                for (const e of list("/", { recursive: false })) { if (e.name.startsWith("w.bin.")) { temp = e.path; } }
+                remove(temp, { recursive: false });
                 writeText(temp, "");
                 let failed = false;
                 try { w.close(); } catch (e) { failed = true; }
@@ -2036,7 +2023,7 @@ function main(): void {
             import { writeText, remove } from "submilli:fs";
             function main(): string {
                 writeText("/empty.txt", "");
-                remove("/empty.txt", false);
+                remove("/empty.txt", { recursive: false });
                 try { writeText("/a.txt", "x"); return "allowed"; }
                 catch (e) { return (e instanceof QuotaExceededError && e instanceof Error && !((e as unknown) instanceof RangeError) ? "true " : "false ") + (e as Error).message; }
             }
@@ -2054,10 +2041,10 @@ function main(): void {
         let source = r#"
             import { mkdir, writeText, remove } from "submilli:fs";
             function main(): void {
-                mkdir("/d/e", true);
+                mkdir("/d/e", { recursive: true });
                 writeText("/d/e/a.txt", "x".repeat(60));
                 writeText("/d/b.txt", "y".repeat(30));
-                remove("/d", true);
+                remove("/d", { recursive: true });
                 writeText("/c.txt", "z".repeat(100));
             }
         "#;
@@ -2076,7 +2063,7 @@ function main(): void {
             function main(): void {
                 writeText("/f.bin", "x".repeat(90));
                 for (const chunk of bytes("/f.bin", 1)) {
-                    remove("/f.bin", false);
+                    remove("/f.bin", { recursive: false });
                     assert(refused(() => writeText("/g.txt", "y".repeat(20))), "the open file's bytes still count");
                     break;
                 }
@@ -2099,7 +2086,7 @@ function main(): void {
                 const w = writer("/a.bin");
                 w.writeBytes(new Uint8Array(40000));
                 let temp = "";
-                for (const e of list("/", false)) { if (e.name.startsWith("a.bin.")) { temp = e.path; } }
+                for (const e of list("/", { recursive: false })) { if (e.name.startsWith("a.bin.")) { temp = e.path; } }
                 writeText(temp, "x".repeat(40000));
                 let failed = false;
                 try { w.close(); } catch (e) { failed = true; }
@@ -2193,11 +2180,11 @@ function main(): void {
                 const w = writer("/a.bin");
                 w.writeBytes(new Uint8Array(40000));
                 let temp = "";
-                for (const e of list("/", false)) {
+                for (const e of list("/", { recursive: false })) {
                     if (e.name.startsWith("a.bin.")) { temp = e.path; }
                 }
                 copy("/empty", temp, false);
-                mkdir("/a.bin", false);
+                mkdir("/a.bin", { recursive: false });
                 writeText("/a.bin/x", "1");
                 let closed = true;
                 try { w.close(); } catch (e) { closed = false; }
@@ -2253,10 +2240,10 @@ function main(): void {
                 assert(!exists("/data/memoryx/new.txt"), "a sibling prefix is not the mount");
                 assert(stat("/data/memory")!.kind === "directory", "the mount point is a directory");
                 const names: string[] = [];
-                for (const entry of list("/data", false)) { names.push(entry.name); }
+                for (const entry of list("/data", { recursive: false })) { names.push(entry.name); }
                 assert(names.length === 1 && names[0] === "memory", "the parent lists the mount point");
                 const paths: string[] = [];
-                for (const entry of list("/", true)) { paths.push(entry.path); }
+                for (const entry of list("/", { recursive: true })) { paths.push(entry.path); }
                 assert(paths.includes("/data/memory/kept.txt"), "a recursive walk descends into the volume");
                 assert(paths.includes("/data/memory/new.txt"), "and sees new files");
                 const fs = info();
@@ -2267,7 +2254,7 @@ function main(): void {
                 assert(mount.volume === "project-memory" && mount.access === "read_write", "mount volume and access");
                 assert(mount.sizeLimit === 1000, "mount size limit");
                 const json = JSON.stringify(fs)!;
-                assert(json.endsWith(`"mounts":[{"path":"/data/memory","mode":"named","volume":"project-memory","access":"read_write","sizeLimit":1000}]}`), json);
+                assert(json === `{"access":"read_write","mode":"per_session","mounts":[{"access":"read_write","mode":"named","path":"/data/memory","sizeLimit":1000,"volume":"project-memory"}],"sizeLimit":-1,"volume":""}`, json);
             }
         "#;
         let data = StoreData::with_vfs("test-run".into(), vfs);
@@ -2305,14 +2292,14 @@ function main(): void {
                 writeText("/local.txt", "l");
                 assert(readText("/handbook/dir/a.txt") === "a", "reads work");
                 let count = 0;
-                for (const entry of list("/handbook", true)) { count++; }
+                for (const entry of list("/handbook", { recursive: true })) { count++; }
                 assert(count === 2, "listing works");
                 assert(denied(() => writeText("/handbook/b.txt", "b")) === "fs.write", "write");
                 assert(denied(() => append("/handbook/dir/a.txt", new Uint8Array(1))) === "fs.write", "append");
                 assert(denied(() => writer("/handbook/c.txt")) === "fs.write", "writer");
-                assert(denied(() => mkdir("/handbook/new", false)) === "fs.mkdir", "mkdir");
-                mkdir("/handbook/dir", true);
-                assert(denied(() => remove("/handbook/dir/a.txt", false)) === "fs.remove", "remove");
+                assert(denied(() => mkdir("/handbook/new", { recursive: false })) === "fs.mkdir", "mkdir");
+                mkdir("/handbook/dir", { recursive: true });
+                assert(denied(() => remove("/handbook/dir/a.txt", { recursive: false })) === "fs.remove", "remove");
                 assert(denied(() => move("/handbook/dir/a.txt", "/moved.txt")) === "fs.move", "move out");
                 assert(denied(() => move("/local.txt", "/handbook/l.txt")) === "fs.move", "move in");
                 assert(denied(() => copy("/local.txt", "/handbook/l.txt", false)) === "fs.copy", "copy in");
@@ -2420,16 +2407,16 @@ function main(): void {
             }
             function main(): void {
                 writeText("/a/sibling.txt", "s");
-                mkdir("/a", true);
-                assert(fails(() => remove("/a/m", true)), "remove the mount point");
-                assert(fails(() => remove("/a", true)), "remove an ancestor");
+                mkdir("/a", { recursive: true });
+                assert(fails(() => remove("/a/m", { recursive: true })), "remove the mount point");
+                assert(fails(() => remove("/a", { recursive: true })), "remove an ancestor");
                 assert(fails(() => move("/a/m", "/b")), "move the mount point");
                 assert(fails(() => move("/a", "/b")), "move an ancestor");
                 assert(fails(() => move("/a/sibling.txt", "/a/m")), "replace the mount point");
                 assert(fails(() => copy("/a", "/b", true)), "copy an ancestor");
                 assert(fails(() => copy("/", "/a/m/all", true)), "copy the root into a mount");
                 assert(exists("/a/m/v.txt"), "the volume is intact");
-                remove("/a/sibling.txt", false);
+                remove("/a/sibling.txt", { recursive: false });
             }
         "#;
         run_with(source, StoreData::with_vfs("test-run".into(), vfs))
@@ -2493,7 +2480,7 @@ function main(): void {
             import { writeText, readText, move, mkdir, exists } from "submilli:fs";
             function main(): void {
                 writeText("/a.txt", "x".repeat(10));
-                mkdir("/tree/sub", true);
+                mkdir("/tree/sub", { recursive: true });
                 writeText("/tree/sub/b.txt", "y".repeat(20));
                 move("/a.txt", "/memory/a.txt");
                 move("/tree", "/memory/tree");
@@ -2546,15 +2533,15 @@ function main(): void {
                 try { op(); return false; } catch (e) { return String(e).includes("mount point"); }
             }
             function main(): void {
-                assert(refused(() => remove("/lnk/m", false)), "remove the placeholder through a link");
-                assert(refused(() => remove("/lnk/m", true)), "recursive remove through a link");
+                assert(refused(() => remove("/lnk/m", { recursive: false })), "remove the placeholder through a link");
+                assert(refused(() => remove("/lnk/m", { recursive: true })), "recursive remove through a link");
                 assert(refused(() => writeText("/lnk/m", "x")), "replace the placeholder through a link");
                 assert(refused(() => writeText("/lnk/m/x.txt", "x")), "write inside the placeholder");
                 assert(refused(() => move("/r/up/a", "/z")), "move an ancestor through a link");
-                assert(refused(() => remove("/r/up/a", true)), "remove an ancestor through a link");
+                assert(refused(() => remove("/r/up/a", { recursive: true })), "remove an ancestor through a link");
                 assert(refused(() => copy("/r/up/a", "/copy", true)), "copy an ancestor through a link");
                 copy("/lnk", "/linkcopy", false);
-                assert(refused(() => mkdir("/lnk/m/new", false)), "mkdir inside the placeholder");
+                assert(refused(() => mkdir("/lnk/m/new", { recursive: false })), "mkdir inside the placeholder");
                 assert(refused(() => append("/dangling", new Uint8Array(1))), "append through a dangling link");
                 writeText("/plain.txt", "p");
                 assert(refused(() => copy("/plain.txt", "/dangling", false)), "copy through a dangling link");
@@ -2603,7 +2590,7 @@ function main(): void {
             import { mkdir, writeText, move, exists } from "submilli:fs";
             function main(): void {
                 const deep = "/deep" + "/d".repeat(70);
-                mkdir(deep, true);
+                mkdir(deep, { recursive: true });
                 writeText(deep + "/f.txt", "x");
                 let failed = false;
                 try { move("/deep", "/memory/deep"); } catch (e) { failed = true; }
@@ -2666,10 +2653,10 @@ function main(): void {
                 writeText("/new.txt", "n".repeat(10));
                 move("/new.txt", "/memory/old.txt");
                 assert(readText("/memory/old.txt")!.length === 10, "the file is replaced");
-                mkdir("/dir", false);
+                mkdir("/dir", { recursive: false });
                 writeText("/file.txt", "f");
                 assert(failure(() => move("/file.txt", "/memory")).includes("mount point"), "onto the mount point");
-                mkdir("/memory/full", false);
+                mkdir("/memory/full", { recursive: false });
                 writeText("/memory/full/x.txt", "x");
                 assert(failure(() => move("/dir", "/memory/full")).includes("not empty"), "onto a non-empty directory");
                 assert(failure(() => move("/file.txt", "/memory/full")).includes("onto a directory"), "a file onto a directory");
@@ -2714,7 +2701,7 @@ function main(): void {
             }
             function main(): void {
                 assert(refused(() => writeText("/ſkills/x.txt", "x")), "write through the alias");
-                assert(refused(() => remove("/ſkills", true)), "remove the mount point by its alias");
+                assert(refused(() => remove("/ſkills", { recursive: true })), "remove the mount point by its alias");
                 assert(refused(() => move("/ſkills", "/elsewhere")), "move the mount point by its alias");
             }
         "#;
@@ -2753,7 +2740,7 @@ function main(): void {
             function main(): void {
                 assert(refused(() => writeText("/\u017Fets/\u017Fkills/x.txt", "x")), "both components aliased");
                 assert(refused(() => writeText("/Sets/\u017Fkills/x.txt", "x")), "case and Unicode aliases");
-                assert(refused(() => remove("/\u017Fets", true)), "remove an aliased ancestor");
+                assert(refused(() => remove("/\u017Fets", { recursive: true })), "remove an aliased ancestor");
                 assert(refused(() => move("/\u017Fets", "/elsewhere")), "move an aliased ancestor");
                 writeText("/\u017Fets/beside.txt", "beside");
             }

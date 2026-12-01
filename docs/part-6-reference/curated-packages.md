@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "cf433d888bb1853a3206091bd115f1fa1ddeb8873b4cce5c1a1d8b710f6ff5bd"
+  contentHash: "fbe79d8f25e6396d5bba67bf42cd4273317f9bc180e5ddfe2fb6693c614a4985"
   confirmedAt: "2026-10-05T13:07:41.890Z"
 ---
 
@@ -26,19 +26,25 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/attio`](#submilliattio) | Attio CRM objects and attributes, typed record queries, people and company upserts by email and domain, record writes, status (deal stage) changes, and notes. | `ATTIO_API_KEY` | `api.attio.com` |
 | [`@submilli/brave-search`](#submillibrave-search) | Web search, one page of results at a time, and extracted passages grouped by source URL. | `BRAVE_SEARCH_API_KEY` | `api.search.brave.com` |
 | [`@submilli/browserbase-stagehand`](#submillibrowserbase-stagehand) | Hosted Stagehand `act`, `extract`, and `observe` on a cloud browser. | `BROWSERBASE_API_KEY` | `api.browserbase.com`, `api.stagehand.browserbase.com`, `api.use1.stagehand.browserbase.com`, `api.euc1.stagehand.browserbase.com`, `api.apse1.stagehand.browserbase.com` |
+| [`@submilli/cloudflare-clef`](#submillicloudflare-clef) | Semantic judgments by Cloudflare's Clef model on Workers AI: the same choice, yes/no, and rubric-scored questions as `@submilli/typesafe`. | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | `api.cloudflare.com` |
 | [`@submilli/exa`](#submilliexa) | Web search with highlights, and extraction of known URLs with a status for each URL. | `EXA_API_KEY` | `api.exa.ai` |
 | [`@submilli/firecrawl`](#submillifirecrawl) | Firecrawl v2 web search, page scraping, site URL discovery, and explicit Batch Scrape and Crawl jobs. | `FIRECRAWL_API_KEY` | `api.firecrawl.dev` |
 | [`@submilli/github`](#submilligithub) | GitHub.com repositories, file contents, commits, branches, issues, pull requests, teams, releases, and search. | `GITHUB_TOKEN` | `api.github.com` |
 | [`@submilli/gmail`](#submilligmail) | Gmail profiles, thread search and triage, messages, drafts, sending and replying, labels, and attachment downloads. | `GOOGLE_ACCESS_TOKEN` | `gmail.googleapis.com` |
 | [`@submilli/google-calendar`](#submilligoogle-calendar) | Google Calendar calendars, events, agendas, free/busy queries, and bounded free-time searches. | `GOOGLE_ACCESS_TOKEN` | `www.googleapis.com` |
+| [`@submilli/google-docs`](#submilligoogle-docs) | Google Docs full typed document components, typed batch updates with automatic field masks, structured block writers, and Markdown/text/table/range helpers. | `GOOGLE_ACCESS_TOKEN` | `docs.googleapis.com` |
 | [`@submilli/google-drive`](#submilligoogle-drive) | Google Drive files and folders in My Drive and Shared Drives: search, read, download, upload, organize, and share. | `GOOGLE_ACCESS_TOKEN` | `www.googleapis.com` |
+| [`@submilli/google-sheets`](#submilligoogle-sheets) | Google Sheets typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers. | `GOOGLE_ACCESS_TOKEN` | `sheets.googleapis.com` |
 | [`@submilli/jina`](#submillijina) | Web pages and search results as Markdown or structured data, through Jina Reader and Search. | `JINA_API_KEY` | `r.jina.ai`, `s.jina.ai` |
 | [`@submilli/linear`](#submillilinear) | Linear issues, comments, teams, projects, users, and agent sessions, through Linear's GraphQL API. | `LINEAR_API_KEY` | `api.linear.app` |
 | [`@submilli/notion`](#submillinotion) | Notion search, pages as enhanced Markdown, databases, data sources, views, comments, users, blocks, and file uploads. | `NOTION_ACCESS_TOKEN` | `api.notion.com` |
+| [`@submilli/posthog`](#submilliposthog) | PostHog Cloud (US) event reads in bounded, fully paged windows, event and property schema, cohort state, and event capture. | `POSTHOG_PERSONAL_API_KEY`, `POSTHOG_PROJECT_API_KEY` | `us.posthog.com`, `us.i.posthog.com` |
+| [`@submilli/salesforce`](#submillisalesforce) | Salesforce records of any object, typed standard objects (accounts, contacts, leads, opportunities, cases and more), queries written from typed conditions, totals, search, Bulk API exports, activities, notes, files, Chatter, email, approvals, flows, lead conversion, reports, dashboards and metadata. | `SALESFORCE_ACCESS_TOKEN` | The org's My Domain host, chosen at install (`--config orgUrl=…`) |
 | [`@submilli/sentry`](#submillisentry) | Sentry Cloud organizations, projects, issues, and events, and issue triage. | `SENTRY_AUTH_TOKEN` | `sentry.io` |
 | [`@submilli/slack-bot`](#submillislack-bot) | Slack as the app's bot: bot messages, conversation history and threads, conversations and members, direct messages, users, and reactions. | `SLACK_BOT_TOKEN` | `slack.com` |
 | [`@submilli/slack-user`](#submillislack-user) | Slack as the authenticated user: search, messages and threads, channels, users, files, sending messages, and reactions. | `SLACK_USER_TOKEN` | `files.slack.com`, `slack.com` |
 | [`@submilli/typesafe`](#submillitypesafe) | Semantic judgments by TypeSafe's Jev model: choice, yes/no, and rubric-scored questions with typed answers and probabilities. | `TYPESAFE_AI_KEY` | `api.typesafe.ai` |
+| [`@submilli/zendesk`](#submillizendesk) | Zendesk Support tickets, public replies and internal notes, attachments, users, organizations, groups, views, macros, Help Center articles, satisfaction ratings and ticket metrics. | `ZENDESK_ACCESS_TOKEN` | The account's `zendesk.com` host, chosen at install (`--config accountUrl=…`) |
 
 ## Package entries
 
@@ -138,6 +144,26 @@ protocol, not the query and not redirects. `session.liveView` needs
 Proxies, Verified, and CAPTCHA solving default off. `StagehandSession.open`
 registers cleanup. `StagehandSession.current` stores the id in the runtime
 session under `stagehand`. Drive it with `session.goto` and `session.act`.
+
+## @submilli/cloudflare-clef
+
+Semantic judgments by Cloudflare's Clef model on Workers AI: the same choice, yes/no, and rubric-scored questions as `@submilli/typesafe`.
+
+| | |
+| --- | --- |
+| Secret | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` |
+| Credential | A Cloudflare account ID and an API token with Workers AI Read and Edit permissions |
+| Without the secret | Throws `ClefError` with code `missing_credentials` |
+| HTTP | `api.cloudflare.com`: POST `/client/v4/accounts/<id>/ai/run/@cf/cloudflare/clef` and `…/clef-flash` |
+| Filesystem | None |
+| Readme | [`packages/cloudflare-clef/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/cloudflare-clef/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/cloudflare-clef
+submilli blueprint add-package @submilli/cloudflare-clef --no-capabilities
+submilli blueprint capability list @submilli/cloudflare-clef
+submilli blueprint capability add cloudflare.com/clef
+```
 
 ## @submilli/exa
 
@@ -249,6 +275,26 @@ submilli blueprint capability list @submilli/google-calendar
 submilli blueprint capability add submilli/google-calendar.listEvents
 ```
 
+## @submilli/google-docs
+
+Google Docs full typed document components, typed batch updates with automatic field masks, structured block writers, and Markdown/text/table/range helpers.
+
+| | |
+| --- | --- |
+| Secret | `GOOGLE_ACCESS_TOKEN` |
+| Credential | A Google OAuth access token with a Google Docs scope (`documents` covers every operation; `documents.readonly` covers reads). The Package doesn't refresh it |
+| Without the secret | Throws `DocsError` with code `missing_token` |
+| HTTP | `docs.googleapis.com`: GET, POST |
+| Filesystem | None |
+| Readme | [`packages/google-docs/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/google-docs/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/google-docs
+submilli blueprint add-package @submilli/google-docs --no-capabilities
+submilli blueprint capability list @submilli/google-docs
+submilli blueprint capability add submilli/google-docs.getDocument
+```
+
 ## @submilli/google-drive
 
 Google Drive files and folders in My Drive and Shared Drives: search, read, download, upload, organize, and share.
@@ -267,6 +313,26 @@ submilli install submilli/submilli-runtime @submilli/google-drive
 submilli blueprint add-package @submilli/google-drive --no-capabilities
 submilli blueprint capability list @submilli/google-drive
 submilli blueprint capability add submilli/google-drive.searchFiles
+```
+
+## @submilli/google-sheets
+
+Google Sheets typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers.
+
+| | |
+| --- | --- |
+| Secret | `GOOGLE_ACCESS_TOKEN` |
+| Credential | A Google OAuth access token with a Google Sheets scope (`spreadsheets` covers every operation; `spreadsheets.readonly` covers reads). The Package doesn't refresh it |
+| Without the secret | Throws `SheetsError` with code `missing_token` |
+| HTTP | `sheets.googleapis.com`: GET, POST, PUT |
+| Filesystem | None |
+| Readme | [`packages/google-sheets/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/google-sheets/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/google-sheets
+submilli blueprint add-package @submilli/google-sheets --no-capabilities
+submilli blueprint capability list @submilli/google-sheets
+submilli blueprint capability add submilli/google-sheets.getValues
 ```
 
 ## @submilli/jina
@@ -327,6 +393,47 @@ submilli install submilli/submilli-runtime @submilli/notion
 submilli blueprint add-package @submilli/notion --no-capabilities
 submilli blueprint capability list @submilli/notion
 submilli blueprint capability add submilli/notion.search
+```
+
+## @submilli/posthog
+
+PostHog Cloud (US) event reads in bounded, fully paged windows, event and property schema, cohort state, and event capture.
+
+| | |
+| --- | --- |
+| Secret | `POSTHOG_PERSONAL_API_KEY` for reads; `POSTHOG_PROJECT_API_KEY` for `capture` |
+| Credential | A personal API key with Query Read, Event Definition Read, Property Definition Read and Cohort Read; the project API key (`phc_…`) for capture |
+| Without the secret | Throws `PostHogError` with code `missing_credentials` |
+| HTTP | `us.posthog.com`: GET, POST; `us.i.posthog.com`: POST, path `/i/v0/e/` |
+| Filesystem | None |
+| Readme | [`packages/posthog/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/posthog/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/posthog
+submilli blueprint add-package @submilli/posthog --no-capabilities
+submilli blueprint capability list @submilli/posthog
+submilli blueprint capability add posthog.com/schema.read
+```
+
+## @submilli/salesforce
+
+Salesforce records of any object, typed standard objects (accounts, contacts, leads, opportunities, cases and more), queries written from typed conditions, totals, search, Bulk API exports, activities, notes, files, Chatter, email, approvals, flows, lead conversion, reports, dashboards and metadata.
+
+| | |
+| --- | --- |
+| Build setting | `orgUrl` (required): the org's My Domain URL, such as `https://acme.my.salesforce.com` |
+| Secret | `SALESFORCE_ACCESS_TOKEN` |
+| Credential | An OAuth access token for that org with the `api` scope |
+| Without the secret | Throws `SalesforceError` with code `missing_token` |
+| HTTP | The org's host: GET, POST, PATCH, DELETE, and download; `convertLead` uses the SOAP API on the same host |
+| Filesystem | `exportQuery` and `downloadFile` write the file they are given; `uploadFile` reads one |
+| Readme | [`packages/salesforce/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/salesforce/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/salesforce --config orgUrl=https://acme.my.salesforce.com
+submilli blueprint add-package @submilli/salesforce --no-capabilities
+submilli blueprint capability list @submilli/salesforce
+submilli blueprint capability add salesforce.com/opportunities.find
 ```
 
 ## @submilli/sentry
@@ -407,4 +514,25 @@ submilli install submilli/submilli-runtime @submilli/typesafe
 submilli blueprint add-package @submilli/typesafe --no-capabilities
 submilli blueprint capability list @submilli/typesafe
 submilli blueprint capability add typesafe.ai/systemone
+```
+
+## @submilli/zendesk
+
+Zendesk Support tickets, public replies and internal notes, attachments, users, organizations, groups, views, macros, Help Center articles, satisfaction ratings and ticket metrics.
+
+| | |
+| --- | --- |
+| Build setting | `accountUrl` (required): the account's URL, such as `https://acme.zendesk.com` |
+| Secret | `ZENDESK_ACCESS_TOKEN` |
+| Credential | An OAuth access token for that account with the `read` and `write` scopes (`read` alone for read-only agents) |
+| Without the secret | Throws `ZendeskError` with code `missing_token` |
+| HTTP | The account's host: GET, POST and PUT under `/api/v2/` |
+| Filesystem | `uploadAttachment` reads the file it is given |
+| Readme | [`packages/zendesk/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/zendesk/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/zendesk --config accountUrl=https://acme.zendesk.com
+submilli blueprint add-package @submilli/zendesk --no-capabilities
+submilli blueprint capability list @submilli/zendesk
+submilli blueprint capability add zendesk.com/tickets.find
 ```

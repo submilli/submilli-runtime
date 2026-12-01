@@ -5,7 +5,7 @@
 //! with subclasses subtyping their parent's pair. Alongside those: the
 //! per-class singleton globals (vtable instance, field-names array), the
 //! allocating constructor and its self-first init counterpart, real method
-//! bodies, one closure-ABI adapter per non-generic vtable *slot* for
+//! bodies, one closure-ABI adapter per vtable *slot* for
 //! interface-typed dispatch (inherited slots included — a subclass reuses its
 //! ancestor's adapter where one exists locally),
 //! and the four universal vtable bodies (`toString`/`toJson`/`equals`/`hash`).
@@ -28,7 +28,7 @@ use crate::codegen::closures::ClosureSig;
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::imported_classes::ImportedClassLayout;
 use crate::codegen::intrinsics::IntrinsicTypeIndices;
-use crate::codegen::symbol_table::{FieldSetup, MethodSlotAbi, SymbolTable};
+use crate::codegen::symbol_table::{FieldSetup, MethodSlotAbi, SymbolTable, VtableThunkKey};
 use crate::codegen::{GuardedBodies, internal_failure, next_index, parameter_local, wasm_u32};
 use crate::compiler_error::CompilerFailure;
 use crate::{MangledName, TypedAst, TypedClassDecl, TypedTypeDecl};
@@ -43,22 +43,57 @@ pub(crate) const VTABLE_DEFAULT_JSON_SLOT: u32 = VTABLE_PARENT_SLOT + 1;
 /// Universal funcrefs, parent link and default-serializer marker precede methods.
 pub(crate) const VTABLE_METHOD_SLOT_BASE: u32 = VTABLE_DEFAULT_JSON_SLOT + 1;
 
-/// One method slot in a class vtable. `name` is the method name; `owner` is the
-/// most-derived class that supplies the body (the class itself for an override,
-/// else the nearest ancestor); `sig_idx` is the Wasm fn-type the slot holds
-/// (allocated by the base declarer and reused by overrides).
+/// Active method or accessor half on a class. `name` is the method name;
+/// `owner` is the most-derived class that supplies the body (the class itself
+/// for an override, else the nearest ancestor). One entry exists per distinct
+/// `(name, accessor)` in the inheritance chain.
 struct MethodSlot {
     name: String,
     owner: MangledName,
-    sig_idx: u32,
     /// Declared parameter/return types of the body backing this slot (the
     /// *owner's*). Needed to pick the closure signature for the slot's payload
     /// adapter; its body uses the recorded ABI for physical representations.
     param_tys: Vec<crate::Type>,
     argument_metadata: Option<String>,
     ret_ty: crate::Type,
-    /// A generic method has no adapter and never enters the instance payload.
+    /// Whether the slot was first declared by a generic method (or overridden
+    /// by one), so it takes a trailing `$types` and its payload closure binds
+    /// type arguments per call (`generic_binding`).
     generic: bool,
+    /// Synthetic accessor half (`get <p>` / `set <p>`), as distinct from a user
+    /// method whose string-literal key happens to start with `"get "` / `"set "`.
+    accessor: Option<crate::AccessorKind>,
+    /// True when this class (or an ancestor) redeclared only the *other* half
+    /// of this accessor property, replacing the prototype descriptor so this
+    /// half is absent on instances of this class.
+    absent: bool,
+}
+
+/// Physical entry in a class's `$Foo_vtable` struct (after the universal
+/// header). A method allocates one slot where it originates; an override with
+/// the same [`MethodSlotAbi::same_convention`] reuses that slot, while an
+/// override that changes arity, rest packing, or `$types` appends a new slot
+/// for calls typed at the subclass and leaves inherited slots backed by
+/// adapting thunks.
+#[derive(Clone, Debug)]
+pub struct VtableSlot {
+    pub name: String,
+    pub accessor: Option<crate::AccessorKind>,
+    pub sig_idx: u32,
+    pub abi: MethodSlotAbi,
+    /// True for the single slot representing `(name, accessor)` on this class:
+    /// the signature of an own body declared here, and the slot that static
+    /// calls on this class dispatch through.
+    pub active: bool,
+}
+
+pub(crate) struct OwnSlotCandidate<'a> {
+    pub name: std::borrow::Cow<'a, str>,
+    pub accessor: Option<crate::AccessorKind>,
+    pub arity: usize,
+    pub has_rest: bool,
+    pub ret_ty: &'a crate::Type,
+    pub generic: bool,
 }
 
 struct ClassLayout {
@@ -71,8 +106,19 @@ struct ClassLayout {
     parent: Option<MangledName>,
     /// Full field list (inherited prefix then own), in object payload order.
     fields: Vec<FieldLayout>,
-    /// Full method slot list (inherited prefix then own/new), in vtable order.
+    /// Unimplemented abstract properties on this class (declared here or
+    /// inherited without a concrete field, method, or accessor implementation).
+    abstract_fields: BTreeSet<String>,
+    /// Narrowing guards carried by unimplemented abstract properties, kept so
+    /// reads through this abstract class enforce its narrowing check and so
+    /// `has_instance_guards` agrees with cross-package reconstruction.
+    abstract_narrowing_checks: BTreeMap<String, crate::FieldNarrowingCheck>,
+    /// Active methods/accessors (inherited prefix then own/new), one per
+    /// `(name, accessor)`.
     methods: Vec<MethodSlot>,
+    /// Physical vtable entries in `$Foo_vtable` field order, populated in
+    /// [`ClassPlan::reserve_and_emit_types`].
+    vtable_slots: Vec<VtableSlot>,
     /// Methods declared on *this* class (own or override) — each gets a real body.
     own_methods: Vec<OwnMethod>,
     /// Indices into `methods` whose payload adapter *this* class emits. A slot
@@ -80,6 +126,8 @@ struct ClassLayout {
     /// order guarantees it exists); an imported owner has no adapter in this
     /// module, so one is emitted here.
     adapter_slots: Vec<usize>,
+    /// Indices into `vtable_slots` whose adapting thunk *this* class emits.
+    vtable_thunks: Vec<usize>,
     /// `this`-class's own constructor params + body. `None` body = no declared
     /// constructor (synthesize a default that just allocates + returns).
     ctor_params: Vec<crate::TypedParam>,
@@ -107,7 +155,9 @@ struct ClassLayout {
     /// guard + structural compare of the data-field payload slots.
     equals_func_idx: u32,
     /// Per-class universal slot 0 body: a user `toString(): string` method
-    /// thunk, else the `"[object Object]"` default.
+    /// thunk, else the Error formatter (for Error subclasses) or the host object
+    /// `toString` hook (calling an own `toString` function property if present,
+    /// else returning `"[object Object]"`).
     to_string_func_idx: u32,
     /// Per-class universal slot 1 body: a user `toJson(): string` method
     /// thunk, else data-field JSON in canonical sorted-key order.
@@ -119,13 +169,14 @@ struct ClassLayout {
 }
 
 impl ClassLayout {
-    /// The non-generic vtable slots that enter the instance payload, in slot
-    /// order — every method in the inheritance chain, not just the declared
-    /// ones. An interface-typed receiver resolves a method by scanning this
-    /// payload, and `implements` conformance may be satisfied by an inherited
-    /// member, so a subclass instance has to carry the whole chain.
+    /// The active vtable slots that enter the instance payload, in slot
+    /// order — every live method and accessor half in the inheritance chain
+    /// (excluding accessor halves cleared by a single-half override). An
+    /// interface-typed receiver resolves a member by scanning this payload,
+    /// and `implements` conformance may be satisfied by an inherited member,
+    /// so a subclass instance has to carry the whole active chain.
     fn payload_slots(&self) -> impl Iterator<Item = &MethodSlot> {
-        self.methods.iter().filter(|s| !s.generic)
+        self.methods.iter().filter(|s| !s.absent)
     }
 
     /// Instance payload names: the full data fields (inherited prefix then own,
@@ -138,16 +189,25 @@ impl ClassLayout {
             .iter()
             .map(|f| super::field_names::FieldName {
                 name: f.name.clone(),
-                optional: f.optional,
+                // An `over_prototype` or `starts_absent` field starts absent
+                // (`flag = 0`) so accesses during `super()` and earlier field
+                // initializers still see the base/prototype state; field setup
+                // marks it present at its initialization point.
+                optional: f.optional || f.over_prototype || f.starts_absent,
                 is_accessor: false,
+                is_method: false,
                 is_private: self.private_members.contains(&f.name),
             })
             .collect();
-        names.extend(self.payload_slots().map(|s| super::field_names::FieldName {
-            name: s.name.clone(),
-            optional: false,
-            is_accessor: s.name.starts_with("get ") || s.name.starts_with("set "),
-            is_private: self.private_members.contains(&s.name),
+        names.extend(self.payload_slots().map(|s| {
+            let is_accessor = s.accessor.is_some();
+            super::field_names::FieldName {
+                name: s.name.clone(),
+                optional: false,
+                is_accessor,
+                is_method: !is_accessor,
+                is_private: self.private_members.contains(&s.name),
+            }
         }));
         names
     }
@@ -157,24 +217,37 @@ impl ClassLayout {
 struct FieldLayout {
     name: String,
     optional: bool,
+    over_prototype: bool,
+    /// `true` when this slot implements an inherited `abstract_property` (or is
+    /// inherited from a subclass that did): allocated absent so base
+    /// constructors do not see the property before the defining subclass runs
+    /// its field setup.
+    starts_absent: bool,
     /// Inherited along the layout prefix, so a subclass that does not redeclare
     /// still reads at the narrowed type. See [`crate::FieldNarrowingCheck`].
     narrowing_check: Option<Box<crate::FieldNarrowingCheck>>,
+}
+
+#[derive(Clone, Copy)]
+enum OwnMethodBody {
+    User(crate::StmtId),
+    AbsentGetter,
+    AbsentSetter,
 }
 
 /// A method declared on the class itself (own or override) — gets a real Wasm body.
 #[derive(Clone)]
 struct OwnMethod {
     name: String,
+    accessor: Option<crate::AccessorKind>,
     name_span: crate::Span,
     /// The backtrace name: `C.m`, or `get C.x` / `set C.x` for an accessor.
     frame_name: String,
     params: Vec<crate::TypedParam>,
-    body: crate::StmtId,
+    body: OwnMethodBody,
     return_type: crate::Type,
-    /// A method declaring its own type parameters is rejected at bind time; the
-    /// flag only exists so codegen can emit an unreachable stub for its slot.
-    generic: bool,
+    /// The method's own type parameters, bound from the slot's `$types`.
+    generics: crate::GenericParameters,
 }
 
 /// The class-emission plan, computed once and threaded through the codegen phases.
@@ -198,6 +271,8 @@ impl ClassPlan {
     pub fn collect(
         ta: &TypedAst,
         imported: &BTreeMap<MangledName, ImportedClassLayout>,
+        symbols: &SymbolTable,
+        validator_bodies: Option<&super::recursive_validators::ValidatorBodies>,
     ) -> Result<Self, crate::compiler_error::CompilerFailure> {
         let by_mangled: BTreeMap<&MangledName, &TypedClassDecl> = ta
             .types
@@ -218,14 +293,10 @@ impl ClassPlan {
         // when its child is processed.
         let mut layouts: BTreeMap<MangledName, ResolvedLayout> = BTreeMap::new();
         let mut ordered: Vec<MangledName> = Vec::new();
-        // Which of each class's data-field slots came from its parent prefix —
-        // read back below to decide which own fields need a construction-time
-        // reset (see [`field_setup_steps`]).
-        let mut inherited_fields: BTreeMap<MangledName, BTreeSet<String>> = BTreeMap::new();
 
         for mangled in &order {
             let decl = class_decl(&by_mangled, mangled)?;
-            let mut private = match &decl.extends {
+            let mut private = match decl.parent() {
                 Some(parent) => private_members
                     .get(parent)
                     .cloned()
@@ -233,7 +304,7 @@ impl ClassPlan {
                 None => BTreeSet::new(),
             };
             for field in &decl.fields {
-                if field.visibility == crate::Visibility::Private {
+                if !field.abstract_property && field.visibility == crate::Visibility::Private {
                     private.insert(field.name.name.clone());
                 }
             }
@@ -246,9 +317,14 @@ impl ClassPlan {
             private_members.insert(mangled.clone(), private);
             // Parent prefix: a local parent (resolved earlier this pass) or an
             // imported parent (its full layout reconstructed in `imported_classes`).
-            let (parent_fields, parent_methods) = match &decl.extends {
+            let ParentPrefix {
+                fields: parent_fields,
+                methods: parent_methods,
+                abstract_fields: parent_abstract_fields,
+                abstract_narrowing_checks: parent_abstract_narrowing_checks,
+            } = match decl.parent() {
                 Some(parent) => parent_prefix(parent, &layouts, imported)?,
-                None => (Vec::new(), Vec::new()),
+                None => ParentPrefix::default(),
             };
 
             // Slot order is an internal ABI, not source order: own members sort
@@ -262,50 +338,111 @@ impl ClassPlan {
             // Accessors lower to internal getter/setter methods here in codegen —
             // they are not methods in the typed AST or `PackageDeclaration`.
             let synth_methods = accessor_methods(decl);
-            let mut sorted_methods: Vec<(&crate::TypedClassMethod, String)> = decl
+            let mut sorted_methods: Vec<(
+                &crate::TypedClassMethod,
+                String,
+                Option<crate::AccessorKind>,
+            )> = decl
                 .methods
                 .iter()
-                .map(|m| (m, format!("{}.{}", decl.name.name, m.name.name)))
-                .chain(synth_methods.iter().map(|(m, frame)| (m, frame.clone())))
+                .map(|m| (m, format!("{}.{}", decl.name.name, m.name.name), None))
+                .chain(
+                    synth_methods
+                        .iter()
+                        .map(|(m, frame, kind)| (m, frame.clone(), Some(*kind))),
+                )
                 .collect();
-            sorted_methods.sort_by(|(a, _), (b, _)| a.name.name.cmp(&b.name.name));
+            sorted_methods
+                .sort_by(|(a, _, ka), (b, _, kb)| (&a.name.name, *ka).cmp(&(&b.name.name, *kb)));
 
-            inherited_fields.insert(
-                mangled.clone(),
-                parent_fields.iter().map(|f| f.name.clone()).collect(),
-            );
+            let inherited: BTreeSet<String> =
+                parent_fields.iter().map(|f| f.name.clone()).collect();
+            let inherited_abstract = parent_abstract_fields.clone();
             let mut fields: Vec<FieldLayout> = parent_fields;
+            let mut abstract_fields = parent_abstract_fields;
+            let mut abstract_narrowing_checks = parent_abstract_narrowing_checks;
             for f in &own_fields {
+                if f.abstract_property {
+                    if let Some(slot) = fields.iter_mut().find(|e| e.name == f.name.name) {
+                        if let Some(check) = f.narrowing_check.clone() {
+                            slot.narrowing_check = Some(check);
+                        }
+                    } else {
+                        abstract_fields.insert(f.name.name.clone());
+                        if let Some(check) = &f.narrowing_check {
+                            abstract_narrowing_checks
+                                .insert(f.name.name.clone(), (**check).clone());
+                        }
+                    }
+                    continue;
+                }
+                let shadows_parent = !f.method_signature
+                    && has_prototype_member(
+                        parent_methods
+                            .iter()
+                            .map(|slot| (slot.name.as_str(), slot.accessor)),
+                        &f.name.name,
+                    );
                 // A redeclaration reuses the parent's slot. Its guard replaces the
                 // inherited one only if it has its own: redeclaring at the *same*
                 // type as the parent narrows nothing and records none, and the
                 // guard the ancestor installed still describes this slot.
                 if let Some(slot) = fields.iter_mut().find(|e| e.name == f.name.name) {
                     slot.optional = f.optional;
+                    slot.over_prototype |= f.over_prototype || shadows_parent;
                     if let Some(check) = f.narrowing_check.clone() {
                         slot.narrowing_check = Some(check);
                     }
                     continue;
                 }
+                let implements_abstract = abstract_fields.remove(&f.name.name);
+                let inherited_abstract_check = abstract_narrowing_checks.remove(&f.name.name);
                 fields.push(FieldLayout {
                     name: f.name.name.clone(),
                     optional: f.optional,
-                    narrowing_check: f.narrowing_check.clone(),
+                    over_prototype: f.over_prototype || shadows_parent,
+                    starts_absent: implements_abstract,
+                    narrowing_check: f
+                        .narrowing_check
+                        .clone()
+                        .or_else(|| inherited_abstract_check.map(Box::new)),
                 });
+            }
+            let field_setup = field_setup_steps(decl, &inherited, &inherited_abstract, &fields)?;
+            for accessor in &decl.accessors {
+                abstract_fields.remove(&accessor.name().name);
+                abstract_narrowing_checks.remove(&accessor.name().name);
+            }
+            for method in &decl.methods {
+                abstract_fields.remove(&method.name.name);
+                abstract_narrowing_checks.remove(&method.name.name);
             }
 
             let mut methods: Vec<SlotDraft> = parent_methods;
-            for (m, _) in &sorted_methods {
+            for (m, _, accessor) in &sorted_methods {
                 let param_tys: Vec<crate::Type> = m.params.iter().map(|p| p.ty.clone()).collect();
-                let argument_metadata = super::call_arguments::typed_metadata(&m.params);
-                if let Some(slot) = methods.iter_mut().find(|s| s.name == m.name.name) {
+                let argument_metadata = if accessor.is_none() {
+                    let key = crate::mangle::extend(&decl.mangled_name, &m.name.name);
+                    super::call_arguments::typed_metadata(
+                        &m.params,
+                        symbols.authored_fn_param_types(&key),
+                        validator_bodies,
+                    )?
+                } else {
+                    None
+                };
+                if let Some(slot) = methods
+                    .iter_mut()
+                    .find(|s| s.name == m.name.name && s.accessor == *accessor)
+                {
                     // Override: same slot, body now supplied by this class — so
                     // the slot must describe *this* body, not the ancestor's.
                     slot.owner = decl.mangled_name.clone();
                     slot.param_tys = param_tys;
                     slot.argument_metadata = argument_metadata;
                     slot.ret_ty = m.return_type.clone();
-                    slot.generic = !m.generics.is_empty();
+                    slot.generic |= !m.generics.is_empty();
+                    slot.absent = false;
                 } else {
                     methods.push(SlotDraft {
                         name: m.name.name.clone(),
@@ -314,22 +451,94 @@ impl ClassPlan {
                         argument_metadata,
                         ret_ty: m.return_type.clone(),
                         generic: !m.generics.is_empty(),
+                        accessor: *accessor,
+                        absent: false,
                     });
                 }
             }
-            let own_methods: Vec<OwnMethod> = sorted_methods
+            let mut own_methods: Vec<OwnMethod> = sorted_methods
                 .into_iter()
-                .map(|(m, frame_name)| OwnMethod {
+                .map(|(m, frame_name, accessor)| OwnMethod {
                     name: m.name.name.clone(),
+                    accessor,
                     name_span: m.name.span,
                     frame_name,
                     params: m.params.clone(),
-                    body: m.body,
+                    body: OwnMethodBody::User(m.body),
                     return_type: m.return_type.clone(),
-                    generic: !m.generics.is_empty(),
+                    generics: m.generics.clone(),
                 })
                 .collect();
-            layouts.insert(mangled.clone(), (fields, methods, own_methods));
+            // Redeclaring one accessor half replaces the whole prototype
+            // descriptor for that property, so any inherited complementary half
+            // becomes absent on this class.
+            let missing_halves =
+                unpaired_accessor_halves(decl.accessors.iter().map(|acc| match acc {
+                    crate::TypedClassAccessor::Getter { name, .. } => {
+                        (name.name.as_str(), crate::AccessorKind::Get)
+                    }
+                    crate::TypedClassAccessor::Setter { name, .. } => {
+                        (name.name.as_str(), crate::AccessorKind::Set)
+                    }
+                }));
+            for (prop, missing) in missing_halves {
+                let slot_name = match missing {
+                    crate::AccessorKind::Get => accessor_getter_name(prop),
+                    crate::AccessorKind::Set => accessor_setter_name(prop),
+                };
+                if let Some(slot) = methods
+                    .iter_mut()
+                    .find(|s| s.accessor == Some(missing) && s.name == slot_name)
+                {
+                    slot.owner = decl.mangled_name.clone();
+                    slot.absent = true;
+                    let (frame_name, params, body, return_type) = match missing {
+                        crate::AccessorKind::Get => (
+                            format!("get {}.{prop}", decl.name.name),
+                            Vec::new(),
+                            OwnMethodBody::AbsentGetter,
+                            crate::Type::Unknown,
+                        ),
+                        crate::AccessorKind::Set => (
+                            format!("set {}.{prop}", decl.name.name),
+                            vec![crate::TypedParam {
+                                name: crate::Ident {
+                                    name: "value".to_string(),
+                                    span: decl.name.span,
+                                },
+                                ty: crate::Type::Unknown,
+                                optional: false,
+                                boxed: false,
+                                rest: false,
+                                default: None,
+                            }],
+                            OwnMethodBody::AbsentSetter,
+                            crate::Type::Void,
+                        ),
+                    };
+                    own_methods.push(OwnMethod {
+                        name: slot_name,
+                        accessor: Some(missing),
+                        name_span: decl.name.span,
+                        frame_name,
+                        params,
+                        body,
+                        return_type,
+                        generics: Default::default(),
+                    });
+                }
+            }
+            layouts.insert(
+                mangled.clone(),
+                ResolvedLayout {
+                    fields,
+                    methods,
+                    own_methods,
+                    field_setup,
+                    abstract_fields,
+                    abstract_narrowing_checks,
+                },
+            );
             ordered.push(mangled.clone());
         }
 
@@ -345,7 +554,14 @@ impl ClassPlan {
         let mut classes: Vec<ClassLayout> = Vec::with_capacity(ordered.len());
         for mangled in ordered {
             let decl = class_decl(&by_mangled, &mangled)?;
-            let (fields, method_drafts, own_methods) = layouts
+            let ResolvedLayout {
+                fields,
+                methods: method_drafts,
+                own_methods,
+                field_setup,
+                abstract_fields,
+                abstract_narrowing_checks,
+            } = layouts
                 .remove(&mangled)
                 .ok_or_else(|| internal_failure("a class layout was resolved out of order"))?;
             // An inherited signature comes from the typed AST with the
@@ -356,10 +572,6 @@ impl ClassPlan {
             let ctor_params = decl.effective_ctor_params().to_vec();
             let ctor_body = decl.constructor.as_ref().map(|c| c.body);
             ctor_params_by_mangled.insert(mangled.clone(), ctor_params.clone());
-            let inherited = inherited_fields.remove(&mangled).ok_or_else(|| {
-                internal_failure("a class's inherited field names were not recorded")
-            })?;
-            let field_setup = field_setup_steps(decl, &inherited)?;
             // get + set share a property name; dedup for the per-name string globals.
             let accessor_names: Vec<String> = decl
                 .accessors
@@ -373,16 +585,14 @@ impl ClassPlan {
                 .ok_or_else(|| internal_failure("a class's private members were not recorded"))?;
             classes.push(ClassLayout {
                 private_members,
-                generics: ta
-                    .runtime_class_parameters
-                    .get(&mangled)
-                    .cloned()
-                    .unwrap_or_default(),
+                generics: decl.generics.names.clone(),
                 mangled: mangled.clone(),
                 name: decl.name.name.clone(),
                 name_span: decl.name.span,
-                parent: decl.extends.clone(),
+                parent: decl.parent().cloned(),
                 fields,
+                abstract_fields,
+                abstract_narrowing_checks,
                 field_setup,
                 accessor_names,
                 methods: method_drafts
@@ -390,15 +600,18 @@ impl ClassPlan {
                     .map(|d| MethodSlot {
                         name: d.name,
                         owner: d.owner,
-                        sig_idx: 0, // filled in reserve_types
                         param_tys: d.param_tys,
                         argument_metadata: d.argument_metadata,
                         ret_ty: d.ret_ty,
                         generic: d.generic,
+                        accessor: d.accessor,
+                        absent: d.absent,
                     })
                     .collect(),
+                vtable_slots: Vec::new(),
                 own_methods,
                 adapter_slots: Vec::new(),
+                vtable_thunks: Vec::new(),
                 ctor_params,
                 ctor_body,
                 struct_type_idx: 0,
@@ -459,6 +672,7 @@ impl ClassPlan {
     /// lockstep with the wasm-encoder type section.
     pub fn reserve_and_emit_types(
         &mut self,
+        imported: &BTreeMap<MangledName, ImportedClassLayout>,
         types: &mut TypeSection,
         next_type_idx: &mut u32,
         symbols: &mut SymbolTable,
@@ -467,63 +681,45 @@ impl ClassPlan {
         if self.classes.is_empty() {
             return Ok(());
         }
-        // 1. A standalone fn-type sig per method slot first introduced (base
-        //    method or subclass-new method); overrides reuse the parent's sig.
-        //    Each sig carries its erasure shape (derived from the originating
-        //    declaration's types) — inherited/override slots copy it with the
-        //    sig, so a call through any class in the chain sees the physical
-        //    slot's boxing needs.
-        let mut sig_by_name: BTreeMap<(MangledName, String), (u32, MethodSlotAbi)> =
-            BTreeMap::new();
-        for class in &self.classes {
-            for slot in &class.methods {
-                // Only allocate when this class is where the slot's sig originates:
-                // i.e. the method is declared here AND the parent has no such slot.
-                let parent_has = match &class.parent {
-                    Some(p) => inherited_slot_sig(&sig_by_name, symbols, p, &slot.name)?,
-                    None => None,
-                };
-                if let Some(parent_entry) = parent_has {
-                    sig_by_name.insert((class.mangled.clone(), slot.name.clone()), parent_entry);
-                    continue;
-                }
-                // Slot originates here: build its sig from the declaring method.
-                // `own_methods` includes the synthetic accessor getter/setter.
-                let method = class
-                    .own_methods
-                    .iter()
-                    .find(|m| m.name == slot.name)
-                    .ok_or_else(|| {
-                        internal_failure("a class method slot originates in a class without it")
-                    })?;
-                let mut params: Vec<ValType> = vec![ref_to(intrinsics.object)];
-                // Overrides may widen parameters beyond the ancestor's representation.
-                // Every method argument therefore crosses a nullable boxed slot.
-                params.extend(
-                    method
-                        .params
-                        .iter()
-                        .map(|_| symbols.value_type(&crate::Type::Unknown))
-                        .collect::<Result<Vec<_>, _>>()?,
-                );
-                let results = symbols.slot_wasm_result(&method.return_type)?;
-                let abi = MethodSlotAbi {
-                    params: params.iter().skip(1).copied().collect(),
-                    ret: results.first().copied(),
-                };
-                let sig_idx = next_index(next_type_idx)?;
-                types.ty().function(params, results);
-                sig_by_name.insert((class.mangled.clone(), slot.name.clone()), (sig_idx, abi));
-            }
-        }
-        // Stamp each slot's sig_idx (resolving inherited slots to their origin sig).
+        // 1. Resolve physical vtable slots per class (parents before children)
+        //    and emit standalone fn-type signatures whenever a method originates
+        //    or an override introduces a new calling convention.
+        let mut vtable_slots_by_class: BTreeMap<MangledName, Vec<VtableSlot>> = BTreeMap::new();
         for class in &mut self.classes {
-            for slot in &mut class.methods {
-                slot.sig_idx = sig_by_name
-                    .get(&(class.mangled.clone(), slot.name.clone()))
-                    .ok_or_else(|| internal_failure("a class method slot has no signature"))?
-                    .0;
-            }
+            let mut vtable_slots = match &class.parent {
+                Some(parent) => vtable_slots_by_class
+                    .get(parent)
+                    .cloned()
+                    .or_else(|| imported.get(parent).map(|l| l.vtable_slots.clone()))
+                    .ok_or_else(|| unavailable_parent(parent))?,
+                None => Vec::new(),
+            };
+            let mut own_candidates: Vec<OwnSlotCandidate<'_>> = class
+                .own_methods
+                .iter()
+                .map(|m| OwnSlotCandidate {
+                    name: std::borrow::Cow::Borrowed(&m.name),
+                    accessor: m.accessor,
+                    arity: m.params.len(),
+                    has_rest: m.params.last().is_some_and(|p| p.rest),
+                    ret_ty: &m.return_type,
+                    generic: !m.generics.is_empty(),
+                })
+                .collect();
+            own_candidates
+                .sort_by(|a, b| (a.name.as_ref(), a.accessor).cmp(&(b.name.as_ref(), b.accessor)));
+            let class_name = &class.name;
+            extend_vtable_slots(
+                &mut vtable_slots,
+                &own_candidates,
+                intrinsics,
+                symbols,
+                types,
+                next_type_idx,
+                |method_name| format!("the method `{class_name}#{method_name}`"),
+            )?;
+            vtable_slots_by_class.insert(class.mangled.clone(), vtable_slots.clone());
+            class.vtable_slots = vtable_slots;
         }
 
         // 2. Reserve struct + vtable type indices: one (vtable, struct) pair per
@@ -574,7 +770,8 @@ impl ClassPlan {
                     || class
                         .fields
                         .iter()
-                        .any(|field| field.narrowing_check.is_some()),
+                        .any(|field| field.narrowing_check.is_some())
+                    || !class.abstract_narrowing_checks.is_empty(),
             )?;
             for (i, f) in class.fields.iter().enumerate() {
                 symbols.record_class_field_slot(
@@ -590,32 +787,42 @@ impl ClassPlan {
                     );
                 }
             }
-            // Method vtable slot (universal slots + parent link precede user
-            // methods) + its sig, for every slot in the chain so a parent-typed
-            // receiver resolves too.
-            for (i, slot) in class.methods.iter().enumerate() {
-                if !slot.generic && !slot.name.starts_with("get ") && !slot.name.starts_with("set ")
-                {
-                    symbols.record_class_payload_method(class.mangled.clone(), slot.name.clone());
+            let mut own_abstract_guards = Vec::new();
+            for (name, check) in &class.abstract_narrowing_checks {
+                symbols.record_class_field_narrowing_check(
+                    class.mangled.clone(),
+                    name.clone(),
+                    check.clone(),
+                );
+                if check.declaration.as_ref() == Some(&class.mangled) {
+                    own_abstract_guards.push(name.clone());
+                }
+            }
+            symbols.record_class_abstract_guard_slots(class.mangled.clone(), own_abstract_guards);
+            // Active vtable slot + sig + ABI for every method in the chain so a
+            // receiver typed at this class dispatches through its own convention.
+            for (i, vslot) in class.vtable_slots.iter().enumerate() {
+                if !vslot.active {
+                    continue;
+                }
+                if vslot.accessor.is_none() {
+                    symbols.record_class_payload_method(class.mangled.clone(), vslot.name.clone());
                 }
                 symbols.record_class_method_slot(
                     class.mangled.clone(),
-                    slot.name.clone(),
+                    vslot.name.clone(),
                     method_vtable_slot(i)?,
                 );
                 symbols.record_class_method_sig(
                     class.mangled.clone(),
-                    slot.name.clone(),
-                    slot.sig_idx,
+                    vslot.name.clone(),
+                    vslot.sig_idx,
                 );
-                if let Some((_, abi)) = sig_by_name.get(&(class.mangled.clone(), slot.name.clone()))
-                {
-                    symbols.record_class_method_abi(
-                        class.mangled.clone(),
-                        slot.name.clone(),
-                        abi.clone(),
-                    );
-                }
+                symbols.record_class_method_abi(
+                    class.mangled.clone(),
+                    vslot.name.clone(),
+                    vslot.abi.clone(),
+                );
             }
         }
 
@@ -644,8 +851,24 @@ impl ClassPlan {
             class.ctor_sig_idx = next_index(next_type_idx)?;
             types.ty().function(entry_params, vec![ret]);
 
+            let declared = params.len();
             let mut init_params = vec![ref_to(object_idx)];
             init_params.extend(params);
+            // The closure arity rule doesn't cover constructors, which keep
+            // their own ABI; the engine's parameter limit still does. The
+            // init function takes the receiver beside the declared
+            // parameters, and the entry function at most one guard argument,
+            // so checking the init function covers both.
+            super::check_function_parameters(
+                || {
+                    format!(
+                        "the constructor of `{}` ({declared} declared parameters and its receiver)",
+                        class.name
+                    )
+                },
+                &init_params,
+            )
+            .map_err(|failure| failure.with_span(class.name_span))?;
             class.ctor_init_sig_idx = next_index(next_type_idx)?;
             types.ty().function(init_params, Vec::new());
         }
@@ -670,8 +893,8 @@ impl ClassPlan {
                 mutable: false,
             },
         ];
-        for slot in &class.methods {
-            fields.push(fieldtype_ref(slot.sig_idx));
+        for vslot in &class.vtable_slots {
+            fields.push(fieldtype_ref(vslot.sig_idx));
         }
         Ok(substruct(fields, Some(supertype)))
     }
@@ -750,7 +973,7 @@ impl ClassPlan {
                 let idx = next_index(next_func_idx)?;
                 symbols.record_class_method_func(class.mangled.clone(), method.name.clone(), idx);
             }
-            // One closure-ABI adapter per non-generic *slot* — inherited ones
+            // One closure-ABI adapter per *slot* — inherited ones
             // included, since an interface-typed receiver scans the instance
             // payload, which carries the whole chain. An override rewrites the
             // slot's owner to this class, so a declared method still allocates
@@ -759,7 +982,7 @@ impl ClassPlan {
             // receiver as `(ref $Object)` and casts.
             let mut adapter_slots: Vec<usize> = Vec::new();
             for (i, slot) in class.methods.iter().enumerate() {
-                if slot.generic {
+                if slot.absent {
                     continue;
                 }
                 let reused = (slot.owner != class.mangled)
@@ -789,6 +1012,20 @@ impl ClassPlan {
                 );
             }
             class.adapter_slots = adapter_slots;
+            let mut vtable_thunks: Vec<usize> = Vec::new();
+            for (i, vslot) in class.vtable_slots.iter().enumerate() {
+                if vslot.active {
+                    continue;
+                }
+                let active = active_method_for_vtable_slot(&class.methods, vslot)?;
+                let key = vtable_thunk_key(&active.owner, vslot);
+                if symbols.class_vtable_thunk_func_idx(&key).is_none() {
+                    let idx = next_index(next_func_idx)?;
+                    symbols.record_class_vtable_thunk_func(key, idx);
+                    vtable_thunks.push(i);
+                }
+            }
+            class.vtable_thunks = vtable_thunks;
             // Retained temporarily for stable function/global numbering while
             // class field dispatch migrates to the object-fields payload.
             class.getter_func_idx = next_index(next_func_idx)?;
@@ -826,12 +1063,9 @@ impl ClassPlan {
             functions.function(class.ctor_sig_idx);
             functions.function(class.ctor_init_sig_idx);
             for method in &class.own_methods {
-                let sig_idx = class
-                    .methods
-                    .iter()
-                    .find(|s| s.name == method.name)
-                    .ok_or_else(|| internal_failure("a class's own method has no vtable slot"))?
-                    .sig_idx;
+                let sig_idx = symbols
+                    .class_method_sig(&class.mangled, &method.name)
+                    .ok_or_else(|| internal_failure("a class's own method has no vtable slot"))?;
                 functions.function(sig_idx);
             }
             for &i in &class.adapter_slots {
@@ -849,6 +1083,12 @@ impl ClassPlan {
                         )
                     })?;
                 functions.function(ty);
+            }
+            for &slot_index in &class.vtable_thunks {
+                let vslot = class.vtable_slots.get(slot_index).ok_or_else(|| {
+                    internal_failure("class vtable thunk refers to a missing vtable slot")
+                })?;
+                functions.function(vslot.sig_idx);
             }
             functions.function(intrinsics.field_getter);
             functions.function(intrinsics.field_setter);
@@ -897,10 +1137,9 @@ impl ClassPlan {
                     !class.methods.iter().any(|slot| slot.name == "toJson"),
                 )),
             ];
-            for slot in &class.methods {
-                let func = symbols
-                    .class_method_func_idx(&slot.owner, &slot.name)
-                    .ok_or_else(|| internal_failure("a class method body was not allocated"))?;
+            for vslot in &class.vtable_slots {
+                let active = active_method_for_vtable_slot(&class.methods, vslot)?;
+                let func = vtable_slot_func_idx(symbols, &active.owner, vslot)?;
                 instrs.push(Instruction::RefFunc(func));
             }
             instrs.push(Instruction::StructNew(class.vtable_type_idx));
@@ -969,10 +1208,6 @@ impl ClassPlan {
                 class.name_span,
             )?;
             for method in &class.own_methods {
-                if method.generic {
-                    code.function(&stub_body());
-                    continue;
-                }
                 debug.write(
                     code,
                     self.emit_method_body(class, method, ctx)?,
@@ -991,6 +1226,12 @@ impl ClassPlan {
                     ctx,
                 )?);
             }
+            for &slot_index in &class.vtable_thunks {
+                let vslot = class.vtable_slots.get(slot_index).ok_or_else(|| {
+                    internal_failure("class vtable thunk refers to a missing vtable slot")
+                })?;
+                code.function(&emit_vtable_slot_thunk(class, vslot, ctx)?);
+            }
             // getter, then setter.
             code.function(&stub_body());
             code.function(&stub_body());
@@ -1005,12 +1246,6 @@ impl ClassPlan {
                 ValType::I32,
                 ctx.symbols,
             )?);
-            let string_vtable_global_idx = ctx
-                .symbols
-                .prelude_global_idx("string_vtable")
-                .ok_or_else(|| {
-                    internal_failure("string_vtable is not imported from the prelude")
-                })?;
             // A user `toString`/`toJson` method fills the universal slot (the
             // universal slots require strings even when the authored method's
             // physical return has widened to preserve live values).
@@ -1019,7 +1254,7 @@ impl ClassPlan {
                     class
                         .methods
                         .iter()
-                        .find(|s| s.name == name)
+                        .find(|s| s.accessor.is_none() && s.name == name)
                         .map(|slot| emit_universal_slot_thunk(ctx, &slot.name))
                         .transpose()
                 };
@@ -1040,13 +1275,16 @@ impl ClassPlan {
                 });
             let to_string = match user_method_thunk("toString")? {
                 Some(thunk) => thunk,
-                None if class.fields.iter().any(|field| field.name == "toString") => {
-                    emit_class_to_string_field_body(ctx.symbols, intrinsics)?
-                }
                 None if extends_error => {
                     emit_error_slot_body(ctx.symbols, intrinsics, 0, intrinsics.to_string_fn)?
                 }
-                None => emit_class_to_string_body(intrinsics, string_vtable_global_idx)?,
+                None => emit_object_vtable_slot_body(
+                    ctx.symbols,
+                    intrinsics,
+                    0,
+                    1,
+                    intrinsics.to_string_fn,
+                )?,
             };
             code.function(&to_string);
             code.function(&super::vtable_walk::guarded_body(
@@ -1062,6 +1300,7 @@ impl ClassPlan {
                 ctx.symbols,
             )?);
             let field_count = wasm_u32(class.fields.len())?;
+            let describe_class = || format!("the class `{}`", class.name);
             if extends_error {
                 let mut equals = Function::new([]);
                 equals.instruction(&Instruction::LocalGet(0));
@@ -1069,8 +1308,23 @@ impl ClassPlan {
                 equals.instruction(&Instruction::RefEq);
                 equals.instruction(&Instruction::End);
                 code.function(&equals);
+            } else if !class.abstract_fields.is_empty() {
+                // An unimplemented abstract property may be defined dynamically
+                // via constructor write (`this.x = v`), appending slots past
+                // `class.fields.len()`. Delegate to the host object vtable,
+                // which checks exact class vtable identity and compares all
+                // present own data fields (skipping methods and accessors).
+                code.function(&emit_object_vtable_slot_body(
+                    ctx.symbols,
+                    intrinsics,
+                    2,
+                    2,
+                    intrinsics.equals_fn,
+                )?);
             } else {
-                code.function(&emit_class_equals_body(field_count, intrinsics));
+                let equals = emit_class_equals_body(field_count, intrinsics);
+                super::check_generated_body(&equals, "equals", describe_class)?;
+                code.function(&equals);
             }
             let to_json = match user_method_thunk("toJson")? {
                 Some(thunk) => thunk,
@@ -1084,8 +1338,18 @@ impl ClassPlan {
                     3,
                     intrinsics.hash_fn,
                 )?);
+            } else if !class.abstract_fields.is_empty() {
+                code.function(&emit_object_vtable_slot_body(
+                    ctx.symbols,
+                    intrinsics,
+                    3,
+                    1,
+                    intrinsics.hash_fn,
+                )?);
             } else {
-                code.function(&emit_class_hash_body(field_count, intrinsics));
+                let hash = emit_class_hash_body(field_count, intrinsics);
+                super::check_generated_body(&hash, "hash", describe_class)?;
+                code.function(&hash);
             }
         }
         Ok(())
@@ -1096,14 +1360,12 @@ impl ClassPlan {
     /// the body's self param, which is why one adapter serves every subclass.
     /// Mirrors [`function_adapters::emit_bodies`].
     ///
-    /// `class` is used only for the ABI lookup; every other input comes from
-    /// the slot. That is sound because a slot's `MethodSlotAbi` is
-    /// chain-invariant — `reserve_types` propagates the declarer's verbatim,
-    /// and the one place a slot's types are rewritten (an override) rewrites
-    /// `owner` too, so an overridden slot never shares an adapter. Classes
-    /// sharing an adapter therefore necessarily share its ABI. Make a slot's
-    /// ABI class-dependent and that stops holding, with no validation error to
-    /// catch it — reuse would box against the wrong shape.
+    /// `class` is used only to look up the active [`MethodSlotAbi`]; every
+    /// other input comes from `slot`. That is sound because `slot.owner` names
+    /// the class that defined the active body: an override rewrites `slot.owner`
+    /// and sets its own convention active, while an inherited slot keeps
+    /// `slot.owner` and its active convention unchanged, so classes sharing an
+    /// adapter necessarily share the active ABI of `slot.owner`.
     fn emit_method_adapter_body(
         &self,
         class: &ClassLayout,
@@ -1169,6 +1431,13 @@ impl ClassPlan {
         if slot.argument_metadata.is_some() {
             super::call_arguments::unwrap(&mut emitter, ctx)?;
         }
+        // A generic slot's closure carries the call's type arguments around
+        // its receiver; the slot takes them as its trailing `$types`.
+        let types = if abi.types {
+            Some(super::generic_binding::emit_split(&mut emitter, ctx)?)
+        } else {
+            None
+        };
         emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
             intrinsics.object,
         )));
@@ -1182,6 +1451,9 @@ impl ClassPlan {
                     ty,
                 )?;
             }
+        }
+        if let Some(types) = types {
+            emitter.instruction(Instruction::LocalGet(types));
         }
         emitter.instruction(Instruction::Call(method_func));
         match abi.ret {
@@ -1199,17 +1471,15 @@ impl ClassPlan {
 
     /// Method body: bind `this` (`local.get 0 ; ref.cast (ref $Foo)` — the vtable
     /// ABI's self param is `(ref $Object)`), then run the typed body. Returns the
-    /// body's line rows with it. A method with its own type parameters is
-    /// rejected by the typechecker, so [`Self::emit_bodies`] writes an
-    /// unreachable stub in its place as defence rather than pending work.
+    /// body's line rows with it.
     ///
-    /// The function's Wasm signature is the slot's — the originating ancestor's,
-    /// which an override's own annotations may differ from in either direction:
-    /// wider, where a generic class's params/returns erase to
-    /// `(ref null $Object)`, or narrower, where the ancestor spelled a
-    /// structural type the override reaches through an interface. So each param
-    /// binds through a shadow local cast to the body's own type, and each
-    /// `return` coerces back into the slot. Byte-identical when own == origin.
+    /// The function's Wasm signature is this class's active vtable slot for the
+    /// method (reusing an ancestor's slot when calling conventions match, or a
+    /// newly appended slot whose return convention stays the originator's). An
+    /// override's declared parameter and return types may still differ from the
+    /// erased slot representation in either direction, so each param binds
+    /// through a shadow local cast to the body's own type, and each `return`
+    /// coerces back into the slot.
     fn emit_method_body(
         &self,
         class: &ClassLayout,
@@ -1238,9 +1508,46 @@ impl ClassPlan {
             ref_to(object_idx),
         )];
         wasm_params.extend(slot_params(ctx, &method.params, &abi.params)?);
+        if abi.types {
+            wasm_params.push((
+                crate::Ident {
+                    name: "$types".to_string(),
+                    span: crate::Span::at(ctx.file),
+                },
+                super::generic_binding::types_value_type(ctx.symbols)?,
+            ));
+        }
         let mut emitter = FunctionEmitter::new(ctx, &wasm_params)?;
+        let body = match method.body {
+            OwnMethodBody::AbsentGetter => {
+                super::function_emitter::expr::emit_undefined(&mut emitter, ctx)?;
+                return emitter.build_with_lines();
+            }
+            OwnMethodBody::AbsentSetter => {
+                super::throw::emit_type_error_throw(
+                    &mut emitter,
+                    ctx,
+                    super::throw::READ_ONLY_PROPERTY_MESSAGE,
+                );
+                emitter.instruction(Instruction::Unreachable);
+                return emitter.build_with_lines();
+            }
+            OwnMethodBody::User(body) => body,
+        };
+        if abi.types && !method.generics.is_empty() {
+            let bound = wasm_u32(method.params.len())?
+                .checked_add(1)
+                .ok_or_else(|| internal_failure("method parameter index overflow"))?;
+            let types = super::generic_binding::emit_known_types(
+                &mut emitter,
+                ctx,
+                &method.generics.names,
+                bound,
+            )?;
+            super::runtime_descriptors::bind(&mut emitter, &method.generics.names, types)?;
+        }
         let param_slots = rebind_erased_params(&mut emitter, ctx, &method.params, &abi.params)?;
-        emitter.prepare_parameter_initialization(Some(method.body))?;
+        emitter.prepare_parameter_initialization(Some(body))?;
         // Param prologue boxes captured-mutated method params.
         emitter.emit_boxed_param_prologue(&method.params, &param_slots)?;
 
@@ -1255,12 +1562,16 @@ impl ClassPlan {
         super::field_guards::bind_receiver(&mut emitter, ctx, this_slot, &class.mangled)?;
 
         {
-            emitter.set_return_target(ReturnTarget::Slot(match abi.ret {
-                Some(ty) => ty,
-                None => ctx.symbols.slot_value_type(&method.return_type)?,
-            }));
+            let (val, rest_function) = match abi.ret {
+                Some(ty) => (ty, abi.ret_rest_function),
+                None => (
+                    ctx.symbols.slot_value_type(&method.return_type)?,
+                    super::closure_coercions::is_rest_function(&method.return_type),
+                ),
+            };
+            emitter.set_return_target(ReturnTarget::Slot { val, rest_function });
         }
-        stmt::emit_statement(&mut emitter, ctx, method.body)?;
+        stmt::emit_statement(&mut emitter, ctx, body)?;
         emit_body_end(&mut emitter, ctx, &method.return_type)?;
         emitter.build_with_lines()
     }
@@ -1305,7 +1616,7 @@ impl ClassPlan {
 
         // struct.new $Foo: vtable + field-names + object-fields payload. The
         // payload holds the data fields (slots `0..N_fields`, written by the init
-        // fn) then one closure per non-generic method (slots `N_fields..`,
+        // fn) then one closure per method (slots `N_fields..`,
         // populated by the prologue below). The field-names list must match
         // `class_field_names` so the dynamic field-name scan resolves both.
         let dynamic_methods: Vec<&MethodSlot> = class.payload_slots().collect();
@@ -1403,13 +1714,22 @@ impl ClassPlan {
                 emitter.instruction(Instruction::GlobalGet(closure_vtable));
                 emitter.instruction(Instruction::RefFunc(adapter));
                 emitter.instruction(Instruction::LocalGet(this_slot));
+                if method.generic {
+                    super::generic_binding::emit_creation_wrapper(&mut emitter, ctx)?;
+                }
                 if let Some(metadata) = &method.argument_metadata {
                     super::call_arguments::wrap(&mut emitter, ctx, metadata)?;
                 }
+                crate::codegen::closures::emit_property_state(&mut emitter, ctx)?;
                 emitter.instruction(Instruction::I64Const(0));
                 emitter.instruction(Instruction::StructNew(closure_struct));
                 emitter.instruction(Instruction::ArraySet(intrinsics.object_fields));
-                if let Some(field_slot) = class.fields.iter().position(|f| f.name == method.name) {
+                if method.accessor.is_none()
+                    && let Some(field_slot) = class
+                        .fields
+                        .iter()
+                        .position(|f| f.name == method.name && !f.over_prototype)
+                {
                     emit_fill_optional_method(
                         &mut emitter,
                         (this_slot, class.struct_type_idx),
@@ -1548,6 +1868,7 @@ impl ClassPlan {
                 // Forward from the rebound local, whose Wasm type is `p.ty`'s —
                 // what the coercion takes as its source.
                 let parent_slots = ctor_slot_types(ctx, parent)?;
+                let parent_param_tys = ctx.symbols.class_ctor_param_types(parent);
                 emitter.instruction(Instruction::LocalGet(this_slot));
                 if param_slots.len() != class.ctor_params.len() {
                     return Err(internal_failure(
@@ -1557,7 +1878,15 @@ impl ClassPlan {
                 for (i, (p, local)) in class.ctor_params.iter().zip(&param_slots).enumerate() {
                     emitter.instruction(Instruction::LocalGet(*local));
                     if let Some(slot) = parent_slots.get(i).copied() {
-                        cast::emit_coerce_to_wasm_slot(&mut emitter, ctx, &p.ty, slot)?;
+                        cast::emit_coerce_to_wasm_slot_with_rest(
+                            &mut emitter,
+                            ctx,
+                            &p.ty,
+                            slot,
+                            parent_param_tys
+                                .get(i)
+                                .is_some_and(super::closure_coercions::is_rest_function),
+                        )?;
                     }
                 }
                 emitter.instruction(Instruction::Call(parent_init));
@@ -1597,9 +1926,6 @@ impl ClassPlan {
                 class.ctor_init_func_idx,
             ));
             for method in &class.own_methods {
-                if method.generic {
-                    continue;
-                }
                 let idx = symbols
                     .class_method_func_idx(&class.mangled, &method.name)
                     .ok_or_else(|| internal_failure("a class method body was not allocated"))?;
@@ -1640,8 +1966,10 @@ impl ClassPlan {
             // Every vtable slot funcref the vtable global stores — own bodies,
             // overrides, and inherited slots whose body lives on an ancestor
             // (possibly imported from another package).
-            for slot in &class.methods {
-                if let Some(idx) = symbols.class_method_func_idx(&slot.owner, &slot.name) {
+            for vslot in &class.vtable_slots {
+                if let Ok(active) = active_method_for_vtable_slot(&class.methods, vslot)
+                    && let Ok(idx) = vtable_slot_func_idx(symbols, &active.owner, vslot)
+                {
                     out.push(idx);
                 }
             }
@@ -1672,16 +2000,25 @@ impl ClassPlan {
 /// order). Parameter-property fields are the auto-assigned own fields; their copy
 /// reads the matching constructor param (init-fn local `position + 1`; self is 0).
 ///
-/// A field that only redeclares an inherited one contributes a
-/// [`FieldSetup::Reset`] instead — see [`redeclares_uninitialized_slot`].
-/// `inherited` names the slots the parent prefix already owns.
+/// A field that only redeclares an inherited one, or implements an inherited
+/// abstract property without an initializer, contributes a [`FieldSetup::Reset`]
+/// instead — see [`redeclares_uninitialized_slot`] and
+/// [`defines_uninitialized_abstract_slot`]. `inherited` names the concrete slots
+/// the parent prefix already owns, and `inherited_abstract` names the parent's
+/// unimplemented abstract properties.
 fn field_setup_steps(
     decl: &TypedClassDecl,
     inherited: &BTreeSet<String>,
+    inherited_abstract: &BTreeSet<String>,
+    fields: &[FieldLayout],
 ) -> Result<Vec<FieldSetup>, CompilerFailure> {
     let mut steps = Vec::new();
     if let Some(ctor) = &decl.constructor {
-        for field in decl.fields.iter().filter(|f| f.auto_assigned) {
+        for field in decl
+            .fields
+            .iter()
+            .filter(|f| f.auto_assigned && !f.abstract_property)
+        {
             if let Some(param) = ctor.params.iter().find(|p| p.name.name == field.name.name) {
                 steps.push(FieldSetup::ParamCopy {
                     field: field.name.name.clone(),
@@ -1691,18 +2028,76 @@ fn field_setup_steps(
         }
     }
     for field in &decl.fields {
+        if field.abstract_property {
+            continue;
+        }
+        let over_prototype = fields
+            .iter()
+            .find(|layout| layout.name == field.name.name)
+            .is_some_and(|layout| layout.over_prototype);
         if let Some(value) = field.initializer {
             steps.push(FieldSetup::Init {
                 field: field.name.name.clone(),
                 value,
             });
-        } else if redeclares_uninitialized_slot(field, inherited) {
+        } else if redeclares_uninitialized_slot(field, inherited)
+            || (over_prototype && !field.auto_assigned && !field.method_signature)
+            || defines_uninitialized_abstract_slot(field, inherited_abstract)
+        {
             steps.push(FieldSetup::Reset {
                 field: field.name.name.clone(),
             });
         }
     }
     Ok(steps)
+}
+
+/// Whether `slots` carries a prototype method or accessor half for property
+/// `name`. Shared by local and imported class layout builders so both agree on
+/// which subclass fields shadow an ancestor prototype member.
+pub(crate) fn has_prototype_member<'a>(
+    slots: impl IntoIterator<Item = (&'a str, Option<crate::AccessorKind>)>,
+    name: &str,
+) -> bool {
+    let getter = accessor_getter_name(name);
+    let setter = accessor_setter_name(name);
+    slots.into_iter().any(|(slot_name, accessor)| {
+        (accessor.is_none() && slot_name == name)
+            || (accessor == Some(crate::AccessorKind::Get) && slot_name == getter)
+            || (accessor == Some(crate::AccessorKind::Set) && slot_name == setter)
+    })
+}
+
+/// Complementary accessor halves absent on a class because it declared only one
+/// half of the descriptor, returned in deterministic ABI order (missing setters
+/// first, then missing getters, sorted by property name).
+pub(crate) fn unpaired_accessor_halves<'a>(
+    accessors: impl IntoIterator<Item = (&'a str, crate::AccessorKind)>,
+) -> Vec<(&'a str, crate::AccessorKind)> {
+    let mut own_getters: BTreeSet<&'a str> = BTreeSet::new();
+    let mut own_setters: BTreeSet<&'a str> = BTreeSet::new();
+    for (name, kind) in accessors {
+        match kind {
+            crate::AccessorKind::Get => {
+                own_getters.insert(name);
+            }
+            crate::AccessorKind::Set => {
+                own_setters.insert(name);
+            }
+        }
+    }
+    let mut missing = Vec::new();
+    for prop in &own_getters {
+        if !own_setters.contains(prop) {
+            missing.push((*prop, crate::AccessorKind::Set));
+        }
+    }
+    for prop in &own_setters {
+        if !own_getters.contains(prop) {
+            missing.push((*prop, crate::AccessorKind::Get));
+        }
+    }
+    missing
 }
 
 /// Vtable field of the method in class slot `slot`, after the universal slots
@@ -1750,7 +2145,22 @@ fn redeclares_uninitialized_slot(
     field.optional
         && !field.auto_assigned
         && !field.method_signature
+        && !field.abstract_property
         && inherited.contains(&field.name.name)
+}
+
+/// Whether this concrete field implements an inherited abstract property
+/// without an initializer. Its slot starts absent so base constructors do not
+/// see it, then becomes defined (holding `undefined`, discarding any write made
+/// by a base constructor) at this class's field initialization point.
+fn defines_uninitialized_abstract_slot(
+    field: &crate::TypedClassField,
+    inherited_abstract: &BTreeSet<String>,
+) -> bool {
+    !field.auto_assigned
+        && !field.method_signature
+        && !field.abstract_property
+        && inherited_abstract.contains(&field.name.name)
 }
 
 /// Export/linker field name of a class's vtable-singleton global. The space in
@@ -1818,19 +2228,23 @@ pub(crate) fn shadows_inherited_field<'a>(
 /// Each comes with its backtrace name, `get C.x` / `set C.x`. It is built here
 /// rather than parsed back out of the internal name, which a method with a
 /// string-literal key such as `"get x"()` can share.
-fn accessor_methods(decl: &TypedClassDecl) -> Vec<(crate::TypedClassMethod, String)> {
+fn accessor_methods(
+    decl: &TypedClassDecl,
+) -> Vec<(crate::TypedClassMethod, String, crate::AccessorKind)> {
     decl.accessors
         .iter()
         .map(|acc| {
-            let (kind, name, params, return_type) = match acc {
+            let (kind, accessor_kind, name, params, return_type) = match acc {
                 crate::TypedClassAccessor::Getter { name, ret_ty, .. } => (
                     "get",
+                    crate::AccessorKind::Get,
                     accessor_getter_name(&name.name),
                     Vec::new(),
                     ret_ty.clone(),
                 ),
                 crate::TypedClassAccessor::Setter { name, param, .. } => (
                     "set",
+                    crate::AccessorKind::Set,
                     accessor_setter_name(&name.name),
                     vec![param.clone()],
                     crate::Type::Void,
@@ -1842,14 +2256,14 @@ fn accessor_methods(decl: &TypedClassDecl) -> Vec<(crate::TypedClassMethod, Stri
                     name,
                     span: acc.name().span,
                 },
-                generics: Vec::new(),
+                generics: Default::default(),
                 params,
                 return_type,
                 body: acc.body(),
                 visibility: acc.visibility(),
                 doc: None,
             };
-            (method, frame_name)
+            (method, frame_name, accessor_kind)
         })
         .collect()
 }
@@ -1883,6 +2297,7 @@ fn slot_closure_sig(
     slot: &MethodSlot,
 ) -> Result<crate::codegen::closures::ClosureSig, crate::compiler_error::CompilerFailure> {
     let sig = crate::Type::Function {
+        generics: Default::default(),
         params: slot.param_tys.clone(),
         ret: Box::new(slot.ret_ty.clone()),
         predicate: None,
@@ -1900,22 +2315,44 @@ struct SlotDraft {
     argument_metadata: Option<String>,
     ret_ty: crate::Type,
     generic: bool,
+    accessor: Option<crate::AccessorKind>,
+    absent: bool,
 }
 
-/// A class's resolved (fields, method slots, own-method names) during the
-/// inheritance-folding pass in [`ClassPlan::collect`].
-type ResolvedLayout = (Vec<FieldLayout>, Vec<SlotDraft>, Vec<OwnMethod>);
+/// A class's resolved fields, method slots, own methods, field setup, and
+/// abstract properties during the inheritance-folding pass in [`ClassPlan::collect`].
+struct ResolvedLayout {
+    fields: Vec<FieldLayout>,
+    methods: Vec<SlotDraft>,
+    own_methods: Vec<OwnMethod>,
+    field_setup: Vec<FieldSetup>,
+    abstract_fields: BTreeSet<String>,
+    abstract_narrowing_checks: BTreeMap<String, crate::FieldNarrowingCheck>,
+}
 
-/// The inherited field and method-slot prefix of a class whose parent is
-/// `parent`: a local class laid out earlier in topological order, or an
-/// imported one reconstructed before local classes.
+#[derive(Default)]
+struct ParentPrefix {
+    fields: Vec<FieldLayout>,
+    methods: Vec<SlotDraft>,
+    abstract_fields: BTreeSet<String>,
+    abstract_narrowing_checks: BTreeMap<String, crate::FieldNarrowingCheck>,
+}
+
+/// The inherited field, method-slot, and abstract-field prefix of a class whose
+/// parent is `parent`: a local class laid out earlier in topological order, or
+/// an imported one reconstructed before local classes.
 fn parent_prefix(
     parent: &MangledName,
     layouts: &BTreeMap<MangledName, ResolvedLayout>,
     imported: &BTreeMap<MangledName, ImportedClassLayout>,
-) -> Result<(Vec<FieldLayout>, Vec<SlotDraft>), CompilerFailure> {
-    if let Some((fields, methods, _)) = layouts.get(parent) {
-        return Ok((fields.clone(), methods.clone()));
+) -> Result<ParentPrefix, CompilerFailure> {
+    if let Some(resolved) = layouts.get(parent) {
+        return Ok(ParentPrefix {
+            fields: resolved.fields.clone(),
+            methods: resolved.methods.clone(),
+            abstract_fields: resolved.abstract_fields.clone(),
+            abstract_narrowing_checks: resolved.abstract_narrowing_checks.clone(),
+        });
     }
     let layout = imported
         .get(parent)
@@ -1926,6 +2363,8 @@ fn parent_prefix(
         .map(|name| FieldLayout {
             name: name.clone(),
             optional: layout.optional_fields.contains(name),
+            over_prototype: layout.over_prototype_fields.contains(name),
+            starts_absent: layout.starts_absent_fields.contains(name),
             narrowing_check: layout.narrowing_checks.get(name).cloned().map(Box::new),
         })
         .collect();
@@ -1939,9 +2378,26 @@ fn parent_prefix(
             argument_metadata: s.argument_metadata.clone(),
             ret_ty: s.ret_ty.clone(),
             generic: s.generic,
+            accessor: s.accessor,
+            absent: s.absent,
         })
         .collect();
-    Ok((fields, methods))
+    let abstract_narrowing_checks = layout
+        .abstract_fields
+        .iter()
+        .filter_map(|name| {
+            layout
+                .narrowing_checks
+                .get(name)
+                .map(|check| (name.clone(), check.clone()))
+        })
+        .collect();
+    Ok(ParentPrefix {
+        fields,
+        methods,
+        abstract_fields: layout.abstract_fields.clone(),
+        abstract_narrowing_checks,
+    })
 }
 
 fn unavailable_parent(parent: &MangledName) -> CompilerFailure {
@@ -1950,26 +2406,374 @@ fn unavailable_parent(parent: &MangledName) -> CompilerFailure {
     ))
 }
 
-/// The signature and ABI a slot inherits from `parent`, if the parent has the
-/// slot. An imported parent's slots live in the symbol table (recorded by
-/// `imported_classes`), not in `sig_by_name`.
-fn inherited_slot_sig(
-    sig_by_name: &BTreeMap<(MangledName, String), (u32, MethodSlotAbi)>,
+/// Extend `slots` (inherited from the parent class, if any) with `own`
+/// methods/accessors declared on a class, emitting a new standalone Wasm
+/// function type whenever a method originates here or an override changes
+/// [`MethodSlotAbi::same_convention`]. Shared by local and imported classes so
+/// both assign identical vtable layouts across package boundaries.
+pub(crate) fn extend_vtable_slots(
+    slots: &mut Vec<VtableSlot>,
+    own: &[OwnSlotCandidate<'_>],
+    intrinsics: IntrinsicTypeIndices,
     symbols: &SymbolTable,
-    parent: &MangledName,
-    slot: &str,
-) -> Result<Option<(u32, MethodSlotAbi)>, CompilerFailure> {
-    if let Some(entry) = sig_by_name.get(&(parent.clone(), slot.to_owned())) {
-        return Ok(Some(entry.clone()));
+    types: &mut TypeSection,
+    next_type_idx: &mut u32,
+    describe_method: impl Fn(&str) -> String,
+) -> Result<(), CompilerFailure> {
+    let erased_param = symbols.value_type(&crate::Type::Unknown)?;
+    for candidate in own {
+        let name = candidate.name.as_ref();
+        let inherited = slots
+            .iter()
+            .find(|s| s.active && s.name == name && s.accessor == candidate.accessor)
+            .map(|s| (s.abi.ret, s.abi.ret_rest_function, s.abi.types));
+        let abi = if let Some((origin_ret, origin_ret_rest, active_types)) = inherited {
+            let abi = MethodSlotAbi {
+                params: vec![erased_param; candidate.arity],
+                rest_function_params: Vec::new(),
+                has_rest: candidate.has_rest,
+                ret: origin_ret,
+                ret_rest_function: origin_ret_rest,
+                types: active_types || candidate.generic,
+            };
+            for slot in slots
+                .iter_mut()
+                .filter(|s| s.name == name && s.accessor == candidate.accessor)
+            {
+                slot.active = false;
+            }
+            if let Some(reused) = slots.iter_mut().find(|s| {
+                s.name == name && s.accessor == candidate.accessor && s.abi.same_convention(&abi)
+            }) {
+                reused.active = true;
+                continue;
+            }
+            abi
+        } else {
+            // Getter vtable slots always return a boxed `(ref null $Object)` so
+            // a subclass that redeclares only the setter can override the slot
+            // with an absent-getter returning `undefined`.
+            let results = if candidate.accessor == Some(crate::AccessorKind::Get) {
+                vec![erased_param]
+            } else {
+                symbols.slot_wasm_result(candidate.ret_ty)?
+            };
+            MethodSlotAbi {
+                params: vec![erased_param; candidate.arity],
+                rest_function_params: Vec::new(),
+                has_rest: candidate.has_rest,
+                ret: results.first().copied(),
+                ret_rest_function: candidate.accessor != Some(crate::AccessorKind::Get)
+                    && super::closure_coercions::is_rest_function(candidate.ret_ty),
+                types: candidate.generic,
+            }
+        };
+        let sig_idx =
+            emit_method_slot_fn_type(&abi, intrinsics, symbols, types, next_type_idx, || {
+                describe_method(name)
+            })?;
+        slots.push(VtableSlot {
+            name: name.to_owned(),
+            accessor: candidate.accessor,
+            sig_idx,
+            abi,
+            active: true,
+        });
     }
-    let Some(sig) = symbols.class_method_sig(parent, slot) else {
-        return Ok(None);
+    Ok(())
+}
+
+fn emit_method_slot_fn_type(
+    abi: &MethodSlotAbi,
+    intrinsics: IntrinsicTypeIndices,
+    symbols: &SymbolTable,
+    types: &mut TypeSection,
+    next_type_idx: &mut u32,
+    describe: impl FnOnce() -> String,
+) -> Result<u32, CompilerFailure> {
+    let mut wasm_params = Vec::with_capacity(1 + abi.params.len() + usize::from(abi.types));
+    wasm_params.push(ref_to(intrinsics.object));
+    wasm_params.extend_from_slice(&abi.params);
+    if abi.types {
+        wasm_params.push(super::generic_binding::types_value_type(symbols)?);
+    }
+    super::check_function_parameters(describe, &wasm_params)?;
+    let sig_idx = next_index(next_type_idx)?;
+    types.ty().function(wasm_params, abi.ret);
+    Ok(sig_idx)
+}
+
+fn active_method_for_vtable_slot<'a>(
+    methods: &'a [MethodSlot],
+    vslot: &VtableSlot,
+) -> Result<&'a MethodSlot, CompilerFailure> {
+    methods
+        .iter()
+        .find(|m| m.name == vslot.name && m.accessor == vslot.accessor)
+        .ok_or_else(|| internal_failure("a class vtable slot has no active method entry"))
+}
+
+fn vtable_thunk_key(owner: &MangledName, vslot: &VtableSlot) -> VtableThunkKey {
+    VtableThunkKey {
+        owner: owner.clone(),
+        method: vslot.name.clone(),
+        accessor: vslot.accessor,
+        arity: vslot.abi.params.len(),
+        has_rest: vslot.abi.has_rest,
+        types: vslot.abi.types,
+    }
+}
+
+fn vtable_slot_func_idx(
+    symbols: &SymbolTable,
+    owner: &MangledName,
+    vslot: &VtableSlot,
+) -> Result<u32, CompilerFailure> {
+    if vslot.active {
+        return symbols
+            .class_method_func_idx(owner, &vslot.name)
+            .ok_or_else(|| internal_failure("a class method body was not allocated"));
+    }
+    symbols
+        .class_vtable_thunk_func_idx(&vtable_thunk_key(owner, vslot))
+        .ok_or_else(|| internal_failure("a class vtable slot thunk was not allocated"))
+}
+
+/// Adapts a call arriving through an inherited vtable slot `vslot` (typed at an
+/// ancestor's parameter list) to the active method owner's overriding body:
+/// fills omitted trailing parameters with `undefined` (triggering the override's
+/// defaults), packs or unpacks rest `$Array` arguments, and forwards `$types`.
+fn emit_vtable_slot_thunk(
+    class: &ClassLayout,
+    vslot: &VtableSlot,
+    ctx: &CodegenCtx<'_>,
+) -> Result<Function, CompilerFailure> {
+    let owner = &active_method_for_vtable_slot(&class.methods, vslot)?.owner;
+    let intrinsics = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| internal_failure("intrinsic types are not declared"))?;
+    let target_func = ctx
+        .symbols
+        .class_method_func_idx(owner, &vslot.name)
+        .ok_or_else(|| internal_failure("method body func allocated or imported"))?;
+    let owner_abi = ctx
+        .symbols
+        .class_method_abi(owner, &vslot.name)
+        .ok_or_else(|| internal_failure("class method slot ABI is not registered"))?;
+    if owner_abi.ret != vslot.abi.ret {
+        return Err(internal_failure(
+            "class vtable thunk return type differs from target method",
+        ));
+    }
+    let undefined_global = ctx
+        .symbols
+        .prelude_global_idx(crate::runtime::prelude::undefined::GLOBAL_NAME)
+        .ok_or_else(|| internal_failure("undefined global is not imported"))?;
+
+    let slot_arity = vslot.abi.params.len();
+    let slot_has_rest = vslot.abi.has_rest;
+    let slot_fixed = if slot_has_rest {
+        slot_arity
+            .checked_sub(1)
+            .ok_or_else(|| internal_failure("rest vtable slot has zero parameters"))?
+    } else {
+        slot_arity
     };
-    let abi = symbols
-        .class_method_abi(parent, slot)
-        .cloned()
-        .ok_or_else(|| internal_failure("an inherited method slot has no recorded ABI"))?;
-    Ok(Some((sig, abi)))
+    let own_arity = owner_abi.params.len();
+    let own_has_rest = owner_abi.has_rest;
+    let own_fixed = if own_has_rest {
+        own_arity
+            .checked_sub(1)
+            .ok_or_else(|| internal_failure("rest class method has zero parameters"))?
+    } else {
+        own_arity
+    };
+    let array_vtable = if own_has_rest {
+        Some(
+            ctx.symbols
+                .prelude_global_idx("array_vtable")
+                .ok_or_else(|| internal_failure("array_vtable global is not imported"))?,
+        )
+    } else {
+        None
+    };
+
+    let object_ref_null = ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(intrinsics.object),
+    });
+    let raw_array_null = ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(intrinsics.raw_array),
+    });
+
+    let first_local = wasm_u32(slot_arity)?
+        .checked_add(1 + u32::from(vslot.abi.types))
+        .ok_or_else(|| internal_failure("vtable thunk local index overflow"))?;
+    let locals = if slot_has_rest {
+        let mut decls = vec![(1, raw_array_null), (1, ValType::I32)];
+        if own_has_rest {
+            decls.push((1, raw_array_null));
+            decls.push((1, ValType::I32));
+        }
+        decls
+    } else {
+        Vec::new()
+    };
+    let mut f = Function::new(locals);
+
+    if slot_has_rest {
+        let slot_raw = first_local;
+        let slot_len = first_local + 1;
+        let rest_param = parameter_local(slot_fixed)?;
+        f.instruction(&Instruction::LocalGet(rest_param));
+        f.instruction(&Instruction::RefCastNonNull(HeapType::Concrete(
+            intrinsics.array,
+        )));
+        f.instruction(&Instruction::StructGet {
+            struct_type_index: intrinsics.array,
+            field_index: 1,
+        });
+        f.instruction(&Instruction::LocalSet(slot_raw));
+        f.instruction(&Instruction::LocalGet(rest_param));
+        f.instruction(&Instruction::RefCastNonNull(HeapType::Concrete(
+            intrinsics.array,
+        )));
+        f.instruction(&Instruction::StructGet {
+            struct_type_index: intrinsics.array,
+            field_index: 2,
+        });
+        f.instruction(&Instruction::LocalSet(slot_len));
+
+        if own_has_rest {
+            let out_raw = first_local + 2;
+            let out_len = first_local + 3;
+            if own_fixed <= slot_fixed {
+                let prefix = wasm_u32(slot_fixed - own_fixed)?;
+                f.instruction(&Instruction::I32Const(prefix.cast_signed()));
+                f.instruction(&Instruction::LocalGet(slot_len));
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::LocalTee(out_len));
+                f.instruction(&Instruction::ArrayNewDefault(intrinsics.raw_array));
+                f.instruction(&Instruction::LocalSet(out_raw));
+                for (dst_idx, k) in (own_fixed..slot_fixed).enumerate() {
+                    f.instruction(&Instruction::LocalGet(out_raw));
+                    f.instruction(&Instruction::RefAsNonNull);
+                    f.instruction(&Instruction::I32Const(wasm_u32(dst_idx)?.cast_signed()));
+                    f.instruction(&Instruction::LocalGet(parameter_local(k)?));
+                    f.instruction(&Instruction::ArraySet(intrinsics.raw_array));
+                }
+                f.instruction(&Instruction::LocalGet(out_raw));
+                f.instruction(&Instruction::RefAsNonNull);
+                f.instruction(&Instruction::I32Const(prefix.cast_signed()));
+                f.instruction(&Instruction::LocalGet(slot_raw));
+                f.instruction(&Instruction::RefAsNonNull);
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::LocalGet(slot_len));
+                f.instruction(&Instruction::ArrayCopy {
+                    array_type_index_dst: intrinsics.raw_array,
+                    array_type_index_src: intrinsics.raw_array,
+                });
+            } else {
+                let consumed = wasm_u32(own_fixed - slot_fixed)?.cast_signed();
+                f.instruction(&Instruction::LocalGet(slot_len));
+                f.instruction(&Instruction::I32Const(consumed));
+                f.instruction(&Instruction::I32GtS);
+                f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+                f.instruction(&Instruction::LocalGet(slot_len));
+                f.instruction(&Instruction::I32Const(consumed));
+                f.instruction(&Instruction::I32Sub);
+                f.instruction(&Instruction::Else);
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::LocalTee(out_len));
+                f.instruction(&Instruction::ArrayNewDefault(intrinsics.raw_array));
+                f.instruction(&Instruction::LocalSet(out_raw));
+
+                f.instruction(&Instruction::LocalGet(out_len));
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::LocalGet(out_raw));
+                f.instruction(&Instruction::RefAsNonNull);
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::LocalGet(slot_raw));
+                f.instruction(&Instruction::RefAsNonNull);
+                f.instruction(&Instruction::I32Const(consumed));
+                f.instruction(&Instruction::LocalGet(out_len));
+                f.instruction(&Instruction::ArrayCopy {
+                    array_type_index_dst: intrinsics.raw_array,
+                    array_type_index_src: intrinsics.raw_array,
+                });
+                f.instruction(&Instruction::End);
+            }
+        }
+
+        f.instruction(&Instruction::LocalGet(0));
+        for i in 0..own_fixed {
+            if i < slot_fixed {
+                f.instruction(&Instruction::LocalGet(parameter_local(i)?));
+            } else {
+                let offset = wasm_u32(i - slot_fixed)?.cast_signed();
+                f.instruction(&Instruction::I32Const(offset));
+                f.instruction(&Instruction::LocalGet(slot_len));
+                f.instruction(&Instruction::I32LtS);
+                f.instruction(&Instruction::If(BlockType::Result(object_ref_null)));
+                f.instruction(&Instruction::LocalGet(slot_raw));
+                f.instruction(&Instruction::RefAsNonNull);
+                f.instruction(&Instruction::I32Const(offset));
+                f.instruction(&Instruction::ArrayGet(intrinsics.raw_array));
+                f.instruction(&Instruction::Else);
+                f.instruction(&Instruction::GlobalGet(undefined_global));
+                f.instruction(&Instruction::End);
+            }
+        }
+        if let Some(array_vtable) = array_vtable {
+            let out_raw = first_local + 2;
+            let out_len = first_local + 3;
+            f.instruction(&Instruction::GlobalGet(array_vtable));
+            f.instruction(&Instruction::LocalGet(out_raw));
+            f.instruction(&Instruction::RefAsNonNull);
+            f.instruction(&Instruction::LocalGet(out_len));
+            f.instruction(&Instruction::StructNew(intrinsics.array));
+        }
+    } else {
+        f.instruction(&Instruction::LocalGet(0));
+        for i in 0..own_fixed {
+            if i < slot_fixed {
+                f.instruction(&Instruction::LocalGet(parameter_local(i)?));
+            } else {
+                f.instruction(&Instruction::GlobalGet(undefined_global));
+            }
+        }
+        if let Some(array_vtable) = array_vtable {
+            let tail_count = slot_fixed.saturating_sub(own_fixed);
+            let tail_u32 = wasm_u32(tail_count)?;
+            f.instruction(&Instruction::GlobalGet(array_vtable));
+            for i in own_fixed..slot_fixed {
+                f.instruction(&Instruction::LocalGet(parameter_local(i)?));
+            }
+            f.instruction(&Instruction::ArrayNewFixed {
+                array_type_index: intrinsics.raw_array,
+                array_size: tail_u32,
+            });
+            f.instruction(&Instruction::I32Const(tail_u32.cast_signed()));
+            f.instruction(&Instruction::StructNew(intrinsics.array));
+        }
+    }
+
+    if owner_abi.types {
+        if vslot.abi.types {
+            f.instruction(&Instruction::LocalGet(parameter_local(slot_arity)?));
+        } else {
+            f.instruction(&Instruction::RefNull(HeapType::Concrete(
+                intrinsics.object_fields,
+            )));
+        }
+    }
+    f.instruction(&Instruction::Call(target_func));
+    f.instruction(&Instruction::End);
+    super::check_generated_body(&f, &vslot.name, || format!("the class `{}`", class.name))?;
+    Ok(f)
 }
 
 /// Topological order of classes by `extends` (parents before children). Classes
@@ -1995,7 +2799,7 @@ fn topo_order(
                 return Err(internal_failure("class inheritance is cyclic"));
             }
             chain.push(mangled);
-            next = decl.extends.as_ref();
+            next = decl.parent();
         }
         for mangled in chain.into_iter().rev() {
             visited.insert(mangled);
@@ -2290,39 +3094,30 @@ fn emit_universal_slot_thunk(
     emitter.build()
 }
 
-fn emit_class_to_string_body(
-    intrinsics: IntrinsicTypeIndices,
-    string_vtable_global_idx: u32,
-) -> Result<Function, CompilerFailure> {
-    let mut f = Function::new([]);
-    crate::codegen::intrinsics::push_string_literal(
-        &mut f,
-        intrinsics,
-        string_vtable_global_idx,
-        "[object Object]",
-    )?;
-    f.instruction(&Instruction::End);
-    Ok(f)
-}
-
-/// A class whose `toString` is a field converts through the host object vtable,
-/// which calls the field when it holds a function and gives `[object Object]`
-/// otherwise, as when an optional one is absent.
-fn emit_class_to_string_field_body(
+/// Forward a class's universal vtable slot (`toString`, `equals`, `hash`) to
+/// the host `object_vtable`: used for default class `toString` (which invokes
+/// an own `toString` field when present), or for `equals`/`hash` when an
+/// unimplemented abstract property may be inserted dynamically at run time.
+fn emit_object_vtable_slot_body(
     symbols: &SymbolTable,
     intrinsics: IntrinsicTypeIndices,
+    slot: u32,
+    arity: u32,
+    slot_fn_type: u32,
 ) -> Result<Function, CompilerFailure> {
     let object_vtable = symbols
         .prelude_global_idx("object_vtable")
         .ok_or_else(|| internal_failure("object_vtable is not imported from the prelude"))?;
     let mut f = Function::new([]);
-    f.instruction(&Instruction::LocalGet(0));
+    for param in 0..arity {
+        f.instruction(&Instruction::LocalGet(param));
+    }
     f.instruction(&Instruction::GlobalGet(object_vtable));
     f.instruction(&Instruction::StructGet {
         struct_type_index: intrinsics.vtable,
-        field_index: 0,
+        field_index: slot,
     });
-    f.instruction(&Instruction::CallRef(intrinsics.to_string_fn));
+    f.instruction(&Instruction::CallRef(slot_fn_type));
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -2431,101 +3226,6 @@ fn emit_class_hash_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Func
     f
 }
 
-/// Member names this module may write through a structural alias. A method is
-/// fixed on its class, but a `{ m: () => T }` view of the instance, or a record
-/// holding functions, writes the payload slot the method's closure lives in.
-///
-/// The rule is by name, so it covers imported classes too: this module's write
-/// reaches an imported instance as easily as a local one.
-#[derive(Clone, Debug)]
-pub(crate) enum RewritableMembers {
-    Named(std::collections::BTreeSet<String>),
-    /// A computed-key write of a function-capable value may reach any member.
-    Every,
-}
-
-impl Default for RewritableMembers {
-    fn default() -> Self {
-        Self::Named(std::collections::BTreeSet::new())
-    }
-}
-
-impl RewritableMembers {
-    pub(crate) fn of(ta: &TypedAst) -> Result<Self, crate::compiler_error::CompilerFailure> {
-        let mut members = Self::default();
-        for id in ta.stmt_ids().map_err(super::arena_failure)? {
-            match &ta.try_stmt(id).map_err(super::arena_failure)?.kind {
-                crate::TypedStmtKind::AssignField { name, .. } => {
-                    members.note_name(&name.name);
-                }
-                crate::TypedStmtKind::AssignIndex { index, elem_ty, .. } => {
-                    members.note_index(ta, *index, elem_ty)?;
-                }
-                _ => {}
-            }
-        }
-        for id in ta.expr_ids().map_err(super::arena_failure)? {
-            let crate::TypedExprKind::PostfixUnary { target, .. } =
-                &ta.try_expr(id).map_err(super::arena_failure)?.kind
-            else {
-                continue;
-            };
-            match target {
-                crate::PostfixTarget::Field { name, .. } => {
-                    members.note_name(&name.name);
-                }
-                crate::PostfixTarget::Index { index, elem_ty, .. } => {
-                    members.note_index(ta, *index, elem_ty)?;
-                }
-                _ => {}
-            }
-        }
-        Ok(members)
-    }
-
-    fn note_index(
-        &mut self,
-        ta: &TypedAst,
-        index: crate::ExprId,
-        elem_ty: &crate::Type,
-    ) -> Result<(), crate::compiler_error::CompilerFailure> {
-        if !may_hold_function(elem_ty) {
-            return Ok(());
-        }
-        match &ta.try_expr(index).map_err(super::arena_failure)?.kind {
-            crate::TypedExprKind::String(name) => self.note_name(name),
-            _ => *self = Self::Every,
-        }
-        Ok(())
-    }
-
-    fn note_name(&mut self, name: &str) {
-        if let Self::Named(names) = self {
-            names.insert(name.to_string());
-        }
-    }
-
-    pub(crate) fn includes(&self, name: &str) -> bool {
-        match self {
-            Self::Named(names) => names.contains(name),
-            Self::Every => true,
-        }
-    }
-}
-
-fn may_hold_function(ty: &crate::Type) -> bool {
-    match ty.peel() {
-        crate::Type::Union(members) => members.iter().any(may_hold_function),
-        crate::Type::Function { .. }
-        | crate::Type::Unknown
-        | crate::Type::NonPrimitive
-        | crate::Type::TypeVar(_)
-        | crate::Type::GenericParam { .. }
-        | crate::Type::Error => true,
-        _ => false,
-    }
-}
-
 fn ref_to(idx: u32) -> ValType {
     ValType::Ref(RefType {
         nullable: false,
@@ -2628,17 +3328,25 @@ mod tests {
                 FieldLayout {
                     name: "message".to_string(),
                     optional: false,
+                    over_prototype: false,
+                    starts_absent: false,
                     narrowing_check: None,
                 },
                 FieldLayout {
                     name: "name".to_string(),
                     optional: false,
+                    over_prototype: false,
+                    starts_absent: false,
                     narrowing_check: None,
                 },
             ],
+            abstract_fields: BTreeSet::new(),
+            abstract_narrowing_checks: BTreeMap::new(),
             methods: Vec::new(),
+            vtable_slots: Vec::new(),
             own_methods: Vec::new(),
             adapter_slots: Vec::new(),
+            vtable_thunks: Vec::new(),
             ctor_params: Vec::new(),
             ctor_body: None,
             field_setup: Vec::new(),
@@ -2728,7 +3436,8 @@ mod closure_adapter_invariant_tests {
             crate::FileId(0),
         );
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        let plan = ClassPlan::collect(&ta, &BTreeMap::new()).unwrap();
+        let plan =
+            ClassPlan::collect(&ta, &BTreeMap::new(), &SymbolTable::default(), None).unwrap();
         let class = &plan.classes[0];
         let slot = &class.methods[0];
         let mut symbols = crate::codegen::tests::mock_symbols_with_intrinsics();
@@ -2743,8 +3452,12 @@ mod closure_adapter_invariant_tests {
             class.mangled.clone(),
             slot.name.clone(),
             MethodSlotAbi {
+                types: false,
+                has_rest: false,
                 params: vec![],
+                rest_function_params: vec![],
                 ret: Some(ValType::F64),
+                ret_rest_function: false,
             },
         );
         with_context(&ta, &symbols, |ctx| {
@@ -2786,7 +3499,8 @@ mod layout_invariant_tests {
         let source = "class A { x: number = 1 } class B extends A { y: number = 2 } \
                       function main(): number { return new B().x; }";
         let intact = typed(source);
-        let plan = ClassPlan::collect(&intact, &BTreeMap::new()).unwrap();
+        let plan =
+            ClassPlan::collect(&intact, &BTreeMap::new(), &SymbolTable::default(), None).unwrap();
         let b = plan.classes.iter().find(|class| class.name == "B").unwrap();
         assert_eq!(b.fields.len(), 2, "B inherits A's field prefix");
 
@@ -2795,12 +3509,22 @@ mod layout_invariant_tests {
         orphan
             .types
             .retain(|decl| !matches!(decl, TypedTypeDecl::Class(class) if class.name.name == "A"));
-        assert_internal(ClassPlan::collect(&orphan, &BTreeMap::new()));
+        assert_internal(ClassPlan::collect(
+            &orphan,
+            &BTreeMap::new(),
+            &SymbolTable::default(),
+            None,
+        ));
 
         let mut cyclic = intact;
         let b_name = class_mut(&mut cyclic, "B").mangled_name.clone();
-        class_mut(&mut cyclic, "A").extends = Some(b_name);
-        assert_internal(ClassPlan::collect(&cyclic, &BTreeMap::new()));
+        class_mut(&mut cyclic, "A").extends = Some(crate::ClassExtends::plain(b_name));
+        assert_internal(ClassPlan::collect(
+            &cyclic,
+            &BTreeMap::new(),
+            &SymbolTable::default(),
+            None,
+        ));
     }
 
     #[test]

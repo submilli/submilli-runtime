@@ -57,7 +57,8 @@ class PlainSub extends Plain {
   }
 }
 
-// A class may redeclare one half of the pair and inherit the other.
+// Redeclaring one half replaces the whole prototype descriptor, so the
+// inherited setter is absent on `HalfSub`.
 class HalfBase {
   private v: string = "half-base";
   get h(): string {
@@ -187,7 +188,7 @@ function readMixed(x: HasA | ASub): string {
   return x.a;
 }
 
-// Serialization reads public getters and omits private backing fields.
+// Serialization reads public getters and own data fields (including private ones).
 class SerAcc {
   private sn: number = 4;
   get area(): number {
@@ -214,7 +215,13 @@ function main(): void {
   const h = new HalfSub();
   assert(h.h === "half-sub", "the redeclared getter wins");
   const asHalfBase: HalfBase = h;
-  asHalfBase.h = "written";
+  let halfWriteThrew = false;
+  try {
+    asHalfBase.h = "written";
+  } catch (e) {
+    halfWriteThrew = e instanceof TypeError;
+  }
+  assert(halfWriteThrew, "redeclaring only the getter clears the inherited setter");
   assert(asHalfBase.h === "half-sub", "the redeclared getter answers a parent-typed read too");
 
   const l3 = new L3();
@@ -235,8 +242,8 @@ function main(): void {
   assert(readMixed(new APlain()) === "plain", "a union receiver, interface arm");
 
   assert(
-    JSON.stringify(new SerAcc()) === '{"area":4}',
-    "an accessor-backed class serializes its public property",
+    JSON.stringify(new SerAcc()) === '{"area":4,"sn":4}',
+    "an accessor-backed class serializes its public getter and own backing field",
   );
   assert(JSON.stringify(new ASub()) === '{"a":"sub"}', "an inherited getter uses the override");
 

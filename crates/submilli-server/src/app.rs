@@ -111,6 +111,8 @@ struct AppStateInner {
     unit_of_work: Arc<dyn crate::application::unit_of_work::UnitOfWorkFactory>,
     history_objects: Option<Arc<crate::adapters::history::HistoryObjects>>,
     durable_execution: bool,
+    /// How long an asked call waits under a Blueprint that sets none.
+    approval_timeout: std::time::Duration,
     max_durable_runs: usize,
     recovery_wakeup: Arc<Notify>,
     secret_store: Option<Arc<dyn SecretStore>>,
@@ -466,6 +468,9 @@ impl AppState {
                 unit_of_work,
                 history_objects,
                 durable_execution: config.durable_execution,
+                approval_timeout: config
+                    .approval_timeout
+                    .unwrap_or(crate::runs::DEFAULT_APPROVAL_TIMEOUT),
                 max_durable_runs: config.max_durable_runs.unwrap_or(4),
                 recovery_wakeup: Arc::new(Notify::new()),
                 secret_store,
@@ -657,6 +662,16 @@ impl AppState {
 
     pub(crate) fn durable_execution(&self) -> bool {
         self.inner.durable_execution
+    }
+
+    /// How long a call an ask rule matches waits for its approver under `blueprint`.
+    pub(crate) fn approval_timeout(
+        &self,
+        blueprint: &submilli_blueprint::Blueprint,
+    ) -> std::time::Duration {
+        blueprint
+            .approval_timeout
+            .unwrap_or(self.inner.approval_timeout)
     }
     pub(crate) fn units(&self) -> Arc<dyn crate::application::unit_of_work::UnitOfWorkFactory> {
         self.inner.unit_of_work.clone()
@@ -990,6 +1005,11 @@ impl AppState {
         &self.inner.package_store
     }
 
+    /// The front end scripts and packages compile with: the package store's.
+    pub(crate) fn front_end(&self) -> &dyn interpreter::FrontEnd {
+        self.inner.package_store.front_end()
+    }
+
     /// The blueprint `name` and the documentation it lets programs see:
     /// built once per revision and set of declared package artifacts, then
     /// shared. A declared package whose artifact does not load is left out.
@@ -1053,24 +1073,32 @@ impl AppState {
             .filter(|package| blueprint.packages.contains(*package))
             .cloned()
             .collect();
-        if registry_roots.is_empty() && imports.stdlib.is_empty() {
-            return Ok(Arc::new(PreparedBlueprintPackages::default()));
-        }
         let key = format!(
-            "{}:git={}",
+            "{}:git={}:allowed={}",
             prepared_packages_cache_key(blueprint_name, &registry_roots, &imports.stdlib),
-            blueprint.git.is_some()
+            blueprint.git.is_some(),
+            join_key_parts(&blueprint.packages)
         );
         if let Some(cached) = self.cached_prepared_packages(&key) {
             return Ok(cached);
         }
+        let import_suggestions = submilli_build::import_suggestions::ImportSuggestionSource::new(
+            self.package_store().clone(),
+            blueprint.packages.clone(),
+            blueprint.git.is_some(),
+        );
         let generation = self.inner.prepared_generation.load(Ordering::Acquire);
-        let mut selected = self.prepare_selected_packages(&registry_roots, &imports.stdlib)?;
+        let mut selected = if registry_roots.is_empty() && imports.stdlib.is_empty() {
+            PreparedBlueprintPackages::default()
+        } else {
+            self.prepare_selected_packages(&registry_roots, &imports.stdlib)?
+        };
         if blueprint.git.is_none() {
             selected
                 .stdlib_declarations
                 .retain(|decl| decl.package_name != "submilli:git");
         }
+        selected.import_suggestions = Some(import_suggestions);
         let prepared = Arc::new(selected);
         let mut cache = self
             .inner
@@ -1126,6 +1154,7 @@ impl AppState {
             });
         }
         Ok(PreparedBlueprintPackages {
+            import_suggestions: None,
             stdlib_declarations,
             script_declarations,
             modules,
@@ -1262,6 +1291,7 @@ fn server_engine(runtime: &RuntimeConfig) -> wasmtime::Result<Engine> {
 
 #[derive(Clone, Debug, Default)]
 pub struct PreparedBlueprintPackages {
+    pub import_suggestions: Option<submilli_build::import_suggestions::ImportSuggestionSource>,
     pub stdlib_declarations: Vec<PackageDeclaration>,
     /// Declarations of the blueprint-listed packages — the script's importable
     /// surface. Closure-only dependencies are linked but not importable.
@@ -1430,6 +1460,11 @@ fn routes(auth: Arc<AuthConfig>, audit: crate::audit::AuditLog) -> Routes {
             get(packages::session_docs),
         )
         .route(
+            "/v1/sessions/{session_id}/packages/functions",
+            Access::User,
+            get(packages::session_functions),
+        )
+        .route(
             "/v1/runs",
             Access::User,
             get(crate::handlers::durable_runs::list),
@@ -1441,6 +1476,16 @@ fn routes(auth: Arc<AuthConfig>, audit: crate::audit::AuditLog) -> Routes {
         )
         .route("/v1/runs/{run_id}", Access::User, get(runs::get))
         .route("/v1/runs/{run_id}/resume", Access::User, post(runs::resume))
+        .route(
+            "/v1/approvals",
+            Access::Admin,
+            get(crate::handlers::approvals::list),
+        )
+        .route(
+            "/v1/approvals/{call_id}",
+            Access::Admin,
+            get(crate::handlers::approvals::show).post(crate::handlers::approvals::decide),
+        )
         .route(
             "/v1/blueprints",
             Access::Admin,
@@ -1489,6 +1534,11 @@ fn routes(auth: Arc<AuthConfig>, audit: crate::audit::AuditLog) -> Routes {
             "/v1/blueprints/{name}/packages/docs",
             Access::User,
             get(packages::blueprint_docs),
+        )
+        .route(
+            "/v1/blueprints/{name}/packages/functions",
+            Access::User,
+            get(packages::blueprint_functions),
         )
         .route(
             "/v1/blueprints/{name}/builtins",
@@ -1619,6 +1669,26 @@ fn cache_key_belongs_to_blueprint(key: &str, blueprint_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn missing_import_hints_cache_separates_retained_blueprint_grants() {
+        let state = AppState::new(crate::config::test_config()).await.unwrap();
+        let old = submilli_blueprint::parse("name: hints\npackages: ['@test/revoked']\n").unwrap();
+        let current = submilli_blueprint::parse("name: hints\n").unwrap();
+        state.evict_prepared_packages("hints");
+        // An in-flight request may still hold `old` after the update evicts.
+        let retained = state
+            .prepared_packages_for_imports("hints", &old, &ScriptImports::default())
+            .unwrap();
+        let fresh = state
+            .prepared_packages_for_imports("hints", &current, &ScriptImports::default())
+            .unwrap();
+        assert!(!Arc::ptr_eq(&retained, &fresh));
+        let cached = state
+            .prepared_packages_for_imports("hints", &current, &ScriptImports::default())
+            .unwrap();
+        assert!(Arc::ptr_eq(&fresh, &cached));
+    }
+
     #[tokio::test]
     async fn oauth_deposit_invalidates_catalog_discovered_before_login() {
         let directory = tempfile::tempdir().unwrap();

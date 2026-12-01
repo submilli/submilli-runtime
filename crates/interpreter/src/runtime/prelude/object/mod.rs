@@ -8,12 +8,15 @@
 
 use crate::runtime::host::{abi_arg, abi_result};
 mod assign;
+mod delete;
 mod dynamic;
 mod from_entries;
 mod group_by;
 pub(crate) use group_by::map_group_by;
 mod index;
+mod protocol;
 mod static_value;
+pub(super) use static_value::static_interface;
 
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, FuncType, HeapType, Linker, RefType, Rooted, StructRef,
@@ -25,7 +28,7 @@ use crate::runtime::StoreData;
 use crate::runtime::array_storage::ArrayStorage;
 use crate::runtime::host::{
     host_object_vtable, intrinsic_array_type, intrinsic_string_type, register_host_fn,
-    register_host_fn_async, write_submilli_array_struct, write_submilli_string_struct,
+    register_host_fn_async, type_error, write_submilli_array_struct, write_submilli_string_struct,
     write_submilli_string_struct_units,
 };
 use crate::runtime::intrinsic_types::{build_intrinsic_types, intrinsic_types};
@@ -40,7 +43,7 @@ fn ctor_key(method: &str) -> MangledName {
 }
 
 /// Canonical array-index property names, excluding 2^32 - 1.
-fn integer_key(units: &[u16]) -> Option<u32> {
+pub(super) fn integer_key(units: &[u16]) -> Option<u32> {
     if units.is_empty() || (units.len() > 1 && units.first() == Some(&48)) {
         return None;
     }
@@ -78,6 +81,20 @@ pub(super) fn find_data_slot(
     index::lookup(caller, &object, key, false, false)
 }
 
+/// Find a present own data property slot for `key`, ignoring prototype method,
+/// protocol, accessor, and absent slots.
+pub(super) fn find_own_data_slot(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    key: &[u16],
+) -> wasmtime::Result<Option<u32>> {
+    let object = as_struct(caller, object, "own property lookup receiver")?;
+    Ok(match index::lookup_own_data(caller, &object, key, false)? {
+        Some((slot, true)) => Some(slot),
+        _ => None,
+    })
+}
+
 pub(super) fn find_field_slot(
     caller: &mut Caller<'_, StoreData>,
     object: &Rooted<StructRef>,
@@ -99,9 +116,19 @@ pub(crate) fn data_field_count(
     for slot in 0..count {
         let name = names.get(&mut *caller, slot)?;
         let value = values.get(&mut *caller, slot)?;
-        if field_is_present(caller, &name, &value)? && !is_accessor_slot(caller, &name)? {
-            present += 1;
+        if !field_is_present(caller, &name, &value)?
+            || is_accessor_slot(caller, &name)?
+            || is_method_slot(caller, &name)?
+        {
+            continue;
         }
+        if is_protocol_slot(caller, &name)? {
+            let units = read_string_units(caller, &name, FIELD_NAME)?;
+            if find_own_data_slot(caller, object, &units)?.is_some() {
+                continue;
+            }
+        }
+        present += 1;
     }
     Ok(present)
 }
@@ -162,7 +189,10 @@ pub(crate) fn field_is_present(
     if StructType::eq(&name.ty(&*caller)?, &string) {
         return Ok(true);
     }
-    Ok(matches!(name.field(&mut *caller, 3)?, Val::I32(value) if value != 0))
+    Ok(matches!(
+        name.field(&mut *caller, 3)?,
+        Val::I32(value) if value != 0 && value != crate::codegen::field_names::SPARE_SLOT_MARKER
+    ))
 }
 
 fn enumerate(
@@ -171,7 +201,8 @@ fn enumerate(
     kind: Enumerate,
 ) -> wasmtime::Result<Val> {
     if super::undefined::is_nullish(caller, obj)? {
-        return Err(wasmtime::Error::msg(format!(
+        // ToObject throws a `TypeError` for `null` and `undefined`.
+        return Err(type_error(format!(
             "Object.{} called on null or undefined",
             kind.method()
         )));
@@ -182,17 +213,65 @@ fn enumerate(
     let mut elems = Vec::new();
     if let Some((names, values)) = shape_arrays(caller, obj)? {
         let len = field_count(caller, obj)?;
-        elems.reserve(len as usize);
+        crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::ELEM, u64::from(len))?;
         let error_slots = super::error::non_enumerable_slots(caller, obj)?;
+        let ordered_bytes = (len as usize)
+            .checked_mul(std::mem::size_of::<(Option<u32>, usize, u32)>())
+            .ok_or_else(|| crate::runtime::host::fatal_host_error("enumeration buffer overflow"))?;
+        let _ordered_memory = crate::runtime::limits::HostBytes::new(
+            &caller.data().tenant_limits,
+            ordered_bytes as u64,
+        )?;
+        let mut ordered: Vec<(Option<u32>, usize, u32)> = Vec::new();
+        ordered
+            .try_reserve_exact(len as usize)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        let mut has_integer = false;
         for i in 0..len {
             if error_slots.as_ref().is_some_and(|hidden| hidden.hides(i)) {
                 continue;
             }
             let name = names.get(&mut *caller, i)?;
             let value = values.get(&mut *caller, i)?;
-            if !field_is_present(caller, &name, &value)? || is_accessor_slot(caller, &name)? {
+            if !field_is_present(caller, &name, &value)?
+                || is_accessor_slot(caller, &name)?
+                || is_method_slot(caller, &name)?
+                || is_protocol_slot(caller, &name)?
+            {
                 continue;
             }
+            let units = read_string_units(caller, &name, FIELD_NAME)?;
+            let integer = integer_key(&units);
+            if integer.is_some() {
+                has_integer = true;
+            }
+            ordered.push((integer, ordered.len(), i));
+        }
+        if has_integer {
+            crate::runtime::fuel::charge_host_fuel(
+                &mut *caller,
+                crate::runtime::fuel::sort_cost(ordered.len() as u64),
+            )?;
+            ordered.sort_unstable_by_key(|&(integer, position, _)| {
+                (
+                    integer.is_none(),
+                    integer.map_or(position as u64, u64::from),
+                    position,
+                )
+            });
+        }
+        let elem_bytes = ordered
+            .len()
+            .checked_mul(std::mem::size_of::<Val>())
+            .ok_or_else(|| crate::runtime::host::fatal_host_error("enumeration buffer overflow"))?;
+        let _elem_memory = crate::runtime::limits::HostBytes::new(
+            &caller.data().tenant_limits,
+            elem_bytes as u64,
+        )?;
+        elems
+            .try_reserve_exact(ordered.len())
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        for (_, _, i) in ordered {
             let elem = match kind {
                 Enumerate::Keys => names.get(&mut *caller, i)?,
                 Enumerate::Values => values.get(&mut *caller, i)?,
@@ -258,6 +337,17 @@ fn indexed_entries(
         let name = write_submilli_string_struct(caller, &index.to_string())?;
         entries.push((Val::AnyRef(Some(name.to_anyref())), value));
     }
+    if is_a(caller, obj, &intr.regex_match_box)? {
+        let object = as_struct(caller, obj, "match array")?;
+        for property in ["index", "input", "groups"] {
+            if !super::regex::match_metadata_present(caller, &object, property)? {
+                continue;
+            }
+            let name = write_submilli_string_struct(caller, property)?;
+            let value = super::regex::match_metadata(caller, &[*obj], property)?;
+            entries.push((Val::AnyRef(Some(name.to_anyref())), value));
+        }
+    }
     Ok(Some(entries))
 }
 
@@ -294,12 +384,38 @@ pub(crate) fn is_accessor_slot(
     caller: &mut Caller<'_, StoreData>,
     name: &Val,
 ) -> wasmtime::Result<bool> {
+    name_has_marker(caller, name, crate::codegen::field_names::ACCESSOR_MARKER)
+}
+
+/// A class method's slot: the instance carries it for dispatch, but
+/// JavaScript keeps methods on the prototype, so `Object.keys`, `hasOwn` and a
+/// record check don't count it as an own property.
+pub(crate) fn is_method_slot(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+) -> wasmtime::Result<bool> {
+    name_has_marker(caller, name, crate::codegen::field_names::METHOD_MARKER)
+}
+
+/// A built-in iterator's `next` or `close`: not an own enumerable property.
+pub(crate) fn is_protocol_slot(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+) -> wasmtime::Result<bool> {
+    name_has_marker(caller, name, crate::codegen::field_names::PROTOCOL_MARKER)
+}
+
+fn name_has_marker(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+    marker: i32,
+) -> wasmtime::Result<bool> {
     let name = as_struct(caller, name, "field name")?;
     let string = intrinsic_types(&mut *caller)?.string.clone();
     if StructType::eq(&name.ty(&*caller)?, &string) {
         return Ok(false);
     }
-    Ok(matches!(name.field(&mut *caller, 3)?, Val::I32(-1)))
+    Ok(matches!(name.field(&mut *caller, 3)?, Val::I32(flag) if flag == marker))
 }
 
 /// Visibility is carried only by compiler-created marked names. Host-created
@@ -325,20 +441,62 @@ fn spread(
     mask: &Val,
 ) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
-    let mut entries = std::collections::BTreeMap::new();
+    let mut host_memory = crate::runtime::limits::HostBytes::new(&caller.data().tenant_limits, 0)?;
+    let mut own_entries: Vec<OwnEntry> = Vec::new();
+    let mut own_index: std::collections::HashMap<Vec<u16>, usize> =
+        std::collections::HashMap::new();
+    let mut method_entries: Vec<MethodEntry> = Vec::new();
+    let mut method_index: std::collections::HashMap<Vec<u16>, usize> =
+        std::collections::HashMap::new();
+    let mut has_integer = false;
+    if let Some((mask_names, _)) = shape_arrays(caller, mask)? {
+        let mask_len = mask_names.len(&mut *caller)?;
+        crate::runtime::fuel::charge(
+            &mut *caller,
+            crate::runtime::fuel::ELEM,
+            u64::from(mask_len),
+        )?;
+    }
     let omitted = spread_omitted_fields(caller, mask)?;
     for (source_index, object) in [target, source].into_iter().enumerate() {
         if let Some(indexed) = indexed_entries(caller, object)? {
+            crate::runtime::fuel::charge(
+                &mut *caller,
+                crate::runtime::fuel::ELEM,
+                indexed.len() as u64,
+            )?;
             for (name, value) in indexed {
                 let units = read_string_units(caller, &name, FIELD_NAME)?;
-                entries.insert(units, (name, value));
+                let integer = integer_key(&units);
+                if integer.is_some() {
+                    has_integer = true;
+                }
+                insert_own_entry(
+                    &caller.data().tenant_limits,
+                    &mut host_memory,
+                    &mut own_entries,
+                    &mut own_index,
+                    units,
+                    integer,
+                    name,
+                    value,
+                )?;
             }
             continue;
         }
         let Some((names, values)) = shape_arrays(caller, object)? else {
             continue;
         };
-        for index in 0..field_count(caller, object)? {
+        let count = field_count(caller, object)?;
+        crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::ELEM, u64::from(count))?;
+        let error_slots = super::error::non_enumerable_slots(caller, object)?;
+        for index in 0..count {
+            if error_slots
+                .as_ref()
+                .is_some_and(|hidden| hidden.hides(index))
+            {
+                continue;
+            }
             let name = names.get(&mut *caller, index)?;
             let value = values.get(&mut *caller, index)?;
             if !field_is_present(caller, &name, &value)? || is_accessor_slot(caller, &name)? {
@@ -348,27 +506,122 @@ fn spread(
             if source_index == 1 && omitted.contains(&units) {
                 continue;
             }
-            entries.insert(units, (copy_field_name(caller, name, true)?, value));
+            // JavaScript doesn't copy a method at all, so it never replaces an
+            // earlier or later own property. Surviving methods keep their
+            // marked name so the copy doesn't list them, while still answering
+            // static method calls. Protocol slots keep their marker and follow
+            // own-property position.
+            let is_method = is_method_slot(caller, &name)?;
+            if is_method {
+                if !own_index.contains_key(&units) {
+                    insert_method_entry(
+                        &caller.data().tenant_limits,
+                        &mut host_memory,
+                        &mut method_entries,
+                        &mut method_index,
+                        units,
+                        name,
+                        value,
+                    )?;
+                }
+                continue;
+            }
+            let is_protocol = is_protocol_slot(caller, &name)?;
+            let name = if is_protocol {
+                name
+            } else {
+                copy_field_name(caller, name, true)?
+            };
+            let integer = integer_key(&units);
+            if integer.is_some() {
+                has_integer = true;
+            }
+            insert_own_entry(
+                &caller.data().tenant_limits,
+                &mut host_memory,
+                &mut own_entries,
+                &mut own_index,
+                units,
+                integer,
+                name,
+                value,
+            )?;
         }
     }
-    if let Some((names, _)) = shape_arrays(caller, shape)? {
-        for index in 0..field_count(caller, shape)? {
+    if has_integer {
+        crate::runtime::fuel::charge_host_fuel(
+            &mut *caller,
+            crate::runtime::fuel::sort_cost(own_entries.len() as u64),
+        )?;
+        own_entries.sort_unstable_by_key(|entry| {
+            (
+                entry.integer.is_none(),
+                entry.integer.map_or(entry.position as u64, u64::from),
+                entry.position,
+            )
+        });
+    }
+    let shape_arrays_opt = shape_arrays(caller, shape)?;
+    let shape_count = if shape_arrays_opt.is_some() {
+        let count = field_count(caller, shape)?;
+        crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::ELEM, u64::from(count))?;
+        count as usize
+    } else {
+        0
+    };
+    let out_bound = own_entries
+        .len()
+        .checked_add(method_entries.len())
+        .and_then(|n| n.checked_add(shape_count))
+        .ok_or_else(|| crate::runtime::host::fatal_host_error("spread output count overflow"))?;
+    let out_bytes = out_bound
+        .checked_mul(std::mem::size_of::<Val>() * 2)
+        .ok_or_else(|| crate::runtime::host::fatal_host_error("spread output buffer overflow"))?;
+    host_memory.grow(&caller.data().tenant_limits, out_bytes as u64)?;
+    let mut names_vec = Vec::new();
+    let mut values_vec = Vec::new();
+    names_vec
+        .try_reserve_exact(out_bound)
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    values_vec
+        .try_reserve_exact(out_bound)
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    for entry in own_entries {
+        names_vec.push(entry.name);
+        values_vec.push(entry.value);
+    }
+    for entry in method_entries {
+        if !own_index.contains_key(&entry.units) {
+            names_vec.push(entry.name);
+            values_vec.push(entry.value);
+        }
+    }
+    if let Some((names, _)) = shape_arrays_opt {
+        for index in 0..shape_count as u32 {
             let name = names.get(&mut *caller, index)?;
             let units = read_string_units(caller, &name, FIELD_NAME)?;
-            if let std::collections::btree_map::Entry::Vacant(entry) = entries.entry(units) {
-                entry.insert((
-                    copy_field_name(caller, name, false)?,
-                    super::undefined::value(caller)?,
-                ));
+            if !own_index.contains_key(&units) && !method_index.contains_key(&units) {
+                let entry_bytes = spread_key_map_bytes(units.len())?;
+                host_memory.grow(&caller.data().tenant_limits, entry_bytes)?;
+                own_index
+                    .try_reserve(1)
+                    .map_err(crate::runtime::host::fatal_host_error)?;
+                names_vec.push(copy_field_name(caller, name, false)?);
+                values_vec.push(super::undefined::value(caller)?);
+                own_index.insert(units, names_vec.len() - 1);
             }
         }
     }
-    let (names, values): (Vec<_>, Vec<_>) = entries.into_values().unzip();
+    crate::runtime::fuel::charge(
+        &mut *caller,
+        crate::runtime::fuel::ELEM,
+        (names_vec.len() as u64).saturating_mul(2),
+    )?;
     let names_pre = ArrayRefPre::new(&mut *caller, intr.field_names.clone());
     let values_pre = ArrayRefPre::new(&mut *caller, intr.object_fields.clone());
     let shape_pre = StructRefPre::new(&mut *caller, intr.object_shape.clone());
-    let names = ArrayRef::new_fixed(&mut *caller, &names_pre, &names)?;
-    let values = ArrayRef::new_fixed(&mut *caller, &values_pre, &values)?;
+    let names = ArrayRef::new_fixed(&mut *caller, &names_pre, &names_vec)?;
+    let values = ArrayRef::new_fixed(&mut *caller, &values_pre, &values_vec)?;
     let vtable = host_object_vtable(caller)?;
     let object = StructRef::new(
         &mut *caller,
@@ -381,6 +634,112 @@ fn spread(
         ],
     )?;
     Ok(Val::AnyRef(Some(object.to_anyref())))
+}
+
+struct OwnEntry {
+    position: usize,
+    integer: Option<u32>,
+    name: Val,
+    value: Val,
+}
+
+struct MethodEntry {
+    units: Vec<u16>,
+    name: Val,
+    value: Val,
+}
+
+fn spread_key_map_bytes(units_len: usize) -> wasmtime::Result<u64> {
+    let key_bytes = units_len
+        .checked_mul(std::mem::size_of::<u16>())
+        .and_then(|n| n.checked_add(std::mem::size_of::<(Vec<u16>, usize)>()))
+        .ok_or_else(|| crate::runtime::host::fatal_host_error("spread key buffer overflow"))?;
+    Ok(key_bytes as u64)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_own_entry(
+    limits: &crate::runtime::limits::TenantLimits,
+    host_memory: &mut crate::runtime::limits::HostBytes,
+    entries: &mut Vec<OwnEntry>,
+    index: &mut std::collections::HashMap<Vec<u16>, usize>,
+    units: Vec<u16>,
+    integer: Option<u32>,
+    name: Val,
+    value: Val,
+) -> wasmtime::Result<()> {
+    if let Some(&pos) = index.get(&units)
+        && let Some(entry) = entries.get_mut(pos)
+    {
+        entry.name = name;
+        entry.value = value;
+    } else {
+        let entry_bytes = spread_key_map_bytes(units.len())?
+            .checked_add(std::mem::size_of::<OwnEntry>() as u64)
+            .ok_or_else(|| crate::runtime::host::fatal_host_error("spread buffer overflow"))?;
+        host_memory.grow(limits, entry_bytes)?;
+        let pos = entries.len();
+        entries
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        index
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        index.insert(units, pos);
+        entries.push(OwnEntry {
+            position: pos,
+            integer,
+            name,
+            value,
+        });
+    }
+    Ok(())
+}
+
+fn insert_method_entry(
+    limits: &crate::runtime::limits::TenantLimits,
+    host_memory: &mut crate::runtime::limits::HostBytes,
+    entries: &mut Vec<MethodEntry>,
+    index: &mut std::collections::HashMap<Vec<u16>, usize>,
+    units: Vec<u16>,
+    name: Val,
+    value: Val,
+) -> wasmtime::Result<()> {
+    if let Some(&pos) = index.get(&units)
+        && let Some(entry) = entries.get_mut(pos)
+    {
+        entry.name = name;
+        entry.value = value;
+    } else {
+        let key_bytes = units
+            .len()
+            .checked_mul(std::mem::size_of::<u16>())
+            .ok_or_else(|| crate::runtime::host::fatal_host_error("spread key buffer overflow"))?;
+        let entry_bytes = spread_key_map_bytes(units.len())?
+            .checked_add(key_bytes as u64)
+            .and_then(|n| n.checked_add(std::mem::size_of::<MethodEntry>() as u64))
+            .ok_or_else(|| crate::runtime::host::fatal_host_error("spread buffer overflow"))?;
+        host_memory.grow(limits, entry_bytes)?;
+        let mut units_copy = Vec::new();
+        units_copy
+            .try_reserve_exact(units.len())
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        units_copy.extend_from_slice(&units);
+        let pos = entries.len();
+        entries
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        index
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        index.insert(units, pos);
+        entries.push(MethodEntry {
+            units: units_copy,
+            name,
+            value,
+        });
+    }
+    Ok(())
 }
 
 /// `value` as an object an object type's field reads can take. `{}` holds
@@ -416,7 +775,13 @@ fn copy_field_name(
     let object = as_struct(caller, &name, "field name")?;
     let string = intrinsic_types(&mut *caller)?.string.clone();
     if StructType::eq(&object.ty(&*caller)?, &string) {
-        return Ok(name);
+        return if present {
+            Ok(name)
+        } else {
+            // A required source field may have been deleted through an alias.
+            // The destination's static layout must not recreate that property.
+            optional_field_name(caller, &name, false)
+        };
     }
     let ty = if present {
         string
@@ -473,7 +838,8 @@ fn insert_field(
         .ok_or_else(|| crate::runtime::host::range_error("object field count limit exceeded"))?;
     let name = inserted_field_name(caller, name)?;
     let (names, values, table) = if count == capacity {
-        let (names, values) = grow_fields(caller, &old_names, &old_values, &name)?;
+        let spare = spare_slot_name(caller)?;
+        let (names, values) = grow_fields(caller, &old_names, &old_values, &spare)?;
         let new_capacity = names.len(&mut *caller)?;
         let table = index::build(caller, &names, count, new_capacity)?;
         (names, values, table)
@@ -562,10 +928,31 @@ fn grow_fields(
     Ok((new_names, new_values))
 }
 
+fn spare_slot_name(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
+    let intr = intrinsic_types(&mut *caller)?;
+    let ty = optional_field_name_type(caller.engine(), &intr)?;
+    let empty = write_submilli_string_struct(caller, "")?;
+    let values = [
+        empty.field(&mut *caller, 0)?,
+        empty.field(&mut *caller, 1)?,
+        empty.field(&mut *caller, 2)?,
+        Val::I32(crate::codegen::field_names::SPARE_SLOT_MARKER),
+        Val::I32(0),
+    ];
+    let pre = StructRefPre::new(&mut *caller, ty);
+    Ok(Val::AnyRef(Some(
+        StructRef::new(&mut *caller, &pre, &values)?.to_anyref(),
+    )))
+}
+
 /// A present inserted name also tells typed serializers that the original
 /// static shape no longer describes all of this object's fields.
 fn inserted_field_name(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Result<Val> {
     use wasmtime::{FieldType, Finality, Mutability, StorageType};
+    // A copied method keeps its marked name: its flag never changes.
+    if is_method_slot(caller, name)? {
+        return Ok(*name);
+    }
     let intr = intrinsic_types(&mut *caller)?;
     let mut fields: Vec<_> = intr.string.fields().collect();
     fields.push(FieldType::new(
@@ -591,6 +978,80 @@ fn inserted_field_name(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmti
     )))
 }
 
+/// The type codegen gives an optional field's name
+/// (`codegen::field_names::declare_optional_name_type`): a `$string` subtype
+/// with a mutable presence flag and an immutable privacy flag.
+pub(crate) fn optional_field_name_type(
+    engine: &wasmtime::Engine,
+    intr: &crate::runtime::intrinsic_types::IntrinsicTypes,
+) -> wasmtime::Result<StructType> {
+    use wasmtime::{FieldType, Finality, Mutability, StorageType};
+    let mut fields: Vec<_> = intr.string.fields().collect();
+    fields.push(FieldType::new(
+        Mutability::Var,
+        StorageType::ValType(ValType::I32),
+    ));
+    fields.push(FieldType::new(
+        Mutability::Const,
+        StorageType::ValType(ValType::I32),
+    ));
+    crate::runtime::gc_singleton::singleton_struct(
+        engine,
+        Finality::Final,
+        Some(intr.string.clone()),
+        fields,
+    )
+}
+
+/// A public optional field's name with `name`'s text, for one instance:
+/// present when `present`, otherwise absent until a store marks it.
+pub(crate) fn optional_field_name(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+    present: bool,
+) -> wasmtime::Result<Val> {
+    let intr = intrinsic_types(&mut *caller)?;
+    let ty = optional_field_name_type(caller.engine(), &intr)?;
+    let name = as_struct(caller, name, "optional field name")?;
+    let values = [
+        name.field(&mut *caller, 0)?,
+        name.field(&mut *caller, 1)?,
+        name.field(&mut *caller, 2)?,
+        Val::I32(i32::from(present)),
+        Val::I32(0),
+    ];
+    let pre = StructRefPre::new(&mut *caller, ty);
+    Ok(Val::AnyRef(Some(
+        StructRef::new(&mut *caller, &pre, &values)?.to_anyref(),
+    )))
+}
+
+/// Mark an optional field's name present, as a store to the field does. A
+/// required name is always present, and an accessor's name has no flag to set.
+pub(crate) fn mark_field_present(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+) -> wasmtime::Result<()> {
+    let marker = as_struct(caller, name, "field name")?;
+    if marker.ty(&*caller)?.fields().count() > 3
+        && matches!(marker.field(&mut *caller, 3)?, Val::I32(0))
+    {
+        marker.set_field(&mut *caller, 3, Val::I32(1))?;
+    }
+    Ok(())
+}
+
+/// Whether `object` has the property `name`, as JavaScript's `in` answers it:
+/// a present data field or an accessor.
+pub(crate) fn has_property(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    name: &str,
+) -> wasmtime::Result<bool> {
+    let key = crate::runtime::host::write_submilli_string_struct(caller, name)?;
+    dynamic::has(caller, object, &Val::AnyRef(Some(key.to_anyref())))
+}
+
 /// `object[name]` as JavaScript reads it: a data field, a getter's result, or
 /// `undefined` when the object has neither.
 pub(crate) async fn read_property(
@@ -599,7 +1060,13 @@ pub(crate) async fn read_property(
     name: &str,
 ) -> wasmtime::Result<Val> {
     let key = crate::runtime::host::write_submilli_string_struct(caller, name)?;
-    dynamic::get(caller, object, &Val::AnyRef(Some(key.to_anyref()))).await
+    dynamic::get_property(
+        caller,
+        object,
+        &Val::AnyRef(Some(key.to_anyref())),
+        dynamic::Visibility::IncludePrivate,
+    )
+    .await
 }
 
 pub(crate) fn field_was_inserted(
@@ -633,11 +1100,26 @@ fn spread_omitted_fields(
 
 fn has_own(caller: &mut Caller<'_, StoreData>, obj: &Val, key: &Val) -> wasmtime::Result<bool> {
     if super::undefined::is_nullish(caller, obj)? {
-        return Err(wasmtime::Error::msg(
-            "Object.hasOwn called on null or undefined",
-        ));
+        // ToObject throws a `TypeError` for `null` and `undefined`.
+        return Err(type_error("Object.hasOwn called on null or undefined"));
     }
     let target = read_string_units(caller, key, FIELD_NAME)?;
+    if "length".encode_utf16().eq(target.iter().copied()) && super::value::is_callable(caller, obj)?
+    {
+        return Ok(!super::closure::length_is_deleted(caller, obj)?);
+    }
+    if super::array::has_template_raw(caller, obj, &target)? {
+        return Ok(true);
+    }
+    let regex_match = intrinsic_types(&mut *caller)?.regex_match_box.clone();
+    if is_a(caller, obj, &regex_match)? {
+        for name in ["index", "input", "groups"] {
+            if name.encode_utf16().eq(target.iter().copied()) {
+                let object = as_struct(caller, obj, "match array")?;
+                return super::regex::match_metadata_present(caller, &object, name);
+            }
+        }
+    }
     if let Some(len) = indexed_len(caller, obj)? {
         let length: Vec<u16> = "length".encode_utf16().collect();
         return Ok(target == length || array_index(&target).is_some_and(|index| index < len));
@@ -650,7 +1132,9 @@ fn has_own(caller: &mut Caller<'_, StoreData>, obj: &Val, key: &Val) -> wasmtime
     };
     let name = names.get(&mut *caller, slot)?;
     let value = values.get(&mut *caller, slot)?;
-    field_is_present(caller, &name, &value)
+    Ok(field_is_present(caller, &name, &value)?
+        && !is_method_slot(caller, &name)?
+        && !is_protocol_slot(caller, &name)?)
 }
 
 /// SameValue on two `f64` bit patterns: any NaN equals any NaN (Wasm arithmetic
@@ -675,11 +1159,19 @@ async fn same_value(
     a: &Val,
     b: &Val,
 ) -> wasmtime::Result<bool> {
-    match (a, b) {
+    let (a_ref, b_ref) = match (a, b) {
         (Val::AnyRef(None), Val::AnyRef(None)) => return Ok(true),
-        (Val::AnyRef(None), _) | (_, Val::AnyRef(None)) => return Ok(false),
-        _ => {}
-    }
+        (Val::AnyRef(Some(_)), Val::AnyRef(None)) | (Val::AnyRef(None), Val::AnyRef(Some(_))) => {
+            return Ok(false);
+        }
+        (Val::AnyRef(Some(a_ref)), Val::AnyRef(Some(b_ref))) => (a_ref, b_ref),
+        // The host signature takes two `(ref null $Object)` operands.
+        _ => {
+            return Err(crate::runtime::host::fatal_host_error(
+                "Object.is: operand is not a reference",
+            ));
+        }
+    };
     // The number arm must run before vtable dispatch: the boxed-number `equals`
     // slot is `===` (`0 === -0`, `NaN !== NaN`), while SameValue distinguishes
     // both.
@@ -687,6 +1179,13 @@ async fn same_value(
     if is_a(caller, a, &boxed_number)? && is_a(caller, b, &boxed_number)? {
         let (a_bits, b_bits) = (boxed_number_bits(caller, a)?, boxed_number_bits(caller, b)?);
         return Ok(same_value_bits(a_bits, b_bits));
+    }
+    if Rooted::ref_eq(&*caller, a_ref, b_ref)? {
+        return Ok(true);
+    }
+    // Objects and arrays are the same value only as one reference.
+    if !compares_by_equals(caller, a)? {
+        return Ok(false);
     }
     match dispatch_vtable_slot(caller, a, 2, std::slice::from_ref(b)).await? {
         Val::I32(v) => Ok(v != 0),
@@ -696,7 +1195,28 @@ async fn same_value(
     }
 }
 
+/// Whether two distinct references to values like `value` can still be the same
+/// value, which their `equals` slot decides: a string, boolean or bigint is a
+/// primitive held behind a reference, and a function coerced to another
+/// signature is wrapped in an adapter that `equals` sees through.
+fn compares_by_equals(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<bool> {
+    let intrinsics = intrinsic_types(&mut *caller)?;
+    let kinds = [
+        &intrinsics.string,
+        &intrinsics.boxed_boolean,
+        &intrinsics.bigint,
+        &intrinsics.closure,
+    ];
+    for ty in kinds {
+        if is_a(caller, value, ty)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
+    delete::install(linker)?;
     dynamic::install(linker)?;
     let engine = linker.engine().clone();
     let intr = build_intrinsic_types(&engine)?;
@@ -750,7 +1270,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 } else {
                     ValType::Ref(RefType::new(
                         false,
-                        HeapType::ConcreteStruct(intr.object_shape.clone()),
+                        HeapType::ConcreteStruct(intr.object.clone()),
                     ))
                 }],
             ),
@@ -781,7 +1301,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
             vec![obj.clone()],
             vec![ValType::Ref(RefType::new(
                 false,
-                HeapType::ConcreteStruct(intr.object_shape.clone()),
+                HeapType::ConcreteStruct(intr.object.clone()),
             ))],
         ),
         |caller, params, results| {
@@ -823,9 +1343,9 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         },
     )?;
 
-    let shape = ValType::Ref(RefType::new(
+    let structural_object = ValType::Ref(RefType::new(
         false,
-        HeapType::ConcreteStruct(intr.object_shape.clone()),
+        HeapType::ConcreteStruct(intr.object.clone()),
     ));
     register_host_fn(
         linker,
@@ -833,7 +1353,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         ctor_key("#spread"),
         ft(
             vec![obj.clone(), obj.clone(), obj.clone(), obj.clone()],
-            vec![shape],
+            vec![structural_object],
         ),
         |caller, params, results| {
             *abi_result(results, 0)? = spread(
@@ -914,6 +1434,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
 }
 
 pub fn declare(defs: &mut PackageDeclaration) {
+    delete::declare(defs);
     dynamic::declare(defs);
     declare_method(
         defs,
@@ -1054,6 +1575,7 @@ fn group_by_params() -> Vec<Param> {
         Param::new(
             "keySelector",
             Type::Function {
+                generics: Default::default(),
                 params: vec![element, Type::Number],
                 optional: 0,
                 ret: Box::new(Type::TypeVar("K".into())),
@@ -1066,8 +1588,11 @@ fn group_by_params() -> Vec<Param> {
 
 fn group_by_output() -> Type {
     Type::Object {
+        more_indexes: Vec::new(),
         fields: std::collections::BTreeMap::new(),
         index: Some(crate::types::IndexSignature {
+            string_keyof_includes_number: false,
+            key: Box::new(crate::Type::String),
             value: Box::new(Type::Array(Box::new(Type::TypeVar("T".into())))),
             readonly: false,
         }),
@@ -1091,8 +1616,11 @@ fn from_entries_input() -> Type {
 
 fn from_entries_output() -> Type {
     Type::Object {
+        more_indexes: Vec::new(),
         fields: std::collections::BTreeMap::new(),
         index: Some(crate::types::IndexSignature {
+            string_keyof_includes_number: false,
+            key: Box::new(crate::Type::String),
             value: Box::new(Type::TypeVar("T".to_string())),
             readonly: false,
         }),
@@ -1114,14 +1642,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Object".to_string(),
             mangled_name: crate::mangle::prelude("Object"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
                         "toString".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1130,9 +1658,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toJson".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1147,6 +1675,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 // and `obj.toJson()` route through the per-shape vtable
                 // (slots 0 / 1). Each user-object shape generates its
                 // own per-type body.
+                call: None,
+                construct: None,
                 dispatch: Dispatch::VTable,
                 doc: doc("/** Universal base type for every object shape. */"),
             },
@@ -1158,40 +1688,40 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "ObjectConstructor".to_string(),
             mangled_name: crate::mangle::prelude("ObjectConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
                         "keys".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("obj", Type::Unknown)],
                             ret: Type::Array(Box::new(Type::String)),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns the object's field names in canonical sorted order (the same order JSON output uses).\n * An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `Error`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns the object's field names in canonical sorted order (the same order JSON output uses).\n * An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                         },
                     ),
                     (
                         "values".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("obj", Type::Unknown)],
                             ret: Type::Array(Box::new(Type::Unknown)),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns the object's field values, aligned with `Object.keys` order. Element types are erased to `unknown` — narrow with `typeof` / `as`.\n * Non-object values yield `[]`; `null` or `undefined` throws a catchable `Error`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`.\n * A string or array lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                         },
                     ),
                     (
                         "entries".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("obj", Type::Unknown)],
                             ret: Type::Array(Box::new(Type::Tuple(vec![
                                 Type::String,
@@ -1199,25 +1729,25 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ].into()))),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns `[name, value]` pairs in canonical sorted key order. Values are erased to `unknown` — narrow with `typeof` / `as`.\n * Non-object values yield `[]`; `null` or `undefined` throws a catchable `Error`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them.\n * A string or array lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                         },
                     ),
-                    ("assign".into(), MethodSig {
-                        optional: false, generics: vec!["T".into()], params: assign_params(),
+                    ("assign".into(), MethodSig { overloads: Vec::new(),
+                        optional: false, generics: crate::GenericParameters::unconstrained(vec!["T".into()]), params: assign_params(),
                         ret: Type::TypeVar("T".into()), predicate: None,
                         doc: doc("/** Copies own enumerable values from sources to the original target, in source order. Nullish sources are ignored. */"),
                     }),
-                    ("groupBy".into(), MethodSig {
-                        optional: false, generics: vec!["K".into(), "T".into()], params: group_by_params(),
+                    ("groupBy".into(), MethodSig { overloads: Vec::new(),
+                        optional: false, generics: crate::GenericParameters::unconstrained(vec!["K".into(), "T".into()]), params: group_by_params(),
                         ret: group_by_output(), predicate: None,
                         doc: doc("/** Groups iterable elements by the callback's property key. The callback receives the element and its index; missing groups read as undefined. */"),
                     }),
                     (
                         "fromEntries".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: vec!["T".to_string()],
+                            generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                             params: vec![Param::new("entries", from_entries_input())],
                             ret: from_entries_output(),
                             predicate: None,
@@ -1228,9 +1758,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "hasOwn".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("obj", Type::Unknown),
                                 Param::new("key", Type::String),
@@ -1238,15 +1768,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Boolean,
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns `true` when `obj` has a field named `key`: an omitted optional field answers `false`, one holding `undefined` answers `true`. Non-object values have no fields; `null` or `undefined` throws a catchable `Error`.\n * @param obj The object to test.\n * @param key The field name.\n */",
+                                "/**\n * Returns `true` when `obj` has a field named `key`: an omitted optional field answers `false`, one holding `undefined` answers `true`. Non-object values have no fields; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to test.\n * @param key The field name.\n */",
                             ),
                         },
                     ),
                     (
                         "is".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("a", Type::Unknown),
                                 Param::new("b", Type::Unknown),
@@ -1254,12 +1784,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Boolean,
                             predicate: None,
                             doc: doc(
-                                "/**\n * SameValue comparison: like `===` but `Object.is(NaN, NaN)` is `true` and `Object.is(0, -0)` is `false`.\n * Object comparison follows the language's structural `===`, not JS reference identity.\n */",
+                                "/**\n * SameValue comparison: like `===` but `Object.is(NaN, NaN)` is `true` and `Object.is(0, -0)` is `false`.\n * Two objects or arrays are the same value only when they are one object, while `===` compares them by structure.\n */",
                             ),
                         },
                     ),
                 ]),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `Object` — the enumeration statics (`keys`/`values`/`entries`/`hasOwn`), `assign`, `fromEntries`, `groupBy` and `is`. Accessed via the global `Object` binding. */",
@@ -1286,7 +1818,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
 
 #[cfg(test)]
 mod tests {
-    use super::same_value_bits;
+    use super::{optional_field_name_type, same_value_bits};
 
     #[test]
     fn same_value_bit_rules() {
@@ -1295,5 +1827,67 @@ mod tests {
         assert!(same_value_bits((-0f64).to_bits(), (-0f64).to_bits()));
         assert!(same_value_bits(1.5f64.to_bits(), 1.5f64.to_bits()));
         assert!(!same_value_bits(1f64.to_bits(), 2f64.to_bits()));
+    }
+
+    /// The host's optional field name must canonically equal the type codegen
+    /// declares, or a guest store would not mark a host-made name present.
+    #[test]
+    fn optional_field_name_type_matches_codegen() {
+        use wasm_encoder::{
+            ConstExpr, ExportKind, ExportSection, GlobalSection, GlobalType, HeapType, Module,
+            RefType, TypeSection, ValType,
+        };
+        let mut config = wasmtime::Config::new();
+        config.wasm_gc(true);
+        config.wasm_function_references(true);
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let intr = crate::runtime::intrinsic_types::build_intrinsic_types(&engine).unwrap();
+        let host = optional_field_name_type(&engine, &intr).unwrap();
+
+        let mut types = TypeSection::new();
+        let intrinsics = crate::codegen::intrinsics::declare_intrinsic_types(&mut types);
+        let mut symbols = crate::codegen::symbol_table::SymbolTable::default();
+        let mut next_type_idx = crate::codegen::intrinsics::INTRINSIC_TYPE_COUNT;
+        crate::codegen::field_names::declare_optional_name_type(
+            &mut types,
+            &mut symbols,
+            &mut next_type_idx,
+            intrinsics,
+        )
+        .unwrap();
+        let name_type = symbols.optional_field_name_type().unwrap();
+        let mut globals = GlobalSection::new();
+        globals.global(
+            GlobalType {
+                val_type: ValType::Ref(RefType {
+                    nullable: true,
+                    heap_type: HeapType::Concrete(name_type),
+                }),
+                mutable: false,
+                shared: false,
+            },
+            &ConstExpr::ref_null(HeapType::Concrete(name_type)),
+        );
+        let mut exports = ExportSection::new();
+        exports.export("name", ExportKind::Global, 0);
+        let mut module = Module::new();
+        module.section(&types);
+        module.section(&globals);
+        module.section(&exports);
+
+        let module = wasmtime::Module::new(&engine, module.finish()).unwrap();
+        let recovered = module
+            .get_export("name")
+            .unwrap()
+            .global()
+            .unwrap()
+            .content()
+            .as_ref()
+            .map(|r| r.heap_type().clone())
+            .unwrap()
+            .as_concrete_struct()
+            .unwrap()
+            .clone();
+        assert!(wasmtime::StructType::eq(&host, &recovered));
     }
 }

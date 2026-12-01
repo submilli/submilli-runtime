@@ -344,8 +344,11 @@ impl VarianceWalk<'_, '_> {
             TypeKind::Interface {
                 generics,
                 methods,
+                call,
+                construct,
                 properties,
                 index,
+                more_indexes,
                 ..
             } => {
                 let bindings: BTreeMap<String, Type> = generics
@@ -353,13 +356,20 @@ impl VarianceWalk<'_, '_> {
                     .cloned()
                     .zip(markers.iter().cloned())
                     .collect();
-                for sig in methods.values() {
-                    self.method(&sig.params, &sig.ret, &bindings);
+                for sig in methods.values().chain(call).chain(construct) {
+                    for sig in sig.signatures() {
+                        let bindings = bindings
+                            .iter()
+                            .filter(|(name, _)| !sig.generics.names.contains(name))
+                            .map(|(name, ty)| (name.clone(), ty.clone()))
+                            .collect();
+                        self.method(&sig.params, &sig.ret, &bindings);
+                    }
                 }
                 for sig in properties.values() {
                     self.substituted(&sig.ty, &bindings, Polarity::Covariant);
                 }
-                if let Some(index) = index {
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     self.substituted(&index.value, &bindings, Polarity::Covariant);
                 }
                 Some(())
@@ -393,7 +403,9 @@ impl VarianceWalk<'_, '_> {
             self.substituted(&field.ty, bindings, Polarity::Covariant);
         }
         for sig in methods.values() {
-            self.method(&sig.params, &sig.ret, bindings);
+            for sig in sig.signatures() {
+                self.method(&sig.params, &sig.ret, bindings);
+            }
         }
         // An accessor is a property: its setter's parameter is the property's
         // type, not a method parameter.
@@ -435,7 +447,7 @@ impl VarianceWalk<'_, '_> {
             }
             Type::Array(inner) | Type::Readonly(inner) => self.walk(inner, polarity),
             Type::Tuple(tuple) => {
-                for item in &tuple.elements {
+                for item in tuple.all_types() {
                     self.walk(item, polarity);
                 }
             }
@@ -444,11 +456,15 @@ impl VarianceWalk<'_, '_> {
                     self.walk(item, polarity);
                 }
             }
-            Type::Object { fields, index } => {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
                 for field in fields.values() {
                     self.walk(&field.ty, polarity);
                 }
-                if let Some(index) = index {
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     self.walk(&index.value, polarity);
                 }
             }

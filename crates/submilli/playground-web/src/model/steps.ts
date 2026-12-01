@@ -33,8 +33,10 @@ export interface Call {
   pkg: PackageLine | null;
   outcome: string | null;
   bytes: number;
-  /** The blueprint's check of it, when one was recorded. */
+  /** The blueprint's check of it, when one was recorded (a refusal if any, else the first). */
   check: Check | null;
+  /** Every blueprint check made inside this call, in order. */
+  checks: Check[];
 }
 
 /** A decision as its event recorded it: `ref` is `<run>.<n>`. */
@@ -94,7 +96,7 @@ export function readSession(events: StoredEvent[]): Session {
     const list = (calls[run] ||= []);
     let c = list.find((x) => x.index === index);
     if (!c) {
-      c = { run, index, caller: "", capability: "", line: null, pkg: null, outcome: null, bytes: 0, check: null };
+      c = { run, index, caller: "", capability: "", line: null, pkg: null, outcome: null, bytes: 0, check: null, checks: [] };
       list.push(c);
       list.sort((x, y) => x.index - y.index);
     }
@@ -156,12 +158,15 @@ export function readSession(events: StoredEvent[]): Session {
     } else if (ev.kind === "decision" && e.decision !== undefined) {
       const record = ev.record as { call_index?: number; caller?: string; capability?: string; action?: string } | undefined;
       if (record && record.call_index !== undefined) {
-        callOf(run, record.call_index).check = {
+        const check: Check = {
           ref: run + "." + e.decision,
           caller: record.caller || "",
           capability: record.capability || "",
           allowed: record.action !== "deny",
         };
+        const c = callOf(run, record.call_index);
+        c.checks.push(check);
+        c.check = c.checks.find((k) => !k.allowed) ?? c.checks[0];
       }
     } else if (ev.kind === "run-finished") {
       finished[run] = typeof ev.error === "string" ? { error: ev.error } : {};

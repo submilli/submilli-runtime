@@ -222,7 +222,7 @@ impl ContentPath {
 
     /// Refuse special files without waiting for a FIFO writer. The descriptor check
     /// also covers a regular path replaced between metadata inspection and open.
-    pub(crate) fn open_regular(&self) -> Result<(File, Metadata), ContainError> {
+    pub fn open_regular(&self) -> Result<(File, Metadata), ContainError> {
         require_regular_file(&self.metadata()?)?;
         let mut options = OpenOptions::new();
         options.read(true).nonblock(true);
@@ -313,8 +313,13 @@ impl ContentPath {
         if self.is_existing_dir() {
             return Ok(());
         }
-        self.check_mutation(false)?;
+        self.check_directory_creation()?;
         Ok(self.dir.create_dir_all(&self.rel)?)
+    }
+
+    /// Validate creation before a durable backend records its mutation intent.
+    pub fn check_directory_creation(&self) -> Result<(), ContainError> {
+        self.check_mutation(false)
     }
 
     pub fn open_dir(&self) -> Result<Dir, ContainError> {

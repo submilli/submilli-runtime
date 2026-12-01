@@ -14,14 +14,14 @@ use std::sync::Arc;
 
 use interpreter::runtime::fs::{ContainError, ContentPath, guest_normalize, resolve_content};
 use interpreter::runtime::security::AuditDecision;
-use interpreter::runtime::{CallSite, CheckOutcome, EntryPath, SecurityCheck, Vfs};
+use interpreter::runtime::{CallSite, CheckOutcome, EntryPath, SecurityCheck, Vfs, denial_reason};
 use interpreter::stdlib::fs::handles::kind_of;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::{Extension, ToolCallContext};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Content, ErrorCode, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerInfo, Tool,
+    CallToolRequestParams, CallToolResult, ErrorCode, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerInfo, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, schemars, tool, tool_router};
@@ -53,8 +53,8 @@ struct ExecuteArgs {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct PackageDocsArgs {
-    /// Package name, e.g. `submilli:crypto`.
-    name: String,
+    /// Package or built-in names to read before writing the program.
+    names: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -140,9 +140,13 @@ struct BuiltinsDocsArgs {
     names: Vec<String>,
 }
 
-/// The `{ result, console, error }` shape of `execute`.
+/// The `{ run, result, console, error }` shape of `execute`.
 #[derive(Serialize)]
 struct ExecuteOutput {
+    /// The run's number, as the developer's page and CLI name it; absent when the run
+    /// wasn't recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<u64>,
     result: Option<String>,
     console: Vec<String>,
     error: Option<ExecuteError>,
@@ -332,6 +336,7 @@ impl SubmilliMcp {
         }
         with_execution_id(
             structured_result(ExecuteOutput {
+                run: output.run_number,
                 result: response.result,
                 console: response.console,
                 error: response.error,
@@ -354,17 +359,10 @@ impl SubmilliMcp {
                     .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
                 Ok(CallToolResult::structured(value))
             }
-            Ok(Some(LastRun::TooLarge { bytes, limit, .. })) => Err(ErrorData::invalid_request(
-                format!(
-                    "the last run's output ({bytes} bytes) is over the retained limit \
-                     ({limit} bytes)"
-                ),
-                None,
-            )),
-            Ok(None) => Err(ErrorData::invalid_request(
-                "no previous run in this session",
-                None,
-            )),
+            Ok(Some(LastRun::TooLarge { bytes, limit, .. })) => {
+                tool_failure(ToolError::last_run_too_large(bytes, limit))
+            }
+            Ok(None) => tool_failure(ToolError::no_previous_run()),
             Err(_) => Err(ErrorData::internal_error(
                 "last-run storage unavailable",
                 None,
@@ -378,25 +376,31 @@ impl SubmilliMcp {
         &self,
         Parameters(args): Parameters<PackageDocsArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let lookup = match self.shared.blueprint(&self.blueprint_name).await {
-            Some(applied) => {
+        let mut results = Vec::new();
+        if let Some(applied) = self.shared.blueprint(&self.blueprint_name).await {
+            for name in &args.names {
                 self.shared
                     .run
-                    .refresh_package_discovery(&applied.blueprint, Some(&args.name))
+                    .refresh_package_discovery(&applied.blueprint, Some(name))
                     .await
                     .map_err(|message| ErrorData::internal_error(message, None))?;
-                let catalog = self.catalog(&applied.blueprint).await?;
-                let scope = self.docs_scope(&applied.blueprint);
-                packages::lookup_with_blueprint(&args.name, &catalog, &scope)
             }
-            None => packages::lookup(&args.name),
-        };
-        if let Some(markdown) = packages::docs_markdown(&lookup) {
-            Ok(CallToolResult::success(vec![Content::text(markdown)]))
+            let catalog = self.catalog(&applied.blueprint).await?;
+            let scope = self.docs_scope(&applied.blueprint);
+            for name in &args.names {
+                results.push(packages::batch_docs_entry(
+                    name,
+                    packages::lookup_with_blueprint(name, &catalog, &scope),
+                ));
+            }
         } else {
-            let value = packages::docs_json(&args.name, lookup);
-            Ok(CallToolResult::structured(value))
+            for name in &args.names {
+                results.push(packages::batch_docs_entry(name, packages::lookup(name)));
+            }
         }
+        Ok(CallToolResult::structured(
+            serde_json::json!({ "results": results }),
+        ))
     }
 
     // Description is served from `submilli_shared::prompt::tools` via `list_tools`.
@@ -487,7 +491,7 @@ impl SubmilliMcp {
             &args.path,
             None,
         ) {
-            return file_tool_failure(refused);
+            return tool_failure(refused);
         }
         let vfs = self
             .acquire_vfs(&applied.blueprint, session_id.as_deref(), &variables)
@@ -502,7 +506,7 @@ impl SubmilliMcp {
             .and_then(|resolved| read_window(&args.path, &resolved, offset, limit));
         match read {
             Ok(output) => structured_result(output),
-            Err(error) => file_tool_failure(FileToolError::file(&args.path, error)),
+            Err(error) => tool_failure(ToolError::file(&args.path, error)),
         }
     }
 
@@ -540,7 +544,7 @@ impl SubmilliMcp {
             dir,
             Some(recursive),
         ) {
-            return file_tool_failure(refused);
+            return tool_failure(refused);
         }
         let vfs = self
             .acquire_vfs(&applied.blueprint, session_id.as_deref(), &variables)
@@ -555,7 +559,7 @@ impl SubmilliMcp {
         });
         let (mut entries, truncated) = match listed {
             Ok(listed) => listed,
-            Err(error) => return file_tool_failure(FileToolError::file(dir, error)),
+            Err(error) => return tool_failure(ToolError::file(dir, error)),
         };
         entries.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -605,7 +609,7 @@ impl SubmilliMcp {
         tool: FileTool<'_>,
         path: &str,
         recursive: Option<bool>,
-    ) -> Result<(), FileToolError> {
+    ) -> Result<(), ToolError> {
         let capability = tool.capability;
         let blueprint = &applied.blueprint;
         let mut context = serde_json::Map::new();
@@ -617,9 +621,8 @@ impl SubmilliMcp {
         let config = blueprint
             .vfs
             .resolve(&variables)
-            .map_err(|error| FileToolError::denied(capability, &error.to_string()))?;
-        guest_normalize(config.cwd(), path)
-            .map_err(|error| FileToolError::file(path, error.into()))?;
+            .map_err(|error| ToolError::denied(capability, &error.to_string()))?;
+        guest_normalize(config.cwd(), path).map_err(|error| ToolError::file(path, error.into()))?;
         let recording = self.file_tool_recording(parts, applied, &variables, tool.name);
         let log = recording.as_ref().map(Recording::log);
         let policy: Arc<dyn SecurityCheck> = Arc::new(PolicyCheck::with_variables(
@@ -639,6 +642,12 @@ impl SubmilliMcp {
         let (allowed, rule, refusal) = match outcome {
             CheckOutcome::Allow { rule } => (true, rule, None),
             CheckOutcome::Deny { reason, rule } => (false, rule, Some(reason)),
+            // A file tool cannot wait for an approver, so it denies as a deny rule would.
+            CheckOutcome::Ask { rule, .. } => (
+                false,
+                Some(rule.index),
+                Some(denial_reason("main", capability, audit_context.as_ref())),
+            ),
             _ => (false, None, Some("unrecognized policy outcome".to_string())),
         };
         if let (Some(recording), Some(log), Some((marker, ticket))) = (recording, log, call) {
@@ -661,7 +670,7 @@ impl SubmilliMcp {
         }
         match refusal {
             None => Ok(()),
-            Some(reason) => Err(FileToolError::denied(capability, &reason)),
+            Some(reason) => Err(ToolError::denied(capability, &reason)),
         }
     }
 
@@ -757,7 +766,7 @@ fn finish_file_tool_run(
         dispatched: true,
         error: refusal.map(|reason| ExecuteError {
             kind: ErrorKind::PermissionDenied,
-            message: FileToolError::denied(capability, reason).message,
+            message: ToolError::denied(capability, reason).message,
             diagnostics: Vec::new(),
             denial: Some(DenialDetails {
                 caller: "main".into(),
@@ -767,6 +776,7 @@ fn finish_file_tool_run(
         }),
         result: None,
         console: String::new(),
+        cost: None,
         usage: interpreter::runtime::limits::ExecutionUsage::default(),
         log: log.finish(),
         mcp_catalog: None,
@@ -774,49 +784,68 @@ fn finish_file_tool_run(
     });
 }
 
-/// A file tool call that failed for this call alone: a denial, a missing file, a
-/// path outside the VFS. It is answered as an `isError` result the model reads,
-/// carrying a `{ kind, message }` error like the one `execute` reports, because
-/// clients such as `langchain-mcp-adapters` raise on a JSON-RPC error and end the
-/// agent run. JSON-RPC errors stay for protocol problems.
+/// A tool call that failed for this call alone: a denial, a missing file, a path
+/// outside the VFS, no last run to return. It is answered as an `isError` result
+/// the model reads, carrying a `{ kind, message }` error like the one `execute`
+/// reports, because clients such as `langchain-mcp-adapters` raise on a JSON-RPC
+/// error and end the agent run. JSON-RPC errors stay for protocol problems.
 #[derive(Serialize)]
-struct FileToolError {
-    kind: FileToolErrorKind,
+struct ToolError {
+    kind: ToolErrorKind,
     message: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-enum FileToolErrorKind {
+enum ToolErrorKind {
     PermissionDenied,
     FileError,
+    NoPreviousRun,
+    LastRunTooLarge,
 }
 
-impl FileToolError {
+impl ToolError {
     fn denied(capability: &str, reason: &str) -> Self {
         Self {
-            kind: FileToolErrorKind::PermissionDenied,
+            kind: ToolErrorKind::PermissionDenied,
             message: format!("permission denied: caller=main capability={capability}: {reason}"),
         }
     }
 
     fn file(path: &str, error: ContainError) -> Self {
         Self {
-            kind: FileToolErrorKind::FileError,
+            kind: ToolErrorKind::FileError,
             message: format!("{path}: {error}"),
+        }
+    }
+
+    fn no_previous_run() -> Self {
+        Self {
+            kind: ToolErrorKind::NoPreviousRun,
+            message: "no previous run in this session".to_string(),
+        }
+    }
+
+    fn last_run_too_large(bytes: u64, limit: u64) -> Self {
+        Self {
+            kind: ToolErrorKind::LastRunTooLarge,
+            message: format!(
+                "the last run's output ({bytes} bytes) is over the retained limit \
+                 ({limit} bytes)"
+            ),
         }
     }
 }
 
-/// The `{ error }` result a failed file tool call answers with.
+/// The `{ error }` result a failed tool call answers with.
 #[derive(Serialize)]
-struct FileToolErrorOutput {
-    error: FileToolError,
+struct ToolErrorOutput {
+    error: ToolError,
 }
 
-fn file_tool_failure(error: FileToolError) -> Result<CallToolResult, ErrorData> {
+fn tool_failure(error: ToolError) -> Result<CallToolResult, ErrorData> {
     Ok(CallToolResult::structured_error(tool_value(
-        FileToolErrorOutput { error },
+        ToolErrorOutput { error },
     )?))
 }
 

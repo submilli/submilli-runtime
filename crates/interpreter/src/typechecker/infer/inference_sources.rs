@@ -379,10 +379,15 @@ impl<'a> Inferer<'a> {
         };
         Some(FieldTypes {
             named,
-            index: self
-                .resolver()
-                .index_signature(ty)
-                .map(|index| *index.value),
+            index: {
+                let values: Vec<Type> = self
+                    .resolver()
+                    .index_signatures(ty)
+                    .into_iter()
+                    .map(|index| *index.value)
+                    .collect();
+                (!values.is_empty()).then(|| Type::union(values))
+            },
         })
     }
 
@@ -519,7 +524,7 @@ fn is_bare(ty: &Type, type_params: &[String]) -> bool {
 fn element_type(param: &Type, index: usize) -> Option<&Type> {
     match param {
         Type::Array(element) => Some(element),
-        Type::Tuple(elements) => elements.get(index),
+        Type::Tuple(elements) => elements.fixed_element(index),
         _ => None,
     }
 }

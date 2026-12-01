@@ -751,23 +751,33 @@ pub(super) fn prelude_key(iface: &str, method: &str) -> MangledName {
 pub(super) fn reg_plain_from(
     linker: &mut Linker<StoreData>,
     engine: &wasmtime::Engine,
-    string: &ValType,
     obj: &ValType,
     ctor_iface: &str,
-    label: &'static str,
-    op: fn(&str, &mut Caller<'_, StoreData>) -> wasmtime::Result<Val>,
+    convert: super::like::PlainConverter,
 ) -> wasmtime::Result<()> {
     register_host_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key(ctor_iface, "from"),
-        FuncType::new(engine, [string.clone()], [obj.clone()]),
+        FuncType::new(engine, [obj.clone(), obj.clone()], [obj.clone()]),
         move |caller, params, results| {
-            let s = read_string_arg(caller, abi_arg(params, 0)?, label)?;
-            *abi_result(results, 0)? = op(&s, caller)?;
+            *abi_result(results, 0)? =
+                convert(caller, abi_arg(params, 0)?, Some(*abi_arg(params, 1)?))?;
             Ok(())
         },
-    )
+    )?;
+
+    register_host_fn(
+        linker,
+        crate::runtime::prelude::MODULE_NAME,
+        prelude_key(ctor_iface, "fromJson"),
+        FuncType::new(engine, [obj.clone()], [obj.clone()]),
+        move |caller, params, results| {
+            *abi_result(results, 0)? = convert(caller, abi_arg(params, 0)?, None)?;
+            Ok(())
+        },
+    )?;
+    Ok(())
 }
 
 pub(super) fn reg_plain_string(
@@ -801,6 +811,7 @@ pub(super) fn reg_plain_equals(
     obj: &ValType,
     iface: &str,
     op: PlainEquals,
+    convert: super::like::PlainConverter,
 ) -> wasmtime::Result<()> {
     let label = format!("{iface}.equals");
     register_host_fn(
@@ -810,7 +821,8 @@ pub(super) fn reg_plain_equals(
         FuncType::new(engine, [obj.clone(), obj.clone()], [ValType::I32]),
         move |caller, params, results| {
             let a = as_struct_val(caller, abi_arg(params, 0)?, &label)?;
-            let b = as_struct_val(caller, abi_arg(params, 1)?, &label)?;
+            let b = convert(caller, abi_arg(params, 1)?, None)?;
+            let b = as_struct_val(caller, &b, &label)?;
             *abi_result(results, 0)? = Val::I32(op(caller, a, b)? as i32);
             Ok(())
         },
@@ -823,6 +835,7 @@ pub(super) fn reg_plain_compare(
     obj: &ValType,
     ctor_iface: &str,
     fields: &'static [u32],
+    convert: super::like::PlainConverter,
 ) -> wasmtime::Result<()> {
     let label = format!("{ctor_iface}.compare");
     register_host_fn(
@@ -831,8 +844,10 @@ pub(super) fn reg_plain_compare(
         prelude_key(ctor_iface, "compare"),
         FuncType::new(engine, [obj.clone(), obj.clone()], [ValType::F64]),
         move |caller, params, results| {
-            let a = as_struct_val(caller, abi_arg(params, 0)?, &label)?;
-            let b = as_struct_val(caller, abi_arg(params, 1)?, &label)?;
+            let a = convert(caller, abi_arg(params, 0)?, None)?;
+            let a = as_struct_val(caller, &a, &label)?;
+            let b = convert(caller, abi_arg(params, 1)?, None)?;
+            let b = as_struct_val(caller, &b, &label)?;
             let mut ord = 0;
             for &field in fields {
                 let av = st_i32(caller, a, field, &label)?;
@@ -1002,7 +1017,68 @@ pub(super) fn reg_plain_month_code_getter(
     )
 }
 
-fn temporal_abi<'a>(caller: &'a Caller<'_, StoreData>) -> wasmtime::Result<&'a TemporalAbi> {
+/// The prelude interface of a Temporal value (`Temporal#PlainDate`), told
+/// apart by its vtable, as classes of one layout share a struct type.
+pub(crate) fn temporal_interface(
+    caller: &mut Caller<'_, StoreData>,
+    object: &wasmtime::Rooted<StructRef>,
+) -> wasmtime::Result<Option<MangledName>> {
+    let Some(abi) = caller
+        .data()
+        .host_abi
+        .as_ref()
+        .map(|abi| abi.temporal.clone())
+    else {
+        return Ok(None);
+    };
+    let classes = [
+        (&abi.instant, &abi.instant_vtable, "Instant"),
+        (&abi.duration, &abi.duration_vtable, "Duration"),
+        (
+            &abi.zoned_date_time,
+            &abi.zoned_date_time_vtable,
+            "ZonedDateTime",
+        ),
+        (&abi.plain_date, &abi.plain_date_vtable, "PlainDate"),
+        (&abi.plain_time, &abi.plain_time_vtable, "PlainTime"),
+        (
+            &abi.plain_date_time,
+            &abi.plain_date_time_vtable,
+            "PlainDateTime",
+        ),
+        (
+            &abi.plain_year_month,
+            &abi.plain_year_month_vtable,
+            "PlainYearMonth",
+        ),
+        (
+            &abi.plain_month_day,
+            &abi.plain_month_day_vtable,
+            "PlainMonthDay",
+        ),
+    ];
+    for (ty, vtable, name) in classes {
+        if !object.matches_ty(&*caller, ty)? {
+            continue;
+        }
+        let (Val::AnyRef(Some(actual)), Val::AnyRef(Some(expected))) =
+            (object.field(&mut *caller, 0)?, vtable.get(&mut *caller))
+        else {
+            continue;
+        };
+        if wasmtime::Rooted::ref_eq(&*caller, &actual, &expected)? {
+            return Ok(Some(crate::mangle::extend(
+                &crate::mangle::prelude("Temporal"),
+                name,
+            )));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn temporal_abi<'a>(
+    caller: &'a Caller<'_, StoreData>,
+) -> wasmtime::Result<&'a TemporalAbi> {
     caller
         .data()
         .host_abi
@@ -1363,6 +1439,11 @@ pub(super) fn read_duration_like(
     intr: &IntrinsicTypes,
     label: &str,
 ) -> wasmtime::Result<Span> {
+    if crate::runtime::prelude::collection::is_a(caller, val, &intr.string)? {
+        let text = read_string_arg(caller, val, label)?;
+        crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::PARSE, text.len() as u64)?;
+        return super::duration::parse(&text).map_err(crate::runtime::host::range_error);
+    }
     if let Val::AnyRef(Some(any)) = val
         && let Some(st) = any.as_struct(&mut *caller)?
         && st.matches_ty(&*caller, &intr.temporal_duration)?
@@ -1432,7 +1513,7 @@ pub(super) const DURATION_FIELD_NAMES: [&str; 10] = [
     "nanoseconds",
 ];
 
-fn object_field(
+pub(super) fn object_field(
     caller: &mut Caller<'_, StoreData>,
     obj: &Val,
     name: &str,
@@ -1550,7 +1631,7 @@ pub(super) fn object_diff_options(
     })
 }
 
-fn object_f64_field(
+pub(super) fn object_f64_field(
     caller: &mut Caller<'_, StoreData>,
     obj: &Val,
     name: &str,
@@ -1618,6 +1699,7 @@ pub(super) fn object_shape_type(optional_numbers: &[&str]) -> Type {
         .collect();
     Type::Object {
         index: None,
+        more_indexes: Vec::new(),
         fields,
     }
 }
@@ -1636,7 +1718,8 @@ pub(super) fn declare_direct_fn(
             mangled_name,
             declaration_span: DiagSpan::at(crate::FileId::TEMPORAL),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params,
                 ret,
                 type_predicate: None,
@@ -1707,7 +1790,7 @@ where
     T::try_from(value).map_err(|_| range_error())
 }
 
-fn h_m_s_ns_time(
+pub(super) fn h_m_s_ns_time(
     hour: i64,
     minute: i64,
     second: i64,
@@ -2039,32 +2122,12 @@ pub(super) enum Anchor {
 pub(super) fn object_relative_to(
     caller: &mut Caller<'_, StoreData>,
     options: &Val,
-    label: &'static str,
+    _label: &'static str,
 ) -> wasmtime::Result<Option<Anchor>> {
     let Some(value) = object_field(caller, options, "relativeTo")? else {
         return Ok(None);
     };
-    let Val::AnyRef(Some(any)) = value else {
-        wasmtime::bail!("Temporal.{label}: relativeTo must be a PlainDate or ZonedDateTime");
-    };
-    let Some(st) = any.as_struct(&mut *caller)? else {
-        wasmtime::bail!("Temporal.{label}: relativeTo must be a PlainDate or ZonedDateTime");
-    };
-    let (plain_date, zoned_date_time) = {
-        let abi = temporal_abi(caller)?;
-        (abi.plain_date.clone(), abi.zoned_date_time.clone())
-    };
-    if st.matches_ty(&*caller, &plain_date)? {
-        return plain_date_from_struct(caller, st, label)
-            .map(Anchor::Date)
-            .map(Some);
-    }
-    if st.matches_ty(&*caller, &zoned_date_time)? {
-        return zoned_date_time_from_struct(caller, st, label)
-            .map(Anchor::Zoned)
-            .map(Some);
-    }
-    wasmtime::bail!("Temporal.{label}: relativeTo must be a PlainDate or ZonedDateTime")
+    super::like::relative_to(caller, &value).map(Some)
 }
 
 pub(super) fn read_f64(v: &Val, name: &str) -> wasmtime::Result<f64> {
@@ -2409,17 +2472,19 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     // (`add`/`subtract` on Instant, Duration, ZonedDateTime). Accepting the
     // `DurationFields` options bag alongside a constructed `Duration` mirrors
     // the Temporal proposal's DurationLike rule; the prelude wrapper normalizes
-    // a bag into a `Duration` via `DurationConstructor#new` (see
+    // a bag into a `Duration` via the `DurationConstructor` construct signature (see
     // `emit_coerce_duration_arg` in temporal.rs).
     let temporal_duration_like_ref = || {
         Type::union(vec![
+            Type::String,
             temporal_duration_ref(),
             temporal_duration_fields_ref(),
         ])
     };
     let temporal_to_json_sig = || MethodSig {
+        overloads: Vec::new(),
         optional: false,
-        generics: Vec::new(),
+        generics: Default::default(),
         params: Vec::new(),
         ret: Type::String,
         predicate: None,
@@ -2427,8 +2492,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     };
     let temporal_plain_date_ref = || temporal_ref("PlainDate");
     // `relativeTo` anchors calendar-aware Duration operations.
-    let temporal_relative_to_ref =
-        || Type::union(vec![temporal_plain_date_ref(), temporal_zdt_ref()]);
+    let temporal_relative_to_ref = || {
+        Type::union(vec![
+            super::like::like_type("PlainDate"),
+            super::like::like_type("ZonedDateTime"),
+        ])
+    };
     let temporal_round_options_ref = || temporal_ref("DurationRoundOptions");
     let temporal_instant_round_options_ref = || temporal_ref("InstantRoundOptions");
     let temporal_zdt_round_options_ref = || temporal_ref("ZonedDateTimeRoundOptions");
@@ -2454,14 +2523,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Temporal.Instant".to_string(),
             mangled_name: crate::mangle::extend(&temporal_prefix, "Instant"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
                         "add".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("d", temporal_duration_like_ref())],
                             ret: temporal_instant_ref(),
                             predicate: None,
@@ -2470,9 +2539,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "subtract".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("d", temporal_duration_like_ref())],
                             ret: temporal_instant_ref(),
                             predicate: None,
@@ -2481,11 +2550,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "until".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
-                                Param::new("other", temporal_instant_ref()),
+                                Param::new("other", super::like::like_type("Instant")),
                                 Param::with_default(
                                     "options",
                                     temporal_since_until_options_ref(),
@@ -2499,11 +2568,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "since".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
-                                Param::new("other", temporal_instant_ref()),
+                                Param::new("other", super::like::like_type("Instant")),
                                 Param::with_default(
                                     "options",
                                     temporal_since_until_options_ref(),
@@ -2517,9 +2586,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "round".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "roundTo",
                                 Type::union(vec![
@@ -2536,10 +2605,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toZonedDateTimeISO".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("tz", Type::String)],
+                            generics: Default::default(),
+                            params: vec![Param::new("tz", super::like::like_type("TimeZone"))],
                             ret: temporal_zdt_ref(),
                             predicate: None,
                             doc: doc("/** Project this Instant onto the IANA time zone `tz`. Throws on unknown zone id. */"),
@@ -2547,9 +2616,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toString".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -2561,10 +2630,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ("toJSON".to_string(), temporal_to_json_sig()),
                     (
                         "equals".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("other", temporal_instant_ref())],
+                            generics: Default::default(),
+                            params: vec![Param::new("other", super::like::like_type("Instant"))],
                             ret: Type::Boolean,
                             predicate: None,
                             doc: doc("/** `true` if `this` and `other` refer to the same instant. */"),
@@ -2593,6 +2662,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         },
                     ),
                 ]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc(
                     "/** A point in time, to nanosecond precision. Independent of any calendar or time zone — see `ZonedDateTime` for wall-clock fields. */",
@@ -2606,15 +2677,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Temporal.InstantConstructor".to_string(),
             mangled_name: crate::mangle::extend(&temporal_prefix, "InstantConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
                         "from".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("iso", Type::String)],
+                            generics: Default::default(),
+                            params: vec![Param::new("item", super::like::like_type("Instant"))],
                             ret: temporal_instant_ref(),
                             predicate: None,
                             doc: doc(
@@ -2624,9 +2695,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "fromEpochMilliseconds".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("ms", Type::Number)],
                             ret: temporal_instant_ref(),
                             predicate: None,
@@ -2635,9 +2706,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "fromEpochNanoseconds".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("ns", Type::BigInt)],
                             ret: temporal_instant_ref(),
                             predicate: None,
@@ -2648,12 +2719,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "compare".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
-                                Param::new("a", temporal_instant_ref()),
-                                Param::new("b", temporal_instant_ref()),
+                                Param::new("a", super::like::like_type("Instant")),
+                                Param::new("b", super::like::like_type("Instant")),
                             ],
                             ret: Type::Number,
                             predicate: None,
@@ -2664,6 +2735,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                 ]),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `Temporal.Instant`. Accessed via the global `Temporal.Instant` binding. */",
@@ -2704,8 +2777,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Temporal.DurationFields".to_string(),
             mangled_name: crate::mangle::extend(&temporal_prefix, "DurationFields"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::new(),
                 properties: BTreeMap::from([
                     ("years".to_string(), dur_field_prop("/** Calendar years. */")),
@@ -2719,6 +2792,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ("microseconds".to_string(), dur_field_prop("/** Microseconds. */")),
                     ("nanoseconds".to_string(), dur_field_prop("/** Nanoseconds. */")),
                 ]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::VTable,
                 doc: doc(
                     "/** Options bag for `new Temporal.Duration({...})`. Every field is optional and defaults to 0. */",
@@ -2737,13 +2812,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     name: format!("Temporal.{local}"),
                     mangled_name: crate::mangle::extend(&temporal_prefix, local),
                     declaration_span: Span::at(crate::FileId::PRELUDE),
-                    kind: TypeKind::Interface { index: None,
-                        generics: Vec::new(),
+                    kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                        generics: Default::default(),
                         methods: BTreeMap::new(),
                         properties: names
                             .iter()
                             .map(|n| ((*n).to_string(), dur_field_prop("/** Optional field; omitted fields keep the receiver's value. */")))
                             .collect(),
+                        call: None,
+                        construct: None,
                         dispatch: Dispatch::VTable,
                         doc: doc(
                             "/** Partial fields bag for `with(...)`. Every field is optional. */",
@@ -2803,8 +2880,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     mangled_name: crate::mangle::extend(&temporal_prefix, local),
                     declaration_span: Span::at(crate::FileId::PRELUDE),
                     kind: TypeKind::Interface {
+                        extends: Vec::new(),
                         index: None,
-                        generics: Vec::new(),
+                        more_indexes: Vec::new(),
+                        generics: Default::default(),
                         methods: BTreeMap::new(),
                         properties: BTreeMap::from([(
                             field.to_string(),
@@ -2816,6 +2895,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 doc: doc(field_doc),
                             },
                         )]),
+                        call: None,
+                        construct: None,
                         dispatch: Dispatch::VTable,
                         doc: doc("/** The field that completes this value into a `PlainDate`. */"),
                     },
@@ -2840,14 +2921,16 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 mangled_name: crate::mangle::extend(&temporal_prefix, "PlainDateToZonedOptions"),
                 declaration_span: Span::at(crate::FileId::PRELUDE),
                 kind: TypeKind::Interface {
+                    extends: Vec::new(),
                     index: None,
-                    generics: Vec::new(),
+                    more_indexes: Vec::new(),
+                    generics: Default::default(),
                     methods: BTreeMap::new(),
                     properties: BTreeMap::from([
                         (
                             "timeZone".to_string(),
                             PropertySig {
-                                ty: Type::String,
+                                ty: super::like::like_type("TimeZone"),
                                 readonly: true,
                                 intrinsic: false,
                                 optional: false,
@@ -2857,7 +2940,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         (
                             "plainTime".to_string(),
                             PropertySig {
-                                ty: temporal_ref("PlainTime"),
+                                ty: super::like::like_type("PlainTime"),
                                 readonly: true,
                                 intrinsic: false,
                                 optional: true,
@@ -2867,6 +2950,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             },
                         ),
                     ]),
+                    call: None,
+                    construct: None,
                     dispatch: Dispatch::VTable,
                     doc: doc("/** Options for `PlainDate.toZonedDateTime`. */"),
                 },
@@ -2894,10 +2979,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         mangled_name: crate::mangle::extend(&temporal_prefix, name),
         declaration_span: Span::at(FileId::PRELUDE),
         kind: TypeKind::Interface {
+            extends: Vec::new(),
             index: None,
-            generics: Vec::new(),
+            more_indexes: Vec::new(),
+            generics: Default::default(),
             methods: BTreeMap::new(),
             properties,
+            call: None,
+            construct: None,
             dispatch: Dispatch::VTable,
             doc: doc(doc_text),
         },
@@ -3055,14 +3144,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Temporal.Duration".to_string(),
             mangled_name: crate::mangle::extend(&temporal_prefix, "Duration"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
                         "add".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("d", temporal_duration_like_ref())],
                             ret: temporal_duration_ref(),
                             predicate: None,
@@ -3071,9 +3160,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "subtract".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("d", temporal_duration_like_ref())],
                             ret: temporal_duration_ref(),
                             predicate: None,
@@ -3082,9 +3171,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "negated".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: temporal_duration_ref(),
                             predicate: None,
@@ -3093,9 +3182,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "total".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "totalOf",
                                 Type::union(vec![Type::String, temporal_total_options_ref()]),
@@ -3109,9 +3198,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "round".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "roundTo",
                                 Type::union(vec![
@@ -3128,9 +3217,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toString".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "options",
                                 temporal_ref("DurationToStringOptions"),
@@ -3144,10 +3233,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ("toJSON".to_string(), temporal_to_json_sig()),
                     (
                         "with".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("fields", temporal_duration_like_ref())],
+                            generics: Default::default(),
+                            params: vec![Param::new("fields", Type::union(vec![temporal_duration_ref(), temporal_duration_fields_ref()]))],
                             ret: temporal_duration_ref(),
                             predicate: None,
                             doc: doc(
@@ -3157,9 +3246,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "abs".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: temporal_duration_ref(),
                             predicate: None,
@@ -3199,6 +3288,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         },
                     ),
                 ]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc(
                     "/** A span of time, expressed as separate calendar (`years`/`months`/`weeks`/`days`) and time (`hours`/…/`nanoseconds`) unit slots. Field reads return the literal slot value — use `total(unit)` for the computed total. */",
@@ -3212,27 +3303,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Temporal.DurationConstructor".to_string(),
             mangled_name: crate::mangle::extend(&temporal_prefix, "DurationConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
-                        "new".to_string(),
-                        MethodSig {
-                            optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("fields", temporal_duration_fields_ref())],
-                            ret: temporal_duration_ref(),
-                            predicate: None,
-                            doc: doc(
-                                "/** Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). Every field defaults to 0. */",
-                            ),
-                        },
-                    ),
-                    (
                         "from".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "item",
                                 Type::union(vec![
@@ -3250,9 +3328,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "compare".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("a", temporal_duration_like_ref()),
                                 Param::new("b", temporal_duration_like_ref()),
@@ -3271,6 +3349,17 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                 ]),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: Some(MethodSig { overloads: Vec::new(),
+                            optional: false,
+                            generics: Default::default(),
+                            params: vec![Param::new("fields", temporal_duration_fields_ref())],
+                            ret: temporal_duration_ref(),
+                            predicate: None,
+                            doc: doc(
+                                "/** Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). Every field defaults to 0. */",
+                            ),
+                        }),
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `Temporal.Duration`. Accessed via the global `Temporal.Duration` binding. */",
@@ -3304,14 +3393,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Temporal.ZonedDateTime".to_string(),
             mangled_name: crate::mangle::extend(&temporal_prefix, "ZonedDateTime"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
                         "add".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("d", temporal_duration_like_ref())],
                             ret: temporal_zdt_ref(),
                             predicate: None,
@@ -3322,9 +3411,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "subtract".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("d", temporal_duration_like_ref())],
                             ret: temporal_zdt_ref(),
                             predicate: None,
@@ -3333,11 +3422,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "until".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
-                                Param::new("other", temporal_zdt_ref()),
+                                Param::new("other", super::like::like_type("ZonedDateTime")),
                                 Param::with_default(
                                     "options",
                                     temporal_since_until_options_ref(),
@@ -3351,11 +3440,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "since".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
-                                Param::new("other", temporal_zdt_ref()),
+                                Param::new("other", super::like::like_type("ZonedDateTime")),
                                 Param::with_default(
                                     "options",
                                     temporal_since_until_options_ref(),
@@ -3369,10 +3458,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "withTimeZone".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("tz", Type::String)],
+                            generics: Default::default(),
+                            params: vec![Param::new("tz", super::like::like_type("TimeZone"))],
                             ret: temporal_zdt_ref(),
                             predicate: None,
                             doc: doc(
@@ -3382,9 +3471,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "with".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "fields",
                                 temporal_ref("ZonedDateTimeFields"),
@@ -3398,9 +3487,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "round".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "roundTo",
                                 Type::union(vec![
@@ -3417,9 +3506,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "startOfDay".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: temporal_zdt_ref(),
                             predicate: None,
@@ -3430,9 +3519,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toInstant".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: temporal_instant_ref(),
                             predicate: None,
@@ -3441,9 +3530,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toPlainDate".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: temporal_plain_date_ref(),
                             predicate: None,
@@ -3454,9 +3543,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toPlainTime".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: temporal_ref("PlainTime"),
                             predicate: None,
@@ -3467,9 +3556,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toPlainDateTime".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: temporal_ref("PlainDateTime"),
                             predicate: None,
@@ -3480,9 +3569,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toString".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -3494,10 +3583,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ("toJSON".to_string(), temporal_to_json_sig()),
                     (
                         "equals".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("other", temporal_zdt_ref())],
+                            generics: Default::default(),
+                            params: vec![Param::new("other", super::like::like_type("ZonedDateTime"))],
                             ret: Type::Boolean,
                             predicate: None,
                             doc: doc(
@@ -3598,6 +3687,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ("microsecond".to_string(), zdt_field_prop("/** Microsecond within the millisecond (0–999). */")),
                     ("nanosecond".to_string(), zdt_field_prop("/** Nanosecond within the microsecond (0–999). */")),
                 ]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc(
                     "/** An Instant paired with an IANA time zone. Wall-clock fields (`year`/`month`/…/`dayOfWeek`) are computed in the tz. Arithmetic is DST-aware. */",
@@ -3611,15 +3702,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "Temporal.ZonedDateTimeConstructor".to_string(),
             mangled_name: crate::mangle::extend(&temporal_prefix, "ZonedDateTimeConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
                         "from".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("iso", Type::String)],
+                            generics: Default::default(),
+                            params: vec![Param::new("item", super::like::like_type("ZonedDateTime")), super::like::overflow_param()],
                             ret: temporal_zdt_ref(),
                             predicate: None,
                             doc: doc(
@@ -3629,12 +3720,12 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "compare".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
-                                Param::new("a", temporal_zdt_ref()),
-                                Param::new("b", temporal_zdt_ref()),
+                                Param::new("a", super::like::like_type("ZonedDateTime")),
+                                Param::new("b", super::like::like_type("ZonedDateTime")),
                             ],
                             ret: Type::Number,
                             predicate: None,
@@ -3645,6 +3736,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                 ]),
                 properties: BTreeMap::new(),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Static,
                 doc: doc("/** Constructor object for `Temporal.ZonedDateTime`. */"),
             },
@@ -3669,13 +3762,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     // The four arithmetic instance methods shared by every Plain* type that
     // supports them: `add`/`subtract` take a `Duration | DurationLike` and return
     // the same type; `until`/`since` take another value and return a `Duration`.
-    let arith_methods = |self_ty: Type| -> Vec<(String, MethodSig)> {
+    let arith_methods = |local: &str| -> Vec<(String, MethodSig)> {
+        let self_ty = temporal_type(local);
         vec![
             (
                 "add".to_string(),
                 MethodSig {
+                    overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::new("duration", temporal_duration_like_ref())],
                     ret: self_ty.clone(),
                     predicate: None,
@@ -3685,8 +3780,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             (
                 "subtract".to_string(),
                 MethodSig {
+                    overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::new("duration", temporal_duration_like_ref())],
                     ret: self_ty.clone(),
                     predicate: None,
@@ -3696,10 +3792,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             (
                 "until".to_string(),
                 MethodSig {
+                    overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: vec![
-                        Param::new("other", self_ty.clone()),
+                        Param::new("other", super::like::like_type(local)),
                         Param::with_default(
                             "options",
                             temporal_since_until_options_ref(),
@@ -3716,10 +3813,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             (
                 "since".to_string(),
                 MethodSig {
+                    overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: vec![
-                        Param::new("other", self_ty.clone()),
+                        Param::new("other", super::like::like_type(local)),
                         Param::with_default(
                             "options",
                             temporal_since_until_options_ref(),
@@ -3742,8 +3840,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         (
             "with".to_string(),
             MethodSig {
+                overloads: Vec::new(),
                 optional: false,
-                generics: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::new("fields", temporal_ref(fields_name))],
                 ret: self_ty,
                 predicate: None,
@@ -3759,8 +3858,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         (
             "toPlainYearMonth".to_string(),
             MethodSig {
+                overloads: Vec::new(),
                 optional: false,
-                generics: Vec::new(),
+                generics: Default::default(),
                 params: Vec::new(),
                 ret: temporal_plain_year_month_ref(),
                 predicate: None,
@@ -3772,8 +3872,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         (
             "toPlainMonthDay".to_string(),
             MethodSig {
+                overloads: Vec::new(),
                 optional: false,
-                generics: Vec::new(),
+                generics: Default::default(),
                 params: Vec::new(),
                 ret: temporal_plain_month_day_ref(),
                 predicate: None,
@@ -3808,18 +3909,18 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             ),
         ],
         {
-            let mut m = arith_methods(temporal_plain_date_ref());
+            let mut m = arith_methods("PlainDate");
             m.push(with_method(temporal_plain_date_ref(), "PlainDateFields"));
             m.push(to_year_month_method());
             m.push(to_month_day_method());
             m.push((
                 "toPlainDateTime".to_string(),
-                MethodSig {
+                MethodSig { overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::with_default(
                         "time",
-                        temporal_plain_time_ref(),
+                        super::like::like_type("PlainTime"),
                         crate::DefaultValue::Undefined,
                     )],
                     ret: temporal_plain_date_time_ref(),
@@ -3831,13 +3932,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             ));
             m.push((
                 "toZonedDateTime".to_string(),
-                MethodSig {
+                MethodSig { overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::new(
                         "timeZoneOrOptions",
                         Type::Union(vec![
-                            Type::String,
+                            super::like::like_type("TimeZone"),
                             temporal_ref("PlainDateToZonedOptions"),
                         ]),
                     )],
@@ -3875,7 +3976,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             ),
         ],
         {
-            let mut m = arith_methods(temporal_plain_time_ref());
+            let mut m = arith_methods("PlainTime");
             m.push(with_method(temporal_plain_time_ref(), "PlainTimeFields"));
             m
         },
@@ -3923,12 +4024,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             ),
         ],
         {
-            let mut m = arith_methods(temporal_plain_date_time_ref());
+            let mut m = arith_methods("PlainDateTime");
             m.push((
                 "toPlainDate".to_string(),
                 MethodSig {
+                    overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: Vec::new(),
                     ret: temporal_plain_date_ref(),
                     predicate: None,
@@ -3938,8 +4040,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             m.push((
                 "toPlainTime".to_string(),
                 MethodSig {
+                    overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: Vec::new(),
                     ret: temporal_plain_time_ref(),
                     predicate: None,
@@ -3950,10 +4053,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             m.push(to_month_day_method());
             m.push((
                 "toZonedDateTime".to_string(),
-                MethodSig {
+                MethodSig { overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
-                    params: vec![Param::new("timeZone", Type::String)],
+                    generics: Default::default(),
+                    params: vec![Param::new("timeZone", super::like::like_type("TimeZone"))],
                     ret: temporal_zdt_ref(),
                     predicate: None,
                     doc: doc(
@@ -3987,16 +4090,16 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             ),
         ],
         {
-            let mut m = arith_methods(temporal_plain_year_month_ref());
+            let mut m = arith_methods("PlainYearMonth");
             m.push(with_method(
                 temporal_plain_year_month_ref(),
                 "PlainYearMonthFields",
             ));
             m.push((
                 "toPlainDate".to_string(),
-                MethodSig {
+                MethodSig { overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::new(
                         "fields",
                         temporal_ref("PlainYearMonthToDateFields"),
@@ -4027,8 +4130,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             (
                 "toPlainDate".to_string(),
                 MethodSig {
+                    overloads: Vec::new(),
                     optional: false,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::new(
                         "fields",
                         temporal_ref("PlainMonthDayToDateFields"),
@@ -4063,7 +4167,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::extend(&now_prefix, "instant"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: Vec::new(),
                 ret: temporal_instant_ref(),
                 type_predicate: None,
@@ -4080,7 +4185,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::extend(&now_prefix, "timeZoneId"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: Vec::new(),
                 ret: Type::String,
                 type_predicate: None,
@@ -4097,10 +4203,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::extend(&now_prefix, "zonedDateTimeISO"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::with_default(
                     "tz",
-                    Type::Union(vec![Type::String, Type::Undefined]),
+                    Type::union(vec![super::like::like_type("TimeZone"), Type::Undefined]),
                     crate::DefaultValue::Undefined,
                 )],
                 ret: temporal_zdt_ref(),
@@ -4119,10 +4226,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 mangled_name: crate::mangle::extend(&now_prefix, name),
                 declaration_span: Span::at(FileId::PRELUDE),
                 kind: ValueKind::Function {
-                    generics: Vec::new(),
+                    overloads: Vec::new(),
+                    generics: Default::default(),
                     params: vec![Param::with_default(
                         "tz",
-                        Type::Union(vec![Type::String, Type::Undefined]),
+                        Type::union(vec![super::like::like_type("TimeZone"), Type::Undefined]),
                         crate::DefaultValue::Undefined,
                     )],
                     ret,
@@ -4154,10 +4262,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::extend(&now_prefix, "zonedDateTime"),
             declaration_span: Span::at(FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::with_default(
                     "tz",
-                    Type::Union(vec![Type::String, Type::Undefined]),
+                    Type::union(vec![super::like::like_type("TimeZone"), Type::Undefined]),
                     crate::DefaultValue::Undefined,
                 )],
                 ret: temporal_zdt_ref(),
@@ -4169,6 +4278,21 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         },
     );
     temporal.namespaces.insert("Now".to_string(), now);
+
+    for name in super::JSON_TYPES {
+        if let Some(TypeSymbol {
+            kind: TypeKind::Interface { methods, .. },
+            ..
+        }) = temporal.types.get_mut(&format!("{name}Constructor"))
+            && let Some(mut method) = methods.get("from").cloned()
+        {
+            method.params = vec![Param::new("value", Type::Unknown)];
+            method.doc = doc(
+                "/** Construct from an already parsed JSON value, using the same conversion as `from`. */",
+            );
+            methods.insert("fromJson".into(), method);
+        }
+    }
 
     for (local_name, ty_sym) in &temporal.types {
         let flat_key = format!("Temporal#{local_name}");

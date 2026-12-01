@@ -1004,6 +1004,29 @@ impl FixtureLlm {
             // prose. The schema is advisory; the check is not.
             return LlmOutcome::success("I think this ticket is probably critical, honestly.");
         }
+        if scenario.contains("package_typed_caller") {
+            // A package's typed call: JSON that fits its `Label`, or prose when
+            // the prompt asks for it.
+            return if prompt.contains("prose") {
+                LlmOutcome::success("Spam, I would say.")
+            } else {
+                LlmOutcome::success(r#"{"label":"spam"}"#)
+            };
+        }
+        if scenario.contains("typed_batch_mixed") {
+            // One element per way a typed batch element can end: a conforming
+            // response, prose where JSON was asked for, and a provider failure.
+            return match index {
+                0 => LlmOutcome::success(r#"{"label":"spam","score":0.9}"#)
+                    .with_usage(Some(11), Some(12)),
+                1 => LlmOutcome::success("This one is definitely spam, trust me.")
+                    .with_usage(Some(21), Some(22)),
+                _ => LlmOutcome::failed(
+                    LlmFailure::new(FailureReason::RateLimited, "rate limited").with_status(429),
+                    None::<String>,
+                ),
+            };
+        }
         if scenario.contains("typed_get") {
             return LlmOutcome::success(
                 r#"{"level":"critical","rationale":"payment path down",
@@ -1116,6 +1139,53 @@ impl LlmProvider for FixtureLlm {
         let models = self.catalog();
         Box::pin(async move { Ok(models) })
     }
+    /// `llm_files_unsupported` plays a provider that sends prompts only. Every
+    /// other fixture echoes what it was sent, so a file's name, kind and size
+    /// are visible without the fake quoting its bytes.
+    fn call_with_files<'a>(
+        &'a self,
+        model: &'a str,
+        prompts: &'a [submilli_engine::runtime::LlmPrompt],
+        schema_json: Option<&'a str>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<LlmOutcome>, LlmCallError>> + Send + 'a>,
+    > {
+        if prompts.iter().all(|prompt| prompt.files.is_empty()) {
+            return Box::pin(async move {
+                let texts: Vec<String> = prompts.iter().map(|prompt| prompt.text.clone()).collect();
+                self.call(model, &texts, schema_json).await
+            });
+        }
+        if self.scenario.contains("files_unsupported") {
+            let model = model.to_string();
+            return Box::pin(async move { Err(LlmCallError::FilesUnsupported { model }) });
+        }
+        // Each prompt is answered with the files it carried, and one that
+        // carried none as any prompt is.
+        let outcomes = prompts
+            .iter()
+            .enumerate()
+            .map(|(index, prompt)| {
+                if prompt.files.is_empty() {
+                    return self.outcome(index, &prompt.text);
+                }
+                let sent: Vec<String> = prompt
+                    .files
+                    .iter()
+                    .map(|file| {
+                        format!(
+                            "{} {} {}",
+                            file.name,
+                            file.kind.media_type(),
+                            file.bytes.len()
+                        )
+                    })
+                    .collect();
+                LlmOutcome::success(format!("answer {index}: {}", sent.join(", ")))
+            })
+            .collect();
+        Box::pin(async move { Ok(outcomes) })
+    }
 }
 
 /// Wire the provider and budget a given fixture wants.
@@ -1137,7 +1207,12 @@ fn install_llm_fixture_support(data: &mut StoreData, fixture: &str) {
 
     // Each reserved call costs its prompt estimate plus the output cap, so
     // these ceilings are sized to admit the first call(s) and refuse the next.
-    let limits = if fixture.contains("prompt_bounds") {
+    let limits = if fixture.contains("files_bounds") {
+        LlmLimits {
+            max_file_bytes: 16,
+            ..LlmLimits::default()
+        }
+    } else if fixture.contains("prompt_bounds") {
         LlmLimits {
             max_prompt_count: 4,
             max_prompt_bytes: 64,

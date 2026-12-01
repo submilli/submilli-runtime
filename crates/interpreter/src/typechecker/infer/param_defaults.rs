@@ -97,6 +97,16 @@ impl Inferer<'_> {
         let expected = (!shaped_by_pattern).then_some(&declared);
         let errors_before = self.error_count();
         let (default_value, default_ty) = self.infer_expr(default, expected)?;
+        // A parameter whose type names `undefined` takes a missing default,
+        // and reads as maybe `undefined`.
+        // Only a written type that names `undefined` takes a missing default:
+        // an unannotated parameter's type admits `undefined` because the
+        // argument may be omitted, and its default then reads the value.
+        let default_ty = if param.ty.is_some() {
+            self.absorb_into_declared(expected, default_value, default_ty)?
+        } else {
+            default_ty
+        };
         let default_span = self.ast.try_expr(default).map_err(arena_failure)?.span;
         // Replace only the outer contextual mismatch with the parameter
         // diagnostic; keep errors from inside the initializer intact.
@@ -400,6 +410,7 @@ impl Inferer<'_> {
         let initializations = self.typed_ast.parameter_initializations.clone();
         let prologues = self.typed_ast.parameter_default_prologues.clone();
         let authored_types = self.typed_ast.authored_parameter_types.clone();
+        let rest_packed_calls = self.typed_ast.rest_packed_calls.clone();
         let flow = keeps_narrowing.then(|| self.copy_narrowing());
         if !keeps_narrowing {
             self.enter_function_declaration_narrow_boundary();
@@ -414,7 +425,7 @@ impl Inferer<'_> {
             }
             None => self.exit_closure_narrow_boundary(),
         };
-        self.scopes = scopes;
+        self.scopes.restore(scopes);
         self.reachable = reachable;
         self.pattern_sources = pattern_sources;
         self.last_write_spans = last_write_spans;
@@ -423,6 +434,7 @@ impl Inferer<'_> {
         self.typed_ast.parameter_initializations = initializations;
         self.typed_ast.parameter_default_prologues = prologues;
         self.typed_ast.authored_parameter_types = authored_types;
+        self.typed_ast.rest_packed_calls = rest_packed_calls;
         let types = result?;
         restored?;
         self.diagnostics.truncate(diagnostics);
@@ -713,7 +725,7 @@ mod tests {
         }
         // Compilation runs on the documented compiler stack; the test
         // harness's default thread is far smaller.
-        crate::type_size::tests::on_compiler_stack(|| {
+        crate::compiler_thread::on_test_stack(|| {
             let shallow = expression_count(4);
             let deep = expression_count(8);
             assert!(

@@ -23,7 +23,7 @@ pub(super) enum StaticWrite {
 
 /// `ty` with its literal types widened to their base types, through aliases.
 /// A type with none keeps its spelling.
-fn widen_literal_members(ty: Type) -> Type {
+pub(super) fn widen_literal_members(ty: Type) -> Type {
     fn widen(ty: &Type) -> Type {
         match ty.peel() {
             Type::Union(members) => Type::union(members.iter().map(widen).collect()),
@@ -185,6 +185,7 @@ impl Inferer<'_> {
                 self.super_call_is_statement = self.is_super_call(expr_id)?;
                 let (typed_id, _) = self.infer_expr(expr_id, None)?;
                 self.super_call_is_statement = false;
+                self.narrow_after_assertion(typed_id, span)?;
                 Ok(TypedStmtKind::Expr(typed_id))
             }
             StmtKind::Block(stmts) => {
@@ -244,7 +245,9 @@ impl Inferer<'_> {
             | StmtKind::ClassDecl { .. }
             | StmtKind::EnumDecl { .. }
             | StmtKind::TypeAliasDecl { .. } => {
-                // Classes are bound in `signatures()?` and checked in `infer_classes`.
+                // Bound in `signatures()?`; classes are checked in `infer_classes`.
+                // Lowering lifts block-local interfaces, aliases and enums to the
+                // top level, and a nested class is a parse error.
                 return Ok(None);
             }
             StmtKind::Import { .. } => {
@@ -376,6 +379,14 @@ impl Inferer<'_> {
                     ty: value_ty,
                     widened,
                 } = self.infer_returned_value_with_widened(v, hint.as_ref())?;
+                // Returning reads the value: a missing one becomes `undefined`
+                // only when the declared return type names it. An inferred
+                // return type has no such contract, so the read decides here.
+                if self.inferred_returns.is_none()
+                    && let Some(declared) = &hint
+                {
+                    self.absorb_missing_into(id, declared)?;
+                }
                 // A closure in a `void` context may return `unknown` (see
                 // `infer_arrow`), so a `void` value it returns is run and
                 // `undefined` returned in its place.
@@ -387,15 +398,18 @@ impl Inferer<'_> {
                 if self.inferred_returns.is_some() {
                     let fresh = self.fresh_literals(id)?;
                     self.record_inferred_return(super::ReturnedValue {
+                        source: Some(v),
                         ty: value_ty,
                         widened,
                         fresh,
                         span,
                     });
                 }
-                if self.reachable {
-                    self.validate_type_predicate_return(id, span)?;
-                }
+                let id = if self.reachable {
+                    self.check_type_guard_return(id, span)?
+                } else {
+                    id
+                };
                 Some(id)
             }
             None => {
@@ -413,6 +427,21 @@ impl Inferer<'_> {
                 }
             }
         };
+        if self.reachable
+            && let Some(target) = self.pending_joins.iter().rposition(|frame| {
+                matches!(
+                    frame.kind,
+                    narrowing::PendingJoinKind::Function
+                        | narrowing::PendingJoinKind::InvokedFunction
+                )
+            })
+            && self.pending_joins[target].kind == narrowing::PendingJoinKind::InvokedFunction
+        {
+            let base = self.pending_joins[target].narrow_depth;
+            let (env, _) = self.snapshot_active_narrowings(0);
+            let (_, assigned) = self.snapshot_active_narrowings(base);
+            self.pending_joins[target].returns.push((env, assigned));
+        }
         self.reachable = false;
         Ok(TypedStmtKind::Return(typed_value))
     }
@@ -511,7 +540,8 @@ impl Inferer<'_> {
             true,
         )?;
         self.drop_selected_default_mismatch(component_hint.as_ref(), value, &value_ty)?;
-        let value_ty = self.reject_evolving_empty_array(&name, hint.is_some(), value, value_ty)?;
+        let (value_ty, holds_missing) =
+            self.absorb_initializer(&name, hint.as_ref(), typed_value, value_ty)?;
         // A `let` is reassignable, so a fresh literal type widens: `const a = 1;
         // let b = a;` binds `number`, not `1`. A literal type the value got from
         // a declaration stays (`let v = c` with `c: "x"` is `"x"`), and an
@@ -529,6 +559,7 @@ impl Inferer<'_> {
             (None, None) if keeps_literals => value_ty.clone(),
             (None, None) => self.widen_fresh_literals(typed_value, &value_ty)?,
         };
+        let bound = self.evolving_storage_type(&name, bound);
         let bound = self.pattern_binding_storage_type(value, bound)?;
         let bound = self.local_storage_ty(&name, bound);
         let origin = self.initializer_literal_origin(ty.is_some(), typed_value, &bound)?;
@@ -539,27 +570,34 @@ impl Inferer<'_> {
             name.span,
             origin,
         );
+        self.scopes.mark_statement_local(&name.name);
         // A destructured parameter's binding narrows its siblings as a
         // destructured `const` does, while no write reaches it.
         if ty.is_none() && self.reads_pattern_parameter(value)? {
             self.record_aliased_condition(&name.name, typed_value);
         }
-        let flow_ty = match self.pattern_binding_flow_type(value)? {
-            Some(flow_ty) => flow_ty,
-            None => self.assigned_flow_type(&bound, ty.is_some(), typed_value, value_ty)?,
-        };
-        self.narrow_local_initializer(&name, &bound, flow_ty)?;
+        if holds_missing {
+            self.hold_initializer_read(&name.name, name.span, typed_value)?;
+        }
+        let storage = self.settle_local_initializer(
+            &name,
+            ty.is_some(),
+            value,
+            typed_value,
+            value_ty,
+            &bound,
+        )?;
         Ok(TypedStmtKind::Let {
             name,
-            ty: bound,
+            ty: storage.unwrap_or(bound),
             value: typed_value,
             boxed: false,
             doc,
         })
     }
 
-    /// `let x: T;` starts as `undefined`, so `T` must include it: Submilli has
-    /// no uninitialized binding to read before its first assignment.
+    /// Keep the initial `undefined` in storage and flow, while writes must fit
+    /// the annotation. Reads of a non-optional binding require an assigned path.
     fn infer_uninitialized_let(
         &mut self,
         name: Ident,
@@ -567,33 +605,26 @@ impl Inferer<'_> {
         value: ExprId,
         doc: Option<crate::DocComment>,
     ) -> Result<TypedStmtKind, CompilerFailure> {
-        let declared = declared.ok_or_else(|| {
-            super::inference_failure("an implicit initializer has no type").with_span(name.span)
-        })?;
-        if !super::assignable::assignable(&Type::Undefined, &declared, self.resolver()) {
-            self.error_with_help(
-                name.span,
-                format!(
-                    "`let {}: {declared}` needs an initializer: without one it starts as \
-                     `undefined`, which `{declared}` does not include",
-                    name.name
-                ),
-                vec![
-                    format!("initialize it: `let {}: {declared} = …;`", name.name),
-                    format!(
-                        "or let it start empty: `let {}: {declared} | undefined;`",
-                        name.name
-                    ),
-                ],
-            );
-        }
+        let declared = self.local_storage_ty(&name, declared.unwrap_or(Type::Unknown));
         let (typed_value, value_ty) = self.infer_expr(value, None)?;
-        self.scopes
-            .insert(name.name.clone(), declared.clone(), false, name.span);
-        self.narrow_local_initializer(&name, &declared, value_ty)?;
+        if super::assignable::assignable(&Type::Undefined, &declared, self.resolver()) {
+            self.scopes
+                .insert(name.name.clone(), declared.clone(), false, name.span);
+        } else {
+            self.scopes
+                .insert_uninitialized(name.name.clone(), declared.clone(), name.span);
+        }
+        self.scopes.mark_statement_local(&name.name);
+        let storage = self
+            .scopes
+            .get(&name.name)
+            .ok_or_else(|| super::inference_failure("binding just inserted"))?
+            .storage_type()
+            .clone();
+        self.narrow_local_initializer(&name, &storage, value_ty)?;
         Ok(TypedStmtKind::Let {
             name,
-            ty: declared,
+            ty: storage,
             value: typed_value,
             boxed: false,
             doc,
@@ -713,9 +744,11 @@ impl Inferer<'_> {
             hint.is_none(),
         )?;
         self.drop_selected_default_mismatch(component_hint.as_ref(), value, &value_ty)?;
-        let value_ty = self.reject_evolving_empty_array(&name, hint.is_some(), value, value_ty)?;
+        let (value_ty, holds_missing) =
+            self.absorb_initializer(&name, hint.as_ref(), typed_value, value_ty)?;
         let origin = self.initializer_literal_origin(ty.is_some(), typed_value, &value_ty)?;
         let bound = hint.unwrap_or_else(|| value_ty.clone());
+        let bound = self.evolving_storage_type(&name, bound);
         let bound = self.pattern_binding_storage_type(value, bound)?;
         self.scopes.insert_with_literal_origin(
             name.name.clone(),
@@ -724,58 +757,94 @@ impl Inferer<'_> {
             name.span,
             origin,
         );
-        if crate::lower_patterns::is_pattern_value(&name.name) {
+        self.scopes.mark_statement_local(&name.name);
+        let is_pattern_value = crate::lower_patterns::is_pattern_value(&name.name);
+        if is_pattern_value {
             self.pattern_sources.insert(name.name.clone(), typed_value);
         }
         if ty.is_none() {
             self.record_aliased_condition(&name.name, typed_value);
         }
-        let flow_ty = match self.pattern_binding_flow_type(value)? {
-            Some(flow_ty) => flow_ty,
-            None => self.assigned_flow_type(&bound, ty.is_some(), typed_value, value_ty)?,
-        };
-        self.narrow_local_initializer(&name, &bound, flow_ty)?;
+        if holds_missing {
+            self.hold_initializer_read(&name.name, name.span, typed_value)?;
+        }
+        let storage = self.settle_local_initializer(
+            &name,
+            ty.is_some(),
+            value,
+            typed_value,
+            value_ty,
+            &bound,
+        )?;
         Ok(TypedStmtKind::Const {
             name,
-            ty: bound,
+            ty: storage.unwrap_or(bound),
             value: typed_value,
             doc,
         })
     }
 
-    /// An unannotated `[]` bound to a variable the code later reassigns or adds
-    /// elements to is, in tsc, an array typed by those writes. Submilli types
-    /// a value where it is declared, so it asks for the element type there.
-    /// Any other unannotated `[]` holds nothing, as its `never[]` says.
-    fn reject_evolving_empty_array(
+    /// An annotated `let`/`const` initializer whose annotation names
+    /// `undefined` takes a missing value. The local then reads as `T`, as tsc
+    /// narrows it, holding the read maybe missing (`hold_initializer_read`);
+    /// one that can't hold it (`ScopeEntry::can_hold_missing_read`) starts
+    /// out maybe `undefined`. Returns the initializer's flow type and whether
+    /// the local holds the read.
+    fn absorb_initializer(
+        &mut self,
+        name: &Ident,
+        hint: Option<&Type>,
+        typed_value: ExprId,
+        value_ty: Type,
+    ) -> Result<(Type, bool), CompilerFailure> {
+        // The binding isn't in scope yet; it is a `let`/`const` local.
+        let can_hold = !self.captured_locals.contains(&name.span);
+        let absorbed = match hint {
+            Some(hint) => self.absorb_missing_into(typed_value, hint)?,
+            _ => false,
+        };
+        let holds_missing = absorbed && can_hold;
+        let value_ty = if absorbed && !holds_missing {
+            Type::union(vec![value_ty, Type::Undefined])
+        } else {
+            value_ty
+        };
+        Ok((value_ty, holds_missing))
+    }
+
+    /// The end of a local `let`/`const` declaration, once `name` is in scope
+    /// with type `bound`: decides whether it holds a maybe-missing read (see
+    /// `missing_reads`) and installs its initial narrowing. `value` is the
+    /// source initializer, `typed_value` its typed node and `value_ty` its
+    /// flow type. Returns the widened storage of an unannotated maybe-missing
+    /// local.
+    fn settle_local_initializer(
         &mut self,
         name: &Ident,
         annotated: bool,
         value: ExprId,
+        typed_value: ExprId,
         value_ty: Type,
-    ) -> Result<Type, CompilerFailure> {
-        if annotated || !self.grown_bindings.contains(&name.span) {
-            return Ok(value_ty);
-        }
-        let value = self.ast.try_expr(value).map_err(super::arena_failure)?;
-        let crate::ExprKind::ArrayLiteral { elements } = &value.kind else {
-            return Ok(value_ty);
+        bound: &Type,
+    ) -> Result<Option<Type>, CompilerFailure> {
+        let storage = if crate::lower_patterns::is_pattern_value(&name.name) {
+            None
+        } else {
+            self.bind_maybe_missing_local(name, annotated, typed_value, bound)?
         };
-        if !elements.is_empty() {
-            return Ok(value_ty);
-        }
-        self.error_with_help(
-            value.span,
-            format!(
-                "cannot infer the element type of `{}` from an empty array",
-                name.name
-            ),
-            vec![format!(
-                "`{}` is reassigned or gains elements later; annotate its element type, as in `{}: T[] = []`",
-                name.name, name.name
-            )],
-        );
-        Ok(Type::Array(Box::new(Type::Error)))
+        let flow_ty = match self.pattern_binding_flow_type(value)? {
+            Some(flow_ty) => flow_ty,
+            None => self.assigned_flow_type(bound, annotated, typed_value, value_ty)?,
+        };
+        // A local holding a maybe-missing read reads as `T`: its value was
+        // widened only to be stored, and each use is decided by itself.
+        let flow_ty = if storage.is_some() {
+            narrowing::strip_undefined(&flow_ty)
+        } else {
+            flow_ty
+        };
+        self.narrow_local_initializer(name, bound, flow_ty)?;
+        Ok(storage)
     }
 
     fn infer_if_statement(
@@ -792,6 +861,7 @@ impl Inferer<'_> {
             .span;
         self.note_if_condition_ands(condition, then_body_span)?;
         let (typed_cond, cond_ty) = self.infer_expr(condition, None)?;
+        self.absorb_missing_in_test(typed_cond)?;
         let cond_span = self
             .ast
             .try_expr(condition)
@@ -1084,7 +1154,7 @@ impl Inferer<'_> {
             .flatten();
         self.in_super_handler = prev_super_handler;
         self.reachable = entry_reachable && post.is_some();
-        self.merge_assigned_into_outer(all_assigned, span);
+        self.merge_assigned_into_outer(all_assigned.paths, span);
         if let Some(post) = post {
             self.install_joined_narrowings(post, span)?;
         }
@@ -1177,17 +1247,23 @@ impl Inferer<'_> {
         Ok(clause_ty)
     }
 
-    fn pending_exit_counts(&self) -> Vec<(usize, usize)> {
+    fn pending_exit_counts(&self) -> Vec<(usize, usize, usize)> {
         self.pending_joins
             .iter()
-            .map(|frame| (frame.breaks.len(), frame.continues.len()))
+            .map(|frame| {
+                (
+                    frame.breaks.len(),
+                    frame.continues.len(),
+                    frame.returns.len(),
+                )
+            })
             .collect()
     }
 
     fn apply_finally_to_pending(
         &mut self,
-        starts: &[(usize, usize)],
-        ends: &[(usize, usize)],
+        starts: &[(usize, usize, usize)],
+        ends: &[(usize, usize, usize)],
         outcome: &ClauseOutcome,
     ) -> Result<(), CompilerFailure> {
         if self.pending_joins.len() != starts.len() || starts.len() != ends.len() {
@@ -1198,6 +1274,7 @@ impl Inferer<'_> {
         for ((frame, start), end) in self.pending_joins.iter_mut().zip(starts).zip(ends) {
             apply_finally_to_transfers(&mut frame.breaks, start.0..end.0, outcome)?;
             apply_finally_to_transfers(&mut frame.continues, start.1..end.1, outcome)?;
+            apply_finally_to_transfers(&mut frame.returns, start.2..end.2, outcome)?;
         }
         Ok(())
     }
@@ -1380,7 +1457,7 @@ impl Inferer<'_> {
         let lhs_ty = if reads_never { Type::Never } else { lhs_ty };
         let (typed_value, value_ty) =
             self.infer_expr(value, compound_value_hint(op, &lhs_ty).as_ref())?;
-        let (result_ty, synth_lhs, typed_value) = self.check_compound_arith(
+        let (result_ty, kind) = self.check_compound_arith(
             op,
             (synth_lhs, &lhs_ty),
             (typed_value, &value_ty),
@@ -1393,24 +1470,17 @@ impl Inferer<'_> {
             && !assignable(&result_ty, check_ty, self.resolver())
         {
             let value_span = self.ast.try_expr(value).map_err(super::arena_failure)?.span;
-            self.error(
-                value_span,
-                format!("expected `{check_ty}`, got `{result_ty}`"),
-            );
+            self.error_type_mismatch(value_span, check_ty, &result_ty, vec![]);
         }
         let synth_binary = self
             .typed_ast
             .try_push_expr(TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op,
-                    lhs: synth_lhs,
-                    rhs: typed_value,
-                },
+                kind,
                 span,
                 ty: result_ty.clone(),
             })
             .map_err(crate::typechecker::arena_failure)?;
-        self.renarrow_global_after_write(&ident, &mangled, &ty, result_ty)?;
+        self.renarrow_global_after_write(&ident, &mangled, &ty, result_ty, None)?;
         Ok(TypedStmtKind::AssignGlobal {
             ident,
             mangled,
@@ -1429,18 +1499,29 @@ impl Inferer<'_> {
         mangled: &crate::MangledName,
         declared_ty: &Type,
         written_ty: Type,
+        source: Option<ExprId>,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
         if matches!(written_ty, Type::Error) {
             return Ok(());
         }
         let path = narrowing::ReferencePath::root(narrowing::BindingId::Global(mangled.clone()));
-        let written_ty = self.assignment_narrowed_ty(declared_ty, written_ty);
+        let written_ty = if self.evolving_binding_path(ident).is_some() {
+            written_ty
+        } else {
+            self.assignment_narrowed_ty(declared_ty, written_ty)
+        };
         // A rejected write narrows to nothing it wrote, as in TypeScript.
-        if written_ty == *declared_ty || !assignable(&written_ty, declared_ty, self.resolver()) {
+        if (written_ty == *declared_ty && self.evolving_binding_path(ident).is_none())
+            || !assignable(&written_ty, declared_ty, self.resolver())
+        {
             self.invalidate_for_reassignment(path, ident.span);
             return Ok(());
         }
-        self.install_assignment_narrowing(path, ident.clone(), written_ty, ident.span)?;
+        let evolving = self.evolving_assignment_type(ident, source)?;
+        self.install_assignment_narrowing(path.clone(), ident.clone(), written_ty, ident.span)?;
+        if let Some(evolving) = evolving {
+            self.record_evolving_type(&path, evolving);
+        }
         Ok(())
     }
 
@@ -1492,10 +1573,7 @@ impl Inferer<'_> {
             StaticWrite::Resolved { mangled, ty } => {
                 let (typed_value, value_ty) = self.infer_expr(value, Some(&ty))?;
                 if !assignable(&value_ty, &ty, self.resolver()) {
-                    self.error(
-                        value_span,
-                        super::diagnostics::mismatch_message(&ty, &value_ty),
-                    );
+                    self.error_type_mismatch(value_span, &ty, &value_ty, vec![]);
                 }
                 return Ok(TypedStmtKind::AssignGlobal {
                     ident: name,
@@ -1519,6 +1597,8 @@ impl Inferer<'_> {
                     .push(super::narrowing::PathElem::Field(name.name.clone()));
                 p
             });
+        let (typed_receiver, receiver_ty) =
+            self.constraint_receiver(typed_receiver, receiver_ty, recv_span)?;
         // The value is still inferred, and its own diagnostics still surface: a
         // bad name or call in it is a second real problem the reader needs in the
         // same pass. So every rejecting arm that can name the field's write type
@@ -1584,15 +1664,10 @@ impl Inferer<'_> {
                 };
                 let (typed_value, value_ty, reported) =
                     self.infer_assigned_value(value, Some(&field_ty))?;
+                let value_ty = self.absorb_into_declared(Some(&field_ty), typed_value, value_ty)?;
                 if !reported && !assignable(&value_ty, &field_ty, self.resolver()) {
-                    let help = self.render_help_list(super::type_diff::type_mismatch_help(
-                        &field_ty, &value_ty,
-                    ));
-                    self.error_with_help(
-                        value_span,
-                        super::diagnostics::mismatch_message(&field_ty, &value_ty),
-                        help,
-                    );
+                    let help = self.render_help_list(self.type_mismatch_help(&field_ty, &value_ty));
+                    self.error_type_mismatch(value_span, &field_ty, &value_ty, help);
                 }
                 TypedStmtKind::AssignField {
                     receiver: typed_receiver,
@@ -1605,6 +1680,12 @@ impl Inferer<'_> {
                 }
                 placeholder(self, None)?
             }
+        } else if crate::typechecker::rules::array_writes::rejects_named_write(
+            &receiver_ty,
+            &name.name,
+        ) {
+            // The shared typed-tree rule reports the restriction for both front ends.
+            placeholder(self, None)?
         } else if self.try_report_method_assignment(name.span, &receiver_ty, &name.name) {
             // Every non-class receiver whose member is a method: an interface
             // surfaces it as a readonly property of function type, a structural
@@ -1631,15 +1712,10 @@ impl Inferer<'_> {
                 };
                 let (typed_value, value_ty, reported) =
                     self.infer_assigned_value(value, Some(&field_ty))?;
+                let value_ty = self.absorb_into_declared(Some(&field_ty), typed_value, value_ty)?;
                 if !reported && !assignable(&value_ty, &field_ty, self.resolver()) {
-                    let help = self.render_help_list(super::type_diff::type_mismatch_help(
-                        &field_ty, &value_ty,
-                    ));
-                    self.error_with_help(
-                        value_span,
-                        super::diagnostics::mismatch_message(&field_ty, &value_ty),
-                        help,
-                    );
+                    let help = self.render_help_list(self.type_mismatch_help(&field_ty, &value_ty));
+                    self.error_type_mismatch(value_span, &field_ty, &value_ty, help);
                 }
                 TypedStmtKind::AssignField {
                     receiver: typed_receiver,
@@ -1652,7 +1728,7 @@ impl Inferer<'_> {
         } else if let Some(fields) = self.assignment_target_fields(&receiver_ty) {
             let field_lookup = fields.get(&name.name).cloned().or_else(|| {
                 self.resolver()
-                    .index_signature(&receiver_ty)
+                    .index_for_name(&receiver_ty, &name.name)
                     .map(|i| crate::ObjectField {
                         ty: *i.value,
                         optional: false,
@@ -1678,15 +1754,10 @@ impl Inferer<'_> {
                 };
                 let (typed_value, value_ty, reported) =
                     self.infer_assigned_value(value, Some(&field_ty))?;
+                let value_ty = self.absorb_into_declared(Some(&field_ty), typed_value, value_ty)?;
                 if !reported && !assignable(&value_ty, &field_ty, self.resolver()) {
-                    let help = self.render_help_list(super::type_diff::type_mismatch_help(
-                        &field_ty, &value_ty,
-                    ));
-                    self.error_with_help(
-                        value_span,
-                        super::diagnostics::mismatch_message(&field_ty, &value_ty),
-                        help,
-                    );
+                    let help = self.render_help_list(self.type_mismatch_help(&field_ty, &value_ty));
+                    self.error_type_mismatch(value_span, &field_ty, &value_ty, help);
                 }
                 TypedStmtKind::AssignField {
                     receiver: typed_receiver,
@@ -1718,6 +1789,9 @@ impl Inferer<'_> {
             let target_ty = self.write_target_ty(&receiver_ty, &name.name);
             placeholder(self, target_ty.as_ref())?
         };
+        if self.property_access_may_run_code(&receiver_ty, &name.name) {
+            self.invalidate_globals_after_call(name.span);
+        }
         if let Some(path) = target_path {
             self.invalidate_for_write(path.clone(), name.span);
             if let TypedStmtKind::AssignField { value, .. } = &result {
@@ -1770,6 +1844,7 @@ impl Inferer<'_> {
             })
             .map_err(crate::typechecker::arena_failure)?;
         let view = narrowing::NarrowedView {
+            evolving: None,
             narrowed_ty,
             facts: narrowing::TypeFacts::EMPTY,
             excluded_literals: Default::default(),
@@ -1817,40 +1892,89 @@ impl Inferer<'_> {
             .map_err(super::arena_failure)?
             .span;
         let value_span = self.ast.try_expr(value).map_err(super::arena_failure)?.span;
-        let (typed_receiver, receiver_ty) = self.infer_expr(receiver, None)?;
-        let object = receiver_ty.is_structural_object();
+        let evolving = self.evolving_array_receiver(receiver)?;
+        let (typed_receiver, receiver_ty) = self.infer_array_operation_receiver(receiver)?;
+        if self.is_generic_index_receiver(&receiver_ty) {
+            let inferred = self.infer_generic_index_write(
+                typed_receiver,
+                receiver_ty,
+                index,
+                value,
+                recv_span,
+            )?;
+            self.invalidate_globals_after_call(recv_span);
+            return Ok(inferred);
+        }
+        let (mut typed_receiver, receiver_ty) =
+            self.constraint_receiver(typed_receiver, receiver_ty, recv_span)?;
+        let evolving = evolving.filter(|_| super::evolving::array_element(&receiver_ty).is_some());
+        let object = receiver_ty.is_structural_object()
+            || matches!(receiver_ty.peel(), Type::ClassRef { .. });
         let (typed_index, key_ty) = if object {
             self.infer_object_key(index)?
         } else {
-            self.infer_expr(index, Some(&Type::Number))?
+            self.infer_numeric_index(index)?
         };
-        let targets = if object {
-            self.object_index_write_targets(
-                &receiver_ty,
-                &key_ty,
-                self.ast.try_expr(index).map_err(super::arena_failure)?.span,
-            )
+        let index_span = self.ast.try_expr(index).map_err(super::arena_failure)?.span;
+        let targets = if object
+            && super::utility_types::holds_type_parameter(&key_ty)
+            && !self.has_index_signature(&receiver_ty)
+        {
+            // `u[k] = v` with `K extends keyof User` writes tsc's `User[K]`.
+            if self.fits_generic_key(&receiver_ty, &key_ty, index_span) {
+                let keys = self.apparent_type(&key_ty);
+                self.report_readonly_keys(&receiver_ty, &keys, index_span);
+                vec![Type::indexed_access(receiver_ty.clone(), key_ty.clone())]
+            } else {
+                vec![Type::Error]
+            }
+        } else if object {
+            self.object_index_write_targets(&receiver_ty, &key_ty, index_span)
         } else {
             vec![self.indexed_write_elem_ty(&receiver_ty, recv_span, recv_span)]
         };
-        let elem_ty = self.common_index_write_type(&targets);
-        let hint = (!matches!(elem_ty, Type::Never)).then_some(&elem_ty);
+        let mut elem_ty = self.common_index_write_type(&targets);
+        // A write through `User[K]` takes the bound's property as its context.
+        let context = super::assignable::write_context(&elem_ty, self.resolver());
+        let hint = (evolving.is_none() && !matches!(elem_ty, Type::Never))
+            .then_some(context.as_ref())
+            .flatten();
         let (typed_value, value_ty, reported) = self.infer_assigned_value(value, hint)?;
-        if !reported
+        let value_ty = self.absorb_into_declared(hint, typed_value, value_ty)?;
+        if evolving.is_none()
+            && !reported
             && !matches!(value_ty, Type::Error)
             && let Some(target) = targets.iter().find(|target| {
-                !matches!(target, Type::Error) && !assignable(&value_ty, target, self.resolver())
+                !matches!(target, Type::Error) && !self.fits_index_write(&value_ty, target)
             })
         {
-            let help =
-                self.render_help_list(super::type_diff::type_mismatch_help(target, &value_ty));
-            self.error_with_help(
-                value_span,
-                super::diagnostics::mismatch_message(&target, &value_ty),
-                help,
-            );
+            let help = self.render_help_list(self.type_mismatch_help(target, &value_ty));
+            self.error_type_mismatch(value_span, target, &value_ty, help);
         }
-        let index_span = self.ast.try_expr(index).map_err(super::arena_failure)?.span;
+        let current_element = evolving
+            .as_ref()
+            .and_then(|name| self.evolving_array_element(name));
+        if evolving.is_some() {
+            let added = widen_literal_members(value_ty.clone());
+            elem_ty = Type::union(vec![
+                elem_ty,
+                current_element.clone().unwrap_or(Type::Never),
+                added,
+            ]);
+            let grown = Type::Array(Box::new(elem_ty.clone()));
+            typed_receiver = self.push_synthetic_expr(
+                TypedExprKind::Cast {
+                    value: typed_receiver,
+                    target_ty: grown.clone(),
+                    check: None,
+                },
+                grown,
+                recv_span,
+            )?;
+        }
+        if object {
+            self.invalidate_globals_after_call(index_span);
+        }
         self.invalidate_index_write(typed_receiver, typed_index, index_span)?;
         self.narrow_keyed_field_after_write(
             typed_receiver,
@@ -1859,11 +1983,102 @@ impl Inferer<'_> {
             typed_value,
             index_span,
         )?;
+        if let Some(name) = evolving.filter(|_| current_element.is_some()) {
+            let added = widen_literal_members(value_ty);
+            let element = Type::union(vec![current_element.unwrap_or(Type::Never), added]);
+            self.record_evolving_array_growth(&name, Type::Array(Box::new(element)))?;
+        }
         Ok(TypedStmtKind::AssignIndex {
             receiver: typed_receiver,
             index: typed_index,
             value: typed_value,
             elem_ty,
+        })
+    }
+
+    /// Report a write through `receiver[keys]` where some key names a
+    /// property some member of `receiver` does not let one write: a
+    /// `readonly` field or property, or a getter without a setter (tsc's
+    /// TS2540). Reports once per write.
+    fn report_readonly_keys(&mut self, receiver: &Type, keys: &Type, span: Span) {
+        let receivers = super::utility_types::members(receiver);
+        for key in super::utility_types::members(keys) {
+            let Type::StringLiteral(name) = key.peel() else {
+                continue;
+            };
+            let readonly = receivers.iter().any(|member| {
+                self.union_member_field_write(member, name)
+                    .is_some_and(|write| !write.writable)
+            });
+            if readonly {
+                self.error(span, format!("cannot assign to readonly property `{name}`"));
+                return;
+            }
+        }
+    }
+
+    /// Whether `value_ty` may be written where an index write stores
+    /// `target`: assignable to it, or, for `T[K]`, to the declared bound's
+    /// property, as tsc writes it.
+    fn fits_index_write(&self, value_ty: &Type, target: &Type) -> bool {
+        assignable(value_ty, target, self.resolver())
+            || super::assignable::fits_bound_property_write(value_ty, target, self.resolver())
+    }
+
+    /// `o[k] = v` on a type parameter `T`: `v` must fit tsc's `T[K]`, and the
+    /// run time writes the property by name on the erased object.
+    fn infer_generic_index_write(
+        &mut self,
+        typed_receiver: ExprId,
+        receiver_ty: Type,
+        index: ExprId,
+        value: ExprId,
+        recv_span: Span,
+    ) -> Result<TypedStmtKind, CompilerFailure> {
+        let value_span = self.ast.try_expr(value).map_err(super::arena_failure)?.span;
+        let through_readonly = matches!(
+            super::utility_types::deferred_application(receiver_ty.peel()),
+            Some((super::utility_types::Utility::Readonly, _))
+        );
+        if through_readonly {
+            self.error(
+                recv_span,
+                format!("cannot assign through `{receiver_ty}`, which only permits reading"),
+            );
+        }
+        let key = self.generic_index_key(&receiver_ty, index)?;
+        let generic_receiver = super::expr::generic_receiver(&receiver_ty).clone();
+        // A literal key writes the bound's property, which may be `readonly`
+        // (`t["a"] = 5` with `T extends { readonly a: number }`).
+        if let Some((_, key_ty)) = &key
+            && !through_readonly
+            && !super::utility_types::holds_type_parameter(key_ty)
+        {
+            let bound = self.apparent_type(&generic_receiver);
+            let index_span = self.ast.try_expr(index).map_err(super::arena_failure)?.span;
+            self.report_readonly_keys(&bound, key_ty, index_span);
+        }
+        let target = match &key {
+            Some((_, key_ty)) => Type::indexed_access(generic_receiver, key_ty.clone()),
+            None => Type::Error,
+        };
+        let context = super::assignable::write_context(&target, self.resolver());
+        let (typed_value, value_ty, reported) =
+            self.infer_assigned_value(value, context.as_ref())?;
+        if !reported
+            && !matches!(value_ty, Type::Error)
+            && !self.fits_index_write(&value_ty, &target)
+        {
+            self.error_type_mismatch(value_span, &target, &value_ty, vec![]);
+        }
+        let Some((typed_index, _)) = key else {
+            return Ok(TypedStmtKind::Expr(typed_value));
+        };
+        Ok(TypedStmtKind::AssignIndex {
+            receiver: typed_receiver,
+            index: typed_index,
+            value: typed_value,
+            elem_ty: target,
         })
     }
 
@@ -1893,6 +2108,11 @@ impl Inferer<'_> {
                 ],
             );
             return Type::Error;
+        }
+        // `RegExpMatchArray` extends `Array<string>` in tsc. Its elements live in
+        // an ordinary array, so the write is an array store.
+        if receiver_ty.is_regexp_match_array() {
+            return Type::String;
         }
         // Peel to match the read path: an alias of an array or `Uint8Array` is
         // assignable on the same terms as the type it names.
@@ -2040,7 +2260,7 @@ impl Inferer<'_> {
     /// tuple's end reads `undefined`.
     pub(super) fn pattern_index_flow_type(source: &Type, index: usize) -> Option<Type> {
         match source.peel() {
-            Type::Tuple(elems) => Some(elems.get(index).cloned().unwrap_or(Type::Undefined)),
+            Type::Tuple(elems) => Some(elems.element_at(index).unwrap_or(Type::Undefined)),
             Type::Array(elem) => Some((**elem).clone()),
             Type::Union(members) => members
                 .iter()
@@ -2072,6 +2292,9 @@ impl Inferer<'_> {
         declared: &Type,
         value: Type,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        if self.evolving_bindings.contains(&name.span) {
+            return self.narrow_evolving_binding(name, value);
+        }
         if !initializer_may_narrow(declared, &value) {
             return Ok(());
         }
@@ -2088,7 +2311,7 @@ impl Inferer<'_> {
             return Ok(());
         }
         let narrowed = self.initializer_narrowed_ty(declared, value);
-        self.renarrow_local_after_write(name, scope, declared, narrowed)?;
+        self.renarrow_local_after_write(name, scope, declared, narrowed, None)?;
         Ok(())
     }
 
@@ -2104,6 +2327,7 @@ impl Inferer<'_> {
         decl_scope: narrowing::ScopeId,
         declared_ty: &Type,
         written_ty: Type,
+        source: Option<ExprId>,
     ) -> Result<Option<Type>, crate::compiler_error::CompilerFailure> {
         // A poisoned RHS leaves the narrowing exactly as it was: the diagnostic for
         // whatever went wrong upstream already stands, and adding "re-narrow after
@@ -2115,13 +2339,28 @@ impl Inferer<'_> {
             name: target.name.clone(),
             decl_scope,
         });
-        let written_ty = self.assignment_narrowed_ty(declared_ty, written_ty);
+        let written_ty = if self.evolving_binding_path(target).is_some() {
+            written_ty
+        } else {
+            self.assignment_narrowed_ty(declared_ty, written_ty)
+        };
         // A rejected write narrows to nothing it wrote, as in TypeScript.
-        if written_ty == *declared_ty || !assignable(&written_ty, declared_ty, self.resolver()) {
+        if (written_ty == *declared_ty && self.evolving_binding_path(target).is_none())
+            || !assignable(&written_ty, declared_ty, self.resolver())
+        {
             self.invalidate_for_reassignment(path, target.span);
             return Ok(None);
         }
-        self.install_assignment_narrowing(path, target.clone(), written_ty.clone(), target.span)?;
+        let evolving = self.evolving_assignment_type(target, source)?;
+        self.install_assignment_narrowing(
+            path.clone(),
+            target.clone(),
+            written_ty.clone(),
+            target.span,
+        )?;
+        if let Some(evolving) = evolving {
+            self.record_evolving_type(&path, evolving);
+        }
         Ok(Some(written_ty))
     }
 
@@ -2157,17 +2396,53 @@ impl Inferer<'_> {
             // since an unannotated const's type is its own initializer's literal, which
             // no new value can match. Infer unhinted; nested errors still surface.
             // Paired with the `is_const` guard on the re-check below: both must stay.
-            let hint = (!entry.is_const).then(|| entry.write_type().clone());
+            let hint = (!entry.is_const && self.evolving_binding_path(&target).is_none())
+                .then(|| entry.write_type().clone());
             let (typed_value, value_ty, reported) =
                 self.infer_assigned_value(value, hint.as_ref())?;
+            let maybe_missing_storage = entry.maybe_missing_storage();
+            let can_hold =
+                entry.can_hold_missing_read(self.captured_locals.contains(&entry.decl_span));
+            // An unannotated local holding a maybe-missing read takes another
+            // one as it is.
+            let absorbed = if maybe_missing_storage.is_some() {
+                if self.absorb_missing(typed_value)? {
+                    self.hold_assigned_read(&target.name, entry.decl_span, typed_value)?;
+                }
+                false
+            } else {
+                // A local that can't hold a read keeps no flag, so it takes
+                // any read as maybe `undefined`.
+                !entry.is_const && self.absorb_missing_into(typed_value, entry.write_type())?
+            };
+            // A local whose type names `undefined` takes a missing read. It
+            // reads as `T` from here, as tsc narrows it, holding the read maybe
+            // missing; one that can't hold it reads as maybe `undefined`.
+            let holds_missing = absorbed && can_hold;
+            let value_ty = if holds_missing {
+                self.hold_assigned_read(&target.name, entry.decl_span, typed_value)?;
+                value_ty
+            } else if absorbed {
+                Type::union(vec![value_ty, Type::Undefined])
+            } else {
+                value_ty
+            };
+            if entry.requires_assignment
+                && let Some(env) = self.narrow_scopes.last_mut()
+            {
+                env.definitely_assigned
+                    .insert(narrowing::ReferencePath::root(
+                        narrowing::BindingId::Local {
+                            name: target.name.clone(),
+                            decl_scope: entry.decl_scope,
+                        },
+                    ));
+            }
             if !entry.is_const
                 && !reported
                 && !assignable(&value_ty, entry.write_type(), self.resolver())
             {
-                self.error(
-                    value_span,
-                    super::diagnostics::mismatch_message(entry.write_type(), &value_ty),
-                );
+                self.error_type_mismatch(value_span, entry.write_type(), &value_ty, vec![]);
             }
             self.scopes.reset_parameter_read_type(&target.name);
             let annotated = self.is_local_annotated(&target.name);
@@ -2178,10 +2453,15 @@ impl Inferer<'_> {
                 entry.decl_scope,
                 entry.write_type(),
                 flow_ty,
+                Some(value),
             )?;
+            if maybe_missing_storage.is_some() {
+                self.typed_ast.widened_bindings.insert(target.span);
+            }
+            let target_ty = maybe_missing_storage.unwrap_or_else(|| entry.storage_type().clone());
             return Ok(TypedStmtKind::AssignLocal {
                 ident: target,
-                target_ty: entry.storage_type().clone(),
+                target_ty,
                 value: typed_value,
                 boxed: false,
                 narrowed_shadow_ty,
@@ -2199,17 +2479,16 @@ impl Inferer<'_> {
             match kind_clone {
                 ValueKind::Let { ty, .. } => {
                     let value_span = self.ast.try_expr(value).map_err(super::arena_failure)?.span;
+                    let hint = self.evolving_binding_path(&target).is_none().then_some(&ty);
                     let (typed_value, value_ty, reported) =
-                        self.infer_assigned_value(value, Some(&ty))?;
+                        self.infer_assigned_value(value, hint)?;
+                    let value_ty = self.absorb_into_declared(hint, typed_value, value_ty)?;
                     if !reported && !assignable(&value_ty, &ty, self.resolver()) {
-                        self.error(
-                            value_span,
-                            super::diagnostics::mismatch_message(&ty, &value_ty),
-                        );
+                        self.error_type_mismatch(value_span, &ty, &value_ty, vec![]);
                     }
                     let annotated = self.is_global_annotated(&mangled);
                     let flow_ty = self.assigned_flow_type(&ty, annotated, typed_value, value_ty)?;
-                    self.renarrow_global_after_write(&target, &mangled, &ty, flow_ty)?;
+                    self.renarrow_global_after_write(&target, &mangled, &ty, flow_ty, Some(value))?;
                     TypedStmtKind::AssignGlobal {
                         ident: target,
                         mangled,
@@ -2302,10 +2581,11 @@ impl Inferer<'_> {
         span: Span,
     ) -> Result<TypedStmtKind, CompilerFailure> {
         if let Some(entry) = self.visible_local(&target.name).cloned() {
+            self.report_unassigned_local_read(&target, target.span);
             if entry.is_const {
                 self.report_const_local_write(&target, &entry);
             }
-            let target_ty = entry.ty.clone();
+            let target_ty = entry.read_type().clone();
             let lhs_path =
                 super::narrowing::ReferencePath::root(super::narrowing::BindingId::Local {
                     name: target.name.clone(),
@@ -2315,13 +2595,23 @@ impl Inferer<'_> {
             let (synth_lhs, lhs_ty) = if let Some(view) = self.lookup_narrowed_view(&lhs_path) {
                 let binding = view.binding.clone();
                 let narrowed_ty = view.narrowed_ty.clone();
+                // A narrowing never proves a maybe-missing local present, so
+                // the read is the local itself, which codegen checks.
+                let kind = if entry.missing_read.is_some() {
+                    TypedExprKind::LocalRef {
+                        ident: target.clone(),
+                        boxed: false,
+                    }
+                } else {
+                    TypedExprKind::LocalNarrowRef {
+                        binding,
+                        path: lhs_path,
+                    }
+                };
                 let id = self
                     .typed_ast
                     .try_push_expr(TypedExpr {
-                        kind: TypedExprKind::LocalNarrowRef {
-                            binding,
-                            path: lhs_path,
-                        },
+                        kind,
                         span: target.span,
                         ty: narrowed_ty.clone(),
                     })
@@ -2343,7 +2633,7 @@ impl Inferer<'_> {
             let lhs_ty = if reads_never { Type::Never } else { lhs_ty };
             let (typed_value, value_ty) =
                 self.infer_expr(value, compound_value_hint(op, &lhs_ty).as_ref())?;
-            let (result_ty, synth_lhs, typed_value) = self.check_compound_arith(
+            let (result_ty, kind) = self.check_compound_arith(
                 op,
                 (synth_lhs, &lhs_ty),
                 (typed_value, &value_ty),
@@ -2358,19 +2648,12 @@ impl Inferer<'_> {
                 && !matches!(check_ty, Type::Error)
                 && !assignable(&result_ty, check_ty, self.resolver())
             {
-                self.error(
-                    value_span,
-                    super::diagnostics::mismatch_message(check_ty, &result_ty),
-                );
+                self.error_type_mismatch(value_span, check_ty, &result_ty, vec![]);
             }
             let synth_binary = self
                 .typed_ast
                 .try_push_expr(TypedExpr {
-                    kind: TypedExprKind::Binary {
-                        op,
-                        lhs: synth_lhs,
-                        rhs: typed_value,
-                    },
+                    kind,
                     span,
                     ty: result_ty.clone(),
                 })
@@ -2381,10 +2664,18 @@ impl Inferer<'_> {
                 entry.decl_scope,
                 entry.write_type(),
                 result_ty,
+                None,
             )?;
+            let target_ty = match entry.maybe_missing_storage() {
+                Some(storage) => {
+                    self.typed_ast.widened_bindings.insert(target.span);
+                    storage
+                }
+                None => entry.storage_type().clone(),
+            };
             return Ok(TypedStmtKind::AssignLocal {
                 ident: target,
-                target_ty: entry.storage_type().clone(),
+                target_ty,
                 value: synth_binary,
                 boxed: false,
                 narrowed_shadow_ty,
@@ -2489,6 +2780,12 @@ impl Inferer<'_> {
             .span;
         let rw_op = super::diagnostics::RwOp::Compound(op);
         let (typed_receiver, receiver_ty) = self.infer_expr(receiver, None)?;
+        let (typed_receiver, receiver_ty) =
+            self.constraint_receiver(typed_receiver, receiver_ty, recv_span)?;
+        let invokes_accessor = self.property_access_may_run_code(&receiver_ty, &name.name);
+        if invokes_accessor {
+            self.invalidate_globals_after_call(name.span);
+        }
         let target_path = self
             .expr_to_reference_path(
                 self.typed_ast
@@ -2569,10 +2866,10 @@ impl Inferer<'_> {
         } else if let Some(fields) = self.assignment_target_fields(&receiver_ty) {
             if let Some(field) = fields.get(&name.name).cloned().or_else(|| {
                 self.resolver()
-                    .index_signature(&receiver_ty)
+                    .index_for_name(&receiver_ty, &name.name)
                     .map(|index| crate::ObjectField {
                         ty: *index.value,
-                        optional: true,
+                        optional: false,
                         readonly: index.readonly,
                         method: false,
                     })
@@ -2632,6 +2929,9 @@ impl Inferer<'_> {
             );
             placeholder(self)?
         };
+        if invokes_accessor {
+            self.invalidate_globals_after_call(name.span);
+        }
         if let Some(path) = target_path {
             self.invalidate_for_write(path, name.span);
         }
@@ -2676,7 +2976,7 @@ impl Inferer<'_> {
                 ty: rw.read.clone(),
             })
             .map_err(crate::typechecker::arena_failure)?;
-        let (result_ty, synth_lhs, typed_value) = self.check_compound_arith(
+        let (result_ty, kind) = self.check_compound_arith(
             op,
             (synth_lhs, &rw.read),
             (typed_value, &value_ty),
@@ -2688,19 +2988,12 @@ impl Inferer<'_> {
             && !matches!(rw.write, Type::Error)
             && !assignable(&result_ty, &rw.write, self.resolver())
         {
-            self.error(
-                value_span,
-                super::diagnostics::mismatch_message(&rw.write, &result_ty),
-            );
+            self.error_type_mismatch(value_span, &rw.write, &result_ty, vec![]);
         }
         let synth_binary = self
             .typed_ast
             .try_push_expr(TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op,
-                    lhs: synth_lhs,
-                    rhs: typed_value,
-                },
+                kind,
                 span: stmt_span,
                 ty: result_ty,
             })
@@ -2733,11 +3026,14 @@ impl Inferer<'_> {
             end: recv_span.end.max(value_span.end),
         };
         let (typed_receiver, receiver_ty) = self.infer_expr(receiver, None)?;
-        let object = receiver_ty.is_structural_object();
+        let (typed_receiver, receiver_ty) =
+            self.constraint_receiver(typed_receiver, receiver_ty, recv_span)?;
+        let object = receiver_ty.is_structural_object()
+            || matches!(receiver_ty.peel(), Type::ClassRef { .. });
         let (typed_index, key_ty) = if object {
             self.infer_object_key(index)?
         } else {
-            self.infer_expr(index, Some(&Type::Number))?
+            self.infer_numeric_index(index)?
         };
         let elem_ty = if object {
             self.object_index_write_type(
@@ -2758,6 +3054,9 @@ impl Inferer<'_> {
             elem_ty.clone()
         };
         let read_ty = self.index_read_ty(typed_receiver, typed_index, &declared_read)?;
+        if object {
+            self.invalidate_globals_after_call(op_span);
+        }
         let (typed_value, value_ty) =
             self.infer_expr(value, compound_value_hint(op, &elem_ty).as_ref())?;
         // Built before the operator check so the check can name it as the
@@ -2773,7 +3072,7 @@ impl Inferer<'_> {
                 ty: read_ty.clone(),
             })
             .map_err(crate::typechecker::arena_failure)?;
-        let (result_ty, synth_lhs, typed_value) = self.check_compound_arith(
+        let (result_ty, kind) = self.check_compound_arith(
             op,
             (synth_lhs, &read_ty),
             (typed_value, &value_ty),
@@ -2785,23 +3084,19 @@ impl Inferer<'_> {
             && !matches!(check_ty, Type::Error)
             && !assignable(&result_ty, check_ty, self.resolver())
         {
-            self.error(
-                value_span,
-                super::diagnostics::mismatch_message(check_ty, &result_ty),
-            );
+            self.error_type_mismatch(value_span, check_ty, &result_ty, vec![]);
         }
         let synth_binary = self
             .typed_ast
             .try_push_expr(TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op,
-                    lhs: synth_lhs,
-                    rhs: typed_value,
-                },
+                kind,
                 span: stmt_span,
                 ty: result_ty,
             })
             .map_err(crate::typechecker::arena_failure)?;
+        if object {
+            self.invalidate_globals_after_call(op_span);
+        }
         self.invalidate_index_write(
             typed_receiver,
             typed_index,
@@ -2828,15 +3123,19 @@ impl Inferer<'_> {
         rhs: (ExprId, &Type),
         op_span: Span,
         span: Span,
-    ) -> Result<(Type, ExprId, ExprId), crate::compiler_error::CompilerFailure> {
+    ) -> Result<(Type, TypedExprKind), crate::compiler_error::CompilerFailure> {
         let (lt, rt) = (lhs.1, rhs.1);
         if let Some(ty) = self.compound_accepts(op, lt, rt) {
-            let (lhs, rhs) = if op == BinOp::Add {
-                self.convert_for_concatenation(lhs, rhs, span)?
+            let kind = if op == BinOp::Add {
+                self.addition_with_conversions(lhs, rhs, span)?
             } else {
-                (lhs.0, rhs.0)
+                TypedExprKind::Binary {
+                    op,
+                    lhs: lhs.0,
+                    rhs: rhs.0,
+                }
             };
-            return Ok((ty, lhs, rhs));
+            return Ok((ty, kind));
         }
         let sym = binary_op_text(op);
         let culprit = self
@@ -2860,7 +3159,14 @@ impl Inferer<'_> {
             help,
             culprit,
         )?;
-        Ok((Type::Error, lhs.0, rhs.0))
+        Ok((
+            Type::Error,
+            TypedExprKind::Binary {
+                op,
+                lhs: lhs.0,
+                rhs: rhs.0,
+            },
+        ))
     }
 
     /// [`compound_arith_result`], with `+=` also concatenating a number or an
@@ -2974,7 +3280,7 @@ fn assignment_narrowings(
 }
 
 struct ClauseOutcome {
-    all_writes: std::collections::BTreeSet<narrowing::ReferencePath>,
+    all_writes: narrowing::ClauseWrites,
     body: Option<StmtId>,
     exit: Option<narrowing::NarrowEnv>,
     assigned: std::collections::BTreeSet<narrowing::ReferencePath>,
@@ -2983,7 +3289,15 @@ struct ClauseOutcome {
 fn apply_finally_to_exit(post: &mut Option<narrowing::NarrowEnv>, outcome: &ClauseOutcome) {
     match (&outcome.exit, post.as_mut()) {
         (Some(final_post), Some(post)) => {
-            post.retain(|path, _| !outcome.all_writes.iter().any(|p| p.is_prefix_of(path)));
+            post.definitely_assigned
+                .extend(final_post.definitely_assigned.iter().cloned());
+            post.retain(|path, _| {
+                !outcome
+                    .all_writes
+                    .paths
+                    .iter()
+                    .any(|p| p.is_prefix_of(path))
+            });
             post.extend(assignment_narrowings(final_post, &outcome.assigned));
         }
         (None, _) => *post = None,
@@ -3016,7 +3330,7 @@ fn apply_finally_to_transfers(
         apply_finally_to_exit(&mut post, outcome);
         *env =
             post.ok_or_else(|| super::inference_failure("reachable finally lost its transfer"))?;
-        assigned.extend(outcome.all_writes.iter().cloned());
+        assigned.extend(outcome.all_writes.paths.iter().cloned());
     }
     Ok(())
 }
@@ -3042,6 +3356,10 @@ pub(super) struct LoopBodyOutcome {
     /// cannot hold there.
     pub next_pass: Option<narrowing::NarrowEnv>,
     pub reaches_back_edge: bool,
+    /// Evolving paths whose in-progress type this pass observes before the body
+    /// finishes growing them: read directly, or carried out of the loop by a
+    /// `break`.
+    pub observed_evolving: std::collections::BTreeSet<narrowing::ReferencePath>,
 }
 
 /// A `while` or `for` condition's check as it first runs.
@@ -3147,7 +3465,13 @@ fn widen_entry_to_cover_next_pass(
     };
     let falsified: Vec<_> = entry_env
         .iter()
-        .filter(|(path, view)| next_pass_falsifies(view, next_pass.get(*path)))
+        .filter(|(path, view)| {
+            next_pass_falsifies(
+                view,
+                next_pass.get(*path),
+                outcome.observed_evolving.contains(path),
+            )
+        })
         .map(|(path, view)| (path.clone(), view.clone()))
         .collect();
     for (path, view) in &falsified {
@@ -3180,11 +3504,23 @@ fn widen_entry_to_cover_next_pass(
 fn next_pass_falsifies(
     view: &narrowing::NarrowedView,
     post: Option<&narrowing::NarrowedView>,
+    observed_in_pass: bool,
 ) -> bool {
+    // A fresh empty array's element type is learned from growth in this pass.
+    // If the body only grows it or reads its length, a second pass cannot
+    // change a typed read. Other reads, and a `break` that leaves the loop
+    // before the growth, may see prior iterations' elements.
+    if !observed_in_pass
+        && view.evolving == Some(narrowing::EvolvingType::Array)
+        && super::evolving::array_element(&view.narrowed_ty) == Some(Type::Never)
+        && post.is_some_and(|post| post.evolving == Some(narrowing::EvolvingType::Array))
+    {
+        return false;
+    }
     // A literal the entry view rules out that the next pass doesn't rule
     // out disproves it too, though its type may hold the same members.
     post.is_none_or(|post| {
-        Type::union(vec![view.narrowed_ty.clone(), post.narrowed_ty.clone()]) != view.narrowed_ty
+        narrowing::join_views(view, post).as_ref() != Some(&view.narrowed_ty)
             || !post.excluded_literals.is_superset(&view.excluded_literals)
     })
 }
@@ -3205,13 +3541,22 @@ fn cond_is_static_true(
     })
 }
 
-/// A disproved loop-entry view, keyed by its declaration rather than the
-/// transient scope number assigned when an enclosing loop is retyped.
-#[derive(Clone, PartialEq)]
-pub(super) struct LoopInvalidation {
+/// A loop-entry view to drop or widen, keyed by its declaration rather than
+/// the transient scope number assigned when an enclosing loop is retyped.
+#[derive(Clone)]
+pub(super) struct LoopEntryAdjustment {
     path: narrowing::ReferencePath,
     declaration: Option<Span>,
     narrowed_ty: Type,
+    widened_ty: Option<Type>,
+}
+
+impl LoopEntryAdjustment {
+    fn same_key(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.declaration == other.declaration
+            && self.narrowed_ty == other.narrowed_ty
+    }
 }
 
 impl Inferer<'_> {
@@ -3228,18 +3573,21 @@ impl Inferer<'_> {
         body_scope_floor: narrowing::ScopeId,
         tail: LoopTail,
     ) -> Result<LoopBodyOutcome, CompilerFailure> {
-        self.apply_loop_invalidations(body, body_span);
+        self.apply_loop_entry_adjustments(body, body_span, &mut entry_env)?;
         let diag_len = self.diagnostics.len();
         let mats_len = self.pending_post_if_materializations.len();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         let (breaks_len, continues_len) = self
             .pending_joins
             .last()
             .map_or((0, 0), |f| (f.breaks.len(), f.continues.len()));
         let entry_reachable = self.reachable;
         let mut widened = std::collections::BTreeSet::new();
+        let cached_len = self.loop_entry_adjustments.get(&body).map_or(0, Vec::len);
 
         loop {
-            let outcome = self.run_body_pass(body, &entry_env, body_span, continues_len, tail)?;
+            let outcome =
+                self.run_body_pass(body, &entry_env, body_span, breaks_len, continues_len, tail)?;
             let outer_falsified = self.drop_narrowings_the_body_falsifies(
                 body,
                 &outcome,
@@ -3249,6 +3597,13 @@ impl Inferer<'_> {
             let entry_falsified =
                 widen_entry_to_cover_next_pass(&mut entry_env, &outcome, &mut widened);
             if outer_falsified.is_empty() && !entry_falsified {
+                // An unresolved final diagnostic means this attempt cannot
+                // justify reusing the speculative entry view on another pass.
+                if self.diagnostics.len() != diag_len
+                    && let Some(cached) = self.loop_entry_adjustments.get_mut(&body)
+                {
+                    cached.truncate(cached_len);
+                }
                 return Ok(outcome);
             }
             self.widen_outer_into_entry(&mut entry_env, outer_falsified, &outcome, &mut widened)?;
@@ -3256,6 +3611,7 @@ impl Inferer<'_> {
             // the widened state.
             self.diagnostics.truncate(diag_len);
             self.pending_post_if_materializations.truncate(mats_len);
+            self.typed_ast.rest_packed_calls = rest_packed_before.clone();
             if let Some(frame) = self.pending_joins.last_mut() {
                 frame.breaks.truncate(breaks_len);
                 frame.continues.truncate(continues_len);
@@ -3271,7 +3627,7 @@ impl Inferer<'_> {
         &mut self,
         clause: StmtId,
         entry_reachable: bool,
-        uncertain_writes: &std::collections::BTreeSet<narrowing::ReferencePath>,
+        uncertain_writes: &narrowing::ClauseWrites,
     ) -> Result<ClauseOutcome, CompilerFailure> {
         self.push_narrow_frame(narrowing::NarrowEnv::new());
         let span = self
@@ -3279,11 +3635,25 @@ impl Inferer<'_> {
             .try_stmt(clause)
             .map_err(super::arena_failure)?
             .span;
-        for path in uncertain_writes {
+        for path in &uncertain_writes.paths {
             self.drop_narrowings_under(path, narrowing::InvalidationReason::Write { span });
+            if let Some(view) = uncertain_writes.evolving.get(path) {
+                let mut possible = narrowing::NarrowEnv::new();
+                possible.insert(path.clone(), view.clone());
+                self.install_joined_narrowings(possible, span)?;
+            }
         }
         self.reachable = entry_reachable;
-        self.clause_write_scopes.push(Default::default());
+        let evolving = self
+            .snapshot_active_narrowings(0)
+            .0
+            .into_iter()
+            .filter(|(_, view)| view.evolving.is_some())
+            .collect();
+        self.clause_write_scopes.push(narrowing::ClauseWrites {
+            evolving,
+            ..Default::default()
+        });
         let body = self.infer_stmt(clause)?;
         let all_writes = self
             .clause_write_scopes
@@ -3326,14 +3696,13 @@ impl Inferer<'_> {
                 .try_expr(view.source)
                 .map_err(super::arena_failure)?
                 .span;
-            let Some(narrowed_ty) =
-                narrowing::join_narrowed_types(&view.narrowed_ty, &post.narrowed_ty)
-            else {
+            let Some(narrowed_ty) = narrowing::join_views(&view, post) else {
                 continue;
             };
             entry_env.insert(
                 path,
                 narrowing::NarrowedView {
+                    evolving: narrowing::join_view_inference(&view, post),
                     narrowed_ty,
                     facts: narrowing::TypeFacts::EMPTY,
                     excluded_literals: std::collections::BTreeSet::new(),
@@ -3370,15 +3739,27 @@ impl Inferer<'_> {
                 };
                 outlives_loop
                     && outcome.assigned.iter().any(|p| p.is_prefix_of(path))
-                    && next_pass_falsifies(view, next_pass.get(*path))
+                    && next_pass_falsifies(
+                        view,
+                        next_pass.get(*path),
+                        outcome.observed_evolving.contains(path),
+                    )
             })
             .map(|(path, view)| (path.clone(), view.clone()))
             .collect();
         for (path, view) in &falsified {
-            let invalidation = self.loop_invalidation(path, &view.narrowed_ty);
-            let cached = self.loop_invalidations.entry(body).or_default();
-            if !cached.contains(&invalidation) {
-                cached.push(invalidation);
+            let mut adjustment = self.loop_entry_adjustment(path, &view.narrowed_ty);
+            adjustment.widened_ty = next_pass.get(path).and_then(|post| {
+                (view.evolving == Some(narrowing::EvolvingType::Array)
+                    && post.evolving == Some(narrowing::EvolvingType::Array))
+                .then(|| narrowing::join_views(view, post))
+                .flatten()
+            });
+            if view.evolving.is_none() || adjustment.widened_ty.is_some() {
+                let cached = self.loop_entry_adjustments.entry(body).or_default();
+                if !cached.iter().any(|item| item.same_key(&adjustment)) {
+                    cached.push(adjustment);
+                }
             }
             self.drop_narrowings_under(
                 path,
@@ -3391,24 +3772,50 @@ impl Inferer<'_> {
     /// Reuse widening discovered by an earlier pass through this syntax node.
     /// Inner loops therefore do not repeat their fixed point for every retry
     /// of every enclosing loop. Guards are still installed afresh by the body.
-    fn apply_loop_invalidations(&mut self, body: StmtId, span: Span) {
-        let Some(cached) = self.loop_invalidations.get(&body) else {
-            return;
+    fn apply_loop_entry_adjustments(
+        &mut self,
+        body: StmtId,
+        span: Span,
+        entry_env: &mut narrowing::NarrowEnv,
+    ) -> Result<(), CompilerFailure> {
+        let Some(cached) = self.loop_entry_adjustments.get(&body) else {
+            return Ok(());
         };
         let (active, _) = self.snapshot_active_narrowings(0);
         let falsified: Vec<_> = active
             .iter()
-            .filter(|(path, view)| {
-                cached.contains(&self.loop_invalidation(path, &view.narrowed_ty))
+            .filter_map(|(path, view)| {
+                let key = self.loop_entry_adjustment(path, &view.narrowed_ty);
+                cached
+                    .iter()
+                    .find(|item| item.same_key(&key))
+                    .map(|item| (path.clone(), view.clone(), item.widened_ty.clone()))
             })
-            .map(|(path, _)| path.clone())
             .collect();
-        for path in falsified {
+        for (path, view, widened_ty) in falsified {
             self.drop_narrowings_under(&path, narrowing::InvalidationReason::Write { span });
+            if let Some(narrowed_ty) = widened_ty {
+                entry_env.insert(
+                    path,
+                    narrowing::NarrowedView {
+                        narrowed_ty,
+                        evolving: Some(narrowing::EvolvingType::Array),
+                        facts: narrowing::TypeFacts::EMPTY,
+                        excluded_literals: Default::default(),
+                        binding: self.mint_narrow_binding(span)?,
+                        source: view.source,
+                    },
+                );
+            }
         }
+        Ok(())
     }
 
-    fn loop_invalidation(&self, path: &narrowing::ReferencePath, ty: &Type) -> LoopInvalidation {
+    fn loop_entry_adjustment(
+        &self,
+        path: &narrowing::ReferencePath,
+        ty: &Type,
+    ) -> LoopEntryAdjustment {
         let mut path = path.clone();
         let declaration = if let narrowing::BindingId::Local { name, decl_scope } = &mut path.root {
             let span = self
@@ -3420,10 +3827,11 @@ impl Inferer<'_> {
         } else {
             None
         };
-        LoopInvalidation {
+        LoopEntryAdjustment {
             path,
             declaration,
             narrowed_ty: ty.clone(),
+            widened_ty: None,
         }
     }
 
@@ -3434,15 +3842,18 @@ impl Inferer<'_> {
         body: StmtId,
         entry_env: &narrowing::NarrowEnv,
         body_span: Span,
+        breaks_base: usize,
         continues_base: usize,
         tail: LoopTail,
     ) -> Result<LoopBodyOutcome, CompilerFailure> {
         self.push_narrow_frame(entry_env.clone());
+        self.loop_direct_evolving_reads.push(Default::default());
         self.loop_depth += 1;
         let (typed_body, body_post) = self.infer_loop_body(body)?;
         self.loop_depth -= 1;
         let body_end_reachable = self.reachable;
         let (_, mut assigned) = self.pop_narrow_frame_capture()?;
+        let evolving_break_paths = self.evolving_break_paths_since(breaks_base)?;
         let (continues, continued_assignments) = self.continue_exits_since(continues_base)?;
         assigned.extend(continued_assignments);
         let mut back_edge = join_reachable_envs(body_end_reachable.then_some(body_post), continues);
@@ -3474,6 +3885,11 @@ impl Inferer<'_> {
             }
             (_, edge) => edge,
         };
+        let mut observed_evolving = self
+            .loop_direct_evolving_reads
+            .pop()
+            .ok_or_else(|| super::inference_failure("loop read collector"))?;
+        observed_evolving.extend(evolving_break_paths);
         Ok(LoopBodyOutcome {
             update: typed_update,
             head_edge,
@@ -3481,6 +3897,7 @@ impl Inferer<'_> {
             body: self.wrap_narrow_regions(typed_body, entry_env, body_span)?,
             assigned,
             next_pass,
+            observed_evolving,
         })
     }
 
@@ -3495,8 +3912,10 @@ impl Inferer<'_> {
     ) -> Result<ConditionEffects, CompilerFailure> {
         let diag_len = self.diagnostics.len();
         let mats_len = self.pending_post_if_materializations.len();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         self.enter_loop_head(state, body_span)?;
         let (typed_condition, _) = self.infer_expr(condition, None)?;
+        self.absorb_missing_in_test(typed_condition)?;
         let (true_env, _) = self.predicate_envs(typed_condition)?;
         let after = self.condition_can_hold(typed_condition)?.then(|| {
             let mut after = self.snapshot_active_narrowings(0).0;
@@ -3506,6 +3925,7 @@ impl Inferer<'_> {
         let writes = self.leave_loop_head()?;
         self.diagnostics.truncate(diag_len);
         self.pending_post_if_materializations.truncate(mats_len);
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         Ok(ConditionEffects { writes, after })
     }
 
@@ -3583,6 +4003,11 @@ impl Inferer<'_> {
         span: Span,
     ) -> Result<(Option<ExprId>, Option<StmtId>, StmtId), CompilerFailure> {
         let (before_loop, _) = self.snapshot_active_narrowings(0);
+        let assignments_before: Vec<_> = self
+            .narrow_scopes
+            .iter()
+            .map(|env| env.definitely_assigned.clone())
+            .collect();
         let first_check = condition
             .map(|c| self.check_first_condition(c))
             .transpose()?;
@@ -3606,6 +4031,12 @@ impl Inferer<'_> {
         let (typed_cond, natural) = match first_check {
             Some(check) => {
                 let head = LoopHead::before_every_pass(before_loop, &outcome, &check.writes);
+                // The first check is speculative. Its later argument writes
+                // cannot prove an earlier argument initialized on the recheck.
+                // Body and loop-head inference balance their narrowing frames.
+                for (env, assigned) in self.narrow_scopes.iter_mut().zip(assignments_before) {
+                    env.definitely_assigned = assigned;
+                }
                 // The head covers the first run, so its check replaces that one.
                 self.diagnostics.drain(check.diagnostic_range);
                 // The head runs before every pass, whether or not the body
@@ -3630,8 +4061,10 @@ impl Inferer<'_> {
         condition: ExprId,
     ) -> Result<FirstConditionCheck, CompilerFailure> {
         let diagnostics_from = self.diagnostics.len();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         self.clause_write_scopes.push(Default::default());
         let (typed, ty) = self.infer_expr(condition, None)?;
+        self.absorb_missing_in_test(typed)?;
         let cond_span = self
             .ast
             .try_expr(condition)
@@ -3644,10 +4077,12 @@ impl Inferer<'_> {
             .pop()
             .ok_or_else(|| super::inference_failure("condition write collector"))?;
         let (true_env, _) = self.predicate_envs(typed)?;
+        // The loop-head recheck replaces this speculative check's typed tree.
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         Ok(FirstConditionCheck {
             condition,
             true_env,
-            writes,
+            writes: writes.paths,
             diagnostic_range: diagnostics_from..self.diagnostics.len(),
         })
     }
@@ -3667,6 +4102,7 @@ impl Inferer<'_> {
             .map_err(super::arena_failure)?
             .span;
         let (typed, ty) = self.infer_expr(condition, None)?;
+        self.absorb_missing_in_test(typed)?;
         self.check_condition_ty(&ty, cond_span);
         self.check_constant_truthiness(condition)?;
         let (_, false_env) = self.predicate_envs(typed)?;
@@ -3802,6 +4238,25 @@ impl Inferer<'_> {
         Ok((typed, post))
     }
 
+    fn evolving_break_paths_since(
+        &self,
+        base_len: usize,
+    ) -> Result<std::collections::BTreeSet<narrowing::ReferencePath>, CompilerFailure> {
+        let frame = self
+            .pending_joins
+            .last()
+            .ok_or_else(|| super::inference_failure("missing loop pending-join frame"))?;
+        let exits = frame.breaks.get(base_len..).ok_or_else(|| {
+            super::inference_failure("break snapshot offset exceeds pending transfers")
+        })?;
+        Ok(exits
+            .iter()
+            .flat_map(|(env, _)| env.iter())
+            .filter(|(_, view)| view.evolving.is_some())
+            .map(|(path, _)| path.clone())
+            .collect())
+    }
+
     fn continue_exits_since(
         &self,
         base_len: usize,
@@ -3834,14 +4289,23 @@ impl Inferer<'_> {
         &mut self,
         iter_ty: &Type,
     ) -> Option<(Type, crate::ForOfKind)> {
+        let mut seen_generics = std::collections::BTreeSet::new();
+        self.classify_for_of_source_inner(iter_ty, &mut seen_generics)
+    }
+
+    fn classify_for_of_source_inner(
+        &mut self,
+        iter_ty: &Type,
+        seen_generics: &mut std::collections::BTreeSet<u32>,
+    ) -> Option<(Type, crate::ForOfKind)> {
         match iter_ty.peel() {
+            ty if ty.is_regexp_match_array() => {
+                Some((Type::regexp_element(), crate::ForOfKind::Array))
+            }
             Type::Array(elem) => Some(((**elem).clone(), crate::ForOfKind::Array)),
             // Tuples are `$Array` at runtime, so the array desugar reads them
             // directly; the positions' union is what each element can be.
-            Type::Tuple(elements) => Some((
-                Type::union(elements.elements.clone()),
-                crate::ForOfKind::Array,
-            )),
+            Type::Tuple(elements) => Some((elements.element_union(), crate::ForOfKind::Array)),
             // Strings, literal ones included, iterate by code point through
             // `String#iterator`.
             ty if ty.is_string_shaped() => Some((Type::String, crate::ForOfKind::Iterable)),
@@ -3849,18 +4313,68 @@ impl Inferer<'_> {
             Type::Uint8Array => Some((Type::Number, crate::ForOfKind::Iterable)),
             // A union of arrays and tuples is one `$Array` at runtime too. It
             // follows the string arm, which takes unions of string literals.
-            Type::Union(_) => {
+            Type::Union(members) => {
                 if let Some(element) = iter_ty.array_like_union_element() {
                     return Some((element, crate::ForOfKind::Array));
                 }
-                // A union of strings with arrays has no shared representation;
-                // the desugar picks the string's or the array's iterator.
-                let arrays = iter_ty.string_or_array_union_arrays()?;
-                let (element, _) = self.classify_for_of_source(&arrays)?;
-                Some((
-                    Type::union(vec![Type::String, element]),
-                    crate::ForOfKind::Iterable,
-                ))
+                if members.is_empty() {
+                    return None;
+                }
+                let mut elements = Vec::with_capacity(members.len());
+                let mut all_iterators = true;
+                let mut any_iterator = false;
+                for member in members {
+                    let (element, kind) =
+                        self.classify_for_of_source_inner(member, seen_generics)?;
+                    if kind == crate::ForOfKind::Iterator {
+                        any_iterator = true;
+                    } else {
+                        all_iterators = false;
+                    }
+                    elements.push(element);
+                }
+                if all_iterators {
+                    Some((Type::union(elements), crate::ForOfKind::Iterator))
+                } else if !any_iterator {
+                    Some((Type::union(elements), crate::ForOfKind::Iterable))
+                } else {
+                    None
+                }
+            }
+            Type::Intersection(members) => {
+                let mut iterator_element = None;
+                for member in members {
+                    match self.classify_for_of_source_inner(member, seen_generics) {
+                        Some((element, crate::ForOfKind::Array | crate::ForOfKind::Iterable)) => {
+                            return Some((element, crate::ForOfKind::Iterable));
+                        }
+                        Some((element, crate::ForOfKind::Iterator))
+                            if iterator_element.is_none() =>
+                        {
+                            iterator_element = Some(element);
+                        }
+                        _ => {}
+                    }
+                }
+                iterator_element.map(|element| (element, crate::ForOfKind::Iterator))
+            }
+            Type::GenericParam { id, .. } => {
+                let id = *id;
+                let bound = self.generic_constraints.get(&id).cloned()?;
+                if !seen_generics.insert(id) {
+                    return None;
+                }
+                let classified = self.classify_for_of_source_inner(&bound, seen_generics);
+                seen_generics.remove(&id);
+                match classified {
+                    Some((element, crate::ForOfKind::Array | crate::ForOfKind::Iterable)) => {
+                        Some((element, crate::ForOfKind::Iterable))
+                    }
+                    Some((element, crate::ForOfKind::Iterator)) => {
+                        Some((element, crate::ForOfKind::Iterator))
+                    }
+                    _ => None,
+                }
             }
             // Exact-name match keeps Iterator<U> on its own desugar path
             // (it declares `next()`, not `iterator()`, so it fails the structural check below).
@@ -3881,8 +4395,15 @@ impl Inferer<'_> {
             } => self
                 .structural_form(mangled, name, args)
                 .and_then(|fields| fields.get("iterator").cloned())
+                // A generic `iterator` would be called without type
+                // arguments, so it doesn't make the value iterable.
                 .and_then(|field| match field.ty {
-                    Type::Function { params, ret, .. } if params.is_empty() => match *ret {
+                    Type::Function {
+                        generics,
+                        params,
+                        ret,
+                        ..
+                    } if params.is_empty() && generics.is_empty() => match *ret {
                         Type::InterfaceRef {
                             name: rn, args: ra, ..
                         } if rn == "Iterator" && ra.len() == 1 => ra.into_iter().next(),
@@ -3913,7 +4434,7 @@ mod tests {
     fn nested_loop_retries_do_not_multiply() {
         // Sixteen nested loops recurse past the test harness's default stack;
         // compilation runs on the documented compiler stack.
-        crate::type_size::tests::on_compiler_stack(|| {
+        crate::compiler_thread::on_test_stack(|| {
             let shallow = nested_loop_expression_count(8);
             let deep = nested_loop_expression_count(16);
             assert!(
@@ -3922,6 +4443,58 @@ mod tests {
             );
             assert!(deep < 150_000, "excessive speculative expressions: {deep}");
         });
+    }
+
+    #[test]
+    fn nested_evolving_loop_retries_do_not_multiply() {
+        crate::compiler_thread::on_test_stack(|| {
+            let shallow = nested_evolving_loop_expression_count(8, false);
+            let deep = nested_evolving_loop_expression_count(16, false);
+            assert!(
+                deep < shallow * 4,
+                "typed expression growth: {shallow} -> {deep}"
+            );
+        });
+    }
+
+    #[test]
+    fn nested_evolving_reads_do_not_multiply_retries() {
+        crate::compiler_thread::on_test_stack(|| {
+            let shallow = nested_evolving_loop_expression_count(8, true);
+            let deep = nested_evolving_loop_expression_count(16, true);
+            assert!(
+                deep < shallow * 4,
+                "typed expression growth: {shallow} -> {deep}"
+            );
+        });
+    }
+
+    fn nested_evolving_loop_expression_count(depth: usize, read_previous: bool) -> usize {
+        use std::fmt::Write;
+        let mut source = String::from("function main(): number[] {\nconst a0 = [];\n");
+        for i in 0..depth {
+            writeln!(source, "for (const i{i} of [0]) {{").unwrap();
+            if read_previous {
+                writeln!(source, "const before{i} = a{i}.at(0) ?? 0;").unwrap();
+            }
+            writeln!(source, "const a{} = [];", i + 1).unwrap();
+        }
+        writeln!(source, "a{depth}.push(1);").unwrap();
+        for i in (0..depth).rev() {
+            if read_previous {
+                writeln!(source, "a{i}.push(a{}.length + before{i});", i + 1).unwrap();
+            } else {
+                writeln!(source, "a{i}.push(a{}.length);", i + 1).unwrap();
+            }
+            source.push_str("}\n");
+        }
+        source.push_str("return a0;\n}");
+        let (ast, diagnostics) = run(&source);
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {diagnostics:?}"
+        );
+        ast.exprs_len()
     }
 
     fn nested_loop_expression_count(depth: usize) -> usize {

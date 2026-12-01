@@ -10,6 +10,23 @@ use crate::{
 
 use super::MODULE_NAME;
 
+/// The `Response` method that parses the body as JSON and checks it against
+/// its type argument.
+const RESPONSE_JSON: &str = "json";
+
+/// The mangled name of `Response#json`, the key the
+/// runtime-generic set and the host registration share.
+pub(crate) fn response_json() -> crate::MangledName {
+    crate::mangle::extend(
+        &crate::mangle::package_symbol(MODULE_NAME, "Response"),
+        RESPONSE_JSON,
+    )
+}
+
+pub(crate) fn is_response_json(mangled: &crate::MangledName) -> bool {
+    *mangled == response_json()
+}
+
 pub fn package_declaration() -> PackageDeclaration {
     let mut defs = PackageDeclaration::with_package(MODULE_NAME);
 
@@ -20,7 +37,7 @@ pub fn package_declaration() -> PackageDeclaration {
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, "Headers"),
             declaration_span: Span::at(crate::FileId::HTTP),
             kind: TypeKind::Alias {
-                generics: Vec::new(),
+                generics: Default::default(),
                 ty: Type::InterfaceRef { mangled: crate::mangle::prelude("Map"),
                     package: crate::Package::prelude(),
                     name: "Map".to_string(),
@@ -34,6 +51,7 @@ pub fn package_declaration() -> PackageDeclaration {
     );
 
     insert_response_interface(&mut defs);
+    defs.runtime_generics.insert(response_json());
     insert_download_options_interface(&mut defs);
     insert_download_result_interface(&mut defs);
 
@@ -52,7 +70,8 @@ pub fn package_declaration() -> PackageDeclaration {
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, "download"),
             declaration_span: Span::at(crate::FileId::HTTP),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![
                     Param::new("url", Type::String),
                     Param::new("path", Type::String),
@@ -78,7 +97,8 @@ pub fn package_declaration() -> PackageDeclaration {
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, "request"),
             declaration_span: Span::at(crate::FileId::HTTP),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![
                     Param::new("method", Type::String),
                     Param::new("url", Type::String),
@@ -140,7 +160,8 @@ fn insert_verb_fn(defs: &mut PackageDeclaration, verb: &str, has_body: bool) {
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, verb),
             declaration_span: Span::at(crate::FileId::HTTP),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params,
                 ret: response_type(),
                 type_predicate: None,
@@ -254,9 +275,9 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
     let mut methods = BTreeMap::new();
     methods.insert(
         "throwForStatus".to_string(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: Vec::new(),
+            generics: Default::default(),
             params: Vec::new(),
             ret: Type::Void,
             predicate: None,
@@ -267,9 +288,9 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
     );
     methods.insert(
         "toString".to_string(),
-        MethodSig {
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: Vec::new(),
+            generics: Default::default(),
             params: Vec::new(),
             ret: Type::String,
             predicate: None,
@@ -278,19 +299,18 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
             ),
         },
     );
-    // Recognised and lowered by the typechecker to `JSON.parse(body)`; it has no host
-    // export. Declared here only for the LLM-facing type surface — codegen skips
-    // emitting its import.
+    // Runtime-generic: the call passes `T`'s type descriptor, and the host
+    // parses the body and checks it with the descriptor's predicate.
     methods.insert(
-        "json".to_string(),
-        MethodSig {
+        RESPONSE_JSON.to_string(),
+        MethodSig { overloads: Vec::new(),
             optional: false,
-            generics: Vec::new(),
+            generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
             params: Vec::new(),
-            ret: Type::Unknown,
+            ret: Type::TypeVar("T".to_string()),
             predicate: None,
             doc: crate::doc(crate::FileId::HTTP,
-                "/** Parse the response body as JSON into `unknown`. Validate with `as`, for example `r.json() as User`. */",
+                "/** Parse the response body as JSON and decode it as `T`, for example `r.json<User>()`. A type with `fromJson`, such as a direct Temporal type, constructs its value; otherwise the value is validated structurally. Nested conversion is not performed; a body that does not match throws a catchable `TypeError` naming the type, a body that is not JSON throws a `SyntaxError`, and a number past the `number` range throws a `RangeError`. The expected type supplies `T` when none is written (`const user: User = r.json()`); with neither, the result is an unchecked `unknown`. */",
             ),
         },
     );
@@ -301,13 +321,15 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
             name: "Response".to_string(),
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, "Response"),
             declaration_span: Span::at(crate::FileId::HTTP),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods,
                 properties,
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: crate::doc(crate::FileId::HTTP,
-                    "/** Result of an HTTP call — status, headers, body, and the final URL after any redirects. Constructed only by the verb-form helpers; user code reads fields via property access and calls `throwForStatus()` / `toString()`. */",
+                    "/** Result of an HTTP call — status, headers, body, and the final URL after any redirects. Constructed only by the verb-form helpers; user code reads fields via property access and calls `json<T>()`, `throwForStatus()` and `toString()`. */",
                 ),
             },
         },
@@ -353,11 +375,13 @@ fn insert_download_options_interface(defs: &mut PackageDeclaration) {
             name: "DownloadOptions".to_string(),
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, "DownloadOptions"),
             declaration_span: Span::at(crate::FileId::HTTP),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::new(),
                 properties,
                 // VTable: fields read via inline field-name scan, no per-field imports emitted.
+                call: None,
+                construct: None,
                 dispatch: Dispatch::VTable,
                 doc: crate::doc(crate::FileId::HTTP,
                     "/** Options bag for [`download`]. All fields optional. Pass `undefined` (or omit the param) to take every default. */",
@@ -424,32 +448,19 @@ fn insert_download_result_interface(defs: &mut PackageDeclaration) {
         "/** HTTP status code (e.g. `200`). The download does not trap on non-2xx — a 404 still writes the response body to disk, on the theory that an HTML error page is sometimes what an agent wants. Check `status` to discriminate. */",
     );
 
-    let mut methods = BTreeMap::new();
-    methods.insert(
-        "toString".to_string(),
-        MethodSig {
-            optional: false,
-            generics: Vec::new(),
-            params: Vec::new(),
-            ret: Type::String,
-            predicate: None,
-            doc: crate::doc(crate::FileId::HTTP,
-                "/** Concise description — `\"Download(200, 1024 bytes -> /workspace/file.csv)\"`. */",
-            ),
-        },
-    );
-
     defs.types.insert(
         "DownloadResult".to_string(),
         TypeSymbol {
             name: "DownloadResult".to_string(),
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, "DownloadResult"),
             declaration_span: Span::at(crate::FileId::HTTP),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
-                methods,
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
+                methods: BTreeMap::new(),
                 properties,
-                dispatch: Dispatch::Direct,
+                call: None,
+                construct: None,
+                dispatch: Dispatch::VTable,
                 doc: crate::doc(crate::FileId::HTTP,
                     "/** Result of [`download`] — what was written, where, and the response metadata. */",
                 ),

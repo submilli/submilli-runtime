@@ -3,12 +3,20 @@ source: crates/interpreter/src/typechecker/infer/expr.rs
 expression: ta
 ---
 TypedAst {
+    call_spread_index_reads: {},
+    maybe_missing_locals: {},
+    widened_missing_reads: {},
+    missing_reads_undefined: {},
+    widened_bindings: {},
+    call_spread_values: {},
+    tuple_call_spread_sources: {},
     parameter_default_prologues: {},
     closure_this: {},
     closure_names: {},
     nested_function_names: {},
     placeholder_closures: {},
     authored_arguments: {},
+    rest_packed_calls: {},
     authored_parameter_types: {
         (
             0,
@@ -56,6 +64,10 @@ TypedAst {
                 end: 86,
             },
             ty: Function {
+                generics: GenericParameters {
+                    names: [],
+                    constraints: {},
+                },
                 params: [
                     Number,
                     Number,
@@ -394,7 +406,10 @@ TypedAst {
             mangled_name: MangledName(
                 "main#add",
             ),
-            generics: [],
+            generics: GenericParameters {
+                names: [],
+                constraints: {},
+            },
             params: [
                 TypedParam {
                     name: Ident {
@@ -459,7 +474,10 @@ TypedAst {
             mangled_name: MangledName(
                 "main#main",
             ),
-            generics: [],
+            generics: GenericParameters {
+                names: [],
+                constraints: {},
+            },
             params: [],
             return_type: Void,
             type_predicate: None,
@@ -486,10 +504,12 @@ TypedAst {
     types: [],
     shapes: [],
     exports: [],
+    package_root_module: None,
     imported_packages: {},
     internal_modules: {},
     test_exports: [],
     finalizer_argument: None,
+    function_invoke: None,
     runtime_type_tests: {
         Number: Shape(
             Number,
@@ -498,6 +518,10 @@ TypedAst {
             Boolean,
         ),
         Function {
+            generics: GenericParameters {
+                names: [],
+                constraints: {},
+            },
             params: [
                 Number,
                 Number,
@@ -508,6 +532,10 @@ TypedAst {
             has_rest: false,
         }: Shape(
             Function {
+                generics: GenericParameters {
+                    names: [],
+                    constraints: {},
+                },
                 params: [
                     Number,
                     Number,
@@ -520,7 +548,6 @@ TypedAst {
         ),
     },
     runtime_class_fields: {},
-    runtime_class_parameters: {},
     runtime_class_contexts: {},
     runtime_field_guards: {},
 }

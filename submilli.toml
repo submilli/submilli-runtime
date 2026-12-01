@@ -48,6 +48,20 @@ keywords = ["google", "drive", "files", "shared-drives", "api"]
 path = "packages/google-drive"
 
 [[package]]
+name = "@submilli/google-docs"
+version = "0.1.0"
+description = "Google Docs client with full types for every document component and batchUpdate mutation, zero-index-math structured block writers, and Markdown/text/table/range helpers."
+keywords = ["google", "docs", "documents", "markdown", "tables", "api"]
+path = "packages/google-docs"
+
+[[package]]
+name = "@submilli/google-sheets"
+version = "0.1.0"
+description = "Google Sheets API v4 client with typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers."
+keywords = ["google", "sheets", "spreadsheets", "tables", "agents", "api"]
+path = "packages/google-sheets"
+
+[[package]]
 name = "@submilli/notion"
 version = "0.1.0"
 description = "Native Notion client for agent discovery, enhanced Markdown, pages, data sources, views, comments, blocks, and file uploads."
@@ -83,6 +97,20 @@ keywords = ["exa", "search", "web", "contents", "research", "llm"]
 path = "packages/exa"
 
 [[package]]
+name = "@submilli/xai"
+version = "0.1.0"
+description = "Read-only X/Twitter research through Grok X Search, with citations, completion status, and provider usage and cost."
+keywords = ["xai", "grok", "twitter", "x", "search", "research"]
+path = "packages/xai"
+
+[[package]]
+name = "@submilli/x"
+version = "0.1.0"
+description = "Read-only X API v2 client for structured tweet lookup, recent and archive search, and paginated conversation replies."
+keywords = ["x", "twitter", "tweets", "search", "replies", "research"]
+path = "packages/x"
+
+[[package]]
 name = "@submilli/firecrawl"
 version = "0.1.0"
 description = "Firecrawl v2 web search, scraping, URL discovery, and explicit batch/crawl jobs with paginated results and failures."
@@ -95,6 +123,14 @@ version = "0.1.0"
 description = "Use TypeSafe's Jev model when code needs language understanding: classify or route requests, rank relevance, select values from known candidates, and verify claims against supplied evidence. Ask yes/no, choice, or rubric-based scoring questions and get typed answers with probabilities. Batch independent judgments over shared state, then let code decide what to do."
 keywords = ["typesafe", "jev", "classification", "routing", "ranking", "relevance", "extraction", "verification", "agents"]
 path = "packages/typesafe"
+
+[[package]]
+name = "@submilli/cloudflare-clef"
+version = "0.1.0"
+description = "Use Cloudflare's Clef decision model, hosted on Workers AI, for the same yes/no, choice, and rubric-scored judgments as TypeSafe's Jev: classify or route requests, rank relevance, select known values, and verify claims against supplied evidence, with typed answers and probabilities."
+keywords = ["cloudflare", "clef", "workers-ai", "classification", "routing", "ranking", "relevance", "verification", "agents"]
+path = "packages/cloudflare-clef"
+dependencies = ["@submilli/typesafe"]
 
 [[package]]
 name = "@submilli/scrapecreators"
@@ -116,3 +152,24 @@ version = "0.1.0"
 description = "Native Attio CRM client for object and status discovery, typed record queries, people and company upserts by email and domain, record writes, stage changes, and notes."
 keywords = ["attio", "crm", "records", "deals", "people", "companies", "api"]
 path = "packages/attio"
+
+[[package]]
+name = "@submilli/posthog"
+version = "0.1.0"
+description = "PostHog Cloud (US) client for bounded event queries with keyset pages, event and property schema, cohort state, and event capture."
+keywords = ["posthog", "analytics", "events", "hogql", "cohorts", "capture"]
+path = "packages/posthog"
+
+[[package]]
+name = "@submilli/salesforce"
+version = "0.1.0"
+description = "Salesforce client for records of any object, typed standard objects (accounts, contacts, leads, opportunities, cases and more), SOQL queries built from typed conditions, aggregates and search."
+keywords = ["salesforce", "crm", "soql", "records", "opportunities", "accounts", "cases", "leads", "api"]
+path = "packages/salesforce"
+
+[[package]]
+name = "@submilli/zendesk"
+version = "0.1.0"
+description = "Zendesk Support client for tickets, public replies and internal notes, attachments, users, organizations, groups, views, macros, Help Center articles, satisfaction ratings and ticket metrics."
+keywords = ["zendesk", "support", "helpdesk", "tickets", "customer-service", "help-center", "api"]
+path = "packages/zendesk"

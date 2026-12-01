@@ -2,7 +2,9 @@
 
 use crate::runtime::durable::RunId;
 pub mod agents;
+pub mod approvals;
 pub(crate) mod array_storage;
+pub mod asks;
 pub mod blocking;
 pub mod call_log;
 pub mod decision;
@@ -28,6 +30,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod model_calls;
 pub mod number;
+pub mod package_costs;
 pub mod prelude;
 pub mod secrets;
 pub mod security;
@@ -42,6 +45,14 @@ pub mod watchdog;
 pub use agents::{
     AGENTS_MODULE_NAME, AgentCallError, AgentInfo, AgentOutcome, AgentProvider, AgentRequest,
     AgentUsage,
+};
+pub use approvals::{
+    APPROVAL_OPERATION, ApprovalError, ApprovalOutcome, ApprovalProvider, ApprovalRequest,
+    Approver, AskRule, Unasked,
+};
+pub use asks::{
+    AnswerSpec, AnswerValue, AskError, AskProvider, Choice, MAX_QUESTIONS, QUESTION_OPERATION,
+    QuestionOutcome, QuestionRequest, QuestionSpec,
 };
 pub use call_log::{BodyCopy, CallOutcome, CallRecord, ModelUsage, PayloadRecord};
 pub use decision::{
@@ -75,8 +86,8 @@ pub use limits::{
 };
 pub use llm::{
     DEFAULT_MAX_ALL_EXECUTIONS_TOKENS, DEFAULT_MAX_EXECUTION_TOKENS, ExecutionTokenBudget,
-    FailureReason, LLM_MODULE_NAME, LlmCallError, LlmFailure, LlmLimitKind, LlmLimits, LlmModel,
-    LlmOutcome, LlmProvider, PromptBoundKind, SharedTokenBudget,
+    FailureReason, LLM_MODULE_NAME, LlmCallError, LlmFailure, LlmFile, LlmFileKind, LlmLimitKind,
+    LlmLimits, LlmModel, LlmOutcome, LlmPrompt, LlmProvider, PromptBoundKind, SharedTokenBudget,
 };
 pub use mcp::{
     MCP_MODULE_NAME, McpCallError, McpOutcome, McpResponse, McpTransport, install_mcp_async,
@@ -84,10 +95,13 @@ pub use mcp::{
 };
 pub use metrics::{HttpMetric, MetricsSink, NoopMetricsSink};
 pub use model_calls::{AttributedUsage, ModelCallUsage};
+pub use package_costs::{
+    MAX_PACKAGE_COST_ENTRIES, MAX_PACKAGE_COST_UNITS, PackageCost, PackageCosts, PackageReport,
+};
 pub use prelude::bigint::ops::BIGINT_MODULE_NAME;
 pub use prelude::temporal::shared::TEMPORAL_MODULE_NAME;
 pub use secrets::{EncryptedSecret, NoopSecretProvider, SecretKeyId, SecretProvider};
-pub use security::{AllowAllCheck, AuditDecision, CheckOutcome, SecurityCheck};
+pub use security::{AllowAllCheck, AuditDecision, CheckOutcome, SecurityCheck, denial_reason};
 pub use session_kv::{
     CURSOR_KEY_ID_LEN, CursorKey, CursorKeys, InMemorySessionKv, SessionKvEntry, SessionKvError,
     SessionKvFuture, SessionKvLimitKind, SessionKvLimits, SessionKvPage, SessionKvStore,
@@ -131,7 +145,7 @@ pub struct VfsInfo {
     pub size_limit: Option<u64>,
 }
 
-/// The JSON properties host-backed values show, by backing struct.
+/// The properties host-backed values show, by backing struct.
 pub(crate) type HostViews = Vec<(wasmtime::StructType, crate::stdlib::abi::HostProperties)>;
 
 pub struct StoreData {
@@ -151,7 +165,10 @@ pub struct StoreData {
     pub security_check: Arc<dyn SecurityCheck>,
     pub fs_max_read_size: u64,
     pub http_client: Arc<dyn HttpClient>,
+    /// Ceiling on buffered `submilli:http` response bodies (all verbs except `download`).
     pub http_max_response_size: u64,
+    /// Default and ceiling for streaming `http.download` transfers into the VFS.
+    pub http_max_download_size: u64,
     /// Operator ceiling for a download, including streaming its body.
     pub http_max_download_timeout_ms: u64,
     pub auth_proxy: Arc<dyn AuthProxy>,
@@ -166,8 +183,17 @@ pub struct StoreData {
     /// through, present only when the embedder wires one. `None` makes every
     /// call a catchable "no application tools" error.
     pub tool_provider: Option<Arc<dyn ToolProvider>>,
+    /// Who decides a call a rule marks `ask-human` or `ask-admin`, present only
+    /// when the embedder can put such a call to its approver. `None` refuses
+    /// every asked call as a policy denial.
+    pub approval_provider: Option<Arc<dyn ApprovalProvider>>,
+    /// Who answers `submilli:human`'s `ask`, present only when the embedder can put
+    /// a question to a person. `None` makes every `ask` throw
+    /// `NoAnswerError("unanswerable")`.
+    pub ask_provider: Option<Arc<dyn AskProvider>>,
     /// Time this execution spent waiting outside the program on a host call
-    /// that must not count against its time limit (an application tool call).
+    /// that must not count against its time limit (an application tool call, or an
+    /// approval).
     /// An embedder's execution timeout subtracts it from the elapsed time.
     pub clock_paused: std::time::Duration,
     /// The model provider `submilli:llm` dispatches through, present only when
@@ -190,9 +216,12 @@ pub struct StoreData {
     /// This execution's embedding budget (tokens and outbound requests). `None`
     /// in the pure-interpreter path; dropping it returns unspent reservation.
     pub embedding_budget: Option<Arc<EmbeddingTokenBudget>>,
-    /// Live `submilli:llm` and `submilli:embedding` dispatches in this attempt.
-    /// The embedder reads [`Self::model_calls`] after guest code finishes.
+    /// The run's `submilli:llm` and `submilli:embedding` calls. The embedder
+    /// reads [`Self::model_calls`] after guest code finishes.
     model_calls: Vec<ModelCallUsage>,
+    /// Costs packages reported through `submilli:cost`, summed by package and
+    /// label. Read through [`Self::package_costs`].
+    package_costs: PackageCosts,
     /// Session-scoped key-value storage, present only when the embedder wires a
     /// provider. Left `None` the store stays absent rather than silently
     /// becoming per-execution scratch state that no later `execute` can read —
@@ -243,9 +272,11 @@ pub struct StoreData {
     /// This store's intrinsic types, built on first use; see
     /// [`crate::runtime::intrinsic_types::intrinsic_types`].
     pub(crate) intrinsic_types: Option<Arc<crate::runtime::intrinsic_types::IntrinsicTypes>>,
-    /// The JSON properties of each host-backed value's backing struct, built on
-    /// first use; see [`crate::stdlib::abi::json_properties`].
+    /// The properties of each host-backed value's backing struct, built on
+    /// first use; see [`crate::stdlib::abi::host_properties`].
     pub(crate) host_views: Option<HostViews>,
+    /// Bodies paired with the immutable host-owned vtable globals.
+    pub(crate) host_vtable_bodies: Vec<prelude::vtable::HostVtableBodies>,
     /// An immutable global keeps the store's undefined value rooted across calls.
     pub(crate) undefined_value: Option<wasmtime::Global>,
     /// The bound-receiver closure environment type, built on first use for the
@@ -254,11 +285,14 @@ pub struct StoreData {
     /// The call-metadata closure environment type, built on first use for the
     /// same reason as [`Self::intrinsic_types`].
     pub(crate) call_metadata_type: Option<wasmtime::StructType>,
-    pub(crate) iterator_functions: [Option<wasmtime::Func>; 13],
+    pub(crate) iterator_functions: [Option<wasmtime::Func>; 14],
     pub(crate) iterator_constants: [Option<wasmtime::Global>; 6],
+    /// One rooted function per declared native member; preserves method identity.
+    pub(crate) builtin_method_values: std::collections::BTreeMap<String, wasmtime::Global>,
     /// The object each static-dispatch binding is as a value, by its string
     /// form; see `prelude::object::static_value`.
     pub(crate) static_values: std::collections::BTreeMap<Vec<u16>, wasmtime::Global>,
+    pub(crate) static_value_vtable_type: Option<wasmtime::StructType>,
     pub(crate) parameter_cache: prelude::arguments::ParameterCache,
     pub(crate) regex_input: Option<prelude::regex::input::InputCache>,
     /// Runtime type metadata keyed by package name.
@@ -292,6 +326,8 @@ pub const DEFAULT_FS_MAX_READ_SIZE: u64 = 50 * 1024 * 1024;
 
 pub const DEFAULT_HTTP_MAX_RESPONSE_SIZE: u64 = 50 * 1024 * 1024;
 
+pub const DEFAULT_HTTP_MAX_DOWNLOAD_SIZE: u64 = 500 * 1024 * 1024;
+
 #[derive(Clone, Copy)]
 pub struct LinkedPackageModule<'a> {
     pub module: &'a Module,
@@ -302,6 +338,13 @@ pub struct LinkedPackageModule<'a> {
 impl StoreData {
     pub fn with_vfs(run_id: RunId, vfs: Vfs) -> Self {
         Self::with_vfs_and_cap(run_id, vfs, DEFAULT_MAX_STORE_BYTES)
+    }
+
+    pub fn with_vfs_and_config(run_id: RunId, vfs: Vfs, config: &RuntimeConfig) -> Self {
+        let mut data = Self::with_vfs_and_cap(run_id, vfs, config.max_store_bytes);
+        data.http_max_response_size = config.http_max_response_size;
+        data.http_max_download_size = config.http_max_download_size;
+        data
     }
 
     pub fn with_vfs_and_cap(run_id: RunId, vfs: Vfs, max_store_bytes: u64) -> Self {
@@ -327,18 +370,22 @@ impl StoreData {
             fs_max_read_size: DEFAULT_FS_MAX_READ_SIZE,
             http_client: crate::stdlib::http::default_http_client(),
             http_max_response_size: DEFAULT_HTTP_MAX_RESPONSE_SIZE,
+            http_max_download_size: DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
             http_max_download_timeout_ms: 60_000,
             auth_proxy: crate::stdlib::http::default_auth_proxy(),
             variables: Arc::default(),
             secret_provider: Arc::new(secrets::NoopSecretProvider),
             mcp_transport: None,
             tool_provider: None,
+            approval_provider: None,
+            ask_provider: None,
             clock_paused: std::time::Duration::ZERO,
             llm_provider: None,
             llm_budget: None,
             embedding_provider: None,
             embedding_budget: None,
             model_calls: Vec::new(),
+            package_costs: PackageCosts::default(),
             session_kv: None,
             session_finalizers: None,
             finalizing: false,
@@ -359,12 +406,15 @@ impl StoreData {
             host_abi: None,
             intrinsic_types: None,
             host_views: None,
+            host_vtable_bodies: Vec::new(),
             undefined_value: None,
             closure_receiver_type: None,
             call_metadata_type: None,
-            iterator_functions: [None; 13],
+            iterator_functions: [None; 14],
             iterator_constants: [None; 6],
+            builtin_method_values: std::collections::BTreeMap::new(),
             static_values: std::collections::BTreeMap::new(),
+            static_value_vtable_type: None,
             parameter_cache: Default::default(),
             regex_input: None,
             type_info: std::collections::BTreeMap::new(),
@@ -379,7 +429,8 @@ impl StoreData {
         self.type_info.insert(table.package_name.clone(), table);
     }
 
-    /// Live model dispatches in this attempt, in call order.
+    /// The run's model calls, in call order: live ones and ones a durable
+    /// attempt restored from history.
     ///
     /// Empty when none ran. A guest trap does not clear it: a call that already
     /// returned was billed. Read this after `dispatch_main_async`, before
@@ -388,12 +439,23 @@ impl StoreData {
         &self.model_calls
     }
 
-    /// Append one live dispatch. Only the provider action may call this.
+    /// Append one model call, once `effects::execute` has returned its outcome.
     ///
-    /// Replay restores the recorded outcome without running that action.
-    /// Recording after `effects::execute` returns would bill the call again.
+    /// Called on replay too, from the recorded outcome, so each attempt lists the
+    /// whole run. Never from inside the provider action, which replay skips.
     pub(crate) fn note_model_call(&mut self, call: ModelCallUsage) {
         self.model_calls.push(call);
+    }
+
+    /// The costs packages reported. Read with [`Self::model_calls`], before
+    /// dropping the store.
+    pub fn package_costs(&self) -> &PackageCosts {
+        &self.package_costs
+    }
+
+    /// Add one package report. Only `submilli:cost` calls this.
+    pub(crate) fn note_package_cost(&mut self, package: &str, report: PackageReport) {
+        self.package_costs.add(package, report);
     }
 
     pub fn with_tempdir() -> std::io::Result<Self> {
@@ -412,6 +474,11 @@ pub async fn install_package_modules_async(
 ) -> wasmtime::Result<()> {
     for package in packages {
         let name = package.declaration.package_name.as_str();
+        if name == crate::mangle::USER_PACKAGE || crate::functions::is_functions_module_name(name) {
+            wasmtime::bail!(
+                "package `{name}` uses a reserved runtime principal name and cannot be linked as a package"
+            );
+        }
         if store.data().git.is_none()
             && package
                 .module
@@ -447,7 +514,7 @@ pub async fn install_package_modules_async(
         // off the running frame names them without any bracketing here.
         let instance = {
             let outcome = linker.instantiate_async(&mut *store, package.module).await;
-            name_the_failing_initializer(&mut *store, name, outcome)?
+            name_failing_initializer(&mut *store, "package", name, outcome)?
         };
         linker.instance(&mut *store, name, instance)?;
     }
@@ -458,13 +525,14 @@ pub async fn install_package_modules_async(
 /// a denial most of all — escapes instantiation as the engine's opaque
 /// `ThrownException`, whose Display is "wasm exception thrown". The thrown
 /// value is still on the store, so recover its text the way an uncaught throw
-/// from `main` is recovered and say which package it came from. Without this an
-/// operator who granted a capability under `main:` rather than the package's own
-/// block — the mistake this attribution makes easy — gets no package, no
-/// capability, and no reason.
-fn name_the_failing_initializer(
+/// from `main` is recovered and say which package or function it came from.
+/// Without this an operator who granted a capability under `main:` rather than
+/// the package's own block — the mistake this attribution makes easy — gets no
+/// package, no capability, and no reason.
+pub(crate) fn name_failing_initializer(
     store: &mut Store<StoreData>,
-    package: &str,
+    kind: &str,
+    name: &str,
     outcome: wasmtime::Result<Instance>,
 ) -> wasmtime::Result<Instance> {
     let err = match outcome {
@@ -476,10 +544,7 @@ fn name_the_failing_initializer(
         return Err(recovered);
     };
     Err(wasmtime::Error::new(crate::backtrace::ThrownError {
-        message: format!(
-            "package `{package}` failed to initialize: {}",
-            thrown.message
-        ),
+        message: format!("{kind} `{name}` failed to initialize: {}", thrown.message),
         backtrace: thrown.backtrace.clone(),
         denial: thrown.denial.clone(),
     }))
@@ -498,6 +563,8 @@ pub struct RuntimeConfig {
     pub memory_guard_size: u64,
     pub memory_reservation_for_growth: u64,
     pub max_store_bytes: u64,
+    pub http_max_response_size: u64,
+    pub http_max_download_size: u64,
     pub timeout: Option<Duration>,
     pub async_yield_fuel: Option<u64>,
 }
@@ -516,6 +583,8 @@ impl Default for RuntimeConfig {
             memory_guard_size: 64 * 1024,
             memory_reservation_for_growth: 16 * 1024 * 1024,
             max_store_bytes: DEFAULT_MAX_STORE_BYTES,
+            http_max_response_size: DEFAULT_HTTP_MAX_RESPONSE_SIZE,
+            http_max_download_size: DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
             timeout: None,
             // 10K fuel ≈ ~10K wasm instructions. At the default fuel budget a
             // CPU-bound full-budget call yields thousands of times before
@@ -529,12 +598,11 @@ impl Default for RuntimeConfig {
 impl RuntimeConfig {
     /// The native stack a thread running programs under this config needs.
     ///
-    /// `max_wasm_stack` is an interpreter budget, but a host call that re-enters
-    /// Wasm (a callback passed to `map`, say) nests interpreter frames on the
-    /// thread's own stack. The engine charges each crossing 4 KiB of the budget;
-    /// this bounds re-entry depth, not the thread's available native stack. Debug
-    /// builds have measured about 64 KiB per crossing, so this reservation allows
-    /// 128 KiB per crossing, with an 8 MiB minimum for setup and shallow calls.
+    /// The engine charges its heap stacks and measured native re-entry against
+    /// `max_wasm_stack`. Built-in host walks also use the native stack, bounded
+    /// separately by their depth limits. Keep a conservative reservation for
+    /// those walks and for host work between engine entries, including debug
+    /// builds, with an 8 MiB minimum for setup and shallow calls.
     ///
     /// Embedders must provide this stack on every thread that polls execution,
     /// including after an async task migrates between workers. The runners do not
@@ -671,8 +739,7 @@ impl RuntimeConfig {
         type_info: Option<TypeInfoTable>,
     ) -> wasmtime::Result<RunResult> {
         let buf = Arc::new(Mutex::new(Vec::new()));
-        let mut data =
-            StoreData::with_vfs_and_cap(RunId::generate()?, Vfs::tempdir()?, self.max_store_bytes);
+        let mut data = StoreData::with_vfs_and_config(RunId::generate()?, Vfs::tempdir()?, self);
         data.console = Box::new(ConsoleSink(Arc::clone(&buf)));
         if let Some(type_info) = type_info {
             data.install_type_info(type_info);

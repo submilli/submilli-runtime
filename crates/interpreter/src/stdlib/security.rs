@@ -5,11 +5,14 @@
 //! (the dispatch may run guest code for user classes), then handed to the
 //! embedder's policy engine.
 
-use crate::runtime::effects;
+use std::sync::{Arc, OnceLock};
+
 use crate::runtime::host::{
     abi_arg, permission_denied, permission_denied_invariant, read_string_arg,
     register_host_fn_async,
 };
+use crate::runtime::{approvals, effects};
+use crate::stdlib::shared::Checked;
 use wasmtime::{FuncType, HeapType, Linker, RefType, Val, ValType};
 
 use crate::runtime::StoreData;
@@ -48,7 +51,8 @@ pub fn package_declaration() -> PackageDeclaration {
             mangled_name: crate::mangle::package_symbol(MODULE_NAME, "check"),
             declaration_span: Span::at(crate::FileId::SECURITY),
             kind: ValueKind::Function {
-                generics: vec!["T".to_string()],
+                overloads: Vec::new(),
+                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
                 params: vec![
                     Param::new("capability", Type::String),
                     Param::new("context", Type::TypeVar("T".to_string())),
@@ -112,7 +116,13 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     },
                 )?;
 
-                effects::execute(
+                // The check's own effect records whether the policy asks; the approval,
+                // when it does, is the next effect, since effects do not nest. The
+                // decision continues the recorder call the check began, which a replayed
+                // check never begins.
+                let asked_ticket = Arc::new(OnceLock::new());
+                let check_ticket = Arc::clone(&asked_ticket);
+                let asked = effects::execute(
                     caller,
                     "security.check",
                     Check {
@@ -134,19 +144,31 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                                 &capability,
                             );
                             let site = CallSite::new(ticket, EntryPath::PackageCheck);
-                            crate::stdlib::shared::check_and_audit(
+                            match crate::stdlib::shared::check_or_ask(
                                 policy.as_ref(),
                                 &who,
                                 &capability,
                                 &context,
                                 &cwd,
                                 site,
-                            )
-                            .map_err(|reason| permission_denied(who, capability, reason))
+                            ) {
+                                Ok(Checked::Allowed) => Ok(None),
+                                Ok(Checked::Ask(request)) => {
+                                    if let Some(ticket) = ticket {
+                                        let _ = check_ticket.set(ticket);
+                                    }
+                                    Ok(Some(request))
+                                }
+                                Err(reason) => Err(permission_denied(&who, &capability, reason)),
+                            }
                         })
                     },
                 )
                 .await?;
+                if let Some(request) = asked {
+                    let site = CallSite::new(asked_ticket.get().copied(), EntryPath::PackageCheck);
+                    approvals::ask(caller, request, site).await?;
+                }
                 Ok(())
             })
         },
@@ -208,6 +230,7 @@ fn consumer_of_running_package(
             ));
             return std::ops::ControlFlow::Break(());
         };
+        let owner = crate::functions::principal_for_module_name(owner);
         if let Some(running) = &running {
             if owner != running {
                 match crate::stdlib::shared::owned_principal(owner) {

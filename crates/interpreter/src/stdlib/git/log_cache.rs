@@ -12,7 +12,7 @@ use crate::runtime::{
     limits::{HostBytes, TenantLimits},
 };
 
-const MAX_ENTRIES: usize = 16_384;
+pub(super) const MAX_ENTRIES: usize = 16_384;
 const RESERVED_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) struct Cache {
@@ -47,24 +47,10 @@ impl Cache {
             bail!("git.log: limit must be 1..1000");
         }
         snapshot.check_cancelled()?;
-        snapshot.record_algorithm_fuel(fuel::SYSCALL.cost(2))?;
+        snapshot.record_algorithm_fuel(fuel::SYSCALL.cost(1))?;
         let identity = FileIdentity::of(&snapshot.dir.dir_metadata()?)?;
-        let shallow_path = snapshot.repo.shallow_file();
-        match std::fs::metadata(&shallow_path) {
-            Ok(metadata) => {
-                if metadata.len() > snapshot.max_bytes {
-                    bail!("git: shallow history resource limit exceeded");
-                }
-                snapshot.record_algorithm_fuel(fuel::PARSE.cost(metadata.len()))?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        let shallow = snapshot.repo.shallow_commits()?;
-        if shallow
-            .as_ref()
-            .is_some_and(|entries| entries.len() > MAX_ENTRIES)
-        {
+        let shallow = snapshot.shallow_commits()?;
+        if shallow.len() > MAX_ENTRIES {
             bail!("git: history cache resource limit exceeded");
         }
         let mut cached = self
@@ -74,12 +60,7 @@ impl Cache {
         // A failed/cancelled continuation is discarded, never retained half advanced.
         let previous = cached.take();
         let matches = previous.as_ref().is_some_and(|cursor| {
-            cursor.identity == identity
-                && cursor.head == head
-                && cursor
-                    .shallow
-                    .iter()
-                    .eq(shallow.iter().flat_map(|entries| entries.iter()))
+            cursor.identity == identity && cursor.head == head && cursor.shallow == shallow
         });
         let mut cursor = if matches {
             previous.ok_or_else(|| fatal_host_error("git: missing history cursor"))?
@@ -87,7 +68,7 @@ impl Cache {
             // Release the previous tables before allocating their replacements.
             drop(previous);
             snapshot.record_algorithm_fuel(fuel::COPY.cost((2 * MAX_ENTRIES + 16) as u64))?;
-            Cursor::new(identity, head, shallow.as_ref(), snapshot.max_bytes)?
+            Cursor::new(identity, head, &shallow, snapshot.max_bytes)?
         };
         if cursor.bytes > snapshot.max_bytes {
             bail!("git: history resource limit exceeded");
@@ -137,10 +118,10 @@ impl Cursor {
     fn new(
         identity: FileIdentity,
         head: gix::ObjectId,
-        boundaries: Option<&gix::shallow::Commits>,
+        boundaries: &[gix::ObjectId],
         max_bytes: u64,
     ) -> Result<Self> {
-        let bytes = 128 * (1 + boundaries.map_or(0, |entries| entries.len()) as u64);
+        let bytes = 128 * (1 + boundaries.len() as u64);
         if bytes > max_bytes {
             bail!("git: history resource limit exceeded");
         }
@@ -171,12 +152,7 @@ impl Cursor {
             .seen
             .try_reserve(MAX_ENTRIES)
             .map_err(fatal_host_error)?;
-        cursor.shallow.extend(
-            boundaries
-                .into_iter()
-                .flat_map(|entries| entries.iter())
-                .copied(),
-        );
+        cursor.shallow.extend_from_slice(boundaries);
         cursor.seen.insert(head);
         cursor.pending.push_back(head);
         Ok(cursor)

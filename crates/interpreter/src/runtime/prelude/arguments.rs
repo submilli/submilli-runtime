@@ -15,7 +15,7 @@ use wasmtime::{
     Caller, FieldType, Finality, HeapType, RefType, StorageType, StructType, Val, ValType,
 };
 
-pub(super) type Parameters = Vec<(Option<DefaultValue>, bool)>;
+pub(super) type Parameters = Vec<crate::codegen::call_arguments::CallParam>;
 
 #[derive(Default)]
 pub(crate) struct ParameterCache {
@@ -80,6 +80,29 @@ fn build_metadata_type(
             ),
         ],
     )
+}
+
+/// `env` wrapped with the argument metadata of `parameters`, as codegen wraps
+/// the environment of a function with defaults, a rest parameter, or trailing
+/// parameters whose type accepts `undefined` (`codegen::call_arguments::wrap`).
+/// Without any of those, `env` is returned as it is.
+pub(super) fn with_metadata(
+    caller: &mut Caller<'_, StoreData>,
+    env: Val,
+    parameters: &Parameters,
+) -> wasmtime::Result<Val> {
+    let Some(text) = crate::codegen::call_arguments::metadata(parameters.iter().cloned()) else {
+        return Ok(env);
+    };
+    let text = host::write_submilli_string_struct(caller, &text)?;
+    let ty = metadata_type(caller)?;
+    let pre = wasmtime::StructRefPre::new(&mut *caller, ty);
+    let wrapped = wasmtime::StructRef::new(
+        &mut *caller,
+        &pre,
+        &[env, Val::AnyRef(Some(text.to_anyref())), Val::I64(0)],
+    )?;
+    Ok(Val::AnyRef(Some(wrapped.to_anyref())))
 }
 
 pub(super) fn metadata(
@@ -177,26 +200,30 @@ pub(super) fn bind(
     bound
         .try_reserve_exact(params.len())
         .map_err(host::fatal_host_error)?;
-    for (index, (default, rest)) in params.iter().enumerate() {
-        let value = if *rest {
+    for (index, param) in params.iter().enumerate() {
+        let value = if param.rest {
             Val::AnyRef(Some(
                 host::write_submilli_array_struct(caller, args.get(index..).unwrap_or_default())?
                     .to_anyref(),
             ))
         } else {
+            let replaces_undefined = param
+                .default
+                .as_ref()
+                .is_some_and(DefaultValue::replaces_undefined);
             match args.get(index) {
                 Some(value)
-                    if default.is_none() || !super::undefined::is_undefined(caller, value)? =>
+                    if !replaces_undefined || !super::undefined::is_undefined(caller, value)? =>
                 {
                     *value
                 }
-                Some(_) => match default {
+                Some(_) => match &param.default {
                     Some(DefaultValue::OmittedNumber { undefined, .. }) => {
                         box_result(caller, Val::F64(undefined.to_bits()))?
                     }
-                    _ => default_value(caller, default.as_ref())?,
+                    _ => default_value(caller, param.default.as_ref())?,
                 },
-                None => default_value(caller, default.as_ref())?,
+                None => default_value(caller, param.default.as_ref())?,
             }
         };
         bound.push(value);
@@ -213,9 +240,9 @@ fn default_value(
             box_result(caller, Val::F64(value.to_bits()))
         }
         Some(DefaultValue::Boolean(value)) => box_result(caller, Val::I32(*value as i32)),
-        Some(DefaultValue::String(value)) => Ok(Val::AnyRef(Some(
-            host::write_submilli_string_struct(caller, value)?.to_anyref(),
-        ))),
+        Some(DefaultValue::String(value) | DefaultValue::OmittedString(value)) => Ok(Val::AnyRef(
+            Some(host::write_submilli_string_struct(caller, value)?.to_anyref()),
+        )),
         Some(DefaultValue::EmptyArray) => Ok(Val::AnyRef(Some(
             host::write_submilli_array_struct(caller, &[])?.to_anyref(),
         ))),
@@ -342,11 +369,13 @@ mod tests {
             FuncType::new(&engine, [ValType::I32], []),
             move |mut caller, args, _| {
                 let count = args[0].i32().unwrap() as usize;
-                let encoded = serde_json::to_string(&vec![(
-                    Some(DefaultValue::String("x".repeat(count * 32))),
-                    false,
-                )])
-                .unwrap();
+                let encoded =
+                    serde_json::to_string(&vec![crate::codegen::call_arguments::CallParam {
+                        default: Some(DefaultValue::String("x".repeat(count * 32))),
+                        rest: false,
+                        accepts_undefined: false,
+                    }])
+                    .unwrap();
                 let string = host::write_submilli_string_struct(&mut caller, &encoded)?;
                 let ty = metadata_type(&mut caller)?;
                 let pre = StructRefPre::new(&mut caller, ty);
@@ -372,8 +401,16 @@ mod tests {
                 );
                 measured.lock().unwrap().push(work);
                 let defaults = vec![
-                    (Some(DefaultValue::EmptyArray), false),
-                    (Some(DefaultValue::EmptyObject), false),
+                    crate::codegen::call_arguments::CallParam {
+                        default: Some(DefaultValue::EmptyArray),
+                        rest: false,
+                        accepts_undefined: false,
+                    },
+                    crate::codegen::call_arguments::CallParam {
+                        default: Some(DefaultValue::EmptyObject),
+                        rest: false,
+                        accepts_undefined: false,
+                    },
                 ];
                 let first = bind(&mut caller, &defaults, &[])?;
                 let second = bind(&mut caller, &defaults, &[])?;

@@ -12,10 +12,10 @@ use wasmtime::{
 use super::gc_text::{GcText, GcUnits, Run, allocate, fill_run};
 use super::transforms::{TrimEnds, to_lower_case, to_upper_case, trim_range};
 use super::{
-    RangeError, Str, at_index, cmp, code_point, concat_length, ends_with_window, from_char_code,
-    from_code_point, includes, index_of, is_well_formed, last_index_of, normalize, pad_length,
-    repeat_length, slice_range, starts_with_window, string_index_unit, substr_range,
-    substring_range, to_well_formed, unit_index,
+    CollationBudget, RangeError, Str, at_index, cmp, code_point, concat_length, ends_with_window,
+    from_char_code, from_code_point, includes, index_of, is_well_formed, last_index_of,
+    locale_compare, normalize, pad_length, repeat_length, slice_range, starts_with_window,
+    string_index_unit, substr_range, substring_range, to_well_formed, unit_index,
 };
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
@@ -180,7 +180,14 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         move |caller, params, results| {
             let a = lc_abi.read(caller, abi_arg(params, 0)?, "String#localeCompare")?;
             let b = lc_abi.read(caller, abi_arg(params, 1)?, "String#localeCompare")?;
-            *abi_result(results, 0)? = Val::F64(f64::from(cmp(&a.value, &b.value)).to_bits());
+            *abi_result(results, 0)? = Val::F64(
+                f64::from(locale_compare(
+                    &a.value,
+                    &b.value,
+                    &mut CallerBudget(caller),
+                )?)
+                .to_bits(),
+            );
             Ok(())
         },
     )?;
@@ -196,7 +203,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        crate::mangle::extend(&crate::mangle::prelude("StringConstructor"), "@call"),
+        crate::mangle::call_signature(&crate::mangle::prelude("StringConstructor")),
         FuncType::new(&engine, [obj_param], [abi.value_type()]),
         |caller, params, results| {
             Box::pin(async move {
@@ -275,6 +282,16 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         },
     )?;
     Ok(())
+}
+
+/// `String(value)`'s parameter: an omitted argument is `""`, while an explicit
+/// `undefined` converts to `"undefined"`, as in JavaScript.
+fn call_value() -> Param {
+    Param::with_default(
+        "value",
+        Type::Unknown,
+        crate::DefaultValue::OmittedString(String::new()),
+    )
 }
 
 pub fn declare(defs: &mut PackageDeclaration) {
@@ -478,9 +495,9 @@ pub fn declare(defs: &mut PackageDeclaration) {
     );
     declare_method(
         defs,
-        "@call",
-        crate::mangle::extend(&crate::mangle::prelude("StringConstructor"), "@call"),
-        vec![Param::new("value", Type::Unknown)],
+        "String",
+        crate::mangle::call_signature(&crate::mangle::prelude("StringConstructor")),
+        vec![call_value()],
         Type::String,
     );
 
@@ -512,7 +529,11 @@ pub fn declare(defs: &mut PackageDeclaration) {
         defs,
         "string_index",
         crate::mangle::prelude("string_index"),
-        vec![Param::anon(Type::String), Param::anon(Type::Number)],
+        vec![
+            Param::anon(Type::String),
+            Param::anon(Type::Number),
+            Param::anon(Type::String),
+        ],
         Type::String,
     );
 }
@@ -546,9 +567,10 @@ fn reg_unit_to_str(
     )
 }
 
-/// `(string, f64) -> string`: `s[index]`. Out of range throws the `RangeError`
-/// an array read throws, rather than JavaScript's `undefined`, which the
-/// `string` it is typed as can't hold.
+/// `(label, f64, string) -> string`: `s[index]`. Out of range throws the
+/// `MissingValueError` an array read throws, rather than JavaScript's
+/// `undefined`, which the `string` it is typed as can't hold. A read that a
+/// check catches is bounds-tested in codegen before this call.
 fn reg_string_index(
     linker: &mut Linker<StoreData>,
     engine: &wasmtime::Engine,
@@ -560,12 +582,20 @@ fn reg_string_index(
         linker,
         MODULE_NAME,
         crate::mangle::prelude("string_index"),
-        FuncType::new(engine, [s.clone(), ValType::F64], [s]),
+        FuncType::new(engine, [s.clone(), ValType::F64, s.clone()], [s]),
         move |caller, params, results| {
-            let recv = abi.payload(caller, abi_arg(params, 0)?, "string_index")?;
+            let recv = abi.payload(caller, abi_arg(params, 2)?, "string_index")?;
             let arg = number(abi_arg(params, 1)?, "string_index")?;
             let Some(index) = string_index_unit(recv.len, arg) else {
-                return Err(range_error(crate::codegen::bounds::INDEX_OOB_MESSAGE));
+                let receiver = crate::runtime::host::read_string_arg(
+                    caller,
+                    abi_arg(params, 0)?,
+                    "string_index receiver name",
+                )?;
+                fuel::charge(&mut *caller, fuel::PARSE, 1)?;
+                return Err(crate::runtime::host::missing_value_error(
+                    super::super::index::IndexAccess::Read.message(arg, recv.len, &receiver),
+                ));
             };
             let unit = read_code_unit(&mut *caller, recv.array, index)?;
             *abi_result(results, 0)? =
@@ -1356,7 +1386,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("string_concat"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::anon(Type::String), Param::anon(Type::String)],
                 ret: Type::String,
                 type_predicate: None,
@@ -1371,7 +1402,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("string_eq"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::anon(Type::String), Param::anon(Type::String)],
                 ret: Type::Boolean,
                 type_predicate: None,
@@ -1386,7 +1418,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("string_length"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::anon(Type::String)],
                 ret: Type::Number,
                 type_predicate: None,
@@ -1401,7 +1434,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("string_index"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::anon(Type::String), Param::anon(Type::Number)],
                 ret: Type::String,
                 type_predicate: None,
@@ -1418,7 +1452,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("string_cmp"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: ValueKind::Function {
-                generics: Vec::new(),
+                overloads: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::anon(Type::String), Param::anon(Type::String)],
                 ret: Type::Boolean,
                 type_predicate: None,
@@ -1454,14 +1489,15 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "String".to_string(),
             mangled_name: crate::mangle::prelude("String"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: Some(crate::runtime::prelude::declaration::numeric_index(Type::String, true)), more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
+                    ("valueOf".to_string(), crate::runtime::prelude::value_of::signature(Type::String)),
                     (
                         "toString".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1470,9 +1506,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toJson".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1483,9 +1519,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "concat".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::rest(
                                 "strings",
                                 Type::Array(Box::new(Type::String)),
@@ -1499,9 +1535,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "equals".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("other", Type::String)],
                             ret: Type::Boolean,
                             predicate: None,
@@ -1512,22 +1548,22 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "localeCompare".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("other", Type::String)],
                             ret: Type::Number,
                             predicate: None,
                             doc: doc(
-                                "/**\n * Compares this string with `other` in UTF-16 code-unit order.\n * @param other The string to compare against.\n * @returns A negative number if this sorts before `other`, `0` if equal, a positive number if after. No locale awareness — pure code-unit order.\n */",
+                                "/**\n * Compares this string with `other` by the Unicode root collation, the order `Intl.Collator` gives for the root or an English locale: lower case before upper case, accented letters beside their base letter.\n * @param other The string to compare against.\n * @returns `-1` if this sorts before `other`, `0` if they are equal (including canonically equivalent spellings), `1` if after. The order is the same on every machine; the relational operators (`<`, `>`) compare UTF-16 code units instead.\n */",
                             ),
                         },
                     ),
                     (
                         "iterator".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::String]),
                             predicate: None,
@@ -1538,9 +1574,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "isWellFormed".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::Boolean,
                             predicate: None,
@@ -1551,9 +1587,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toWellFormed".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1564,9 +1600,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "charAt".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("index", Type::Number)],
                             ret: Type::String,
                             predicate: None,
@@ -1577,9 +1613,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "at".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("index", Type::Number)],
                             ret: Type::Union(vec![Type::String, Type::Undefined]),
                             predicate: None,
@@ -1590,9 +1626,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "charCodeAt".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("index", Type::Number)],
                             ret: Type::Number,
                             predicate: None,
@@ -1603,9 +1639,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "codePointAt".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("index", Type::Number)],
                             ret: Type::Union(vec![Type::Number, Type::Undefined]),
                             predicate: None,
@@ -1616,9 +1652,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "slice".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::with_default(
                                     "start",
@@ -1641,9 +1677,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "substr".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("start", Type::Number),
                                 Param::with_default(
@@ -1661,9 +1697,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "substring".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::with_default(
                                     "start",
@@ -1685,9 +1721,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "indexOf".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("search", Type::String),
                                 Param::with_default(
@@ -1705,9 +1741,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "lastIndexOf".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("search", Type::String),
                                 Param::with_default(
@@ -1725,9 +1761,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "includes".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("search", Type::String),
                                 Param::with_default(
@@ -1745,9 +1781,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "startsWith".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("search", Type::String),
                                 Param::with_default(
@@ -1765,9 +1801,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "endsWith".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("search", Type::String),
                                 Param::with_default(
@@ -1785,9 +1821,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "repeat".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new("count", Type::Number)],
                             ret: Type::String,
                             predicate: None,
@@ -1798,9 +1834,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "padStart".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("targetLength", Type::Number),
                                 Param::with_default(
@@ -1818,9 +1854,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "padEnd".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new("targetLength", Type::Number),
                                 Param::with_default(
@@ -1838,9 +1874,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toUpperCase".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1851,9 +1887,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "toLowerCase".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1864,9 +1900,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "trim".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1877,9 +1913,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "trimStart".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1890,9 +1926,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "trimLeft".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1903,9 +1939,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "trimRight".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1916,9 +1952,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "trimEnd".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: Vec::new(),
                             ret: Type::String,
                             predicate: None,
@@ -1929,9 +1965,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "normalize".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::with_default(
                                 "form",
                                 Type::String,
@@ -1950,9 +1986,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     // are tracked separately.
                     (
                         "match".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "re",
                                 Type::Union(vec![
@@ -1961,20 +1997,20 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 ]),
                             )],
                             ret: Type::Union(vec![
-                                Type::prelude_interface("RegExpMatch".to_string(), Vec::new()),
+                                Type::prelude_interface("RegExpMatchArray".to_string(), Vec::new()),
                                 Type::Null,
                             ]),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Find the next match of `re` in this string. Equivalent to `re.exec(this)` (v1; the `g`-flag array shape is a follow-up).\n * @param re The pattern to search for; a string is compiled as a pattern, as `new RegExp(re)` does.\n */",
+                                "/**\n * Find the next match of `re` in this string. Global patterns return full-match strings; other patterns return the full match and captures.\n * @param re The pattern to search for; a string is compiled as a pattern, as `new RegExp(re)` does.\n */",
                             ),
                         },
                     ),
                     (
                         "search".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "re",
                                 Type::Union(vec![
@@ -1991,9 +2027,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "replace".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new(
                                     "search",
@@ -2016,9 +2052,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "replaceAll".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new(
                                     "search",
@@ -2041,9 +2077,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "split".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![
                                 Param::new(
                                     "separator",
@@ -2067,14 +2103,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "matchAll".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::new(
                                 "re",
-                                Type::prelude_interface("RegExp".to_string(), Vec::new()),
+                                Type::Union(vec![Type::String, Type::prelude_interface("RegExp".to_string(), Vec::new())]),
                             )],
-                            ret: Type::Array(Box::new(Type::prelude_interface("RegExpMatch".to_string(), Vec::new()))),
+                            ret: Type::prelude_interface("Iterator".to_string(), vec![Type::prelude_interface("RegExpExecArray".to_string(), Vec::new())]),
                             predicate: None,
                             doc: doc(
                                 "/**\n * Find every non-overlapping match of `re` in this string. Zero-length matches advance by one to avoid infinite loops, per ECMA-262.\n * @param re The pattern to match.\n */",
@@ -2092,6 +2128,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc("/** The number of UTF-16 code units in the string. */"),
                     },
                 )]),
+                call: None,
+                construct: None,
                 dispatch: Dispatch::Direct,
                 doc: doc("/** The UTF-16 string type. */"),
             },
@@ -2103,27 +2141,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: "StringConstructor".to_string(),
             mangled_name: crate::mangle::prelude("StringConstructor"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { index: None,
-                generics: Vec::new(),
+            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
+                generics: Default::default(),
                 methods: BTreeMap::from([
                     (
-                        "@call".to_string(),
-                        MethodSig {
-                            optional: false,
-                            generics: Vec::new(),
-                            params: vec![Param::new("value", Type::Unknown)],
-                            ret: Type::String,
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Convert any value to its string representation: `\"null\"` and `\"undefined\"` for those values, otherwise the value's `toString()` method.\n */",
-                            ),
-                        },
-                    ),
-                    (
                         "fromCharCode".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::rest("codes", Type::Array(Box::new(Type::Number)))],
                             ret: Type::String,
                             predicate: None,
@@ -2134,9 +2159,9 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "fromCodePoint".to_string(),
-                        MethodSig {
+                        MethodSig { overloads: Vec::new(),
                             optional: false,
-                            generics: Vec::new(),
+                            generics: Default::default(),
                             params: vec![Param::rest(
                                 "codePoints",
                                 Type::Array(Box::new(Type::Number)),
@@ -2150,6 +2175,17 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                 ]),
                 properties: BTreeMap::new(),
+                call: Some(MethodSig { overloads: Vec::new(),
+                            optional: false,
+                            generics: Default::default(),
+                            params: vec![call_value()],
+                            ret: Type::String,
+                            predicate: None,
+                            doc: doc(
+                                "/**\n * Convert any value to its string representation: `\"null\"` and `\"undefined\"` for those values, otherwise the value's `toString()` method. Called with no argument, the result is `\"\"`.\n */",
+                            ),
+                        }),
+                construct: None,
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `string`. Accessed via the global `String` binding. */",
@@ -2171,4 +2207,20 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             },
         },
     );
+}
+
+/// Charges `localeCompare`'s collation to the calling store.
+struct CallerBudget<'c, 'd>(&'c mut Caller<'d, StoreData>);
+
+impl CollationBudget for CallerBudget<'_, '_> {
+    fn charge(&mut self, rate: fuel::Rate, units: u64) -> wasmtime::Result<()> {
+        fuel::charge(&mut *self.0, rate, units)
+    }
+
+    fn admit(&mut self, bytes: u64) -> wasmtime::Result<crate::runtime::limits::HostBytes> {
+        Ok(crate::runtime::limits::HostBytes::new(
+            &self.0.data().tenant_limits,
+            bytes,
+        )?)
+    }
 }

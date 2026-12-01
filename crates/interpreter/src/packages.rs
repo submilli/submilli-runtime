@@ -16,10 +16,11 @@ use crate::runtime::prelude::declaration::prelude_package_declaration;
 use crate::stdlib::Stdlib;
 use crate::types::escape_string_literal;
 use crate::{
-    ClassExtends, DocCapabilityBindingKind, DocCapabilityLiteral, DocComment, FileId,
-    NamespaceSymbol, PackageDeclaration, Param, Span, Type, TypeKind, TypePredicate, TypeSymbol,
-    ValueKind, ValueSymbol,
+    ClassExtends, DocCapabilityBindingKind, DocCapabilityLiteral, DocComment, NamespaceSymbol,
+    PackageDeclaration, Param, Type, TypeKind, TypePredicate, TypeSymbol, ValueKind,
 };
+#[cfg(test)]
+use crate::{FileId, Span, ValueSymbol};
 
 /// Internal plumbing imported by the fs/http shims; never user-facing.
 const INTERNAL_MODULE: &str = "submilli:security";
@@ -30,6 +31,14 @@ pub struct ModuleDoc {
     pub name: String,
     pub description: String,
     pub declarations: String,
+}
+
+/// Who reads the declarations. Capability bindings help authors grant access;
+/// agents need only the usage notes already added by policy projection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DocAudience {
+    Author,
+    Agent,
 }
 
 /// A search result — name + one-line description.
@@ -196,10 +205,15 @@ impl StdlibView {
 
     /// [`docs`] over the view.
     pub fn docs(&self, name: &str) -> Option<ModuleDoc> {
+        self.docs_for(name, DocAudience::Author)
+    }
+
+    /// Render a module's narrowed declaration for the requested reader.
+    pub fn docs_for(&self, name: &str, audience: DocAudience) -> Option<ModuleDoc> {
         self.declaration(name).map(|defs| ModuleDoc {
             name: defs.package_name.clone(),
             description: module_description(&defs.package_name).to_string(),
-            declarations: render_declarations(defs),
+            declarations: render_declarations_for(defs, audience),
         })
     }
 
@@ -329,6 +343,16 @@ impl StdlibView {
     /// scheme or scope is a miss here: it was written as a package name, and a
     /// typo of one is an edit-distance question, not a forgotten prefix.
     pub fn match_bare_name(&self, name: &str, extra: &[String]) -> BareNameMatch {
+        self.match_bare_name_for(name, extra, DocAudience::Author)
+    }
+
+    /// [`Self::match_bare_name`], rendering a unique match for `audience`.
+    pub fn match_bare_name_for(
+        &self,
+        name: &str,
+        extra: &[String],
+        audience: DocAudience,
+    ) -> BareNameMatch {
         if !is_bare_name(name) {
             return BareNameMatch::Miss;
         }
@@ -362,7 +386,7 @@ impl StdlibView {
         names.dedup();
         match names.as_slice() {
             [module] => self
-                .docs(module)
+                .docs_for(module, audience)
                 .map_or(BareNameMatch::Miss, BareNameMatch::Unique),
             _ => BareNameMatch::Ambiguous(names),
         }
@@ -403,8 +427,8 @@ pub struct Builtins {
     pub namespaces: Vec<String>,
 }
 
-/// `JSON` is a compiler intrinsic (special-cased in the typechecker, not a
-/// prelude `PackageDeclaration` entry), so it's catalogued and rendered by hand.
+/// `JSON` is declared as a value. The catalog still lists it with the
+/// namespaces agents already look in (`Math`, `Temporal`).
 const JSON_BUILTIN: &str = "JSON";
 
 /// Prelude types that exist for the type system but that an agent never writes
@@ -413,12 +437,16 @@ const JSON_BUILTIN: &str = "JSON";
 const SUPPORTING_TYPES: &[&str] = &[
     "Console",
     "Base64Options",
-    "RegExpMatch",
+    "RegExpMatchArray",
+    "RegExpExecArray",
     "Iterator",
     "Iterable",
     "IteratorResult",
     "IteratorYieldResult",
     "IteratorReturnResult",
+    // Declared for front ends. The checker does not bind these names.
+    "Function",
+    "JSON",
 ];
 
 fn is_headline_type(name: &str) -> bool {
@@ -494,13 +522,8 @@ pub fn builtin_lookup(name: &str) -> BuiltinLookup {
     };
 
     if head.eq_ignore_ascii_case("Record") && rest.is_empty() {
-        return BuiltinLookup::Found("/** Record<K, V> accepts string keys. With K = string, reads return V | undefined and writes require V. Finite string-literal keys are all required. Equivalent open syntax: { [key: string]: V }. */\ntype Record<K extends string, V> = { [P in K]: V };\n".into());
+        return BuiltinLookup::Found("/** Record<K, V> accepts string, number, enum, literal-union, and template-pattern keys. With K = string, reads return V | undefined and writes require V. Finite literal keys are all required. Equivalent open syntax: { [key: string]: V }. */\ntype Record<K extends string | number, V> = { [P in K]: V };\n".into());
     }
-    if head.eq_ignore_ascii_case(JSON_BUILTIN) {
-        let defs = json_package_declaration();
-        return walk_namespace(JSON_BUILTIN, &defs.namespaces[JSON_BUILTIN], rest);
-    }
-
     let defs = builtin_package_declaration();
     if let Some(canonical) = resolve_ignore_case(defs.namespaces.keys(), head) {
         return walk_namespace(&canonical, &defs.namespaces[&canonical], rest);
@@ -557,8 +580,7 @@ fn walk_namespace<'a>(head: &str, head_ns: &'a NamespaceSymbol, rest: &[&str]) -
             if tail.is_empty() {
                 let sym = &ns.values[&canonical];
                 let mut body = String::new();
-                push_doc(&mut body, value_doc(&sym.kind), "");
-                render_value(&mut body, &canonical, &sym.kind, "");
+                render_value_with_doc(&mut body, &canonical, &sym.kind, "", DocAudience::Author);
                 return found_in(&chain, &body);
             }
             // A value is a leaf: it has no members to walk into.
@@ -622,17 +644,16 @@ fn resolve_type_member(
 /// (`Temporal.InstantConstructor`) that binding carries.
 fn render_namespace_member(out: &mut String, ns: &NamespaceSymbol, canonical: &str) {
     if let Some(sym) = ns.values.get(canonical) {
-        push_doc(out, value_doc(&sym.kind), "");
-        render_value(out, canonical, &sym.kind, "");
+        render_value_with_doc(out, canonical, &sym.kind, "", DocAudience::Author);
     }
     if let Some(sym) = ns.types.get(canonical) {
         push_doc(out, type_doc(&sym.kind), "");
-        render_type(out, canonical, &sym.kind, "");
+        render_type(out, canonical, sym, "");
     }
     let ctor = format!("{canonical}Constructor");
     if let Some(sym) = ns.types.get(&ctor) {
         push_doc(out, type_doc(&sym.kind), "");
-        render_type(out, &ctor, &sym.kind, "");
+        render_type(out, &ctor, sym, "");
     }
 }
 
@@ -656,22 +677,32 @@ fn render_type_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Stri
         let prop = &properties[&name];
         push_doc(&mut body, &prop.doc, "  ");
         let ro = if prop.readonly { "readonly " } else { "" };
-        let opt = if prop.optional { "?" } else { "" };
+        let opt = if prop.optional && methods.get(&name).is_none_or(|method| method.optional) {
+            "?"
+        } else {
+            ""
+        };
+        let ty = methods.get(&name).map_or_else(
+            || prop.ty.to_string(),
+            |method| ts_callable_property_type(method, &prop.ty),
+        );
         let name = member_name(&name);
-        let _ = writeln!(body, "  {ro}{name}{opt}: {};", prop.ty);
+        let _ = writeln!(body, "  {ro}{name}{opt}: {ty};");
     } else {
         let name = resolve_ignore_case(methods.keys(), member)?;
         let m = &methods[&name];
-        push_doc(&mut body, &m.doc, "  ");
-        let optional = if m.optional { "?" } else { "" };
-        let name = method_prefix(&name);
-        let _ = writeln!(
-            body,
-            "  {name}{optional}{}({}): {};",
-            generics_str(&m.generics),
-            params_str(&m.params, m.doc.as_ref()),
-            m.ret
-        );
+        for m in m.signatures() {
+            push_doc(&mut body, &m.doc, "  ");
+            let optional = if m.optional { "?" } else { "" };
+            let name = method_name(&name);
+            let _ = writeln!(
+                body,
+                "  {name}{optional}{}({}): {};",
+                generics_str(&m.generics),
+                params_str(&m.params, m.doc.as_ref()),
+                m.ret
+            );
+        }
     }
     Some(format!(
         "interface {owner}{} {{\n{body}}}\n",
@@ -1070,8 +1101,9 @@ fn user_modules(stdlib: Stdlib) -> Vec<PackageDeclaration> {
 fn module_description(name: &str) -> &'static str {
     match name {
         "submilli:agents" => {
-            "Harness sub-agents: run<T>(agent, input), and list() to discover them."
+            "Harness sub-agents: runText(agent, input) and run<T>(agent, input), and list() to discover them."
         }
+        "submilli:cost" => "Packages report what their calls cost, so the run's cost includes it.",
         "submilli:crypto" => "Hashing, HMAC, and random bytes.",
         "submilli:code" => {
             "Workspace tools: numbered reads, search, glob, tree, anchored edits and unified diffs."
@@ -1082,7 +1114,12 @@ fn module_description(name: &str) -> &'static str {
         "submilli:fs" => "Sandbox filesystem: files and directories under the VFS root.",
         "submilli:git" => "Capability-controlled Git repositories in the VFS, with HTTPS remotes.",
         "submilli:http" => "Outbound HTTP requests, and downloads into the filesystem.",
-        "submilli:llm" => "Gated model calls: call/batch, and models() to discover them.",
+        "submilli:human" => {
+            "Ask a person one or more questions, answered with text or choices, and wait durably for the answers."
+        }
+        "submilli:llm" => {
+            "Gated model calls: text/texts for text, call<T>/batch<T> for checked values, and models() to discover them."
+        }
         "submilli:secrets" => "Policy-gated access to Blueprint-declared secrets.",
         "submilli:session" => {
             "Session-scoped key-value state and durable package-owned resource cleanup."
@@ -1115,18 +1152,72 @@ fn matches_query(defs: &PackageDeclaration, q: &str) -> bool {
 /// embedder can render dynamically-built packages (e.g. `@mcp/<server>`) the same
 /// way the stdlib docs render.
 pub fn render_declarations(defs: &PackageDeclaration) -> String {
+    render_declarations_for(defs, DocAudience::Author)
+}
+
+/// Render directly from the declaration's documentation metadata, omitting
+/// capability bindings for agents without changing the declaration itself.
+pub fn render_declarations_for(defs: &PackageDeclaration, audience: DocAudience) -> String {
     let defs = with_public_type_names(defs);
     let defs = defs.as_ref();
     let mut out = String::new();
     for (name, sym) in &defs.values {
-        push_doc(&mut out, value_doc(&sym.kind), "");
-        render_value(&mut out, name, &sym.kind, "");
+        render_value_with_doc(&mut out, name, &sym.kind, "", audience);
     }
     for (name, sym) in &defs.types {
-        push_doc(&mut out, type_doc(&sym.kind), "");
-        render_type(&mut out, name, &sym.kind, "");
+        push_doc_for(&mut out, type_doc(&sym.kind), "", audience);
+        render_type_for(&mut out, name, sym, "", audience);
     }
     out.trim_end().to_string()
+}
+
+/// Render a selected package surface, including qualified namespace members.
+pub fn render_selected_declarations(defs: &PackageDeclaration) -> String {
+    enum Part<'a> {
+        Namespace(&'a str, &'a NamespaceSymbol, usize),
+        Close(usize),
+    }
+    let defs = with_public_type_names(defs);
+    let mut top = defs.as_ref().clone();
+    // Namespace types are mirrored in the top-level map for type lookup.
+    top.types.retain(|name, _| !name.contains('.'));
+    let mut out = render_declarations_for(&top, DocAudience::Agent);
+    let mut pending: Vec<_> = defs
+        .namespaces
+        .iter()
+        .rev()
+        .map(|(name, ns)| Part::Namespace(name, ns, 0))
+        .collect();
+    while let Some(part) = pending.pop() {
+        match part {
+            Part::Close(depth) => {
+                let _ = writeln!(out, "{}}}", "  ".repeat(depth));
+            }
+            Part::Namespace(name, ns, depth) => {
+                if ns.values.is_empty() && ns.types.is_empty() && ns.namespaces.is_empty() {
+                    continue;
+                }
+                let indent = "  ".repeat(depth);
+                let _ = writeln!(out, "\n{indent}namespace {name} {{");
+                let inner = format!("{indent}  ");
+                for (name, value) in &ns.values {
+                    render_value_with_doc(&mut out, name, &value.kind, &inner, DocAudience::Agent);
+                }
+                for (name, symbol) in &ns.types {
+                    push_doc_for(&mut out, type_doc(&symbol.kind), &inner, DocAudience::Agent);
+                    render_type_for(&mut out, name, symbol, &inner, DocAudience::Agent);
+                }
+                pending.push(Part::Close(depth));
+                pending.extend(
+                    ns.namespaces
+                        .iter()
+                        .rev()
+                        .map(|(name, ns)| Part::Namespace(name, ns, depth + 1)),
+                );
+            }
+        }
+    }
+    out.trim().to_owned()
 }
 
 /// `defs` with each reference to a type it exports under another name, as in
@@ -1137,7 +1228,7 @@ pub fn render_declarations(defs: &PackageDeclaration) -> String {
 /// Like [`rendered_type_references`], this walks the serialized form, where
 /// every by-name `Type` carries its declaring symbol's `mangled` name. A
 /// declaration that won't round-trip renders under its source names.
-fn with_public_type_names(defs: &PackageDeclaration) -> Cow<'_, PackageDeclaration> {
+pub(crate) fn with_public_type_names(defs: &PackageDeclaration) -> Cow<'_, PackageDeclaration> {
     // A type declared in the entry module has its public name in its own
     // mangled name, so only a re-export can be referenced by another name.
     let mut public: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -1174,7 +1265,11 @@ fn with_public_type_names(defs: &PackageDeclaration) -> Cow<'_, PackageDeclarati
                     *name = first.to_string();
                     renamed = true;
                 }
-                pending.extend(fields.get_mut("args"));
+                for (key, child) in fields {
+                    if key != "mangled" && key != "name" {
+                        pending.push(child);
+                    }
+                }
             }
             serde_json::Value::Array(items) => pending.extend(items),
             _ => {}
@@ -1549,8 +1644,6 @@ pub fn render_lib_submilli_d_ts() -> String {
     render_ts_declarations(&mut out, &defs, "", "declare ", &parent);
     render_ts_compiler_globals(&mut out, &defs);
     render_ts_declarations(&mut out, &global_functions(), "", "declare ", &|_| None);
-    let json = json_package_declaration();
-    render_ts_declarations(&mut out, &json, "", "declare ", &|_| None);
     out.trim_end().to_string()
 }
 
@@ -1589,10 +1682,6 @@ fn render_ts_compiler_globals(out: &mut String, defs: &PackageDeclaration) {
     out.push_str("interface CallableFunction extends Function {}\n\n");
     out.push_str("interface NewableFunction extends Function {}\n\n");
     out.push_str("interface IArguments {}\n\n");
-    out.push_str(
-        "/** Throw `Error(message)` if `condition` is false. Compiler intrinsic — always in scope, not imported. */\n\
-         declare function assert(condition: boolean, message?: string): void;\n\n",
-    );
     render_ts_checker_plumbing(out, defs);
 }
 
@@ -1604,6 +1693,12 @@ fn render_ts_compiler_globals(out: &mut String, defs: &PackageDeclaration) {
 // prelude interface declaring `iterator()`. Users never write these; only
 // the checker reads them.
 fn render_ts_checker_plumbing(out: &mut String, defs: &PackageDeclaration) {
+    // FlatArray's conditional type needs the readonly array target in noLib
+    // projects. Numeric indexing gives inference the same element as lib.d.ts.
+    let _ = writeln!(
+        out,
+        "interface ReadonlyArray<T> {{\n  readonly length: number;\n  readonly [index: number]: T;\n  {ARRAY_FLAT_DECLARATION}\n}}\n"
+    );
     out.push_str("declare const Symbol: { readonly iterator: unique symbol };\n\n");
     out.push_str(
         "interface Array<T> {\n  [index: number]: T;\n  [Symbol.iterator](): Iterator<T>;\n}\n\n",
@@ -1639,6 +1734,17 @@ fn render_ts_declarations(
     export_prefix: &str,
     class_parent: &dyn Fn(&ClassExtends) -> Option<String>,
 ) {
+    let occupied: std::collections::BTreeSet<_> = defs
+        .types
+        .keys()
+        .cloned()
+        .chain(defs.namespaces.keys().cloned())
+        .chain(
+            rendered_type_references(defs)
+                .into_iter()
+                .map(|reference| reference.name),
+        )
+        .collect();
     for (name, sym) in &defs.values {
         if is_hidden_prelude_value(&defs.package_name, name) {
             continue;
@@ -1666,7 +1772,9 @@ fn render_ts_declarations(
                 !defs.values.contains_key(name),
             );
         } else {
-            push_doc(out, type_doc(&sym.kind), indent);
+            if !matches!(sym.kind, TypeKind::Interface { .. }) {
+                push_doc(out, type_doc(&sym.kind), indent);
+            }
             let parent = match &sym.kind {
                 TypeKind::Class {
                     extends: Some(extends),
@@ -1677,10 +1785,11 @@ fn render_ts_declarations(
             render_ts_type(
                 out,
                 name,
-                &sym.kind,
+                sym,
                 indent,
                 export_prefix,
                 parent.as_deref(),
+                &occupied,
             );
         }
     }
@@ -1717,25 +1826,17 @@ fn render_ts_value(
     };
     let decl_export_prefix = if reserved_export { "" } else { export_prefix };
     match kind {
-        ValueKind::Function {
-            generics,
-            params,
-            ret,
-            type_predicate,
-            ..
-        } => {
-            let ret = ts_return_type(
-                params,
-                ret,
-                type_predicate.as_ref(),
-                value_doc(kind).as_ref(),
-            );
-            let _ = writeln!(
-                out,
-                "{indent}{decl_export_prefix}function {declared_name}{}({}): {ret};",
-                generics_str(generics),
-                ts_params_str(params, value_doc(kind).as_ref())
-            );
+        ValueKind::Function { .. } => {
+            let doc = value_doc(kind).as_ref();
+            for sig in kind.function_signatures().unwrap_or_default() {
+                let ret = ts_return_type(&sig.params, &sig.ret, sig.predicate.as_ref(), doc);
+                let _ = writeln!(
+                    out,
+                    "{indent}{decl_export_prefix}function {declared_name}{}({}): {ret};",
+                    ts_generics(&sig.generics),
+                    ts_params_str(&sig.params, doc)
+                );
+            }
         }
         ValueKind::Let { ty, .. } => {
             let _ = writeln!(
@@ -1758,51 +1859,224 @@ fn render_ts_value(
     out.push('\n');
 }
 
-/// `parent` is the rendered `extends` target of a class, if it has one.
+/// Parsed heritage clauses retain named interface or alias types, even when an
+/// alias resolves to an object or intersection. Built-ins may supply a synthetic
+/// parent instead of declaring one in their package metadata.
+fn interface_parents(
+    bases: &[Type],
+    synthetic: Option<&str>,
+    render: impl Fn(&Type) -> String,
+) -> String {
+    let mut parents: Vec<_> = bases.iter().map(render).collect();
+    if let Some(parent) = synthetic
+        && !parents.iter().any(|base| base == parent)
+    {
+        parents.push(parent.to_string());
+    }
+    if parents.is_empty() {
+        String::new()
+    } else {
+        format!(" extends {}", parents.join(", "))
+    }
+}
+
+/// Built-in aliases whose runtime representation would produce a circular
+/// editor declaration: utility applications and readonly collection views.
+fn utility_declaration(
+    name: &str,
+    body: &Type,
+    identity: &crate::MangledName,
+) -> Option<&'static str> {
+    match body {
+        Type::Readonly(inner) if identity == &crate::mangle::prelude(name) => {
+            match inner.as_ref() {
+                Type::InterfaceRef { mangled, .. }
+                    if name == "ReadonlyMap" && mangled == &crate::mangle::prelude("Map") =>
+                {
+                    Some(
+                        "type ReadonlyMap<K, V> = Omit<Map<K, V>, \"set\" | \"delete\" | \"clear\" | \"forEach\"> & { forEach(callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void): void };",
+                    )
+                }
+                Type::InterfaceRef { mangled, .. }
+                    if name == "ReadonlySet" && mangled == &crate::mangle::prelude("Set") =>
+                {
+                    Some(
+                        "type ReadonlySet<T> = Omit<Set<T>, \"add\" | \"delete\" | \"clear\" | \"forEach\"> & { forEach(callback: (value: T, value2: T, set: ReadonlySet<T>) => void): void };",
+                    )
+                }
+                _ => None,
+            }
+        }
+        Type::AliasRef {
+            mangled,
+            name: applied,
+            ..
+        } if applied == name => crate::runtime::prelude::utility_types::declaration_text(mangled),
+        _ => None,
+    }
+}
+
+/// TypeScript heritage accepts names with arguments. External declarations may
+/// instead carry resolved object or intersection types, so give those a local
+/// alias without changing their generic arguments or inherited member contract.
+#[allow(clippy::too_many_arguments)]
+fn render_ts_interface_parents(
+    out: &mut String,
+    name: &str,
+    generics: &crate::GenericParameters,
+    bases: &[Type],
+    synthetic: Option<&str>,
+    indent: &str,
+    export_prefix: &str,
+    occupied: &std::collections::BTreeSet<String>,
+) -> String {
+    let mut used = occupied.clone();
+    used.extend(generics.names.iter().cloned());
+    let mut parents = Vec::new();
+    for (position, base) in bases.iter().enumerate() {
+        if matches!(
+            base,
+            Type::InterfaceRef { .. } | Type::Alias { .. } | Type::AliasRef { .. }
+        ) {
+            parents.push(ts_type(base));
+            continue;
+        }
+        let prefix = format!("__submilli_{name}_base{position}");
+        let mut alias = prefix.clone();
+        let mut suffix = 0usize;
+        while !used.insert(alias.clone()) {
+            suffix += 1;
+            alias = format!("{prefix}_{suffix}");
+        }
+        let _ = writeln!(
+            out,
+            "{indent}{export_prefix}type {alias}{} = {};",
+            ts_generics(generics),
+            ts_type(base)
+        );
+        let args = if generics.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", generics.names.join(", "))
+        };
+        parents.push(format!("{alias}{args}"));
+    }
+    if let Some(parent) = synthetic
+        && !parents.iter().any(|base| base == parent)
+    {
+        parents.push(parent.to_string());
+    }
+    if parents.is_empty() {
+        String::new()
+    } else {
+        format!(" extends {}", parents.join(", "))
+    }
+}
+
+const ARRAY_FLAT_DECLARATION: &str =
+    "flat<A, D extends number = 1>(this: A, depth?: D): FlatArray<A, D>[];";
+
+/// `parent` is the rendered `extends` target, if it has one.
 fn render_ts_type(
     out: &mut String,
     name: &str,
-    kind: &TypeKind,
+    sym: &TypeSymbol,
     indent: &str,
     export_prefix: &str,
     parent: Option<&str>,
+    occupied: &std::collections::BTreeSet<String>,
 ) {
+    let kind = &sym.kind;
     let inner = format!("{indent}  ");
     match kind {
         TypeKind::Interface {
+            extends,
             generics,
             methods,
+            call,
+            construct,
             properties,
             index,
+            more_indexes,
             ..
         } => {
+            let parents = render_ts_interface_parents(
+                out,
+                name,
+                generics,
+                extends,
+                parent,
+                indent,
+                export_prefix,
+                occupied,
+            );
+            push_doc(out, type_doc(kind), indent);
             let _ = writeln!(
                 out,
-                "{indent}{export_prefix}interface {name}{} {{",
-                ts_interface_generics(name, generics, export_prefix)
+                "{indent}{export_prefix}interface {name}{}{} {{",
+                ts_interface_generics(name, generics, export_prefix),
+                parents
             );
-            if let Some(index) = index {
+            for index in crate::stored_index_signatures(index, more_indexes) {
                 let ro = if index.readonly { "readonly " } else { "" };
-                let _ = writeln!(out, "{inner}{ro}[key: string]: {};", ts_type(&index.value));
+                let _ = writeln!(
+                    out,
+                    "{inner}{ro}[key: {}]: {};",
+                    ts_type(&index.key),
+                    ts_type(&index.value)
+                );
             }
             for (pname, prop) in properties {
                 push_doc(out, &prop.doc, &inner);
                 let ro = if prop.readonly { "readonly " } else { "" };
-                let opt = if prop.optional { "?" } else { "" };
+                let opt =
+                    if prop.optional && methods.get(pname).is_none_or(|method| method.optional) {
+                        "?"
+                    } else {
+                        ""
+                    };
+                let ty = methods.get(pname).map_or_else(
+                    || ts_type(&prop.ty),
+                    |method| ts_callable_property_type(method, &prop.ty),
+                );
                 let pname = member_name(pname);
-                let _ = writeln!(out, "{inner}{ro}{pname}{opt}: {};", ts_type(&prop.ty));
+                let _ = writeln!(out, "{inner}{ro}{pname}{opt}: {ty};");
             }
-            for (mname, m) in methods {
+            for (prefix, m) in interface_signatures(call, construct) {
                 push_doc(out, &m.doc, &inner);
                 let ret = ts_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
-                let optional = if m.optional { "?" } else { "" };
-                let mname = method_prefix(mname);
                 let _ = writeln!(
                     out,
-                    "{inner}{mname}{optional}{}({}): {ret};",
-                    generics_str(&m.generics),
+                    "{inner}{}{}({}): {ret};",
+                    prefix,
+                    ts_generics(&m.generics),
                     ts_params_str(&m.params, m.doc.as_ref())
                 );
+            }
+            for (mname, m) in methods {
+                if properties.contains_key(mname) {
+                    continue;
+                }
+                // The built-in's receiver type parameter and default are
+                // bound by generic call inference; MethodSig cannot spell them.
+                if export_prefix == "declare " && name == "Array" && mname == "flat" {
+                    push_doc(out, &m.doc, &inner);
+                    let _ = writeln!(out, "{inner}{ARRAY_FLAT_DECLARATION}");
+                    continue;
+                }
+                for m in m.signatures() {
+                    push_doc(out, &m.doc, &inner);
+                    let ret =
+                        ts_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+                    let optional = if m.optional { "?" } else { "" };
+                    let mname = method_name(mname);
+                    let _ = writeln!(
+                        out,
+                        "{inner}{mname}{optional}{}({}): {ret};",
+                        ts_generics(&m.generics),
+                        ts_params_str(&m.params, m.doc.as_ref())
+                    );
+                }
             }
             let _ = writeln!(out, "{indent}}}\n");
         }
@@ -1820,11 +2094,16 @@ fn render_ts_type(
             }
             let _ = writeln!(out, "{indent}}}\n");
         }
+        TypeKind::Alias { ty, .. }
+            if let Some(text) = utility_declaration(name, ty, &sym.mangled_name) =>
+        {
+            let _ = writeln!(out, "{indent}{export_prefix}{text}\n");
+        }
         TypeKind::Alias { generics, ty, .. } => {
             let _ = writeln!(
                 out,
                 "{indent}{export_prefix}type {name}{} = {};\n",
-                generics_str(generics),
+                ts_generics(generics),
                 ts_type(ty)
             );
         }
@@ -1849,43 +2128,56 @@ fn render_ts_type(
             let _ = writeln!(
                 out,
                 "{indent}{export_prefix}class {name}{}{} {{",
-                generics_str(generics),
+                ts_generics(generics),
                 extends.unwrap_or_default()
             );
             for (fname, field) in static_fields {
-                if field.visibility == crate::Visibility::Private {
+                let Some(modifier) = exported_member_modifier(field.visibility) else {
                     continue;
-                }
+                };
                 push_doc(out, &field.doc, &inner);
                 let ro = if field.readonly { "readonly " } else { "" };
                 let fname = member_name(fname);
-                let _ = writeln!(out, "{inner}static {ro}{fname}: {};", ts_type(&field.ty));
-            }
-            for (mname, m) in statics {
-                if static_visibility.get(mname) == Some(&crate::Visibility::Private) {
-                    continue;
-                }
-                push_doc(out, &m.doc, &inner);
-                let ret = ts_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
-                let mname = member_name(mname);
                 let _ = writeln!(
                     out,
-                    "{inner}static {mname}{}({}): {ret};",
-                    generics_str(&m.generics),
-                    ts_params_str(&m.params, m.doc.as_ref())
+                    "{inner}{modifier}static {ro}{fname}: {};",
+                    ts_type(&field.ty)
                 );
             }
+            for (mname, m) in statics {
+                let visibility = static_visibility.get(mname).copied().unwrap_or_default();
+                let Some(modifier) = exported_member_modifier(visibility) else {
+                    continue;
+                };
+                for m in m.signatures() {
+                    push_doc(out, &m.doc, &inner);
+                    let ret =
+                        ts_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+                    let mname = member_name(mname);
+                    let _ = writeln!(
+                        out,
+                        "{inner}{modifier}static {mname}{}({}): {ret};",
+                        ts_generics(&m.generics),
+                        ts_params_str(&m.params, m.doc.as_ref())
+                    );
+                }
+            }
             for (fname, field) in fields {
-                if field.visibility == crate::Visibility::Private
-                    || accessors.iter().any(|a| a.name() == fname)
-                {
+                let Some(modifier) = exported_member_modifier(field.visibility) else {
+                    continue;
+                };
+                if accessors.iter().any(|a| a.name() == fname) {
                     continue;
                 }
                 push_doc(out, &field.doc, &inner);
                 let ro = if field.readonly { "readonly " } else { "" };
                 let opt = if field.optional { "?" } else { "" };
                 let fname = member_name(fname);
-                let _ = writeln!(out, "{inner}{ro}{fname}{opt}: {};", ts_type(&field.ty));
+                let _ = writeln!(
+                    out,
+                    "{inner}{modifier}{ro}{fname}{opt}: {};",
+                    ts_type(&field.ty)
+                );
             }
             render_class_accessors(out, fields, accessors, &inner, ts_type);
             // A private constructor still renders, so a TypeScript consumer can't
@@ -1893,39 +2185,51 @@ fn render_ts_type(
             // class's own module is legal here, and tsc rejects `extends` of a
             // class whose constructor is `private`. Its parameters stay hidden. The
             // cost: tsc lets a consumer extend it, which Submilli rejects.
-            if *constructor_visibility == crate::Visibility::Private {
-                let _ = writeln!(out, "{inner}protected constructor();");
-            } else {
-                let _ = writeln!(
-                    out,
-                    "{inner}constructor({});",
-                    ts_params_str(constructor, None)
-                );
-            }
+            let (modifier, params) = match constructor_visibility {
+                crate::Visibility::Public => ("", constructor.as_slice()),
+                crate::Visibility::Private => ("protected ", &[][..]),
+                crate::Visibility::Protected => ("protected ", constructor.as_slice()),
+            };
+            let _ = writeln!(
+                out,
+                "{inner}{modifier}constructor({});",
+                ts_params_str(params, None)
+            );
             for (mname, m) in methods {
-                if method_visibility.get(mname) == Some(&crate::Visibility::Private) {
+                let visibility = method_visibility.get(mname).copied().unwrap_or_default();
+                let Some(modifier) = exported_member_modifier(visibility) else {
                     continue;
+                };
+                for m in m.signatures() {
+                    push_doc(out, &m.doc, &inner);
+                    let ret =
+                        ts_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+                    let optional = if m.optional { "?" } else { "" };
+                    let mname = member_name(mname);
+                    let _ = writeln!(
+                        out,
+                        "{inner}{modifier}{mname}{optional}{}({}): {ret};",
+                        ts_generics(&m.generics),
+                        ts_params_str(&m.params, m.doc.as_ref())
+                    );
                 }
-                push_doc(out, &m.doc, &inner);
-                let ret = ts_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
-                let optional = if m.optional { "?" } else { "" };
-                let mname = member_name(mname);
-                let _ = writeln!(
-                    out,
-                    "{inner}{mname}{optional}{}({}): {ret};",
-                    generics_str(&m.generics),
-                    ts_params_str(&m.params, m.doc.as_ref())
-                );
             }
             let _ = writeln!(out, "{indent}}}\n");
         }
     }
 }
 
+fn exported_member_modifier(visibility: crate::Visibility) -> Option<&'static str> {
+    match visibility {
+        crate::Visibility::Public => Some(""),
+        crate::Visibility::Private => None,
+        crate::Visibility::Protected => Some("protected "),
+    }
+}
+
 /// Render a class's accessor properties for the public surface (docs / `.d.ts`).
-/// Same-typed get+set renders as a writable property, get-only as `readonly`,
-/// and a write-only or differently-typed pair as explicit `get`/`set` lines.
-/// Private accessors (visibility lives on the property's `FieldSig`) are skipped.
+/// Public accessors can render as properties. Protected accessors retain their
+/// `get` and `set` declarations so TypeScript checks overrides in subclasses.
 fn render_class_accessors(
     out: &mut String,
     fields: &std::collections::BTreeMap<String, crate::FieldSig>,
@@ -1944,25 +2248,33 @@ fn render_class_accessors(
         }
     }
     for (name, (get, set)) in by_name {
-        if fields.get(name).map(|f| f.visibility) == Some(crate::Visibility::Private) {
+        let visibility = fields
+            .get(name)
+            .map_or_else(Default::default, |field| field.visibility);
+        let Some(modifier) = exported_member_modifier(visibility) else {
             continue;
-        }
+        };
         let name = member_name(name);
         match (get, set) {
-            (Some(r), Some(p)) if r == &p.ty => {
+            (Some(r), Some(p)) if visibility.is_public() && r == &p.ty => {
                 let _ = writeln!(out, "{inner}{name}: {};", fmt_ty(r));
             }
-            (Some(r), Some(p)) => {
-                let _ = writeln!(out, "{inner}get {name}(): {};", fmt_ty(r));
-                let _ = writeln!(out, "{inner}set {name}({}: {});", p.name, fmt_ty(&p.ty));
-            }
-            (Some(r), None) => {
+            (Some(r), None) if visibility.is_public() => {
                 let _ = writeln!(out, "{inner}readonly {name}: {};", fmt_ty(r));
             }
-            (None, Some(p)) => {
-                let _ = writeln!(out, "{inner}set {name}({}: {});", p.name, fmt_ty(&p.ty));
+            (get, set) => {
+                if let Some(r) = get {
+                    let _ = writeln!(out, "{inner}{modifier}get {name}(): {};", fmt_ty(r));
+                }
+                if let Some(p) = set {
+                    let _ = writeln!(
+                        out,
+                        "{inner}{modifier}set {name}({}: {});",
+                        p.name,
+                        fmt_ty(&p.ty)
+                    );
+                }
             }
-            (None, None) => {}
         }
     }
 }
@@ -1976,13 +2288,33 @@ fn render_ts_type_with_ctor(
     synthesize_binding: bool,
 ) {
     if let Some(sym) = types.get(name) {
-        push_doc(out, type_doc(&sym.kind), indent);
-        render_ts_type(out, name, &sym.kind, indent, export_prefix, None);
+        if !matches!(sym.kind, TypeKind::Interface { .. }) {
+            push_doc(out, type_doc(&sym.kind), indent);
+        }
+        render_ts_type(
+            out,
+            name,
+            sym,
+            indent,
+            export_prefix,
+            None,
+            &types.keys().cloned().collect(),
+        );
     }
     let ctor = format!("{name}Constructor");
     if let Some(sym) = types.get(&ctor) {
-        push_doc(out, type_doc(&sym.kind), indent);
-        render_ts_type(out, &ctor, &sym.kind, indent, export_prefix, None);
+        if !matches!(sym.kind, TypeKind::Interface { .. }) {
+            push_doc(out, type_doc(&sym.kind), indent);
+        }
+        render_ts_type(
+            out,
+            &ctor,
+            sym,
+            indent,
+            export_prefix,
+            None,
+            &types.keys().cloned().collect(),
+        );
         if synthesize_binding {
             let _ = writeln!(out, "{indent}{export_prefix}const {name}: {ctor};\n");
         }
@@ -2003,14 +2335,62 @@ fn render_ts_namespace(
         push_doc(out, value_doc(&sym.kind), &inner);
         render_ts_value(out, vname, &sym.kind, &inner, "");
     }
+    let occupied: std::collections::BTreeSet<_> = ns
+        .types
+        .keys()
+        .cloned()
+        .chain(
+            collect_type_references(&[serde_json::to_value(ns)])
+                .into_iter()
+                .map(|reference| reference.name),
+        )
+        .collect();
     for (tname, sym) in &ns.types {
-        push_doc(out, type_doc(&sym.kind), &inner);
-        render_ts_type(out, tname, &sym.kind, &inner, "", None);
+        if !matches!(sym.kind, TypeKind::Interface { .. }) {
+            push_doc(out, type_doc(&sym.kind), &inner);
+        }
+        render_ts_type(out, tname, sym, &inner, "", None, &occupied);
     }
     for (nname, sub) in &ns.namespaces {
         render_ts_namespace(out, nname, sub, &inner, "");
     }
     let _ = writeln!(out, "{indent}}}\n");
+}
+
+fn ts_callable_property_type(method: &crate::MethodSig, value: &Type) -> String {
+    let signatures = method
+        .signatures()
+        .map(|signature| {
+            format!(
+                "{}({}): {};",
+                ts_generics(&signature.generics),
+                ts_params_str(&signature.params, signature.doc.as_ref()),
+                ts_return_type(
+                    &signature.params,
+                    &signature.ret,
+                    signature.predicate.as_ref(),
+                    signature.doc.as_ref()
+                )
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "{{ {signatures} }} & {}",
+        intersection_member(value, ts_type)
+    )
+}
+
+fn intersection_member(ty: &Type, format_type: impl FnOnce(&Type) -> String) -> String {
+    let rendered = format_type(ty);
+    if matches!(
+        ty,
+        Type::Function { .. } | Type::Union(_) | Type::Conditional { .. }
+    ) {
+        format!("({rendered})")
+    } else {
+        rendered
+    }
 }
 
 fn ts_params_str(params: &[Param], doc: Option<&DocComment>) -> String {
@@ -2023,22 +2403,45 @@ fn ts_return_type(
     predicate: Option<&TypePredicate>,
     doc: Option<&DocComment>,
 ) -> String {
-    let Some(predicate) = predicate else {
-        return ts_type(ret);
-    };
-    let Some(param) = params.get(predicate.parameter_index as usize) else {
-        return ts_type(ret);
-    };
+    predicate
+        .and_then(|predicate| render_type_predicate(params, predicate, doc, ts_type))
+        .unwrap_or_else(|| ts_type(ret))
+}
+
+fn render_type_predicate(
+    params: &[Param],
+    predicate: &TypePredicate,
+    doc: Option<&DocComment>,
+    format_type: impl Fn(&Type) -> String,
+) -> Option<String> {
+    let index = predicate.parameter_index as usize;
+    let param = params.get(index)?;
     let names = parameter_display_names(params, doc);
-    let Some(name) = names.get(predicate.parameter_index as usize) else {
-        return ts_type(ret);
-    };
-    let asserted = ts_type(&predicate.asserted_type);
-    match param.ty {
-        Type::TypeVar(_) | Type::GenericParam { .. } => {
-            format!("{name} is {} & {asserted}", ts_type(&param.ty))
+    let name = names.get(index)?;
+    let generic_param = matches!(param.ty, Type::TypeVar(_) | Type::GenericParam { .. });
+    Some(ts_predicate(predicate, name, || {
+        if generic_param {
+            format!(
+                "{} & {}",
+                format_type(&param.ty),
+                intersection_member(&predicate.asserted_type, format_type)
+            )
+        } else {
+            format_type(&predicate.asserted_type)
         }
-        _ => format!("{name} is {asserted}"),
+    }))
+}
+
+/// `x is T`, `asserts x is T` or `asserts x`.
+fn ts_predicate(
+    predicate: &TypePredicate,
+    name: &str,
+    asserted: impl FnOnce() -> String,
+) -> String {
+    match predicate.kind {
+        crate::PredicateKind::Guard => format!("{name} is {}", asserted()),
+        crate::PredicateKind::Asserts => format!("asserts {name} is {}", asserted()),
+        crate::PredicateKind::AssertsTruthy => format!("asserts {name}"),
     }
 }
 
@@ -2050,6 +2453,7 @@ fn ts_type(ty: &Type) -> String {
         Type::BigInt => "bigint".to_string(),
         Type::BigIntLiteral(digits) => format!("{digits}n"),
         Type::String => "string".to_string(),
+        Type::TemplateLiteral { .. } => ty.to_string(),
         Type::StringLiteral(s) => format!("\"{}\"", escape_string_literal(s)),
         Type::Uint8Array => "Uint8Array".to_string(),
         Type::Boolean => "boolean".to_string(),
@@ -2060,6 +2464,7 @@ fn ts_type(ty: &Type) -> String {
         Type::Unknown => "unknown".to_string(),
         Type::NonPrimitive => "object".to_string(),
         Type::Function {
+            generics,
             params,
             ret,
             predicate,
@@ -2087,11 +2492,18 @@ fn ts_type(ty: &Type) -> String {
                 .join(", ");
             let ret = predicate.as_deref().map_or_else(
                 || ts_type(ret),
-                |p| format!("arg{} is {}", p.parameter_index, ts_type(&p.asserted_type)),
+                |p| {
+                    let name = format!("arg{}", p.parameter_index);
+                    ts_predicate(p, &name, || ts_type(&p.asserted_type))
+                },
             );
-            format!("({params}) => {ret}")
+            format!("{}({params}) => {ret}", ts_generics(generics))
         }
-        Type::Object { fields, index } => {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
             let mut members: Vec<String> = fields
                 .iter()
                 .map(|(name, field)| {
@@ -2101,9 +2513,13 @@ fn ts_type(ty: &Type) -> String {
                     format!("{ro}{name}{opt}: {}", ts_type(&field.ty))
                 })
                 .collect();
-            if let Some(index) = index {
+            for index in crate::stored_index_signatures(index, more_indexes) {
                 let ro = if index.readonly { "readonly " } else { "" };
-                members.push(format!("{ro}[key: string]: {}", ts_type(&index.value)));
+                members.push(format!(
+                    "{ro}[key: {}]: {}",
+                    ts_type(&index.key),
+                    ts_type(&index.value)
+                ));
             }
             if members.is_empty() {
                 "{}".into()
@@ -2112,20 +2528,28 @@ fn ts_type(ty: &Type) -> String {
             }
         }
         Type::Array(elem) => format!("{}[]", ts_type_array_element(elem)),
-        Type::Tuple(elements) => {
-            let elements = elements
-                .iter()
-                .enumerate()
-                .map(|(index, ty)| {
-                    if index >= elements.len().saturating_sub(elements.optional) {
-                        format!("({})?", ts_type(ty))
-                    } else {
-                        ts_type(ty)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("[{elements}]")
+        Type::Tuple(tuple) => {
+            let prefix_len = tuple.fixed_prefix_len();
+            let mut rendered = Vec::with_capacity(
+                tuple
+                    .elements
+                    .len()
+                    .saturating_add(usize::from(tuple.variadic.is_some())),
+            );
+            for (index, ty) in tuple.elements[..prefix_len].iter().enumerate() {
+                if tuple.is_optional_prefix(index) {
+                    rendered.push(format!("({})?", ts_type(ty)));
+                } else {
+                    rendered.push(ts_type(ty));
+                }
+            }
+            if let Some(variadic) = &tuple.variadic {
+                rendered.push(format!("...{}", ts_type(&variadic.ty)));
+            }
+            for ty in &tuple.elements[prefix_len..] {
+                rendered.push(ts_type(ty));
+            }
+            format!("[{}]", rendered.join(", "))
         }
         Type::Readonly(inner) if matches!(inner.as_ref(), Type::InterfaceRef { .. }) => {
             format!("Readonly{}", ts_type(inner))
@@ -2134,10 +2558,24 @@ fn ts_type(ty: &Type) -> String {
         Type::Error => "never".to_string(),
         Type::Never => "never".to_string(),
         Type::TypeVar(name) | Type::GenericParam { name, .. } => name.clone(),
+        Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. } => ty.to_string(),
+        Type::Intersection(members) => members
+            .iter()
+            .map(|member| intersection_member(member, ts_type))
+            .collect::<Vec<_>>()
+            .join(" & "),
         Type::InterfaceRef { name, args, .. }
         | Type::ClassRef { name, args, .. }
         | Type::Alias { name, args, .. } => ts_named_type(name, args),
-        Type::NumberEnum { name, .. } | Type::StringEnum { name, .. } => name.clone(),
+        Type::NumberEnum { name, .. } | Type::StringEnum { name, .. } => {
+            match ty.enum_member_name() {
+                Some((_, member, _)) => format!("{name}.{member}"),
+                None => name.clone(),
+            }
+        }
         Type::Union(members) => crate::types::union_display_order(members)
             .into_iter()
             .map(ts_type_union_member)
@@ -2158,14 +2596,21 @@ fn ts_named_type(name: &str, args: &[Type]) -> String {
 fn ts_type_array_element(ty: &Type) -> String {
     match ty {
         Type::Readonly(inner) if matches!(inner.as_ref(), Type::InterfaceRef { .. }) => ts_type(ty),
-        Type::Function { .. } | Type::Union(_) | Type::Readonly(_) => format!("({})", ts_type(ty)),
+        Type::Function { .. }
+        | Type::Union(_)
+        | Type::Readonly(_)
+        | Type::KeyOf(_)
+        | Type::Conditional { .. }
+        | Type::Intersection(_) => {
+            format!("({})", ts_type(ty))
+        }
         _ => ts_type(ty),
     }
 }
 
 fn ts_type_union_member(ty: &Type) -> String {
     match ty {
-        Type::Function { .. } => format!("({})", ts_type(ty)),
+        Type::Function { .. } | Type::Conditional { .. } => format!("({})", ts_type(ty)),
         _ => ts_type(ty),
     }
 }
@@ -2223,123 +2668,125 @@ fn is_ts_reserved_word(name: &str) -> bool {
     )
 }
 
-fn json_package_declaration() -> PackageDeclaration {
-    let mut defs = PackageDeclaration::with_package(crate::mangle::PRELUDE_PACKAGE);
-    let json_prefix = crate::mangle::prelude(JSON_BUILTIN);
-    let mut json = NamespaceSymbol {
-        name: JSON_BUILTIN.to_string(),
-        mangled_prefix: json_prefix.clone(),
-        declaration_span: Span::at(FileId::JSON),
-        values: BTreeMap::new(),
-        types: BTreeMap::new(),
-        namespaces: BTreeMap::new(),
-        doc: None,
-    };
-    json.values.insert(
-        "stringify".to_string(),
-        ValueSymbol {
-            name: "stringify".to_string(),
-            mangled_name: crate::mangle::extend(&json_prefix, "stringify"),
-            declaration_span: Span::at(FileId::JSON),
-            kind: ValueKind::Function {
-                generics: vec!["T".to_string()],
-                params: vec![
-                    Param::new("value", Type::TypeVar("T".to_string())),
-                    Param {
-                        name: "replacer".to_string(),
-                        ty: Type::union(vec![Type::Null, Type::Undefined]),
-                        default: Some(crate::DefaultValue::Undefined),
-                        optional: false,
-                        rest: false,
-                    },
-                    Param {
-                        name: "space".to_string(),
-                        ty: Type::union(vec![Type::Number, Type::String, Type::Null, Type::Undefined]),
-                        default: Some(crate::DefaultValue::Undefined),
-                        optional: false,
-                        rest: false,
-                    },
-                ],
-                ret: Type::union(vec![Type::String, Type::Undefined]),
-                type_predicate: None,
-                doc: crate::doc(FileId::JSON, "/** Serialize a value to a JSON string, or return undefined when it has no JSON representation. */"),
-            },
-        },
-    );
-    json.values.insert(
-        "parse".to_string(),
-        ValueSymbol {
-            name: "parse".to_string(),
-            mangled_name: crate::mangle::extend(&json_prefix, "parse"),
-            declaration_span: Span::at(FileId::JSON),
-            kind: ValueKind::Function {
-                generics: Vec::new(),
-                params: vec![Param::new("text", Type::String)],
-                ret: Type::Unknown,
-                type_predicate: None,
-                doc: crate::doc(
-                    FileId::JSON,
-                    "/** Parse a JSON string as unknown; use `JSON.parse(s) as T` to validate a target type. */",
-                ),
-            },
-        },
-    );
-    defs.namespaces.insert(JSON_BUILTIN.to_string(), json);
-    defs
-}
-
-fn render_value(out: &mut String, name: &str, kind: &ValueKind, indent: &str) {
+fn render_value_with_doc(
+    out: &mut String,
+    name: &str,
+    kind: &ValueKind,
+    indent: &str,
+    audience: DocAudience,
+) {
     match kind {
-        ValueKind::Function {
-            generics,
-            params,
-            ret,
-            ..
-        } => {
-            let _ = writeln!(
-                out,
-                "{indent}function {name}{}({}): {ret};\n",
-                generics_str(generics),
-                params_str(params, value_doc(kind).as_ref())
-            );
+        ValueKind::Function { .. } => {
+            let doc = value_doc(kind);
+            for sig in kind.function_signatures().unwrap_or_default() {
+                push_doc_for(out, doc, indent, audience);
+                let ret = sig
+                    .predicate
+                    .as_ref()
+                    .and_then(|predicate| {
+                        render_type_predicate(
+                            &sig.params,
+                            predicate,
+                            doc.as_ref(),
+                            ToString::to_string,
+                        )
+                    })
+                    .unwrap_or_else(|| sig.ret.to_string());
+                let _ = writeln!(
+                    out,
+                    "{indent}function {name}{}({}): {ret};\n",
+                    generics_str(&sig.generics),
+                    params_str(&sig.params, doc.as_ref())
+                );
+            }
         }
         ValueKind::Let { ty, .. } => {
+            push_doc_for(out, value_doc(kind), indent, audience);
             let _ = writeln!(out, "{indent}let {name}: {ty};\n");
         }
         ValueKind::Const { ty, .. } => {
+            push_doc_for(out, value_doc(kind), indent, audience);
             let _ = writeln!(out, "{indent}const {name}: {ty};\n");
         }
     }
 }
 
-fn render_type(out: &mut String, name: &str, kind: &TypeKind, indent: &str) {
+fn render_type(out: &mut String, name: &str, sym: &TypeSymbol, indent: &str) {
+    render_type_for(out, name, sym, indent, DocAudience::Author);
+}
+
+fn render_type_for(
+    out: &mut String,
+    name: &str,
+    sym: &TypeSymbol,
+    indent: &str,
+    audience: DocAudience,
+) {
     let inner = format!("{indent}  ");
-    match kind {
+    match &sym.kind {
         TypeKind::Interface {
+            extends,
             generics,
             methods,
+            call,
+            construct,
             properties,
             ..
         } => {
-            let _ = writeln!(out, "{indent}interface {name}{} {{", generics_str(generics));
+            let parent = interface_parents(extends, None, ToString::to_string);
+            let _ = writeln!(
+                out,
+                "{indent}interface {name}{}{parent} {{",
+                generics_str(generics)
+            );
             for (pname, prop) in properties {
-                push_doc(out, &prop.doc, &inner);
+                push_doc_for(out, &prop.doc, &inner, audience);
                 let ro = if prop.readonly { "readonly " } else { "" };
-                let opt = if prop.optional { "?" } else { "" };
+                let opt =
+                    if prop.optional && methods.get(pname).is_none_or(|method| method.optional) {
+                        "?"
+                    } else {
+                        ""
+                    };
+                let ty = methods.get(pname).map_or_else(
+                    || prop.ty.to_string(),
+                    |method| ts_callable_property_type(method, &prop.ty),
+                );
                 let pname = member_name(pname);
-                let _ = writeln!(out, "{inner}{ro}{pname}{opt}: {};", prop.ty);
+                let _ = writeln!(out, "{inner}{ro}{pname}{opt}: {ty};");
             }
-            for (mname, m) in methods {
-                push_doc(out, &m.doc, &inner);
-                let mname = method_prefix(mname);
+            for (prefix, m) in interface_signatures(call, construct) {
+                push_doc_for(out, &m.doc, &inner, audience);
                 let _ = writeln!(
                     out,
-                    "{inner}{mname}{}{}({}): {};",
-                    if m.optional { "?" } else { "" },
+                    "{inner}{}{}({}): {};",
+                    prefix,
                     generics_str(&m.generics),
                     params_str(&m.params, m.doc.as_ref()),
                     m.ret
                 );
+            }
+            for (mname, m) in methods {
+                if properties.contains_key(mname) {
+                    continue;
+                }
+                if sym.mangled_name == crate::mangle::prelude("Array") && mname == "flat" {
+                    push_doc_for(out, &m.doc, &inner, audience);
+                    let _ = writeln!(out, "{inner}{ARRAY_FLAT_DECLARATION}");
+                    continue;
+                }
+                for m in m.signatures() {
+                    push_doc_for(out, &m.doc, &inner, audience);
+                    let mname = method_name(mname);
+                    let _ = writeln!(
+                        out,
+                        "{inner}{mname}{}{}({}): {};",
+                        if m.optional { "?" } else { "" },
+                        generics_str(&m.generics),
+                        params_str(&m.params, m.doc.as_ref()),
+                        m.ret
+                    );
+                }
             }
             let _ = writeln!(out, "{indent}}}\n");
         }
@@ -2356,6 +2803,11 @@ fn render_type(out: &mut String, name: &str, kind: &TypeKind, indent: &str) {
                 let _ = writeln!(out, "{inner}{v} = \"{}\",", escape_string_literal(value));
             }
             let _ = writeln!(out, "{indent}}}\n");
+        }
+        TypeKind::Alias { ty, .. }
+            if let Some(text) = utility_declaration(name, ty, &sym.mangled_name) =>
+        {
+            let _ = writeln!(out, "{indent}{text}\n");
         }
         TypeKind::Alias { generics, ty, .. } => {
             let _ = writeln!(
@@ -2383,62 +2835,69 @@ fn render_type(out: &mut String, name: &str, kind: &TypeKind, indent: &str) {
             // keeps private names/types out of the agent-facing docs.
             let _ = writeln!(out, "{indent}class {name}{} {{", generics_str(generics));
             for (fname, field) in static_fields {
-                if field.visibility == crate::Visibility::Private {
+                let Some(modifier) = exported_member_modifier(field.visibility) else {
                     continue;
-                }
-                push_doc(out, &field.doc, &inner);
+                };
+                push_doc_for(out, &field.doc, &inner, audience);
                 let ro = if field.readonly { "readonly " } else { "" };
                 let fname = member_name(fname);
-                let _ = writeln!(out, "{inner}static {ro}{fname}: {};", field.ty);
+                let _ = writeln!(out, "{inner}{modifier}static {ro}{fname}: {};", field.ty);
             }
             for (mname, m) in statics {
-                if static_visibility.get(mname) == Some(&crate::Visibility::Private) {
+                let visibility = static_visibility.get(mname).copied().unwrap_or_default();
+                let Some(modifier) = exported_member_modifier(visibility) else {
                     continue;
+                };
+                for m in m.signatures() {
+                    push_doc_for(out, &m.doc, &inner, audience);
+                    let mname = member_name(mname);
+                    let _ = writeln!(
+                        out,
+                        "{inner}{modifier}static {mname}{}({}): {};",
+                        generics_str(&m.generics),
+                        params_str(&m.params, m.doc.as_ref()),
+                        m.ret
+                    );
                 }
-                push_doc(out, &m.doc, &inner);
-                let mname = member_name(mname);
-                let _ = writeln!(
-                    out,
-                    "{inner}static {mname}{}({}): {};",
-                    generics_str(&m.generics),
-                    params_str(&m.params, m.doc.as_ref()),
-                    m.ret
-                );
             }
             for (fname, field) in fields {
-                if field.visibility == crate::Visibility::Private
-                    || accessors.iter().any(|a| a.name() == fname)
-                {
+                let Some(modifier) = exported_member_modifier(field.visibility) else {
+                    continue;
+                };
+                if accessors.iter().any(|a| a.name() == fname) {
                     continue;
                 }
-                push_doc(out, &field.doc, &inner);
+                push_doc_for(out, &field.doc, &inner, audience);
                 let ro = if field.readonly { "readonly " } else { "" };
                 let opt = if field.optional { "?" } else { "" };
                 let fname = member_name(fname);
-                let _ = writeln!(out, "{inner}{ro}{fname}{opt}: {};", field.ty);
+                let _ = writeln!(out, "{inner}{modifier}{ro}{fname}{opt}: {};", field.ty);
             }
             render_class_accessors(out, fields, accessors, &inner, ToString::to_string);
-            if *constructor_visibility != crate::Visibility::Private {
+            if let Some(modifier) = exported_member_modifier(*constructor_visibility) {
                 let _ = writeln!(
                     out,
-                    "{inner}constructor({});",
+                    "{inner}{modifier}constructor({});",
                     params_str(constructor, None)
                 );
             }
             for (mname, m) in methods {
-                if method_visibility.get(mname) == Some(&crate::Visibility::Private) {
+                let visibility = method_visibility.get(mname).copied().unwrap_or_default();
+                let Some(modifier) = exported_member_modifier(visibility) else {
                     continue;
+                };
+                for m in m.signatures() {
+                    push_doc_for(out, &m.doc, &inner, audience);
+                    let mname = member_name(mname);
+                    let _ = writeln!(
+                        out,
+                        "{inner}{modifier}{mname}{}{}({}): {};",
+                        if m.optional { "?" } else { "" },
+                        generics_str(&m.generics),
+                        params_str(&m.params, m.doc.as_ref()),
+                        m.ret
+                    );
                 }
-                push_doc(out, &m.doc, &inner);
-                let mname = member_name(mname);
-                let _ = writeln!(
-                    out,
-                    "{inner}{mname}{}{}({}): {};",
-                    if m.optional { "?" } else { "" },
-                    generics_str(&m.generics),
-                    params_str(&m.params, m.doc.as_ref()),
-                    m.ret
-                );
             }
             let _ = writeln!(out, "{indent}}}\n");
         }
@@ -2457,12 +2916,12 @@ fn render_type_with_ctor(
 ) {
     if let Some(sym) = types.get(name) {
         push_doc(out, type_doc(&sym.kind), indent);
-        render_type(out, name, &sym.kind, indent);
+        render_type(out, name, sym, indent);
     }
     let ctor = format!("{name}Constructor");
     if let Some(sym) = types.get(&ctor) {
         push_doc(out, type_doc(&sym.kind), indent);
-        render_type(out, &ctor, &sym.kind, indent);
+        render_type(out, &ctor, sym, indent);
         let _ = writeln!(out, "{indent}const {name}: {ctor};\n");
     }
 }
@@ -2471,14 +2930,13 @@ fn render_namespace(out: &mut String, name: &str, ns: &NamespaceSymbol, indent: 
     let _ = writeln!(out, "{indent}namespace {name} {{");
     let inner = format!("{indent}  ");
     for (vname, sym) in &ns.values {
-        push_doc(out, value_doc(&sym.kind), &inner);
-        render_value(out, vname, &sym.kind, &inner);
+        render_value_with_doc(out, vname, &sym.kind, &inner, DocAudience::Author);
     }
     for (tname, sym) in &ns.types {
         // The namespace's own values already bind each `XConstructor` to `X`,
         // so render every type (constructors included) plainly — no merge.
         push_doc(out, type_doc(&sym.kind), &inner);
-        render_type(out, tname, &sym.kind, &inner);
+        render_type(out, tname, sym, &inner);
     }
     for (nname, sub) in &ns.namespaces {
         render_namespace(out, nname, sub, &inner);
@@ -2486,25 +2944,50 @@ fn render_namespace(out: &mut String, name: &str, ns: &NamespaceSymbol, indent: 
     let _ = writeln!(out, "{indent}}}\n");
 }
 
-fn generics_str(generics: &[String]) -> String {
+fn ts_generics(generics: &crate::GenericParameters) -> String {
+    format_generics(generics, ts_type)
+}
+
+fn generics_str(generics: &crate::GenericParameters) -> String {
+    format_generics(generics, Type::to_string)
+}
+
+fn format_generics(
+    generics: &crate::GenericParameters,
+    format_type: impl Fn(&Type) -> String,
+) -> String {
     if generics.is_empty() {
         String::new()
     } else {
-        format!("<{}>", generics.join(", "))
+        format!(
+            "<{}>",
+            generics
+                .iter()
+                .map(|name| match generics.constraints.get(name) {
+                    Some(constraint) => format!("{name} extends {}", format_type(constraint)),
+                    None => name.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     }
 }
 
 // TS ≥5.6 hard-codes that the global `Iterable`/`Iterator` types take three
 // type parameters; phantom defaults satisfy the checker while keeping
 // single-argument usage (`Iterable<T>`) valid.
-fn ts_interface_generics(name: &str, generics: &[String], export_prefix: &str) -> String {
+fn ts_interface_generics(
+    name: &str,
+    generics: &crate::GenericParameters,
+    export_prefix: &str,
+) -> String {
     if export_prefix == "declare "
         && matches!(name, "Iterable" | "Iterator")
-        && let [t] = generics
+        && let [t] = generics.names.as_slice()
     {
         return format!("<{t}, TReturn = any, TNext = any>");
     }
-    generics_str(generics)
+    ts_generics(generics)
 }
 
 fn params_str(params: &[Param], doc: Option<&DocComment>) -> String {
@@ -2601,12 +3084,20 @@ fn valid_parameter_name(name: &str) -> bool {
 }
 
 fn push_doc(out: &mut String, doc: &Option<DocComment>, indent: &str) {
+    push_doc_for(out, doc, indent, DocAudience::Author);
+}
+
+fn push_doc_for(out: &mut String, doc: &Option<DocComment>, indent: &str, audience: DocAudience) {
     let Some(doc) = doc else { return };
     let mut lines: Vec<String> = doc.summary.lines().map(str::to_string).collect();
     for p in &doc.params {
         lines.push(format!("@param {} {}", p.name, p.description));
     }
-    for cap in &doc.capabilities {
+    let capabilities = match audience {
+        DocAudience::Author => doc.capabilities.as_slice(),
+        DocAudience::Agent => &[],
+    };
+    for cap in capabilities {
         let mut line = format!("@capability {}", cap.capability);
         if !cap.bindings.is_empty() {
             let bindings = cap
@@ -2685,15 +3176,27 @@ fn type_doc(kind: &TypeKind) -> &Option<DocComment> {
     }
 }
 
-/// What a method's declaration line starts with: nothing for a call signature
-/// (stored as the method `@call`), `new ` for a construct signature, else its
-/// member name.
-fn method_prefix(name: &str) -> Cow<'_, str> {
-    match name {
-        "@call" => Cow::Borrowed(""),
-        "new" => Cow::Borrowed("new "),
-        _ => member_name(name),
+/// A method name as declaration source. `new(…)` would declare a construct
+/// signature, so a method named `new` is quoted, as any non-identifier is.
+pub(crate) fn method_name(name: &str) -> Cow<'_, str> {
+    if name == "new" {
+        return Cow::Borrowed("\"new\"");
     }
+    member_name(name)
+}
+
+/// An interface's call signatures, then its construct signatures, each with
+/// what its declaration line starts with.
+fn interface_signatures<'a>(
+    call: &'a Option<crate::MethodSig>,
+    construct: &'a Option<crate::MethodSig>,
+) -> impl Iterator<Item = (&'static str, crate::MethodSig)> + 'a {
+    [("", call), ("new ", construct)]
+        .into_iter()
+        .flat_map(|(prefix, sig)| {
+            sig.iter()
+                .flat_map(move |sig| sig.signatures().map(move |sig| (prefix, sig)))
+        })
 }
 
 /// A member name as declaration source: bare when it is an ASCII identifier,
@@ -2766,6 +3269,104 @@ mod tests {
                 .entries
                 .iter()
                 .all(|entry| entry.name.starts_with("@pied-piper/"))
+        );
+    }
+
+    #[test]
+    fn agent_declarations_omit_capability_metadata_without_changing_docs_or_symbols() {
+        let mut defs = crate::compile_package(
+            "@test/notes",
+            crate::ModulePath::from("lib"),
+            &[crate::PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source: r#"
+                    /** Read a note.
+                     * @param path The note path.
+                     * @capability notes.test/read { path }
+                     * @capability notes.test/audit
+                     * @returns The note.
+                     */
+                    export function read(path: string): string { return path; }
+                    export interface Notes {
+                        /** @capability notes.test/read */
+                        read(): string;
+                    }
+                    export class Client {
+                        /** Read through a client. Requires approval.
+                         * @capability notes.test/read */
+                        read(): string { return "note"; }
+                        /** @capability notes.test/write */
+                        static write(): void {}
+                    }
+                "#,
+            }],
+            &[],
+        )
+        .unwrap()
+        .declaration;
+        let ValueKind::Function { doc: Some(doc), .. } =
+            &mut defs.values.get_mut("read").unwrap().kind
+        else {
+            panic!("read has documentation");
+        };
+        // The same text is legitimate prose when it is not a capability tag.
+        doc.summary
+            .push_str("\n@capability is metadata, not a parameter.");
+        let original = defs.clone();
+        let author = render_declarations(&defs);
+        let agent = render_declarations_for(&defs, DocAudience::Agent);
+        for capability in ["notes.test/read", "notes.test/audit", "notes.test/write"] {
+            assert!(
+                author.contains(&format!("@capability {capability}")),
+                "{author}"
+            );
+            assert!(
+                !agent.contains(&format!("@capability {capability}")),
+                "{agent}"
+            );
+        }
+        for preserved in [
+            "@capability is metadata, not a parameter.",
+            "@param path The note path.",
+            "@returns The note.",
+            "Requires approval.",
+            "function read(path: string): string;",
+            "read(): string;",
+            "static write(): void;",
+        ] {
+            assert!(agent.contains(preserved), "{agent}");
+        }
+        assert!(!agent.contains("/**\n */"), "{agent}");
+        assert!(!agent.contains("/**\n   */"), "{agent}");
+        assert_eq!(defs, original);
+        assert_eq!(render_declarations(&defs), author);
+    }
+
+    #[test]
+    fn stdlib_agent_docs_and_bare_names_omit_capability_metadata() {
+        let view = Stdlib::core().view(&Unscoped);
+        for name in view.names() {
+            let author = view.docs(name).unwrap();
+            let agent = view.docs_for(name, DocAudience::Agent).unwrap();
+            assert!(
+                !agent.declarations.contains(" * @capability "),
+                "{name}: {}",
+                agent.declarations
+            );
+            assert_eq!(agent.description, author.description);
+            assert_eq!(agent.name, author.name);
+        }
+        let BareNameMatch::Unique(agent) =
+            view.match_bare_name_for("http", &[], DocAudience::Agent)
+        else {
+            panic!("http uniquely names submilli:http");
+        };
+        assert!(!agent.declarations.contains("@capability"));
+        assert!(
+            view.docs("submilli:http")
+                .unwrap()
+                .declarations
+                .contains("@capability http.get")
         );
     }
 
@@ -2903,8 +3504,8 @@ mod tests {
         assert!(!max.contains("function min("), "{max}");
 
         let parse = builtin_docs("JSON.parse").expect("JSON.parse");
-        assert!(parse.contains("function parse("), "{parse}");
-        assert!(!parse.contains("function stringify("), "{parse}");
+        assert!(parse.contains("parse(text: string): unknown;"), "{parse}");
+        assert!(!parse.contains("stringify("), "{parse}");
     }
 
     #[test]
@@ -3222,11 +3823,10 @@ mod tests {
 
     #[test]
     fn builtin_docs_print_a_call_signature_without_a_name() {
-        for name in ["Number", "Number.@call"] {
-            let docs = builtin_docs(name).expect("Number built-in");
-            assert!(docs.contains("  (value: "), "{docs}");
-            assert!(!docs.contains("@call"), "{docs}");
-        }
+        let docs = builtin_docs("Number").expect("Number built-in");
+        assert!(docs.contains("  (value?: "), "{docs}");
+        let docs = builtin_docs("Map").expect("Map built-in");
+        assert!(docs.contains("  new <K, V>("), "{docs}");
     }
 
     #[test]
@@ -3235,6 +3835,16 @@ mod tests {
         assert!(docs.contains("interface Array<"));
         assert!(docs.contains("interface ArrayConstructor"));
         assert!(docs.contains("const Array: ArrayConstructor;"));
+    }
+
+    #[test]
+    fn builtin_docs_show_regex_whole_match_type() {
+        for name in ["RegExpMatchArray", "RegExpExecArray"] {
+            let docs = builtin_docs(name).expect("regex match array built-in");
+            assert!(docs.contains(&format!(
+                "interface {name} extends Array<string | undefined> {{\n  \"0\": string;"
+            )));
+        }
     }
 
     #[test]
@@ -3253,10 +3863,11 @@ mod tests {
     #[test]
     fn builtin_docs_handles_json_intrinsic() {
         let docs = builtin_docs("JSON").expect("JSON built-in");
-        assert!(docs.contains(
-            "function stringify<T>(value: T, replacer?: null, space?: number | string | null): string | undefined;"
-        ));
-        assert!(docs.contains("function parse(text: string): unknown;"));
+        assert!(docs.contains("parse(text: string): unknown;"), "{docs}");
+        assert!(
+            docs.contains("stringify(value: unknown, replacer?: null, space?: number | string | null): string;"),
+            "{docs}"
+        );
     }
 
     #[test]
@@ -3329,7 +3940,7 @@ mod tests {
             mangled_name: crate::mangle::package_symbol(package, name),
             declaration_span: crate::Span::at(crate::FileId(0)),
             kind: crate::TypeKind::Alias {
-                generics: Vec::new(),
+                generics: Default::default(),
                 ty: Type::Number,
                 doc: None,
             },
@@ -3499,7 +4110,7 @@ mod tests {
             mangled_name: crate::mangle::package_symbol(package, name),
             declaration_span: crate::Span::at(crate::FileId(0)),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
                 methods: BTreeMap::new(),
@@ -3515,6 +4126,867 @@ mod tests {
                 doc: None,
             },
         }
+    }
+
+    fn inheritance_package(
+        name: &str,
+        source: &str,
+        dependencies: &[&PackageDeclaration],
+    ) -> PackageDeclaration {
+        crate::compile_package(
+            name,
+            crate::ModulePath::from("lib"),
+            &[crate::PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source,
+            }],
+            dependencies,
+        )
+        .unwrap_or_else(|errors| panic!("{errors:#?}"))
+        .declaration
+    }
+
+    #[test]
+    fn editor_predicates_preserve_enum_members_and_callable_binders() {
+        // Editor declarations must retain bounds longer than the diagnostic display budget.
+        let bound = "x".repeat(70_000);
+        let source = r#"
+            export enum Kind { Choice, Score }
+            export function isChoice(kind: Kind): kind is Kind.Choice {
+                return kind === Kind.Choice;
+            }
+            export function isIdentity(value: unknown): value is <T extends "BOUND">(item: T) => T {
+                return false;
+            }
+        "#
+        .replace("BOUND", &bound);
+        let defs = inheritance_package("@test/guards", &source, &[]);
+        let editor = render_packages_d_ts(&[&defs], &[]);
+        assert!(editor.contains("kind is Kind.Choice;"));
+        assert!(editor.contains(&format!(r#"value is <T extends "{bound}">(arg0: T) => T;"#)));
+    }
+
+    #[test]
+    fn signatures_and_quoted_method_names_render_as_typescript_reads_them() {
+        let defs = inheritance_package(
+            "@test/signatures",
+            r#"
+            export interface Made { id: number; }
+            export interface Factory {
+              (id: number): Made;
+              new (id: number): Made;
+              "new"(id: number): string;
+              "@call"(): number;
+            }
+        "#,
+            &[],
+        );
+        let d_ts = render_packages_d_ts(&[&defs], &[]);
+        let declarations = render_declarations_for(&defs, DocAudience::Author);
+        for docs in [&d_ts, &declarations] {
+            assert!(docs.contains("  (id: number): Made;\n"), "{docs}");
+            assert!(docs.contains("  new (id: number): Made;\n"), "{docs}");
+            assert!(docs.contains("  \"new\"(id: number): string;\n"), "{docs}");
+            assert!(docs.contains("  \"@call\"(): number;\n"), "{docs}");
+        }
+    }
+
+    #[test]
+    fn interface_bases_survive_serialization_and_rendering() {
+        let defs = inheritance_package(
+            "@test/bases",
+            r#"
+            export interface Named { name: string; }
+            export interface Age { age: number; }
+            export interface Pet extends Named, Age { species: string; }
+            export interface Generic<T> { value: T; }
+            export interface Box<T> extends Generic<T>, Partial<Named> { other: T; }
+            export type Both = { name: string; age: number; };
+            export interface Aliased extends Both { active: boolean; }
+            export interface Picked extends Pick<Named, "name"> { age: number; }
+            export interface OptionalBox<T> extends Partial<Generic<T>> { other: T; }
+        "#,
+            &[],
+        );
+        let TypeKind::Interface {
+            extends,
+            properties,
+            ..
+        } = &defs.types["Pet"].kind
+        else {
+            panic!("interface");
+        };
+        assert_eq!(
+            extends.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["Named", "Age"]
+        );
+        assert!(properties.contains_key("name") && properties.contains_key("age"));
+        let TypeKind::Interface { extends, .. } = &defs.types["Box"].kind else {
+            panic!("interface");
+        };
+        assert_eq!(extends[0].to_string(), "Generic<T>");
+        assert!(
+            matches!(&extends[0], Type::InterfaceRef { args, .. } if args == &[Type::TypeVar("T".into())])
+        );
+        let json = serde_json::to_value(&defs).unwrap();
+        assert!(
+            json["types"]["Named"]["kind"]["Interface"]
+                .get("extends")
+                .is_none(),
+            "{json}"
+        );
+        let restored: PackageDeclaration = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored, defs);
+        for rendered in [
+            render_declarations(&restored),
+            render_packages_d_ts(&[&restored], &[]),
+        ] {
+            for header in [
+                "interface Pet extends Named, Age",
+                "interface Box<T> extends Generic<T>, Partial<Named>",
+                "interface OptionalBox<T> extends Partial<Generic<T>>",
+                "interface Aliased extends Both",
+                "interface Picked extends Pick<Named, \"name\">",
+            ] {
+                assert!(rendered.contains(header), "missing {header}: {rendered}");
+            }
+        }
+        let mut legacy = json;
+        legacy["types"]["Pet"]["kind"]["Interface"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extends");
+        let legacy: PackageDeclaration = serde_json::from_value(legacy).unwrap();
+        assert!(
+            matches!(&legacy.types["Pet"].kind, TypeKind::Interface { extends, .. } if extends.is_empty())
+        );
+    }
+
+    #[test]
+    fn interface_bases_accept_imported_object_intersections() {
+        let mut base = PackageDeclaration::with_package("@test/intersection");
+        let mut alias = alias_symbol("@test/intersection", "Both");
+        if let TypeKind::Alias { ty, .. } = &mut alias.kind {
+            *ty = Type::intersection(vec![
+                Type::Object {
+                    fields: BTreeMap::from([(
+                        "name".into(),
+                        crate::ObjectField::required(Type::String),
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                },
+                Type::Object {
+                    fields: BTreeMap::from([(
+                        "age".into(),
+                        crate::ObjectField::required(Type::Number),
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                },
+            ]);
+        }
+        base.types.insert("Both".into(), alias);
+        let derived = inheritance_package(
+            "@test/derived",
+            r#"
+            import { Both } from "@test/intersection";
+            export interface Child extends Both { active: boolean; }
+        "#,
+            &[&base],
+        );
+        let TypeKind::Interface {
+            extends,
+            properties,
+            ..
+        } = &derived.types["Child"].kind
+        else {
+            panic!("interface");
+        };
+        assert_eq!(extends[0].to_string(), "Both");
+        assert_eq!(properties["name"].ty, Type::String);
+        assert_eq!(properties["age"].ty, Type::Number);
+        assert!(
+            render_packages_d_ts(&[&derived], &[&base]).contains("interface Child extends Both")
+        );
+    }
+
+    #[test]
+    fn interface_intersection_bases_keep_generic_methods() {
+        let mut base = inheritance_package(
+            "@test/methods",
+            "export interface Methods { identity<T>(value: T): T; }",
+            &[],
+        );
+        let method_ref = Type::interface_ref(
+            crate::Package("@test/methods".into()),
+            "Methods",
+            base.types["Methods"].mangled_name.clone(),
+            vec![],
+        );
+        let mut alias = alias_symbol("@test/methods", "Both");
+        if let TypeKind::Alias { ty, .. } = &mut alias.kind {
+            *ty = Type::intersection(vec![
+                method_ref,
+                Type::Object {
+                    fields: BTreeMap::from([(
+                        "tag".into(),
+                        crate::ObjectField::required(Type::String),
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                },
+            ]);
+        }
+        base.types.insert("Both".into(), alias);
+        let derived = inheritance_package(
+            "@test/derived",
+            r#"
+            import { Both } from "@test/methods";
+            export interface Child extends Both {}
+            export function use(value: Child): number { return value.identity(3); }
+        "#,
+            &[&base],
+        );
+        let TypeKind::Interface {
+            methods,
+            properties,
+            ..
+        } = &derived.types["Child"].kind
+        else {
+            panic!("interface");
+        };
+        assert_eq!(methods["identity"].generics.len(), 1);
+        assert!(!properties.contains_key("identity"));
+    }
+
+    #[test]
+    fn interface_intersection_bases_keep_narrowed_properties_in_retained_shape() {
+        let mut base = PackageDeclaration::with_package("@test/intersection");
+        let mut alias = alias_symbol("@test/intersection", "Both");
+        if let TypeKind::Alias { ty, .. } = &mut alias.kind {
+            *ty = Type::intersection(
+                [Type::Number, Type::union(vec![Type::Number, Type::String])]
+                    .into_iter()
+                    .map(|ty| Type::Object {
+                        fields: BTreeMap::from([("x".into(), crate::ObjectField::required(ty))]),
+                        index: None,
+                        more_indexes: Vec::new(),
+                    })
+                    .collect(),
+            );
+        }
+        base.types.insert("Both".into(), alias);
+        let derived = inheritance_package(
+            "@test/derived",
+            r#"
+            import { Both } from "@test/intersection";
+            export interface Child extends Both {}
+        "#,
+            &[&base],
+        );
+        let TypeKind::Interface {
+            extends,
+            properties,
+            ..
+        } = &derived.types["Child"].kind
+        else {
+            panic!("interface");
+        };
+        assert_eq!(properties["x"].ty, Type::Number);
+        let Type::Object { fields, .. } = extends[0].peel() else {
+            panic!("resolved data intersection");
+        };
+        assert_eq!(fields["x"].ty, Type::Number);
+    }
+
+    #[test]
+    fn raw_interface_bases_render_as_fresh_generic_aliases() {
+        let mut defs = inheritance_package(
+            "@test/raw",
+            "export type __submilli_Raw_base0 = number; export interface Raw<T> { own: T; }",
+            &[],
+        );
+        let TypeKind::Interface { extends, .. } = &mut defs.types.get_mut("Raw").unwrap().kind
+        else {
+            panic!("interface");
+        };
+        extends.push(Type::Object {
+            fields: BTreeMap::from([(
+                "value".into(),
+                crate::ObjectField::required(Type::TypeVar("T".into())),
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        });
+        extends.push(Type::intersection(vec![
+            Type::Object {
+                fields: BTreeMap::from([("x".into(), crate::ObjectField::required(Type::Number))]),
+                index: None,
+                more_indexes: Vec::new(),
+            },
+            Type::Object {
+                fields: BTreeMap::from([("y".into(), crate::ObjectField::required(Type::String))]),
+                index: None,
+                more_indexes: Vec::new(),
+            },
+        ]));
+        let rendered = render_packages_d_ts(&[&defs], &[]);
+        assert!(
+            rendered.contains("type __submilli_Raw_base0_1<T> = { value: T }"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "interface Raw<T> extends __submilli_Raw_base0_1<T>, __submilli_Raw_base1<T>"
+            ),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("extends {"), "{rendered}");
+    }
+
+    #[test]
+    fn intersection_method_overloads_keep_order_literals_and_property_signatures() {
+        let mut base = inheritance_package(
+            "@test/overloads",
+            r#"
+            export interface First { read(value: number): "first"; }
+            export interface Second { read(value: number): "second"; }
+            export interface Broad { pick(value: string): "broad"; }
+            export interface Literal { pick(value: "special"): "literal"; }
+            export interface Property { read: (value: string) => string; }
+        "#,
+            &[],
+        );
+        for (name, operands) in [
+            ("AB", vec!["First", "Second"]),
+            ("BA", vec!["Second", "First"]),
+            ("Special", vec!["Broad", "Literal"]),
+            ("Mixed", vec!["First", "Property"]),
+        ] {
+            let ty = Type::intersection(
+                operands
+                    .into_iter()
+                    .map(|name| {
+                        Type::interface_ref(
+                            crate::Package("@test/overloads".into()),
+                            name,
+                            base.types[name].mangled_name.clone(),
+                            vec![],
+                        )
+                    })
+                    .collect(),
+            );
+            let mut alias = alias_symbol("@test/overloads", name);
+            if let TypeKind::Alias { ty: body, .. } = &mut alias.kind {
+                *body = ty;
+            }
+            base.types.insert(name.into(), alias);
+        }
+        let derived = inheritance_package(
+            "@test/derived",
+            r#"
+            import { AB, BA, Special, Mixed } from "@test/overloads";
+            export interface Forward extends AB {}
+            export interface Backward extends BA {}
+            export interface Specialized extends Special {}
+            export interface CallableProperty extends Mixed {}
+            export function first(value: Forward): "first" { return value.read(1); }
+            export function second(value: Backward): "second" { return value.read(1); }
+            export function literal(value: Specialized): "literal" { return value.pick("special"); }
+            export function number(value: CallableProperty): "first" { return value.read(1); }
+            export function string(value: CallableProperty): string { return value.read("ok"); }
+        "#,
+            &[&base],
+        );
+        let restored: PackageDeclaration =
+            serde_json::from_str(&serde_json::to_string(&derived).unwrap()).unwrap();
+        let TypeKind::Interface { methods, .. } = &restored.types["Forward"].kind else {
+            panic!("interface");
+        };
+        assert_eq!(methods["read"].overloads.len(), 1);
+        let rendered = render_packages_d_ts(&[&restored], &[&base]);
+        assert!(
+            rendered.contains("read(value: number): \"first\";"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("read(value: number): \"second\";"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn optional_overloaded_chain_method_keeps_its_optional_call_guard() {
+        let mut base = inheritance_package(
+            "@test/optional-overloads",
+            "export interface Operations { run(value: number): number; }",
+            &[],
+        );
+        let TypeKind::Interface { methods, .. } =
+            &mut base.types.get_mut("Operations").unwrap().kind
+        else {
+            panic!("interface");
+        };
+        methods.get_mut("run").unwrap().optional = true;
+        methods
+            .get_mut("run")
+            .unwrap()
+            .overloads
+            .push(crate::MethodOverload {
+                generics: Default::default(),
+                params: vec![crate::Param::new("value", Type::String)],
+                ret: Type::String,
+                predicate: None,
+            });
+        inheritance_package(
+            "@test/optional-caller",
+            r#"
+            import { Operations } from "@test/optional-overloads";
+            export function call(operations: Operations): number | undefined {
+                return operations.run?.(1);
+            }
+            "#,
+            &[&base],
+        );
+    }
+
+    #[test]
+    fn interface_instance_unions_combine_every_overload_return() {
+        let mut base = inheritance_package(
+            "@test/union-overloads",
+            r#"export interface Box<T> { value: T; read(): boolean; }"#,
+            &[],
+        );
+        let TypeKind::Interface {
+            methods,
+            properties,
+            ..
+        } = &mut base.types.get_mut("Box").unwrap().kind
+        else {
+            panic!("interface");
+        };
+        methods
+            .get_mut("read")
+            .unwrap()
+            .overloads
+            .push(crate::MethodOverload {
+                generics: Default::default(),
+                params: vec![crate::Param::new(
+                    "value",
+                    Type::StringLiteral("value".into()),
+                )],
+                ret: properties["value"].ty.clone(),
+                predicate: None,
+            });
+        inheritance_package(
+            "@test/valid",
+            r#"
+            import { Box } from "@test/union-overloads";
+            export function read(value: Box<number> | Box<string>): number | string { return value.read("value"); }
+            export function chained(value: Box<number> | Box<string>): number | string { return value?.read("value"); }
+        "#,
+            &[&base],
+        );
+        let errors = crate::compile_package(
+            "@test/invalid",
+            crate::ModulePath::from("lib"),
+            &[crate::PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source: r#"
+                    import { Box } from "@test/union-overloads";
+                    export function wrong(value: Box<number> | Box<string>): number { return value.read("value"); }
+                "#,
+            }],
+            &[&base],
+        ).expect_err("every union arm contributes its overload result");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.severity == crate::Severity::Error),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn overloaded_recursive_method_relations_are_coinductive() {
+        let mut base = inheritance_package(
+            "@test/recursive",
+            r#"
+            export interface A { next(value: A): A; }
+            export interface B { next(value: B): B; }
+        "#,
+            &[],
+        );
+        for name in ["A", "B"] {
+            let TypeKind::Interface { methods, .. } = &mut base.types.get_mut(name).unwrap().kind
+            else {
+                panic!("interface");
+            };
+            methods
+                .get_mut("next")
+                .unwrap()
+                .overloads
+                .push(crate::MethodOverload {
+                    generics: Default::default(),
+                    params: vec![crate::Param::new("value", Type::Number)],
+                    ret: Type::Number,
+                    predicate: None,
+                });
+        }
+        inheritance_package(
+            "@test/use",
+            r#"
+            import { A, B } from "@test/recursive";
+            export function convert(value: A): B { return value; }
+        "#,
+            &[&base],
+        );
+    }
+
+    #[test]
+    fn method_local_generics_shadow_receiver_parameters_in_overloads() {
+        let mut base = inheritance_package(
+            "@test/shadow",
+            "export interface Box<T> { read<U>(value: U): U; }",
+            &[],
+        );
+        let TypeKind::Interface { methods, .. } = &mut base.types.get_mut("Box").unwrap().kind
+        else {
+            panic!("interface");
+        };
+        let method = methods.get_mut("read").unwrap();
+        method.generics = crate::GenericParameters::unconstrained(vec!["T".into()]);
+        method.params[0].ty = Type::TypeVar("T".into());
+        method.ret = Type::TypeVar("T".into());
+        method.overloads.push(crate::MethodOverload {
+            generics: Default::default(),
+            params: vec![crate::Param::new("value", Type::Boolean)],
+            ret: Type::Boolean,
+            predicate: None,
+        });
+        inheritance_package(
+            "@test/use",
+            r#"
+            import { Box } from "@test/shadow";
+            export function string(value: Box<number>): string { return value.read("ok"); }
+        "#,
+            &[&base],
+        );
+    }
+
+    #[test]
+    fn generic_method_bounds_do_not_reuse_an_outer_parameter_identity() {
+        let source = r#"
+            export interface Source<T> { read<V extends number>(value: V): V; }
+            export interface Target<T> { read<U extends T>(value: U): U; }
+            export function invalid<T>(value: Source<T>): Target<T> { return value; }
+        "#;
+        let errors = crate::compile_package(
+            "@test/bounds",
+            crate::ModulePath::from("lib"),
+            &[crate::PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source,
+            }],
+            &[],
+        )
+        .expect_err("number-constrained method cannot promise every outer parameter");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.severity == crate::Severity::Error)
+        );
+    }
+
+    #[test]
+    fn callable_property_cannot_satisfy_a_universal_generic_overload() {
+        let mut base = inheritance_package(
+            "@test/obligations",
+            r#"
+            export interface Wide { read(value: unknown): unknown; }
+            export interface Generic { read<T>(value: T): T; }
+            export interface Property { read: (value: unknown) => unknown; }
+        "#,
+            &[],
+        );
+        let body = Type::intersection(
+            ["Wide", "Generic"]
+                .into_iter()
+                .map(|name| {
+                    Type::interface_ref(
+                        crate::Package("@test/obligations".into()),
+                        name,
+                        base.types[name].mangled_name.clone(),
+                        vec![],
+                    )
+                })
+                .collect(),
+        );
+        let mut alias = alias_symbol("@test/obligations", "Both");
+        if let TypeKind::Alias { ty, .. } = &mut alias.kind {
+            *ty = body;
+        }
+        base.types.insert("Both".into(), alias);
+        let source = r#"
+            import { Both, Property } from "@test/obligations";
+            interface Target extends Both {}
+            export function invalid(value: Property): Target { return value; }
+        "#;
+        let errors = crate::compile_package(
+            "@test/use",
+            crate::ModulePath::from("lib"),
+            &[crate::PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source,
+            }],
+            &[&base],
+        )
+        .expect_err("unknown-returning property cannot preserve every T");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.severity == crate::Severity::Error)
+        );
+    }
+
+    #[test]
+    fn generic_source_methods_do_not_stand_for_plain_ones() {
+        // A generic method takes its type arguments by position, so it can't
+        // stand for one without type parameters, even when they are unused
+        // in its signature: its body may still test them (SUB-2137).
+        let errors = crate::compile_package(
+            "@test/unused",
+            crate::ModulePath::from("lib"),
+            &[crate::PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source: r#"
+            export interface Source { read<T extends string>(value: number): number; }
+            export interface Target { read(value: number): number; }
+            export function convert(value: Source): Target { return value; }
+        "#,
+            }],
+            &[],
+        )
+        .expect_err("a generic method can't stand for a plain one");
+        assert!(
+            format!("{errors:?}").contains("expected `Target`, got `Source`"),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn callable_interface_properties_satisfy_generic_method_obligations() {
+        let mut base = inheritance_package(
+            "@test/callable",
+            r#"
+            export interface FunctionValue { (value: unknown): unknown; }
+            export interface Source { read: FunctionValue; }
+            export interface Target { read<T>(value: T): T; }
+        "#,
+            &[],
+        );
+        // Generic call signatures are supplied by the external front end;
+        // Submilli's source parser still rejects that spelling.
+        let TypeKind::Interface {
+            call: Some(call), ..
+        } = &mut base.types.get_mut("FunctionValue").unwrap().kind
+        else {
+            panic!("callable interface");
+        };
+        call.generics = crate::GenericParameters::unconstrained(vec!["T".into()]);
+        call.params[0].ty = Type::TypeVar("T".into());
+        call.ret = Type::TypeVar("T".into());
+        inheritance_package(
+            "@test/use",
+            r#"
+            import { Source, Target } from "@test/callable";
+            export function convert(value: Source): Target { return value; }
+        "#,
+            &[&base],
+        );
+    }
+
+    #[test]
+    fn shadowed_method_parameters_do_not_determine_receiver_variance() {
+        let mut base = inheritance_package(
+            "@test/variance",
+            "export interface Box<T> { read<U>(value: U): U; }",
+            &[],
+        );
+        let TypeKind::Interface { methods, .. } = &mut base.types.get_mut("Box").unwrap().kind
+        else {
+            panic!("interface");
+        };
+        let read = methods.get_mut("read").unwrap();
+        read.generics = crate::GenericParameters::unconstrained(vec!["T".into()]);
+        read.params[0].ty = Type::TypeVar("T".into());
+        read.ret = Type::TypeVar("T".into());
+        read.overloads.push(crate::MethodOverload {
+            generics: Default::default(),
+            params: vec![crate::Param::new("value", Type::Boolean)],
+            ret: Type::Boolean,
+            predicate: None,
+        });
+        inheritance_package(
+            "@test/use",
+            r#"
+            import { Box } from "@test/variance";
+            export function convert(value: Box<string>): Box<number> { return value; }
+        "#,
+            &[&base],
+        );
+    }
+
+    #[test]
+    fn overloaded_callable_value_constraints_are_enforced_in_assignments_and_bases() {
+        let mut base = inheritance_package(
+            "@test/tagged",
+            r#"
+            export interface Strings { read(value: string): string; }
+            export interface Numbers { read(value: number): number; }
+            export interface Tag { read: { tag: string }; }
+            export interface OptionalTag { read?: { tag: string }; }
+        "#,
+            &[],
+        );
+        for (name, operands) in [
+            ("Plain", vec!["Strings", "Numbers"]),
+            ("Required", vec!["Strings", "OptionalTag"]),
+            ("Tagged", vec!["Strings", "Numbers", "Tag"]),
+        ] {
+            let body = Type::intersection(
+                operands
+                    .into_iter()
+                    .map(|name| {
+                        Type::interface_ref(
+                            crate::Package("@test/tagged".into()),
+                            name,
+                            base.types[name].mangled_name.clone(),
+                            vec![],
+                        )
+                    })
+                    .collect(),
+            );
+            let mut alias = alias_symbol("@test/tagged", name);
+            if let TypeKind::Alias { ty, .. } = &mut alias.kind {
+                *ty = body;
+            }
+            base.types.insert(name.into(), alias);
+        }
+        for source in [
+            r#"
+            import { Required } from "@test/tagged";
+            interface Target extends Required {}
+            class Empty {}
+            export function invalid(value: Empty): Target { return value; }
+        "#,
+            r#"
+            import { Plain, Tagged } from "@test/tagged";
+            interface Source extends Plain {} interface Target extends Tagged {}
+            export function invalid(value: Source): Target { return value; }
+        "#,
+            r#"
+            import { Plain, Tagged } from "@test/tagged";
+            export interface Conflicted extends Tagged, Plain {}
+        "#,
+        ] {
+            let errors = crate::compile_package(
+                "@test/use",
+                crate::ModulePath::from("lib"),
+                &[crate::PackageSourceModule {
+                    path: crate::ModulePath::from("lib"),
+                    source,
+                }],
+                &[&base],
+            )
+            .expect_err("missing callable-value tag must fail");
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.severity == crate::Severity::Error),
+                "{errors:?}"
+            );
+        }
+        let derived = inheritance_package(
+            "@test/valid",
+            r#"
+            import { Tagged, Required } from "@test/tagged";
+            export interface RequiredTarget extends Required {}
+            export interface Target extends Tagged {}
+            export function direct(value: Target): string { return value.read("ok"); }
+            export function optional(value: Target): string { return value.read?.("ok"); }
+        "#,
+            &[&base],
+        );
+        let rendered = render_packages_d_ts(&[&derived], &[&base]);
+        assert!(!rendered.contains("read?:"), "{rendered}");
+        assert!(
+            rendered.contains(
+                "read: { (value: string): string; (value: number): number; } & { tag: string }"
+            ),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn recursive_callable_value_constraints_preserve_nominal_back_edges() {
+        let mut base = inheritance_package(
+            "@test/recursive-callable",
+            "export interface F { (): number; f(): number; }",
+            &[],
+        );
+        let recursive = Type::interface_ref(
+            crate::Package("@test/recursive-callable".into()),
+            "F",
+            base.types["F"].mangled_name.clone(),
+            vec![],
+        );
+        let TypeKind::Interface { properties, .. } = &mut base.types.get_mut("F").unwrap().kind
+        else {
+            panic!("interface");
+        };
+        properties.insert(
+            "f".into(),
+            crate::PropertySig {
+                ty: recursive,
+                intrinsic: false,
+                optional: false,
+                readonly: false,
+                doc: None,
+            },
+        );
+        inheritance_package(
+            "@test/use",
+            r#"
+            import { F } from "@test/recursive-callable";
+            export interface Derived extends F {}
+            export function call(value: Derived): number { return value.f(); }
+        "#,
+            &[&base],
+        );
+    }
+
+    #[test]
+    fn interface_bases_bring_imports_even_without_inherited_members() {
+        let base = inheritance_package("@test/base", "export interface Empty<T> {}", &[]);
+        let derived = inheritance_package(
+            "@test/derived",
+            r#"
+            import { Empty } from "@test/base";
+            export interface Child<T> extends Empty<T> { value: T; }
+        "#,
+            &[&base],
+        );
+        let rendered = render_packages_d_ts(&[&derived], &[&base]);
+        assert!(
+            rendered.contains("import type { Empty } from \"@test/base\";"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("interface Child<T> extends Empty<T>"),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -3551,6 +5023,8 @@ mod tests {
                     readonly: false,
                     optional: false,
                     method: false,
+                    over_prototype: false,
+                    abstract_property: false,
                     doc: None,
                 },
             );
@@ -3730,6 +5204,64 @@ mod tests {
     }
 
     #[test]
+    fn flat_declaration_uses_typescript_receiver_depth_and_utility() {
+        let lib = render_lib_submilli_d_ts();
+        assert!(
+            lib.contains("flat<A, D extends number = 1>(this: A, depth?: D): FlatArray<A, D>[];")
+        );
+        assert!(lib.contains("type FlatArray<Arr, Depth extends number> ="));
+        assert!(lib.contains("Arr extends ReadonlyArray<infer InnerArr>"));
+        assert!(lib.contains("interface ReadonlyArray<T> {"));
+        let BuiltinLookup::Found(array) = builtin_lookup("Array") else {
+            panic!("Array must be a built-in");
+        };
+        assert!(array.contains(ARRAY_FLAT_DECLARATION));
+    }
+
+    #[test]
+    fn readonly_collections_in_editor_declarations_are_not_circular() {
+        let lib = render_lib_submilli_d_ts();
+        for (name, args, base) in [("ReadonlyMap", "K, V", "Map"), ("ReadonlySet", "T", "Set")] {
+            assert!(!lib.contains(&format!("type {name}<{args}> = {name}<{args}>")));
+            assert!(lib.contains(&format!("type {name}<{args}> = Omit<{base}<{args}>,")));
+        }
+        assert!(lib.contains("map: ReadonlyMap<K, V>"));
+        assert!(lib.contains("set: ReadonlySet<T>"));
+    }
+
+    #[test]
+    fn a_package_alias_named_readonly_map_keeps_its_own_parameters() {
+        let mut alias = builtin_package_declaration()
+            .types
+            .remove("ReadonlyMap")
+            .unwrap();
+        alias.mangled_name = crate::mangle::package_symbol("@review/collections", "ReadonlyMap");
+        let TypeKind::Alias { generics, ty, .. } = &mut alias.kind else {
+            panic!("builtin alias");
+        };
+        *generics = crate::GenericParameters::unconstrained(vec!["T".into()]);
+        let Type::Readonly(inner) = ty else {
+            panic!("readonly collection");
+        };
+        let Type::InterfaceRef { args, .. } = inner.as_mut() else {
+            panic!("Map reference");
+        };
+        *args = vec![Type::String, Type::TypeVar("T".into())];
+        let mut package = PackageDeclaration::with_package("@review/collections");
+        package.types.insert("ReadonlyMap".into(), alias);
+        package.check_type_limits().unwrap();
+        let declarations = render_packages_d_ts(&[&package], &[]);
+        assert!(
+            declarations.contains("export type ReadonlyMap<T> ="),
+            "{declarations}"
+        );
+        assert!(
+            !declarations.contains("export type ReadonlyMap<K, V>"),
+            "{declarations}"
+        );
+    }
+
+    #[test]
     fn global_functions_are_in_the_editor_declarations() {
         let lib = render_lib_submilli_d_ts();
         for function in [
@@ -3760,6 +5292,9 @@ mod tests {
             "URIError",
             "ReferenceError",
             "PermissionDeniedError",
+            "TimeoutError",
+            "MissingValueError",
+            "NoAnswerError",
         ] {
             assert!(
                 lib.contains(&format!("declare class {class} extends Error {{")),
@@ -3839,6 +5374,13 @@ mod tests {
     fn lib_submilli_d_ts_renders_ambient_builtins() {
         let docs = render_lib_submilli_d_ts();
         assert!(docs.contains("interface Array<"));
+        for name in ["RegExpMatchArray", "RegExpExecArray"] {
+            assert!(docs.contains(&format!(
+                "interface {name} extends Array<string | undefined> {{"
+            )));
+            assert!(docs.contains("readonly [key: number]: string;"));
+            assert!(docs.contains("\"0\": string;"));
+        }
         assert!(docs.contains("interface ArrayConstructor"));
         assert!(docs.contains("declare const Array: ArrayConstructor;"));
         assert_eq!(
@@ -3849,11 +5391,14 @@ mod tests {
         assert!(docs.contains("declare const console: Console;"));
         assert!(docs.contains("declare namespace Math {"));
         assert!(docs.contains("declare namespace Temporal {"));
-        assert!(docs.contains("declare namespace JSON {"));
+        assert!(docs.contains("declare const JSON: JSON;"));
         assert!(docs.contains(
-            "function stringify<T>(value: T, replacer?: null, space?: number | string | null): string | undefined;"
+            "stringify(value: unknown, replacer?: null, space?: number | string | null): string;"
         ));
-        assert!(docs.contains("interface Function {\n  /** The parameters before the first optional, defaulted or rest one. */\n  readonly length: number;\n}"));
+        assert!(
+            docs.contains("declare function assert(condition: boolean, message?: string): void;")
+        );
+        assert!(docs.contains("readonly length: number;"));
         assert!(docs.contains("interface IArguments {}"));
         assert!(docs.contains("declare class Error {"));
         assert!(docs.contains("static isError(value?: unknown): value is Error;"));
@@ -3865,9 +5410,47 @@ mod tests {
     #[test]
     fn d_ts_renderer_uses_typescript_call_and_predicate_signatures() {
         let docs = render_lib_submilli_d_ts();
-        assert!(docs.contains("(value: string | bigint | undefined): number;"));
+        assert!(docs.contains("(value?: number | bigint | string | boolean): number;"));
         assert!(docs.contains("isArray<T>(value: T): value is T & unknown[];"));
-        assert!(!docs.contains("@call"));
+    }
+
+    #[test]
+    fn d_ts_renderer_prints_assertion_signatures() {
+        let asserts = TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+            kind: crate::PredicateKind::Asserts,
+        };
+        let truthy = TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::Unknown,
+            kind: crate::PredicateKind::AssertsTruthy,
+        };
+        let params = [Param::new("x", Type::Unknown)];
+        assert_eq!(
+            ts_return_type(&params, &Type::Void, Some(&asserts), None),
+            "asserts x is string"
+        );
+        assert_eq!(
+            ts_return_type(&params, &Type::Void, Some(&truthy), None),
+            "asserts x"
+        );
+        let function = |predicate: &TypePredicate| Type::Function {
+            generics: Default::default(),
+            params: vec![Type::Unknown],
+            ret: Box::new(Type::Void),
+            predicate: Some(Box::new(predicate.clone())),
+            has_rest: false,
+            optional: 0,
+        };
+        assert_eq!(
+            ts_type(&function(&asserts)),
+            "(arg0: unknown) => asserts arg0 is string"
+        );
+        assert_eq!(
+            ts_type(&function(&truthy)),
+            "(arg0: unknown) => asserts arg0"
+        );
     }
 
     fn class_with_constructor(
@@ -3882,7 +5465,7 @@ mod tests {
             mangled_name: crate::mangle::package_symbol(package, name),
             declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: Default::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
                 methods: BTreeMap::new(),
@@ -3943,7 +5526,11 @@ mod tests {
     #[test]
     fn constructor_visibility_round_trips_and_a_public_one_is_not_written() {
         let package = "@pied-piper/shapes";
-        for visibility in [crate::Visibility::Private, crate::Visibility::Public] {
+        for visibility in [
+            crate::Visibility::Private,
+            crate::Visibility::Public,
+            crate::Visibility::Protected,
+        ] {
             let symbol = class_with_constructor(package, "Point", Vec::new(), visibility, None);
             let json = serde_json::to_string(&symbol.kind).unwrap();
             assert_eq!(
@@ -3962,6 +5549,101 @@ mod tests {
     }
 
     #[test]
+    fn protected_class_members_round_trip_and_render_in_both_surfaces() {
+        use crate::{AccessorSig, FieldSig, MethodSig, Visibility};
+
+        let package = "@pied-piper/shapes";
+        let protected = Visibility::Protected;
+        let mut point = class_with_constructor(
+            package,
+            "Point",
+            vec![Param::new("size", Type::Number)],
+            protected,
+            None,
+        );
+        let TypeKind::Class {
+            fields,
+            methods,
+            method_visibility,
+            accessors,
+            statics,
+            static_visibility,
+            static_fields,
+            ..
+        } = &mut point.kind
+        else {
+            panic!("expected a class");
+        };
+        let field = FieldSig {
+            ty: Type::Number,
+            visibility: protected,
+            readonly: true,
+            optional: false,
+            method: false,
+            over_prototype: false,
+            abstract_property: false,
+            doc: None,
+        };
+        fields.insert("size".into(), field.clone());
+        fields.insert("value".into(), field.clone());
+        fields.insert(
+            "adjustment".into(),
+            FieldSig {
+                readonly: false,
+                ..field.clone()
+            },
+        );
+        static_fields.insert("limit".into(), field);
+        accessors.push(AccessorSig::Getter {
+            name: "value".into(),
+            ret_ty: Type::Number,
+        });
+        accessors.push(AccessorSig::Getter {
+            name: "adjustment".into(),
+            ret_ty: Type::Number,
+        });
+        accessors.push(AccessorSig::Setter {
+            name: "adjustment".into(),
+            param: Param::new("next", Type::Number),
+        });
+        let method = MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: Type::Number,
+            predicate: None,
+            doc: None,
+        };
+        methods.insert("area".into(), method.clone());
+        method_visibility.insert("area".into(), protected);
+        statics.insert("capacity".into(), method);
+        static_visibility.insert("capacity".into(), protected);
+
+        let mut defs = PackageDeclaration::with_package(package);
+        defs.types.insert("Point".into(), point);
+        let json = serde_json::to_string(&defs).unwrap();
+        let decoded: PackageDeclaration = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.types["Point"].kind, defs.types["Point"].kind);
+        let docs = render_declarations(&decoded);
+        let d_ts = render_packages_d_ts(&[&decoded], &[]);
+        for rendered in [&docs, &d_ts] {
+            for member in [
+                "protected constructor(size: number);",
+                "protected readonly size: number;",
+                "protected get value(): number;",
+                "protected get adjustment(): number;",
+                "protected set adjustment(next: number);",
+                "protected static readonly limit: number;",
+                "protected area(): number;",
+                "protected static capacity(): number;",
+            ] {
+                assert!(rendered.contains(member), "missing {member} in {rendered}");
+            }
+        }
+    }
+
+    #[test]
     fn class_declarations_omit_private_members() {
         use crate::{FieldSig, MethodSig, Visibility};
 
@@ -3971,11 +5653,14 @@ mod tests {
             readonly: false,
             optional: false,
             method: false,
+            over_prototype: false,
+            abstract_property: false,
             doc: None,
         };
         let method = |ret| MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: Vec::new(),
+            generics: Default::default(),
             params: Vec::new(),
             ret,
             predicate: None,
@@ -4003,7 +5688,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@pied-piper/zoo", "Animal"),
                 declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     fields,
                     narrowing_checks: BTreeMap::new(),
                     methods,
@@ -4048,6 +5733,8 @@ mod tests {
             readonly,
             optional: false,
             method: false,
+            over_prototype: false,
+            abstract_property: false,
             doc: None,
         };
         let mut fields = BTreeMap::new();
@@ -4081,7 +5768,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@pied-piper/geo", "Shape"),
                 declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     fields,
                     narrowing_checks: BTreeMap::new(),
                     methods: BTreeMap::new(),
@@ -4100,9 +5787,17 @@ mod tests {
         );
 
         let docs = render_declarations(&defs);
-        let shape = &defs.types.get("Shape").unwrap().kind;
+        let shape = defs.types.get("Shape").unwrap();
         let mut dts = String::new();
-        render_ts_type(&mut dts, "Shape", shape, "", "export ", None);
+        render_ts_type(
+            &mut dts,
+            "Shape",
+            shape,
+            "",
+            "export ",
+            None,
+            &Default::default(),
+        );
         for rendered in [&docs, &dts] {
             assert!(rendered.contains("readonly area: number;"), "{rendered}"); // get-only
             assert!(rendered.contains("size: number;"), "{rendered}"); // get+set same type
@@ -4120,8 +5815,9 @@ mod tests {
         use crate::{FieldSig, MethodSig, Param, Visibility};
 
         let method = |ret: Type| MethodSig {
+            overloads: Vec::new(),
             optional: false,
-            generics: Vec::new(),
+            generics: Default::default(),
             params: vec![Param::new("x", Type::Number)],
             ret,
             predicate: None,
@@ -4142,6 +5838,8 @@ mod tests {
                 readonly: true,
                 optional: false,
                 method: false,
+                over_prototype: false,
+                abstract_property: false,
                 doc: None,
             },
         );
@@ -4153,6 +5851,8 @@ mod tests {
                 readonly: true,
                 optional: false,
                 method: false,
+                over_prototype: false,
+                abstract_property: false,
                 doc: None,
             },
         );
@@ -4164,6 +5864,8 @@ mod tests {
                 readonly: false,
                 optional: false,
                 method: false,
+                over_prototype: false,
+                abstract_property: false,
                 doc: None,
             },
         );
@@ -4175,6 +5877,8 @@ mod tests {
                 readonly: false,
                 optional: false,
                 method: false,
+                over_prototype: false,
+                abstract_property: false,
                 doc: None,
             },
         );
@@ -4187,7 +5891,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@pied-piper/calc", "Calc"),
                 declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
                     methods: BTreeMap::new(),
@@ -4206,9 +5910,17 @@ mod tests {
         );
 
         let docs = render_declarations(&defs);
-        let calc = &defs.types.get("Calc").unwrap().kind;
+        let calc = defs.types.get("Calc").unwrap();
         let mut dts = String::new();
-        render_ts_type(&mut dts, "Calc", calc, "", "export ", None);
+        render_ts_type(
+            &mut dts,
+            "Calc",
+            calc,
+            "",
+            "export ",
+            None,
+            &Default::default(),
+        );
         for rendered in [&docs, &dts] {
             assert!(
                 rendered.contains("static make(x: number): number;"),

@@ -26,13 +26,16 @@ use crate::typechecker::type_param_substitution::{CloseMatch, TypeParamSubstitut
 pub(super) enum GenericCallee {
     Function,
     Constructor,
+    /// A value of a generic function type, already inferred: the call is a
+    /// `CallClosure` that binds its type arguments for the call.
+    Value(ExprId),
 }
 
 impl GenericCallee {
     /// How the diagnostic names the thing being called.
     fn subject(self, name: &str, generics: &[String]) -> String {
         match self {
-            Self::Function => format!("`{name}`"),
+            Self::Function | Self::Value(_) => format!("`{name}`"),
             Self::Constructor if generics.is_empty() => format!("constructor of `{name}`"),
             Self::Constructor => {
                 format!("constructor of `{name}<{}>`", generics.join(", "))
@@ -68,7 +71,7 @@ impl GenericCallee {
             .collect::<Vec<_>>()
             .join(", ");
         match self {
-            Self::Function => {
+            Self::Function | Self::Value(_) => {
                 format!("add an explicit type argument: `{name}<{args}>(…)`")
             }
             Self::Constructor => {
@@ -80,6 +83,18 @@ impl GenericCallee {
 
 use super::format_signature::SignatureKind;
 use crate::Param;
+
+type CallSpreadSources = Vec<crate::TypedArrayElement>;
+
+struct InferredCallArguments {
+    typed: Vec<ExprId>,
+    checks: Vec<ArgumentCheck>,
+    spread_sources: Option<CallSpreadSources>,
+    authored: Option<CallSpreadSources>,
+    /// Contextual callback defaults are not inference candidates. Keep the
+    /// chosen types so a subsequent replacement is validated normally.
+    constraint_defaults: BTreeMap<String, Type>,
+}
 
 /// Replaces each `TypeVar` bound in `bindings` with its binding, once: unlike
 /// [`TypeParamSubstitution::apply`] it does not chase variables inside a
@@ -117,20 +132,128 @@ fn substitute_at(
         budget.charge_copy(bound, depth)?;
         return Ok(bound.clone());
     }
+    // A generic function type's own type parameter that a substituted value
+    // names is renamed first, so the value isn't captured.
+    if let Type::Function { generics, .. } = ty
+        && !generics.is_empty()
+    {
+        let avoid: std::collections::BTreeSet<String> = crate::type_size::free_type_vars(ty)
+            .iter()
+            .filter_map(|name| bindings.get(name))
+            .flat_map(crate::type_size::free_type_vars)
+            .collect();
+        if generics.names.iter().any(|name| avoid.contains(name)) {
+            let renamed = crate::type_size::rename_capturing_binders(ty, &avoid);
+            return substitute_at(&renamed, bindings, depth, budget);
+        }
+    }
+    // A generic function type's own type parameters shadow outer bindings.
+    if let Type::Function { generics, .. } = ty
+        && generics
+            .names
+            .iter()
+            .any(|name| bindings.contains_key(name))
+    {
+        let mut inner = bindings.clone();
+        for name in &generics.names {
+            inner.remove(name);
+        }
+        budget.charge(depth)?;
+        let child = depth.saturating_add(1);
+        return map_children(ty, |child_ty| {
+            substitute_at(child_ty, &inner, child, budget)
+        });
+    }
     budget.charge(depth)?;
     let child = depth.saturating_add(1);
-    map_children(ty, |inner| substitute_at(inner, bindings, child, budget))
+    let result = map_children(ty, |inner| substitute_at(inner, bindings, child, budget))?;
+    let result = crate::type_size::normalize_tuple(result, budget)?;
+    crate::property_keys::normalize_template(result, budget)
+}
+
+/// `ty` with the `GenericParam`s whose ids `listed` names turned back into
+/// the signature-form `TypeVar`s it gives them; every other type is kept.
+pub(super) fn erase_listed_generic_params(ty: &Type, listed: &BTreeMap<u32, String>) -> Type {
+    match ty {
+        Type::GenericParam { id, .. } => match listed.get(id) {
+            Some(name) => Type::TypeVar(name.clone()),
+            None => ty.clone(),
+        },
+        _ => crate::type_size::map_children_infallible(ty, |child| {
+            erase_listed_generic_params(child, listed)
+        }),
+    }
+}
+
+/// The function type `expected` asks for: itself, or the one function
+/// member of a union (`F | undefined`).
+fn sole_function_type(expected: &Type) -> Option<Type> {
+    match expected.peel() {
+        function @ Type::Function { .. } => Some(function.clone()),
+        Type::Union(members) => {
+            let mut functions = members
+                .iter()
+                .filter(|member| matches!(member.peel(), Type::Function { .. }));
+            let only = functions.next()?;
+            functions.next().is_none().then(|| only.peel().clone())
+        }
+        _ => None,
+    }
+}
+
+/// Whether `ty` mentions a `TypeVar` that no function type inside it binds:
+/// an inference variable of an enclosing generic call.
+pub(super) fn has_free_type_vars(ty: &Type) -> bool {
+    let mut pending = vec![(ty, Vec::<&str>::new())];
+    while let Some((ty, bound)) = pending.pop() {
+        match ty {
+            Type::TypeVar(name) if !bound.contains(&name.as_str()) => return true,
+            Type::Function { generics, .. } if !generics.is_empty() => {
+                let mut inner = bound.clone();
+                inner.extend(generics.iter().map(String::as_str));
+                crate::type_size::for_each_child(ty, |child| {
+                    pending.push((child, inner.clone()));
+                });
+            }
+            _ => crate::type_size::for_each_child(ty, |child| {
+                pending.push((child, bound.clone()));
+            }),
+        }
+    }
+    false
 }
 
 pub(super) fn erase_generic_params(ty: &Type) -> Type {
     match ty {
+        Type::TemplateLiteral {
+            parts,
+            substitutions,
+        } => Type::TemplateLiteral {
+            parts: parts.clone(),
+            substitutions: substitutions.iter().map(erase_generic_params).collect(),
+        },
         Type::Refined { original, ty } => Type::Refined {
             original: Box::new(erase_generic_params(original)),
             ty: Box::new(erase_generic_params(ty)),
         },
         Type::GenericParam { name, .. } => Type::TypeVar(name.clone()),
-        Type::Object { fields, index } => Type::Object {
-            index: index.as_ref().map(|i| i.map_value(erase_generic_params)),
+        Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        | Type::Intersection(_) => {
+            crate::type_size::map_children_infallible(ty, erase_generic_params)
+        }
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => Type::Object {
+            more_indexes: more_indexes
+                .iter()
+                .map(|i| i.map_types(erase_generic_params))
+                .collect(),
+            index: index.as_ref().map(|i| i.map_types(erase_generic_params)),
             fields: fields
                 .iter()
                 .map(|(k, v)| {
@@ -150,18 +273,30 @@ pub(super) fn erase_generic_params(ty: &Type) -> Type {
         Type::Readonly(inner) => Type::Readonly(Box::new(erase_generic_params(inner))),
         Type::Tuple(elements) => Type::Tuple(elements.map(erase_generic_params)),
         Type::Function {
+            generics,
             params,
             ret,
             predicate,
             has_rest,
             optional,
         } => Type::Function {
+            generics: crate::GenericParameters {
+                names: generics.names.clone(),
+                constraints: Box::new(
+                    generics
+                        .constraints
+                        .iter()
+                        .map(|(name, bound)| (name.clone(), erase_generic_params(bound)))
+                        .collect(),
+                ),
+            },
             params: params.iter().map(erase_generic_params).collect(),
             ret: Box::new(erase_generic_params(ret)),
             predicate: predicate.as_ref().map(|p| {
                 Box::new(crate::TypePredicate {
                     parameter_index: p.parameter_index,
                     asserted_type: erase_generic_params(&p.asserted_type),
+                    kind: p.kind,
                 })
             }),
             has_rest: *has_rest,
@@ -286,16 +421,39 @@ pub(super) fn erase_generic_params_in_expr(expr: &mut crate::TypedExpr) {
             }
         }
         TypedExprKind::GenericMethodCall {
-            return_cast: Some(t),
+            type_args,
+            return_cast,
             ..
         } => {
-            *t = erase_generic_params(t);
+            for arg in type_args {
+                *arg = erase_generic_params(arg);
+            }
+            if let Some(t) = return_cast {
+                *t = erase_generic_params(t);
+            }
+        }
+        TypedExprKind::SuperMethodCall { type_args, .. } => {
+            for arg in type_args {
+                *arg = erase_generic_params(arg);
+            }
         }
         TypedExprKind::InstanceOf { class, .. } => {
             *class = erase_generic_params(class);
         }
         TypedExprKind::Cast { target_ty, .. } => {
             *target_ty = erase_generic_params(target_ty);
+        }
+        TypedExprKind::OptionalChain { parts, .. } => {
+            for part in parts {
+                part.set_result_ty(erase_generic_params(part.result_ty()));
+                if let crate::TypedChainPart::Call {
+                    union_signature: Some(signature),
+                    ..
+                } = part
+                {
+                    *signature = erase_generic_params(signature);
+                }
+            }
         }
         _ => {}
     }
@@ -314,12 +472,10 @@ pub(super) fn erase_generic_params_in_stmt(stmt: &mut TypedStmt) {
 /// `(ref null $Object)` slot, so the substituted call result must be cast
 /// back to its concrete shape at the call boundary. Covers a bare `T`, an
 /// erased union (`T | null` and friends), and `unknown` — mirrors the
-/// `needs_box` shape used for the non-generic-method return path.
+/// `needs_box` shape used for the non-generic-method return path. Unions
+/// of number or boolean literals (`1 | 2`) stay unboxed `f64`/`i32`.
 fn return_erases_to_object_slot(ret: &Type) -> bool {
-    matches!(
-        ret.peel(),
-        Type::TypeVar(_) | Type::Unknown | Type::Union(_)
-    )
+    ret.lowers_to_erased_slot() || matches!(ret.peel(), Type::Unknown) || ret.is_boxed_union()
 }
 
 impl Inferer<'_> {
@@ -379,16 +535,26 @@ impl Inferer<'_> {
             let Some(expected_form) = self.structural_form(&me, ne, &ae) else {
                 continue;
             };
-            if expected_form.is_empty() {
+            let resolver = self.resolver();
+            let expected_call =
+                resolver.interface_signature(&me, ne, &ae, super::assignable::Signature::Call);
+            if expected_form.is_empty() && expected_call.is_none() {
                 continue;
             }
+            let actual_call =
+                resolver.interface_signature(&ma, na, &aa, super::assignable::Signature::Call);
             let snapshot = sub.clone();
-            let resolver = self.resolver();
-            let all = expected_form.iter().all(|(name, exp)| {
-                actual_form
-                    .get(name)
-                    .is_some_and(|act| sub.unify(&exp.ty, &act.ty, resolver).is_ok())
-            });
+            let call_fits = match (&expected_call, &actual_call) {
+                (None, _) => true,
+                (Some(expected), Some(actual)) => sub.unify(expected, actual, resolver).is_ok(),
+                (Some(_), None) => false,
+            };
+            let all = call_fits
+                && expected_form.iter().all(|(name, exp)| {
+                    actual_form
+                        .get(name)
+                        .is_some_and(|act| sub.unify(&exp.ty, &act.ty, resolver).is_ok())
+                });
             if all {
                 return true;
             }
@@ -416,7 +582,7 @@ impl Inferer<'_> {
                 continue;
             };
             let (generic_names, sig_param_types, sig_ret_type, sig_param_defaults): (
-                Vec<String>,
+                crate::GenericParameters,
                 Vec<Type>,
                 Type,
                 Vec<Option<crate::DefaultValue>>,
@@ -434,14 +600,14 @@ impl Inferer<'_> {
                         params.iter().map(|p| p.default.clone()).collect(),
                     ),
                     _ => (
-                        Vec::new(),
+                        crate::GenericParameters::default(),
                         vec![Type::Error; params.len()],
                         Type::Error,
                         vec![None; params.len()],
                     ),
                 },
                 None => (
-                    Vec::new(),
+                    crate::GenericParameters::default(),
                     vec![Type::Error; params.len()],
                     Type::Error,
                     vec![None; params.len()],
@@ -489,7 +655,7 @@ impl Inferer<'_> {
             if let Some(pred) = &resolved_predicate {
                 let idx = pred.parameter_index as usize;
                 if let Some(param) = params.get(idx) {
-                    self.current_type_predicate = Some((pred.clone(), param.name.name.clone()));
+                    self.current_type_predicate = Some((pred.clone(), param.name.clone()));
                 }
             }
             // Snapshot arena lengths to bound which IDs this body walk allocates —
@@ -558,7 +724,7 @@ impl Inferer<'_> {
         &mut self,
         typed_receiver: ExprId,
         iface_mangled: crate::MangledName,
-        name: Ident,
+        member: crate::Member,
         sig: MethodSig,
         interface_bindings: BTreeMap<String, Type>,
         type_args: Option<Vec<TypeAnnotation>>,
@@ -566,14 +732,30 @@ impl Inferer<'_> {
         expected: Option<&Type>,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        if !sig.overloads.is_empty() {
+            return self.infer_overloaded_method_call(
+                typed_receiver,
+                iface_mangled,
+                member,
+                sig,
+                interface_bindings,
+                type_args,
+                args,
+                expected,
+                span,
+            );
+        }
+        let key = member.key();
+        let method_symbol = member.symbol(&iface_mangled);
+        let runtime_generic = self.is_runtime_generic_host(&method_symbol);
         // The no-mapper form preserves the source type; the mapped form has
         // an independent result parameter, like TypeScript's two overloads.
         let mut sig = sig;
         if iface_mangled == crate::mangle::prelude("ArrayConstructor")
-            && name.name == "from"
+            && key.is_named("from")
             && args.len() == 1
         {
-            sig.generics = vec!["T".into()];
+            sig.generics = crate::GenericParameters::unconstrained(vec!["T".into()]);
             sig.ret = Type::Array(Box::new(Type::TypeVar("T".into())));
             sig.params
                 .get_mut(1)
@@ -587,10 +769,31 @@ impl Inferer<'_> {
             .map_err(crate::typechecker::arena_failure)?
             .ty
             .clone();
+        let array_flat = iface_mangled == crate::mangle::prelude("Array") && key.is_named("flat");
         let mut sub = TypeParamSubstitution::new();
+        // `flat<A, D extends number = 1>(this: A, depth?: D)` has a
+        // receiver parameter and a type default that MethodSig cannot store.
+        // Its return remains an ordinary FlatArray application, evaluated by
+        // the shared utility machinery after these bindings are inferred.
+        if array_flat && type_args.is_none() {
+            sub.insert("A".into(), receiver_ty.clone());
+        }
+        let errors_at_call = self.error_count();
+        // A checked host method is gated and defaulted
+        // like a checked host function; see `infer_generic_call`.
+        let checked = member.as_named().and_then(|name| {
+            crate::stdlib::checked_call::checked_call(&crate::mangle::extend(
+                &iface_mangled,
+                &name.name,
+            ))
+        });
 
-        for (k, v) in interface_bindings {
-            sub.insert(k, v);
+        let receiver_bindings: BTreeMap<String, Type> = interface_bindings
+            .into_iter()
+            .filter(|(name, _)| !sig.generics.names.contains(name))
+            .collect();
+        for (k, v) in &receiver_bindings {
+            sub.insert(k.clone(), v.clone());
         }
         // The receiver instantiates the signature before the call is checked,
         // so a parameter it makes `void` may go unpassed (`Box<void>.put()`), as
@@ -605,31 +808,41 @@ impl Inferer<'_> {
             .collect();
 
         if let Some(targs) = &type_args {
-            if targs.len() != sig.generics.len() {
+            if targs.len() != sig.generics.len() && !(array_flat && targs.len() == 1) {
                 let help = self.format_signature(SignatureKind::Method {
                     receiver_ty: &receiver_ty,
-                    name: &name.name,
+                    member: key,
                     sig: &sig,
                 });
                 self.error_with_help(
                     span,
                     format!(
-                        "method `{}` expects {} type argument(s), got {}",
-                        name.name,
+                        "{} expects {} type argument(s), got {}",
+                        key.describe(),
                         sig.generics.len(),
                         targs.len(),
                     ),
                     vec![help],
                 );
             }
-            let subject = format!("method `{}`", name.name);
+            let subject = key.describe();
             for (gname, annot) in sig.generics.iter().zip(targs.iter()) {
                 let resolved = self.resolve_call_type_argument(annot, &subject)?;
                 sub.insert(gname.clone(), resolved);
             }
+            if array_flat && targs.len() == 1 {
+                sub.insert(
+                    "D".into(),
+                    Type::NumberLiteral(crate::types::LiteralF64(1.0)),
+                );
+            }
         }
 
-        if let Some(want) = expected.filter(|want| pins_type_parameters(want)) {
+        let object_assign =
+            iface_mangled == crate::mangle::prelude("ObjectConstructor") && key.is_named("assign");
+        // Sources contribute fields to assign's result; its target need not
+        // satisfy the context of the completed call.
+        if !object_assign && let Some(want) = expected.filter(|want| pins_type_parameters(want)) {
             self.bind_from_expected_result(&mut sub, &sig.ret, want);
         }
 
@@ -642,30 +855,34 @@ impl Inferer<'_> {
         };
         let min_args = super::expr::required_parameter_count(&receiver_params);
         let arity_ok = args.len() >= min_args && args.len() <= max_args;
-        if !arity_ok {
+        if !arity_ok
+            && !args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
             let help = self.format_signature(SignatureKind::Method {
                 receiver_ty: &receiver_ty,
-                name: &name.name,
+                member: key,
                 sig: &sig,
             });
             let msg = if has_rest {
                 format!(
-                    "method `{}` expects {}+ argument(s), got {}",
-                    name.name,
+                    "{} expects {}+ argument(s), got {}",
+                    key.describe(),
                     min_args,
                     args.len(),
                 )
             } else if min_args == max_args {
                 format!(
-                    "method `{}` expects {} argument(s), got {}",
-                    name.name,
+                    "{} expects {} argument(s), got {}",
+                    key.describe(),
                     max_args,
                     args.len(),
                 )
             } else {
                 format!(
-                    "method `{}` expects {}-{} argument(s), got {}",
-                    name.name,
+                    "{} expects {}-{} argument(s), got {}",
+                    key.describe(),
                     min_args,
                     max_args,
                     args.len(),
@@ -692,7 +909,7 @@ impl Inferer<'_> {
         let signature_help = |this: &mut Self| {
             this.format_signature(SignatureKind::Method {
                 receiver_ty: &receiver_ty,
-                name: &name.name,
+                member: key,
                 sig: &sig,
             })
         };
@@ -702,38 +919,65 @@ impl Inferer<'_> {
         } else {
             &sig.generics
         };
-        let (mut typed_args, argument_checks) = self.infer_generic_arguments(
+        let InferredCallArguments {
+            typed: mut typed_args,
+            checks: argument_checks,
+            spread_sources,
+            authored,
+            constraint_defaults,
+        } = self.infer_generic_arguments(
             &args,
             &sig.params,
             &sig.ret,
             inferred_generics,
+            &sig.generics.constraints,
             &rest_elem_ty,
             &mut sub,
             signature_help,
         )?;
+        let expanded_arity_ok = typed_args.len() >= min_args && typed_args.len() <= max_args;
+        if !expanded_arity_ok
+            && args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+            && self.error_count() == errors_before_args
+        {
+            self.error(
+                span,
+                format!(
+                    "expected {min_args}-{max_args} argument(s), got {}",
+                    typed_args.len()
+                ),
+            );
+        }
         self.bind_from_empty_array_arguments(&mut sub, &argument_checks)?;
+        if array_flat && sub.get("D").is_none() {
+            // No argument uses D's default; explicit `undefined` supplies no
+            // candidate and falls back to the numeric constraint, as in tsc.
+            let depth = if typed_args.is_empty() {
+                Type::NumberLiteral(crate::types::LiteralF64(1.0))
+            } else {
+                Type::Number
+            };
+            sub.insert("D".into(), depth);
+        }
 
-        let object_assign =
-            iface_mangled == crate::mangle::prelude("ObjectConstructor") && name.name == "assign";
         let assign_result = if object_assign {
             Some(self.object_assign_result(&typed_args)?)
         } else {
             None
         };
 
-        if has_rest || typed_args.len() < sig.params.len() {
-            self.typed_ast
-                .record_authored_arguments(span, typed_args.clone());
+        self.record_generic_authored_arguments(span, authored, &typed_args, sig.params.len())?;
+        if expanded_arity_ok && spread_sources.is_none() {
+            self.fill_omitted_defaults(&receiver_params, typed_args.len(), span, &mut typed_args)?;
         }
-        if arity_ok {
-            self.fill_omitted_defaults(&receiver_params, args.len(), span, &mut typed_args)?;
-        }
-        if arity_ok && has_rest {
+        if expanded_arity_ok && has_rest && spread_sources.is_none() {
             self.pack_rest_tail(fixed_count, rest_elem_ty.clone(), span, &mut typed_args)?;
         }
 
         let array_from =
-            iface_mangled == crate::mangle::prelude("ArrayConstructor") && name.name == "from";
+            iface_mangled == crate::mangle::prelude("ArrayConstructor") && key.is_named("from");
         let array_from_mapper = array_from && sig.generics.len() == 2;
         let mapper_type = typed_args
             .get(1)
@@ -774,7 +1018,7 @@ impl Inferer<'_> {
             sub.insert("U".into(), element);
         }
 
-        sub.bind_whole_union_fallbacks();
+        bind_unconstrained_union_fallbacks(&mut sub, &sig.generics);
         let close_match_spans = self.check_deferred_close_matches(&mut sub, span);
         self.bind_leftover_type_parameters(
             &mut sub,
@@ -783,7 +1027,21 @@ impl Inferer<'_> {
             expected,
             errors_before_args,
         );
-        self.bind_uninferred_to_unknown(&mut sub, &sig.generics, &iface_mangled, span)?;
+        if let Some(checked) = &checked
+            && self
+                .settle_unwritten_checked_type(
+                    checked,
+                    &mut sub,
+                    &sig.generics,
+                    errors_at_call,
+                    span,
+                )?
+                .is_err()
+        {
+            return Ok((TypedExprKind::Null, Type::Error));
+        }
+        let mut inferred_fallbacks =
+            self.bind_uninferred_type_parameters(&mut sub, &sig.generics, &method_symbol, span)?;
         if let Err(unbound) = sub
             .resolve_all(&sig.generics, &self.type_limits)
             .map_err(type_limit_at(span))?
@@ -791,22 +1049,55 @@ impl Inferer<'_> {
             self.error_with_help(
                 span,
                 format!(
-                    "cannot infer type parameter(s) {} for method `{}`; consider adding an explicit type argument",
+                    "cannot infer type parameter(s) {} for {}; consider adding an explicit type argument",
                     unbound
                         .iter()
                         .map(|n| format!("`{n}`"))
                         .collect::<Vec<_>>()
                         .join(", "),
-                    name.name,
+                    key.describe(),
                 ),
-                vec![format!(
-                    "add an explicit type argument: `receiver.{}<T>(…)`",
-                    name.name
-                )],
+                vec![match key {
+                    crate::MemberKey::Named(name) => {
+                        format!("add an explicit type argument: `receiver.{name}<T>(…)`")
+                    }
+                    _ => "add an explicit type argument: `callee<T>(…)`".to_string(),
+                }],
             );
         }
 
+        inferred_fallbacks.extend(unchanged_constraint_defaults(&sub, constraint_defaults));
+        if type_args.is_none() {
+            self.constrain_inferred_arguments(
+                &sig.generics,
+                &mut sub,
+                &mut inferred_fallbacks,
+                span,
+            )?;
+        }
+        self.check_generic_constraints(&sig.generics, &sub, &inferred_fallbacks, span)?;
+        if array_flat {
+            let this_ty = self.instantiate(&sub, &Type::TypeVar("A".into()), span)?;
+            if !super::assignable(&receiver_ty, &this_ty, self.resolver()) {
+                self.error(
+                    span,
+                    format!("`flat` expects a receiver of type `{this_ty}`, got `{receiver_ty}`"),
+                );
+            }
+        }
         self.check_arguments_after_inference(&sub, argument_checks, &close_match_spans)?;
+        if let Some(sources) = spread_sources {
+            let fixed = sig
+                .params
+                .iter()
+                .take(fixed_count)
+                .map(|p| self.instantiate(&sub, &super::expr::callable_parameter_type(p), span))
+                .collect::<Result<Vec<_>, _>>()?;
+            let rest = has_rest
+                .then(|| self.instantiate(&sub, &rest_elem_ty, span))
+                .transpose()?;
+            typed_args = self.collect_call_arguments(&sources, &fixed, rest.as_ref(), span)?;
+        }
         if array_from && !array_from_mapper && array_like.is_some() {
             let element = self.instantiate(&sub, &Type::TypeVar("T".into()), span)?;
             self.reject_array_like_element_type(&element, span);
@@ -827,13 +1118,59 @@ impl Inferer<'_> {
             Some(p) => Some(Box::new(crate::TypePredicate {
                 parameter_index: p.parameter_index,
                 asserted_type: self.instantiate(&sub, &p.asserted_type, span)?,
+                kind: p.kind,
             })),
             None => None,
+        };
+        // A program's own generic method is a closure of a generic function
+        // type (or a class method), which takes its type arguments by
+        // position from each call.
+        let program_generic_method =
+            !sig.generics.is_empty() && !crate::mangle::is_builtin(&iface_mangled);
+        // A checked host method passes its type arguments' descriptors, so
+        // they are gated and recorded like a checked function's.
+        let runtime_type_args = match &checked {
+            Some(checked) => {
+                let runtime_type_args: Vec<Type> = sig
+                    .generics
+                    .iter()
+                    .map(|name| self.instantiate(&sub, &Type::TypeVar(name.clone()), span))
+                    .collect::<Result<_, _>>()?;
+                let Some(checked_ty) = runtime_type_args.first() else {
+                    return Err(super::inference_failure(
+                        "a checked host method declares its type parameter",
+                    )
+                    .with_span(span));
+                };
+                if self
+                    .checked_call_gate(checked, checked_ty, type_args.is_some(), span)
+                    .is_err()
+                {
+                    return Ok((TypedExprKind::Null, Type::Error));
+                }
+                for arg in &runtime_type_args {
+                    self.record_runtime_type_test(arg)?;
+                }
+                runtime_type_args
+            }
+            None if program_generic_method || runtime_generic => {
+                let own: Vec<Type> = sig
+                    .generics
+                    .iter()
+                    .map(|name| self.instantiate(&sub, &Type::TypeVar(name.clone()), span))
+                    .collect::<Result<_, _>>()?;
+                for arg in &own {
+                    self.record_runtime_type_test(arg)?;
+                }
+                own
+            }
+            None => Vec::new(),
         };
         self.record_generic_call_arguments(&typed_args, &sig.params, &sig.ret, type_args.is_some());
 
         // TypeVar params/return need box/cast at the Wasm boundary; composite types use plain MethodCall.
-        let any_generic_arg = sig.params.iter().any(|p| matches!(p.ty, Type::TypeVar(_)));
+        let any_generic_arg = sig.params.iter().any(|p| p.ty.lowers_to_erased_slot())
+            || !runtime_type_args.is_empty();
         // The wrapper erases any TypeVar-mentioning return to `$Object`, so the
         // substituted result needs a cast back to its static shape — not only a
         // bare `V`, but also `V | null` and other erased unions (their object
@@ -845,7 +1182,7 @@ impl Inferer<'_> {
                 .zip(sig.params.iter())
                 .map(|(expr, p)| crate::GenericArgument {
                     expr,
-                    is_generic: matches!(p.ty, Type::TypeVar(_)),
+                    is_generic: p.ty.lowers_to_erased_slot(),
                 })
                 .collect();
             let return_cast = if object_assign && result_ty.is_structural_object() {
@@ -861,7 +1198,8 @@ impl Inferer<'_> {
                 TypedExprKind::GenericMethodCall {
                     receiver: typed_receiver,
                     iface: iface_mangled,
-                    name,
+                    member,
+                    type_args: runtime_type_args,
                     args: generic_args,
                     return_cast,
                     type_predicate,
@@ -869,12 +1207,18 @@ impl Inferer<'_> {
                 result_ty,
             ));
         }
+        if checked.is_some() && !runtime_type_args.is_empty() {
+            return Err(super::inference_failure(
+                "a checked host method returns its type parameter",
+            )
+            .with_span(span));
+        }
         // sub carries interface bindings even when the method itself isn't generic.
         Ok((
             TypedExprKind::MethodCall {
                 receiver: typed_receiver,
                 iface: iface_mangled,
-                name,
+                member,
                 args: typed_args,
                 type_predicate,
             },
@@ -888,11 +1232,19 @@ impl Inferer<'_> {
         &self,
         callee: GenericCallee,
         callee_ident: &Ident,
-        generics: &[String],
+        generics: &crate::GenericParameters,
         params: &[Param],
         ret: &Type,
     ) -> String {
         match callee {
+            GenericCallee::Value(_) => self.format_signature(SignatureKind::Function {
+                name: &callee_ident.name,
+                predicate: None,
+                generics,
+                params,
+                ret,
+                doc: None,
+            }),
             GenericCallee::Function => {
                 let doc = self.lookup_function_doc(&callee_ident.name);
                 self.format_signature(SignatureKind::Function {
@@ -927,12 +1279,14 @@ impl Inferer<'_> {
     fn bind_leftover_type_parameters(
         &self,
         sub: &mut TypeParamSubstitution,
-        generics: &[String],
+        generics: &crate::GenericParameters,
         ret: &Type,
         expected: Option<&Type>,
         errors_before_args: usize,
     ) {
-        if let Some(want) = expected.filter(|want| !pins_type_parameters(want)) {
+        if let Some(want) = expected.filter(|want| !pins_type_parameters(want))
+            && generics.constraints.is_empty()
+        {
             let _ = sub.unify(ret, &writable_view_for(ret, want), self.resolver());
         }
         if self.error_count() > errors_before_args
@@ -969,7 +1323,17 @@ impl Inferer<'_> {
     /// member unification can't match, such as a wider object or an interface.
     /// A mismatch is reported later, where the call's result is checked
     /// against the expected type.
+    ///
+    /// A result spelled as a generic alias (`Completion<T>`), expected as the
+    /// same alias (`Completion<Verdict>`), binds argument to argument; when an
+    /// argument does not unify, the structural rules above apply instead. A
+    /// union flattens the alias into its members (`Completion<Verdict> |
+    /// undefined` is `Success<Verdict> | Failure | undefined`), so it binds
+    /// nothing here.
     fn bind_from_expected_type(&self, sub: &mut TypeParamSubstitution, ret: &Type, want: &Type) {
+        if self.bind_alias_arguments(sub, ret, want) {
+            return;
+        }
         let want = &writable_view_for(ret, want);
         // A result with several bare type parameters (`A | B`) can't say which
         // of them takes which part of `want`: tsc gives each the whole of it,
@@ -1000,7 +1364,13 @@ impl Inferer<'_> {
         let ret_kind = ShapeKind::of(ret);
         let mut agreed: Option<TypeParamSubstitution> = None;
         for member in members {
-            if !ret_kind.could_be(ShapeKind::of(member)) {
+            let callable_pair = (matches!(ret.peel(), Type::Function { .. })
+                && super::assignable::expand_interface_call_signature(member, self.resolver())
+                    .is_some())
+                || (matches!(member.peel(), Type::Function { .. })
+                    && super::assignable::expand_interface_call_signature(ret, self.resolver())
+                        .is_some());
+            if !ret_kind.could_be(ShapeKind::of(member)) && !callable_pair {
                 continue;
             }
             let mut trial = sub.clone();
@@ -1017,22 +1387,187 @@ impl Inferer<'_> {
         }
     }
 
-    /// Bind the type parameters of a program's own generic that nothing
-    /// inferred to `unknown`, as tsc does: every type is assignable to it.
+    /// Bind `ret`'s alias arguments to `want`'s when both name the same
+    /// generic alias. Expanded, the two are unions whose members unify only
+    /// one at a time, which would bind nothing. True when both name the same
+    /// alias and every argument unified; `sub` changes only then.
+    fn bind_alias_arguments(
+        &self,
+        sub: &mut TypeParamSubstitution,
+        ret: &Type,
+        want: &Type,
+    ) -> bool {
+        let Type::AliasRef {
+            mangled,
+            args: ret_args,
+            ..
+        } = ret
+        else {
+            return false;
+        };
+        let (Type::Alias {
+            mangled: want_mangled,
+            args: want_args,
+            ..
+        }
+        | Type::AliasRef {
+            mangled: want_mangled,
+            args: want_args,
+            ..
+        }) = want
+        else {
+            return false;
+        };
+        if mangled != want_mangled || ret_args.len() != want_args.len() {
+            return false;
+        }
+        let mut trial = sub.clone();
+        let unified = ret_args
+            .iter()
+            .zip(want_args)
+            .all(|(ret_arg, want_arg)| trial.unify(ret_arg, want_arg, self.resolver()).is_ok());
+        if unified {
+            *sub = trial;
+        }
+        unified
+    }
+
+    /// Settle a checked host call's `T` that neither a written type argument
+    /// nor the expected type bound. A predicate call reads `unknown`,
+    /// unchecked: `session.get(key)` keeps its pre-generic
+    /// meaning, a read the caller narrows with a runtime-checked `as`. A
+    /// schema call is an error naming its text form, the function for the
+    /// unchecked answer, unless the call was already reported (a wrong
+    /// argument count or argument): that is not reported twice. `Err(())`
+    /// means the call is an error.
+    pub(super) fn settle_unwritten_checked_type(
+        &mut self,
+        checked: &crate::stdlib::checked_call::CheckedCall,
+        sub: &mut TypeParamSubstitution,
+        generics: &[String],
+        errors_at_call: usize,
+        span: Span,
+    ) -> Result<Result<(), ()>, CompilerFailure> {
+        let unbound = match sub
+            .resolve_all(generics, &self.type_limits)
+            .map_err(type_limit_at(span))?
+        {
+            Err(unbound) if !unbound.is_empty() => unbound,
+            _ => return Ok(Ok(())),
+        };
+        if !checked.sends_schema() {
+            for name in unbound {
+                sub.insert(name, Type::Unknown);
+            }
+            return Ok(Ok(()));
+        }
+        if self.error_count() > errors_at_call {
+            return Ok(Err(()));
+        }
+        self.error_with_help(
+            span,
+            format!(
+                "`{}` needs its type argument: it checks the answer against `T`, and \
+                 neither a written type argument nor the expected type supplies it",
+                checked.callee
+            ),
+            vec![format!(
+                "write the type you expect — `{}` — or {}",
+                checked.example, checked.alternative
+            )],
+        );
+        Ok(Err(()))
+    }
+
+    /// Bind uninferred parameters to their substituted constraints, resolving
+    /// dependent bounds before falling back to `unknown` for unbounded ones.
     /// Built-in generics keep reporting them, since tsc gives several of them
     /// `any` instead (`new Map()` is `Map<any, any>`), which a later use may
     /// still resolve here (`new Map().set(k, v)`).
-    fn bind_uninferred_to_unknown(
+    fn bind_uninferred_type_parameters(
         &self,
         sub: &mut TypeParamSubstitution,
-        generics: &[String],
+        generics: &crate::GenericParameters,
         declared_by: &crate::MangledName,
         span: Span,
-    ) -> Result<(), CompilerFailure> {
-        if crate::mangle::is_builtin(declared_by) {
-            return Ok(());
+    ) -> Result<Vec<String>, CompilerFailure> {
+        // Runtime-generic hosts receive descriptors even for an uninferred
+        // type, so they use the same unknown fallback as user generics.
+        let runtime_generic = self.is_runtime_generic_host(declared_by);
+        if crate::mangle::is_builtin(declared_by) && !runtime_generic {
+            return Ok(Vec::new());
         }
-        bind_remaining(sub, generics, Type::Unknown, &self.type_limits).map_err(type_limit_at(span))
+        self.bind_constraint_defaults(sub, generics, span)
+    }
+
+    pub(super) fn is_runtime_generic_host(&self, symbol: &crate::MangledName) -> bool {
+        self.packages_by_name
+            .values()
+            .any(|defs| defs.runtime_generics.contains(symbol))
+    }
+
+    fn bind_constraint_defaults(
+        &self,
+        sub: &mut TypeParamSubstitution,
+        generics: &crate::GenericParameters,
+        span: Span,
+    ) -> Result<Vec<String>, CompilerFailure> {
+        let inferred_fallbacks = sub
+            .resolve_all(generics, &self.type_limits)
+            .map_err(type_limit_at(span))?
+            .err()
+            .unwrap_or_default();
+        for _ in 0..generics.len() {
+            let Err(unbound) = sub
+                .resolve_all(generics, &self.type_limits)
+                .map_err(type_limit_at(span))?
+            else {
+                break;
+            };
+            let mut progressed = false;
+            for name in unbound {
+                if let Some(bound) = generics.constraints.get(&name) {
+                    let bound = sub
+                        .apply(bound, &self.type_limits)
+                        .map_err(type_limit_at(span))?;
+                    if !super::expr::type_contains_type_var(&bound) {
+                        let selected = sub
+                            .whole_union_fallback(&name)
+                            .filter(|candidate| {
+                                self.satisfies_generic_constraint(candidate, &bound)
+                            })
+                            .cloned()
+                            .unwrap_or(bound);
+                        sub.insert(name, selected);
+                        progressed = true;
+                    }
+                } else {
+                    sub.insert(name, Type::Unknown);
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        let mut fallback = sub.clone();
+        bind_remaining(&mut fallback, generics, Type::Unknown, &self.type_limits)
+            .map_err(type_limit_at(span))?;
+        if let Err(unbound) = sub
+            .resolve_all(generics, &self.type_limits)
+            .map_err(type_limit_at(span))?
+        {
+            for name in unbound {
+                let bound = match generics.constraints.get(&name) {
+                    Some(bound) => fallback
+                        .apply(bound, &self.type_limits)
+                        .map_err(type_limit_at(span))?,
+                    None => Type::Unknown,
+                };
+                sub.insert(name, bound);
+            }
+        }
+        Ok(inferred_fallbacks)
     }
 
     /// Report each union argument member that closely matched a parameter
@@ -1056,10 +1591,11 @@ impl Inferer<'_> {
             }
             let error_span = close_match.argument_span.unwrap_or(span);
             let (expected, got) = self.close_match_mismatch(sub, close_match);
-            self.error_with_help(
+            self.error_type_mismatch(
                 error_span,
-                format!("expected `{expected}`, got `{got}`"),
-                self.render_help_list(super::type_diff::type_mismatch_help(&expected, &got)),
+                &expected,
+                &got,
+                self.render_help_list(self.type_mismatch_help(&expected, &got)),
             );
             reported.push(error_span);
         }
@@ -1091,13 +1627,29 @@ impl Inferer<'_> {
 
     /// `ty` with `sub` applied, at a call site at `span`.
     fn instantiate(
-        &self,
+        &mut self,
         sub: &TypeParamSubstitution,
         ty: &Type,
         span: Span,
     ) -> Result<Type, CompilerFailure> {
-        sub.apply(ty, &self.type_limits)
-            .map_err(type_limit_at(span))
+        let applied = sub
+            .apply(ty, &self.type_limits)
+            .map_err(type_limit_at(span))?;
+        self.normalize_at(&applied, span)
+    }
+
+    /// [`utility_types::normalize`](super::utility_types::normalize), reporting
+    /// at `span` each form the instantiation leaves with no evaluation, such
+    /// as `Partial<Uint8Array>`.
+    pub(super) fn normalize_at(&mut self, ty: &Type, span: Span) -> Result<Type, CompilerFailure> {
+        let mut failures = Vec::new();
+        let normalized =
+            super::utility_types::normalize_reporting(ty, self.resolver(), &mut failures)
+                .map_err(type_limit_at(span))?;
+        for failure in failures {
+            self.error(span, failure);
+        }
+        Ok(normalized)
     }
 
     /// Bind type parameters from the annotated parameters of a function
@@ -1388,7 +1940,7 @@ impl Inferer<'_> {
         let Type::Tuple(slots) = super::expr::array_literal_hint_shape(param_ty) else {
             return Ok(None);
         };
-        if slots.len() != elements.len() {
+        if slots.is_variadic() || slots.len() != elements.len() {
             return Ok(None);
         }
         let mut has_context_sensitive_element = false;
@@ -1555,11 +2107,13 @@ impl Inferer<'_> {
         literal: ExprId,
         name: &str,
         expected_fields: Option<&BTreeMap<String, crate::ObjectField>>,
-        expected_index: Option<&crate::IndexSignature>,
+        expected_indexes: &[crate::IndexSignature],
     ) -> Option<Type> {
         super::reserved::override_field_signature(name)
             .or_else(|| self.argument_slot_hint(literal, name))
-            .or_else(|| expected_field_hint(name, expected_fields, expected_index))
+            .or_else(|| {
+                expected_field_hint(name, expected_fields, expected_indexes, self.resolver())
+            })
     }
 
     /// Infer the fields of a generic call's object literal argument other than
@@ -1576,7 +2130,7 @@ impl Inferer<'_> {
         literal: ExprId,
         members: &[crate::ObjectLiteralMember],
         expected_fields: Option<&BTreeMap<String, crate::ObjectField>>,
-        expected_index: Option<&crate::IndexSignature>,
+        expected_indexes: &[crate::IndexSignature],
         inferred: &mut super::expr::InferredObjectFields,
     ) -> Result<std::collections::BTreeSet<ExprId>, CompilerFailure> {
         let mut ahead = std::collections::BTreeSet::new();
@@ -1607,7 +2161,7 @@ impl Inferer<'_> {
                 continue;
             }
             let name = &field.name.name;
-            let hint = self.object_field_hint(literal, name, expected_fields, expected_index);
+            let hint = self.object_field_hint(literal, name, expected_fields, expected_indexes);
             let expected_field_ty = expected_fields
                 .and_then(|fields| fields.get(name))
                 .map(|field| &field.ty);
@@ -1714,47 +2268,162 @@ impl Inferer<'_> {
         params: &[Param],
         ret: &Type,
         inferred_generics: &[String],
+        constraints: &BTreeMap<String, Type>,
         rest_elem_ty: &Type,
         sub: &mut TypeParamSubstitution,
         signature_help: impl Fn(&mut Self) -> String,
-    ) -> Result<(Vec<ExprId>, Vec<ArgumentCheck>), CompilerFailure> {
+    ) -> Result<InferredCallArguments, CompilerFailure> {
         let has_rest = params.last().is_some_and(|p| p.rest);
         let fixed_count = params.iter().take_while(|p| !p.rest).count();
         let mut checks = Vec::new();
-        let args_with_param_types: Vec<(ExprId, Type)> = args
+        let mut constraint_defaults = BTreeMap::new();
+        let mut positions = Vec::with_capacity(args.len());
+        let mut spread_sources = Vec::with_capacity(args.len());
+        let mut next_position = 0;
+        let has_call_spread = args
             .iter()
-            .enumerate()
-            .map(|(i, &arg_id)| {
-                let param_ty = match params.get(i) {
-                    // An omittable parameter takes an explicit `undefined` too.
-                    Some(param) if i < fixed_count => super::expr::callable_parameter_type(param),
-                    _ if has_rest => rest_elem_ty.clone(),
-                    _ => Type::Error,
+            .any(|arg| self.ast.call_spread_args.contains(arg));
+        for &arg in args {
+            positions.push(next_position);
+            if self.ast.call_spread_args.contains(&arg) {
+                let source = self.infer_expr(arg, None)?;
+                let width = match source.1.peel() {
+                    Type::Tuple(tuple)
+                        if !tuple.is_variadic() && (next_position < fixed_count || !has_rest) =>
+                    {
+                        tuple.elements.len()
+                    }
+                    _ => 1,
                 };
-                (arg_id, param_ty)
-            })
-            .collect();
+                next_position = next_position.saturating_add(width);
+                spread_sources.push(Some(source));
+            } else {
+                if has_call_spread
+                    && !self.is_context_sensitive_function(arg)?
+                    && !self.literal_holds_context_sensitive_function(arg)?
+                {
+                    let hint = if next_position < fixed_count {
+                        params
+                            .get(next_position)
+                            .map(super::expr::callable_parameter_type)
+                    } else if has_rest {
+                        Some(rest_elem_ty.clone())
+                    } else {
+                        None
+                    };
+                    let (typed, _) = self.with_constraint_literals(
+                        arg,
+                        hint.as_ref().unwrap_or(&Type::Unknown),
+                        constraints,
+                        sub,
+                        |this, _| this.infer_expr(arg, hint.as_ref()),
+                    )?;
+                    self.held_arguments.insert(arg, typed);
+                }
+                next_position = next_position.saturating_add(1);
+                spread_sources.push(None);
+            }
+        }
+        let args_with_param_types: Vec<(ExprId, Type)> =
+            args.iter()
+                .enumerate()
+                .map(|(i, &arg_id)| {
+                    let position = positions[i];
+                    let param_ty = match params.get(position) {
+                        // An omittable parameter takes an explicit `undefined` too.
+                        Some(param) if position < fixed_count => {
+                            super::expr::callable_parameter_type(param)
+                        }
+                        _ if has_rest => rest_elem_ty.clone(),
+                        _ => Type::Error,
+                    };
+                    let param_ty = if spread_sources[i].as_ref().is_some_and(
+                        |(_, ty)| matches!(ty.peel(), Type::Tuple(t) if !t.is_variadic()),
+                    ) && position < fixed_count
+                    {
+                        Type::Error
+                    } else if self.ast.call_spread_args.contains(&arg_id)
+                        && position >= fixed_count
+                        && has_rest
+                    {
+                        Type::Array(Box::new(param_ty))
+                    } else {
+                        param_ty
+                    };
+                    (arg_id, param_ty)
+                })
+                .collect();
         let (fixed_by_callbacks, callback_params) =
             self.type_params_fixed_by_callbacks(&args_with_param_types, inferred_generics)?;
         let arguments = GenericArguments {
             inferred_generics,
+            constraints,
             sourced_by_literals: self
                 .literal_inferred_type_params(&args_with_param_types, inferred_generics)?,
             literal_types: LiteralTypeArguments::new(
                 &args_with_param_types,
                 ret,
                 inferred_generics,
+                constraints,
                 FixedByCallbacks {
                     names: &fixed_by_callbacks,
                     callback_params: &callback_params,
                 },
             ),
         };
-        let mut typed_slots: Vec<Option<ExprId>> = vec![None; args.len()];
+        let mut typed_slots: Vec<Option<Vec<ExprId>>> = vec![None; args.len()];
         for deferred_pass in [false, true] {
             for (i, (arg_id, param_ty)) in args_with_param_types.iter().enumerate() {
                 let (arg_id, param_ty) = (*arg_id, param_ty.clone());
                 if typed_slots[i].is_some() {
+                    continue;
+                }
+                let position = positions[i];
+                if (position < fixed_count || !has_rest)
+                    && let Some((source, source_ty)) = &spread_sources[i]
+                    && let Type::Tuple(tuple) = source_ty.peel()
+                    && !tuple.is_variadic()
+                {
+                    let projected = self.project_tuple_call_spread(
+                        *source,
+                        tuple,
+                        self.ast
+                            .try_expr(arg_id)
+                            .map_err(super::arena_failure)?
+                            .span,
+                    )?;
+                    for (offset, &read) in projected.iter().enumerate() {
+                        let slot = position + offset;
+                        let expected = if slot < fixed_count {
+                            params.get(slot).map(super::expr::callable_parameter_type)
+                        } else if has_rest {
+                            Some(rest_elem_ty.clone())
+                        } else {
+                            None
+                        };
+                        if let Some(expected) = expected {
+                            let actual = tuple.elements[offset].clone();
+                            if let Err(error) =
+                                sub.unify_argument(&expected, &actual, self.resolver())
+                            {
+                                self.unify_argument_error(
+                                    error,
+                                    sub,
+                                    (&expected, &actual),
+                                    read,
+                                    false,
+                                    &signature_help,
+                                )?;
+                            } else {
+                                checks.push(ArgumentCheck {
+                                    arg: read,
+                                    param_ty: expected,
+                                    arg_ty: actual,
+                                });
+                            }
+                        }
+                    }
+                    typed_slots[i] = Some(projected);
                     continue;
                 }
                 let deferred = function_part(&param_ty).is_some()
@@ -1766,6 +2435,30 @@ impl Inferer<'_> {
                     continue;
                 }
                 if deferred {
+                    if !constraints.is_empty() {
+                        let parameters = crate::GenericParameters {
+                            names: inferred_generics.to_vec(),
+                            constraints: Box::new(constraints.clone()),
+                        };
+                        let mut defaults = sub.clone();
+                        self.bind_constraint_defaults(
+                            &mut defaults,
+                            &parameters,
+                            self.ast
+                                .try_expr(arg_id)
+                                .map_err(super::arena_failure)?
+                                .span,
+                        )?;
+                        for name in inferred_generics {
+                            if takes_in_callback(&param_ty, name)
+                                && sub.get(name).is_none()
+                                && let Some(bound) = defaults.get(name)
+                            {
+                                sub.insert(name.clone(), bound.clone());
+                                constraint_defaults.insert(name.clone(), bound.clone());
+                            }
+                        }
+                    }
                     fix_callback_parameters(sub, &param_ty, inferred_generics);
                 } else {
                     self.prebind_from_literal_argument(i, &args_with_param_types, &arguments, sub)?;
@@ -1773,10 +2466,44 @@ impl Inferer<'_> {
                 let errors_before = self.error_count();
                 let diagnostics_before = self.diagnostics.len();
                 let close_matches_before = sub.close_match_count();
-                let (typed_id, arg_ty) =
-                    self.infer_generic_argument(arg_id, &param_ty, &arguments, sub)?;
-                typed_slots[i] = Some(typed_id);
-                let missing_slot = i >= fixed_count && !has_rest;
+                let (typed_id, arg_ty) = if let Some((typed, source_ty)) = &spread_sources[i] {
+                    let typed = *typed;
+                    let source_ty = source_ty.clone();
+                    if position < fixed_count || !has_rest {
+                        let span = self
+                            .ast
+                            .try_expr(arg_id)
+                            .map_err(super::arena_failure)?
+                            .span;
+                        self.error(span, "A spread argument must either have a tuple type or be passed to a rest parameter".into());
+                        (typed, source_ty)
+                    } else {
+                        let element = super::expr::spread_element_type(source_ty.peel())
+                            .or_else(|| self.spread_iterable_element(&source_ty));
+                        let element = if let Some(element) = element {
+                            element
+                        } else {
+                            let span = self
+                                .ast
+                                .try_expr(arg_id)
+                                .map_err(super::arena_failure)?
+                                .span;
+                            self.error(
+                                span,
+                                format!(
+                                    "expected an array to spread or an iterable, got `{source_ty}`"
+                                ),
+                            );
+                            Type::Error
+                        };
+                        self.typed_ast.call_spread_values.insert(typed);
+                        (typed, Type::Array(Box::new(element)))
+                    }
+                } else {
+                    self.infer_generic_argument(arg_id, &param_ty, &arguments, sub)?
+                };
+                typed_slots[i] = Some(vec![typed_id]);
+                let missing_slot = position >= fixed_count && !has_rest;
                 if missing_slot || matches!(arg_ty, Type::Error) {
                     continue;
                 }
@@ -1821,7 +2548,49 @@ impl Inferer<'_> {
                 }
             }
         }
-        Ok((typed_slots.into_iter().flatten().collect(), checks))
+        for &arg in args {
+            self.held_arguments.remove(&arg);
+        }
+        let dynamic_tuple = args.iter().enumerate().any(|(i, arg)| {
+            self.ast.call_spread_args.contains(arg)
+                && (positions[i] < fixed_count || !has_rest)
+                && spread_sources[i]
+                    .as_ref()
+                    .is_some_and(|(_, ty)| matches!(ty.peel(), Type::Tuple(t) if !t.is_variadic()))
+        });
+        let raw_elements = if dynamic_tuple || has_rest || has_call_spread {
+            Some(
+                args.iter()
+                    .enumerate()
+                    .map(|(i, arg)| {
+                        let source = spread_sources[i]
+                            .as_ref()
+                            .map(|(id, _)| *id)
+                            .or_else(|| {
+                                typed_slots[i].as_ref().and_then(|ids| ids.first().copied())
+                            })
+                            .ok_or_else(|| {
+                                super::inference_failure("generic call argument not inferred")
+                            })?;
+                        Ok(if self.ast.call_spread_args.contains(arg) {
+                            crate::TypedArrayElement::Spread(source)
+                        } else {
+                            crate::TypedArrayElement::Value(source)
+                        })
+                    })
+                    .collect::<Result<Vec<_>, CompilerFailure>>()?,
+            )
+        } else {
+            None
+        };
+        let sources = dynamic_tuple.then(|| raw_elements.clone()).flatten();
+        Ok(InferredCallArguments {
+            typed: typed_slots.into_iter().flatten().flatten().collect(),
+            checks,
+            spread_sources: sources,
+            authored: raw_elements,
+            constraint_defaults,
+        })
     }
 
     /// Bind `T` to `never` for an empty array literal passed as a `T[]` no other
@@ -1868,6 +2637,12 @@ impl Inferer<'_> {
     ) -> Result<(), CompilerFailure> {
         for check in checks {
             let param = sub.apply_or_record(&check.param_ty, &self.type_limits);
+            let param = super::utility_types::normalize(&param, self.resolver()).unwrap_or_else(
+                |exceeded| {
+                    self.type_limits.record(exceeded);
+                    Type::Error
+                },
+            );
             if super::expr::type_contains_type_var(&param) {
                 continue;
             }
@@ -1896,13 +2671,8 @@ impl Inferer<'_> {
             {
                 continue;
             }
-            let help =
-                self.render_help_list(super::type_diff::type_mismatch_help(&param, &check.arg_ty));
-            self.error_with_help(
-                span,
-                format!("expected `{param}`, got `{}`", check.arg_ty),
-                help,
-            );
+            let help = self.render_help_list(self.type_mismatch_help(&param, &check.arg_ty));
+            self.error_type_mismatch(span, &param, &check.arg_ty, help);
         }
         Ok(())
     }
@@ -1930,8 +2700,16 @@ impl Inferer<'_> {
             Some(loose) => loose.apply_or_record(param_ty, &self.type_limits),
             None => sub.apply_or_record(param_ty, &self.type_limits),
         };
+        // A hint `T[K]` with `T` and `K` bound is the property's type, so a
+        // callback argument takes its parameters from it.
+        let hint =
+            super::utility_types::normalize(&hint, self.resolver()).unwrap_or_else(|exceeded| {
+                self.type_limits.record(exceeded);
+                Type::Error
+            });
         let diagnostics_before = self.diagnostics.len();
         let errors_before = self.error_count();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         let first = self.infer_generic_argument_with(arg_id, param_ty, hint, arguments, sub)?;
         // An object or array literal widens only what other literals bound,
         // as in tsc: one is checked against what a non-literal inferred.
@@ -1947,6 +2725,8 @@ impl Inferer<'_> {
         // Inferred without it, an argument that fits is not reported. A
         // callback's parameters stay fixed, as tsc fixes them.
         let first_diagnostics = self.diagnostics.split_off(diagnostics_before);
+        let first_rest_packed =
+            std::mem::replace(&mut self.typed_ast.rest_packed_calls, rest_packed_before);
         let mut loose = sub.without_candidate_bindings();
         for name in arguments.inferred_generics {
             if let Some(bound) = sub.get(name).filter(|_| takes_in_callback(param_ty, name)) {
@@ -1961,6 +2741,7 @@ impl Inferer<'_> {
         }
         self.diagnostics.truncate(diagnostics_before);
         self.diagnostics.extend(first_diagnostics);
+        self.typed_ast.rest_packed_calls = first_rest_packed;
         Ok(first)
     }
 
@@ -1973,6 +2754,20 @@ impl Inferer<'_> {
         arguments: &GenericArguments,
         sub: &mut TypeParamSubstitution,
     ) -> Result<(ExprId, Type), CompilerFailure> {
+        self.with_constraint_literals(arg_id, param_ty, arguments.constraints, sub, |this, sub| {
+            this.infer_generic_argument_hinted(arg_id, param_ty, hint, arguments, sub)
+        })
+    }
+
+    fn infer_generic_argument_hinted(
+        &mut self,
+        arg_id: ExprId,
+        param_ty: &Type,
+        hint: Type,
+        arguments: &GenericArguments,
+        sub: &mut TypeParamSubstitution,
+    ) -> Result<(ExprId, Type), CompilerFailure> {
+        let hint = self.callback_constraint_hint(arg_id, hint, arguments.constraints, sub)?;
         let hint = self.method_interface_literal_hint(arg_id, hint, param_ty, sub)?;
         if let Type::InterfaceRef { name, .. } = hint.peel()
             && self.builds_literal(arg_id)?
@@ -2007,6 +2802,9 @@ impl Inferer<'_> {
         self.fields_keeping_returned_literals = enclosing_fields;
         self.arguments_with_replaceable_hints.remove(&arg_id);
         let (typed_id, arg_ty) = inferred?;
+        // A parameter whose type, as instantiated so far, names `undefined`
+        // takes a missing value: `x?: T`, or `T` bound to `V | undefined`.
+        self.absorb_missing_into(typed_id, &hint)?;
         if keeps_literal {
             self.record_kept_literal_argument(typed_id);
         }
@@ -2031,6 +2829,44 @@ impl Inferer<'_> {
             return Ok((typed_id, widened));
         }
         Ok((typed_id, arg_ty))
+    }
+
+    fn callback_constraint_hint(
+        &self,
+        argument: ExprId,
+        hint: Type,
+        constraints: &BTreeMap<String, Type>,
+        sub: &TypeParamSubstitution,
+    ) -> Result<Type, CompilerFailure> {
+        if self.is_context_sensitive_function(argument)?
+            && let Type::TypeVar(name) = hint.peel()
+            && let Some(bound) = constraints.get(name)
+        {
+            let mut bound = sub.apply_or_record(bound, &self.type_limits);
+            let mut visited = std::collections::BTreeSet::new();
+            while let Type::TypeVar(name) = bound.peel() {
+                if !self.type_limits.spend_work(1) {
+                    return Ok(Type::Error);
+                }
+                if !visited.insert(name.clone()) {
+                    break;
+                }
+                let Some(next) = constraints.get(name) else {
+                    break;
+                };
+                bound = sub.apply_or_record(next, &self.type_limits);
+            }
+            let mut callback = self.apparent_type(&bound).peel().clone();
+            if let Type::Function { ret, .. } = &mut callback {
+                // The bound types callback inputs, not its inferred output.
+                // Checking that output against the bound happens after inference.
+                // An unresolved return hint makes both expression and block
+                // bodies infer their returns, just like a generic callback slot.
+                **ret = hint.clone();
+                return Ok(callback);
+            }
+        }
+        Ok(hint)
     }
 
     /// Whether `arg_ty` fits `param_ty` without the type parameters that
@@ -2088,10 +2924,13 @@ impl Inferer<'_> {
         let shape = Type::Object {
             fields,
             index: None,
+            more_indexes: Vec::new(),
         };
         let diagnostics_before = self.diagnostics.len();
+        let rest_packed_before = self.typed_ast.rest_packed_calls.clone();
         let scratch = self.infer_expr(arg_id, Some(&shape));
         self.diagnostics.truncate(diagnostics_before);
+        self.typed_ast.rest_packed_calls = rest_packed_before;
         let (_, scratch_ty) = scratch?;
         // A member that conflicts with what an earlier one bound is then
         // reported against that binding, as tsc reports it.
@@ -2123,6 +2962,7 @@ impl Inferer<'_> {
             return Ok(hint);
         }
         let Type::Function {
+            generics,
             params,
             optional,
             ret,
@@ -2133,6 +2973,7 @@ impl Inferer<'_> {
             return Ok(hint);
         };
         Ok(Type::Function {
+            generics: generics.clone(),
             params: params.clone(),
             optional: *optional,
             ret: Box::new(expand_hint_interfaces(
@@ -2225,7 +3066,7 @@ impl Inferer<'_> {
     /// Whether an array-like source may hold entries JavaScript reads as its
     /// elements: a string index signature, or a field named by an array index.
     fn has_keyed_entries(&self, source: &Type) -> bool {
-        if self.resolver().index_signature(source).is_some() {
+        if self.resolver().has_index_signature(source) {
             return true;
         }
         match source.peel() {
@@ -2323,14 +3164,8 @@ impl Inferer<'_> {
                 }
                 let expected = sub.apply_or_record(&expected, &self.type_limits);
                 let mut help = vec![signature_help(self)];
-                help.extend(
-                    self.render_help_list(super::type_diff::type_mismatch_help(&expected, &got)),
-                );
-                self.error_with_help(
-                    arg_span,
-                    super::diagnostics::mismatch_message(&expected, &got),
-                    help,
-                );
+                help.extend(self.render_help_list(self.type_mismatch_help(&expected, &got)));
+                self.error_type_mismatch(arg_span, &expected, &got, help);
             }
         };
         Ok(())
@@ -2410,7 +3245,7 @@ impl Inferer<'_> {
     pub(super) fn infer_generic_call(
         &mut self,
         callee_ident: Ident,
-        generics: Vec<String>,
+        generics: crate::GenericParameters,
         params: Vec<Param>,
         ret: Type,
         mangled: crate::MangledName,
@@ -2423,16 +3258,16 @@ impl Inferer<'_> {
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let mut sub = TypeParamSubstitution::new();
         let type_args_written = type_args.is_some();
-        // `session.get<T>` is lowered as a runtime-checked cast rather than an
-        // ordinary generic call; the two sites below are the two halves of that
-        // one decision, so it is read once here.
-        let checked_get = crate::stdlib::session::declaration::is_checked_get(&mangled);
-        // Schema-checked calls (`llm.call<T>`, `llm.batch<T>`, `agents.run<T>`)
-        // lower the same way and for the same reason. They differ from
-        // `session.get` only in what a bare call means — a typed default such as
-        // the `Completion` envelope rather than an unchecked `unknown` — and in
-        // carrying a compile-time schema into the trailing argument.
-        let schema_checked = crate::stdlib::schema_checked_call(&mangled);
+        let errors_at_call = self.error_count();
+        // A checked host call (`session.get<T>`, `llm.call<T>`, …) is a
+        // generic host function: the host reads `T` from its
+        // `$TypeDescriptor` in the call's `$types` environment — its
+        // predicate, and for a schema call the JSON Schema codegen emits —
+        // and checks its result against it, so the call lowers as any generic
+        // call does. The typechecker only gates what `T` may be, and the
+        // call's row says what an unwritten `T` means: consulted below where
+        // `T` is defaulted or reported unbound, and where the gate runs.
+        let checked = crate::stdlib::checked_call::checked_call(&mangled);
 
         if let Some(targs) = &type_args {
             if targs.len() != generics.len() {
@@ -2456,6 +3291,9 @@ impl Inferer<'_> {
             }
         }
 
+        // The expected type may supply a checked call's `T`
+        // (`const r: Report = agents.run(a, i)`), and the call is then
+        // checked against it like a written one.
         if let Some(want) = expected.filter(|want| pins_type_parameters(want)) {
             self.bind_from_expected_result(&mut sub, &ret, want);
         }
@@ -2465,7 +3303,11 @@ impl Inferer<'_> {
         let max_args = if has_rest { usize::MAX } else { params.len() };
         let min_args = super::expr::required_parameter_count(&params);
         let arity_ok = args.len() >= min_args && args.len() <= max_args;
-        if !arity_ok {
+        if !arity_ok
+            && !args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+        {
             let help = self.generic_callee_lift(callee, &callee_ident, &generics, &params, &ret);
             let subject = callee.subject(&callee_ident.name, &generics);
             let msg = if has_rest {
@@ -2510,60 +3352,61 @@ impl Inferer<'_> {
         };
         let errors_before_args = self.error_count();
         let inferred_generics: &[String] = if type_args_written { &[] } else { &generics };
-        let (mut typed_args, argument_checks) = self.infer_generic_arguments(
+        let InferredCallArguments {
+            typed: mut typed_args,
+            checks: argument_checks,
+            spread_sources,
+            authored,
+            constraint_defaults,
+        } = self.infer_generic_arguments(
             &args,
             &params,
             &ret,
             inferred_generics,
+            &generics.constraints,
             &rest_elem_ty,
             &mut sub,
             signature_help,
         )?;
+        let expanded_arity_ok = typed_args.len() >= min_args && typed_args.len() <= max_args;
+        if !expanded_arity_ok
+            && args
+                .iter()
+                .any(|arg| self.ast.call_spread_args.contains(arg))
+            && self.error_count() == errors_before_args
+        {
+            self.error(
+                span,
+                format!(
+                    "expected {min_args}-{max_args} argument(s), got {}",
+                    typed_args.len()
+                ),
+            );
+        }
         self.bind_from_empty_array_arguments(&mut sub, &argument_checks)?;
 
-        if has_rest || typed_args.len() < params.len() {
-            self.typed_ast
-                .record_authored_arguments(span, typed_args.clone());
-        }
-        if arity_ok {
-            self.fill_omitted_defaults(&params, args.len(), span, &mut typed_args)?;
+        self.record_generic_authored_arguments(span, authored, &typed_args, params.len())?;
+        if expanded_arity_ok && spread_sources.is_none() {
+            self.fill_omitted_defaults(&params, typed_args.len(), span, &mut typed_args)?;
         }
         // Packed rest array has type T[] — a composite, not a bare TypeVar —
         // so the GenericArgument zip tags it is_generic: false.
-        if arity_ok && has_rest {
+        if expanded_arity_ok && has_rest && spread_sources.is_none() {
             self.pack_rest_tail(fixed_count, rest_elem_ty.clone(), span, &mut typed_args)?;
         }
 
-        // `session.get(key)` without a type argument keeps its pre-generic
-        // meaning: an unchecked read of `unknown` the caller narrows with a
-        // runtime-checked `as`. Only a *written* `<unknown>` is an error, so
-        // bind the parameter here rather than letting it go unbound and trip
-        // both the inference error and the erasure gate below.
-        if checked_get && !type_args_written {
-            bind_remaining(&mut sub, &generics, Type::Unknown, &self.type_limits)
-                .map_err(type_limit_at(span))?;
-        }
-        // Same reasoning for `llm.call(model, prompt)`, but the untyped default
-        // is the `Completion` envelope rather than `unknown`: an untyped call
-        // is not an unchecked read, it is a different fully-typed result. `T`
-        // appears only in the return type, so it is never inferable from an
-        // argument and would otherwise always trip the unbound-parameter error.
-        if let Some(checked) = &schema_checked
-            && !type_args_written
-        {
-            bind_remaining(
-                &mut sub,
-                &generics,
-                checked.untyped_result.clone(),
-                &self.type_limits,
-            )
-            .map_err(type_limit_at(span))?;
-        }
-
-        sub.bind_whole_union_fallbacks();
+        bind_unconstrained_union_fallbacks(&mut sub, &generics);
         let close_match_spans = self.check_deferred_close_matches(&mut sub, span);
         self.bind_leftover_type_parameters(&mut sub, &generics, &ret, expected, errors_before_args);
-        self.bind_uninferred_to_unknown(&mut sub, &generics, &mangled, span)?;
+        if let Some(checked) = &checked
+            && self
+                .settle_unwritten_checked_type(checked, &mut sub, &generics, errors_at_call, span)?
+                .is_err()
+        {
+            return Ok((TypedExprKind::Null, Type::Error));
+        }
+        let mut inferred_fallbacks =
+            self.bind_uninferred_type_parameters(&mut sub, &generics, &mangled, span)?;
         if let Err(unbound) = sub
             .resolve_all(&generics, &self.type_limits)
             .map_err(type_limit_at(span))?
@@ -2587,58 +3430,53 @@ impl Inferer<'_> {
             );
         }
 
+        inferred_fallbacks.extend(unchanged_constraint_defaults(&sub, constraint_defaults));
+        if !type_args_written {
+            self.constrain_inferred_arguments(&generics, &mut sub, &mut inferred_fallbacks, span)?;
+        }
+        self.check_generic_constraints(&generics, &sub, &inferred_fallbacks, span)?;
         self.check_arguments_after_inference(&sub, argument_checks, &close_match_spans)?;
+        if let Some(sources) = spread_sources {
+            let fixed = params
+                .iter()
+                .take(fixed_count)
+                .map(|p| self.instantiate(&sub, &super::expr::callable_parameter_type(p), span))
+                .collect::<Result<Vec<_>, _>>()?;
+            let rest = has_rest
+                .then(|| self.instantiate(&sub, &rest_elem_ty, span))
+                .transpose()?;
+            typed_args = self.collect_call_arguments(&sources, &fixed, rest.as_ref(), span)?;
+        }
         let result_ty = self.instantiate(&sub, &ret, span)?;
 
-        // A typed `llm.call<T>` is rewritten before the argument list is frozen,
-        // because the schema emitted from `T` has to replace the trailing
-        // `schema` argument the default filled with `null`. The rewrite can also
-        // fail (an unschemable or unverifiable `T`), in which case the whole
-        // call is already an error and no node is built.
-        // The `schema` slot is compiler-filled, never program-written. Rejecting
-        // a written one is a soundness requirement, not tidiness: the host keys
-        // "this call is typed" off that argument being non-null
-        // (`stdlib/llm/mod.rs`), while the structural check rides on the cast
-        // emitted here. A hand-written schema sets the first without the second,
-        // so raw parsed JSON reaches the guest wearing the `Completion`
-        // interface type — reading `ok` off a JSON object yields a fabricated
-        // `true`, and reading `text` traps outside the error taxonomy. It also
-        // hands guest-controlled bytes to the provider as the schema.
-        //
-        // This rejects rather than ignoring the argument, because silently
-        // discarding what a program wrote is its own trap. Typed calls are
-        // unaffected in behavior — `substitute_schema_argument` overwrites the
-        // slot — but a written argument there is equally meaningless, so both
-        // forms are refused and no working program changes.
-        if let Some(checked) = &schema_checked
-            && args.len() > checked.written_param_count
+        // The gate of a checked host call. It declares exactly one type
+        // parameter, the checked `T`, bound by now by the program, by the
+        // expected type or by the call's default; its descriptor (and a
+        // schema call's schema) rides in the `$types` environment and never
+        // in the argument list, so a program that writes an extra argument
+        // gets the ordinary arity error. A failed gate (an unschemable or
+        // unverifiable `T`) makes the whole call an error and builds no node.
+        // The checked type is the type argument itself: `agents.run<T>`
+        // returns it, `llm.call<T>` returns an envelope holding it,
+        // `session.get<T>` returns it or `undefined`.
+        let checked_ty = if checked.is_some() {
+            let Some(type_param) = generics.first() else {
+                return Err(super::inference_failure(
+                    "a checked host call declares its type parameter",
+                )
+                .with_span(span));
+            };
+            Some(self.instantiate(&sub, &Type::TypeVar(type_param.clone()), span)?)
+        } else {
+            None
+        };
+        if let Some(checked) = &checked
+            && let Some(checked_ty) = &checked_ty
+            && self
+                .checked_call_gate(checked, checked_ty, type_args_written, span)
+                .is_err()
         {
-            let name = &callee_ident.name;
-            let written = checked.written_params;
-            let extra = checked.schema_argument_ordinal();
-            self.error_with_help(
-                span,
-                format!(
-                    "`{name}` takes {written}; the schema argument is filled by \
-                     the compiler from the type argument"
-                ),
-                vec![format!(
-                    "drop the {extra} argument — write `{name}<T>(...)` to send a schema for `T`, \
-                     or `{name}(...)` for an untyped call"
-                )],
-            );
             return Ok((TypedExprKind::Null, Type::Error));
-        }
-
-        let mut emitted_schema = None;
-        if let Some(checked) = &schema_checked {
-            match self.schema_checked_call_schema(checked, &result_ty, type_args_written, span) {
-                Ok(schema) => emitted_schema = schema,
-                Err(()) => return Ok((TypedExprKind::Null, Type::Error)),
-            }
-        }
-        if let Some(schema) = &emitted_schema {
-            self.substitute_schema_argument(&params, &mut typed_args, schema, span)?;
         }
         self.record_generic_call_arguments(&typed_args, &params, &ret, type_args_written);
 
@@ -2647,7 +3485,7 @@ impl Inferer<'_> {
             .zip(params.iter())
             .map(|(expr, p)| crate::GenericArgument {
                 expr,
-                is_generic: matches!(p.ty, Type::TypeVar(_)),
+                is_generic: p.ty.lowers_to_erased_slot(),
             })
             .collect();
         let return_cast = if return_erases_to_object_slot(&ret) {
@@ -2659,16 +3497,10 @@ impl Inferer<'_> {
             Some(p) => Some(Box::new(crate::TypePredicate {
                 parameter_index: p.parameter_index,
                 asserted_type: self.instantiate(&sub, &p.asserted_type, span)?,
+                kind: p.kind,
             })),
             None => None,
         };
-        // A checked read must not keep `return_cast`: it is a representation
-        // cast that tests nothing, and on a stored or missing `null` its
-        // `ref.cast` traps uncatchably before any structural check could run.
-        // The call node is left producing `unknown` and the checked `Cast`
-        // wrapped around it does the verifying. Intercepting here rather than
-        // at a callsite is what covers every import form, since all four
-        // callers thread the package-export mangled name through unchanged.
         let runtime_args: Vec<_> = generics
             .iter()
             .map(|name| self.instantiate(&sub, &Type::TypeVar(name.clone()), span))
@@ -2676,26 +3508,261 @@ impl Inferer<'_> {
         for arg in &runtime_args {
             self.record_runtime_type_test(arg)?;
         }
+        if let GenericCallee::Value(callee) = callee {
+            return Ok((
+                TypedExprKind::CallClosure {
+                    receiver: None,
+                    callee,
+                    args: generic_args.into_iter().map(|arg| arg.expr).collect(),
+                    type_args: runtime_args,
+                },
+                result_ty,
+            ));
+        }
         let call = TypedExprKind::GenericCall {
             mangled,
             type_args: runtime_args,
             args: generic_args,
-            return_cast: if checked_get || schema_checked.is_some() {
-                None
-            } else {
-                return_cast
-            },
+            return_cast,
             type_predicate,
         };
-        if checked_get {
-            return self.checked_session_get(call, &result_ty, type_args_written, span);
-        }
-        // An untyped schema-checked call emitted no schema and needs no check: it
-        // returns the default the declaration already typed.
-        if schema_checked.is_some() && emitted_schema.is_some() {
-            return self.schema_checked_cast(call, &result_ty, span);
-        }
         Ok((call, result_ty))
+    }
+
+    /// A value of a generic function type where a non-generic function type
+    /// is expected becomes an `InstantiateFunction`: its type arguments are
+    /// inferred against the target ([`Self::instantiation`]) and bound once,
+    /// at this conversion, as tsc instantiates a generic signature in context.
+    pub(super) fn instantiate_generic_value(
+        &mut self,
+        (value, ty): (ExprId, Type),
+        expected: Option<&Type>,
+    ) -> Result<(ExprId, Type), CompilerFailure> {
+        let Some(expected) = expected else {
+            return Ok((value, ty));
+        };
+        let span = self
+            .typed_ast
+            .try_expr(value)
+            .map_err(crate::typechecker::arena_failure)?
+            .span;
+        let Some((type_args, target_ty)) = self.instantiation(&ty, expected, span)? else {
+            return Ok((value, ty));
+        };
+        for argument in &type_args {
+            self.record_runtime_type_test(argument)?;
+        }
+        let id = self
+            .typed_ast
+            .try_push_expr(crate::TypedExpr {
+                kind: TypedExprKind::InstantiateFunction { value, type_args },
+                span,
+                ty: target_ty.clone(),
+            })
+            .map_err(crate::typechecker::arena_failure)?;
+        Ok((id, target_ty))
+    }
+
+    /// The type arguments that instantiate `ty`, a generic function type, to
+    /// the non-generic function type `expected` asks for, with that target;
+    /// `None` when `ty` isn't generic, the target is generic itself or still
+    /// has inference variables of a call around it, or no instantiation
+    /// fits. Unresolved type parameters take their bound, or `unknown`.
+    pub(super) fn instantiation(
+        &self,
+        ty: &Type,
+        expected: &Type,
+        span: Span,
+    ) -> Result<Option<(Vec<Type>, Type)>, CompilerFailure> {
+        let Type::Function { generics: own, .. } = ty.peel() else {
+            return Ok(None);
+        };
+        if own.is_empty() {
+            return Ok(None);
+        }
+        let Some(target_ty) = sole_function_type(expected) else {
+            return Ok(None);
+        };
+        let Type::Function {
+            generics,
+            params: target_params,
+            ret: target_ret,
+            ..
+        } = target_ty.peel()
+        else {
+            return Ok(None);
+        };
+        if !generics.is_empty() || has_free_type_vars(&target_ty) {
+            return Ok(None);
+        }
+        let erased = ty.peel().clone().with_type_parameters(Default::default());
+        let Type::Function {
+            params: own_params,
+            ret: own_ret,
+            ..
+        } = &erased
+        else {
+            return Ok(None);
+        };
+        // tsc's candidate order: parameters as far as both go, then the
+        // result, then parameters that hold a function type, whose own
+        // parameters only bound a type parameter from above. When that
+        // instantiation doesn't fit, those come first instead (tsc falls back
+        // to such a candidate). A `void` result is one the caller drops, so it
+        // says nothing about the type parameters.
+        let pairs: Vec<(&Type, &Type)> = own_params.iter().zip(target_params).collect();
+        let holds_callback = |ty: &Type| {
+            crate::type_size::any_node(ty, &|node| matches!(node.peel(), Type::Function { .. }))
+        };
+        for callbacks_first in [false, true] {
+            let mut inferred = TypeParamSubstitution::new();
+            let unify_params = |inferred: &mut TypeParamSubstitution, callbacks: bool| {
+                for (own_param, target_param) in pairs
+                    .iter()
+                    .filter(|(own, _)| holds_callback(own) == callbacks)
+                {
+                    let _ = inferred.unify(own_param, target_param, self.resolver());
+                }
+            };
+            if callbacks_first {
+                unify_params(&mut inferred, true);
+            }
+            unify_params(&mut inferred, false);
+            if !target_ret.is_void() {
+                let _ = inferred.unify(own_ret, target_ret, self.resolver());
+            }
+            if !callbacks_first {
+                unify_params(&mut inferred, true);
+            }
+            if let Some(type_args) =
+                self.fitting_instantiation(own, &erased, &inferred, &target_ty, span)?
+            {
+                return Ok(Some((type_args, target_ty)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The type arguments `inferred` gives `own`'s type parameters (their
+    /// bound, or `unknown`, where it gives none), when `erased` instantiated
+    /// with them fits `target` and the inferred ones meet their bounds.
+    fn fitting_instantiation(
+        &self,
+        own: &crate::GenericParameters,
+        erased: &Type,
+        inferred: &TypeParamSubstitution,
+        target: &Type,
+        span: Span,
+    ) -> Result<Option<Vec<Type>>, CompilerFailure> {
+        let mut bindings = BTreeMap::new();
+        for name in &own.names {
+            if inferred.get(name).is_some() {
+                let argument = inferred
+                    .apply(&Type::TypeVar(name.clone()), &self.type_limits)
+                    .map_err(type_limit_at(span))?;
+                bindings.insert(name.clone(), argument);
+            }
+        }
+        let names_own = |ty: &Type| {
+            crate::type_size::any_node(
+                ty,
+                &|node| matches!(node, Type::TypeVar(name) if own.names.contains(name)),
+            )
+        };
+        // An uninferred parameter takes its bound, with the others
+        // substituted in, or `unknown`; repeated while that settles a bound
+        // naming a later uninferred parameter.
+        let bound_of = |name: &String, bindings: &BTreeMap<String, Type>| {
+            own.constraints
+                .get(name)
+                .map_or(Ok(Type::Unknown), |bound| {
+                    substitute_typevars(bound, bindings, &self.type_limits)
+                })
+        };
+        for _ in 0..own.names.len() {
+            let mut settled = false;
+            for name in &own.names {
+                if bindings.contains_key(name) {
+                    continue;
+                }
+                let argument = bound_of(name, &bindings).map_err(type_limit_at(span))?;
+                if !names_own(&argument) {
+                    bindings.insert(name.clone(), argument);
+                    settled = true;
+                }
+            }
+            if !settled {
+                break;
+            }
+        }
+        // What still names an own parameter (an F-bound, a cycle) takes
+        // `unknown` for it.
+        let unknowns: BTreeMap<String, Type> = own
+            .names
+            .iter()
+            .map(|name| (name.clone(), Type::Unknown))
+            .collect();
+        for name in &own.names {
+            if !bindings.contains_key(name) {
+                let argument = bound_of(name, &bindings).map_err(type_limit_at(span))?;
+                let argument = substitute_typevars(&argument, &unknowns, &self.type_limits)
+                    .map_err(type_limit_at(span))?;
+                bindings.insert(name.clone(), argument);
+            }
+        }
+        // An inferred argument naming an own parameter has no descriptor to
+        // bind.
+        if bindings.values().any(names_own) {
+            return Ok(None);
+        }
+        let instantiated = substitute_typevars(erased, &bindings, &self.type_limits)
+            .map_err(type_limit_at(span))?;
+        // Only inferred arguments are checked against their bounds; an
+        // uninferred one took its bound, or `unknown` for a self-reference.
+        let bounds_hold = own.constraints.iter().all(|(name, bound)| {
+            if inferred.get(name).is_none() {
+                return true;
+            }
+            match (
+                bindings.get(name),
+                substitute_typevars(bound, &bindings, &self.type_limits),
+            ) {
+                (Some(argument), Ok(bound)) => {
+                    super::assignable::assignable(argument, &bound, self.resolver())
+                }
+                _ => false,
+            }
+        });
+        if !bounds_hold || !super::assignable::assignable(&instantiated, target, self.resolver()) {
+            return Ok(None);
+        }
+        Ok(Some(
+            own.names
+                .iter()
+                .filter_map(|name| bindings.get(name).cloned())
+                .collect(),
+        ))
+    }
+
+    fn record_generic_authored_arguments(
+        &mut self,
+        span: Span,
+        authored: Option<Vec<crate::TypedArrayElement>>,
+        typed_args: &[ExprId],
+        sig_param_count: usize,
+    ) -> Result<(), CompilerFailure> {
+        if let Some(authored) = authored {
+            let elements = self.materialize_call_elements(&authored)?;
+            self.typed_ast.record_authored_arguments(span, elements);
+        } else if typed_args.len() < sig_param_count {
+            let elements = typed_args
+                .iter()
+                .copied()
+                .map(crate::TypedArrayElement::Value)
+                .collect();
+            self.typed_ast.record_authored_arguments(span, elements);
+        }
+        Ok(())
     }
 }
 
@@ -2707,10 +3774,21 @@ struct ArgumentCheck {
     arg_ty: Type,
 }
 
+fn unchanged_constraint_defaults(
+    sub: &TypeParamSubstitution,
+    defaults: BTreeMap<String, Type>,
+) -> Vec<String> {
+    defaults
+        .into_iter()
+        .filter_map(|(name, ty)| (sub.get(&name) == Some(&ty)).then_some(name))
+        .collect()
+}
+
 /// What every argument of one generic call is inferred with.
 pub(super) struct GenericArguments<'a> {
     /// The type parameters the call infers rather than takes as written.
     pub(super) inferred_generics: &'a [String],
+    constraints: &'a BTreeMap<String, Type>,
     /// Those that only object and array literals are candidates for
     /// ([`super::inference_sources`]).
     sourced_by_literals: Vec<String>,
@@ -2742,6 +3820,7 @@ impl LiteralTypeArguments {
         args: &[(ExprId, Type)],
         ret: &Type,
         inferred_generics: &[String],
+        constraints: &BTreeMap<String, Type>,
         fixed: FixedByCallbacks<'_>,
     ) -> Self {
         let in_result = top_level_type_params(ret);
@@ -2749,6 +3828,13 @@ impl LiteralTypeArguments {
         let mut sole = Vec::new();
         let mut widened = Vec::new();
         for name in inferred_generics {
+            if constraints
+                .get(name)
+                .is_some_and(|bound| literal_constraint(bound, constraints))
+            {
+                kept.push(name.clone());
+                continue;
+            }
             let mentioning: Vec<&Type> = args
                 .iter()
                 .map(|(_, param)| param)
@@ -2803,6 +3889,64 @@ impl LiteralTypeArguments {
     }
 }
 
+fn literal_constraint(ty: &Type, constraints: &BTreeMap<String, Type>) -> bool {
+    match ty.peel() {
+        Type::String
+        | Type::Number
+        | Type::Boolean
+        | Type::BigInt
+        | Type::StringLiteral(_)
+        | Type::NumberLiteral(_)
+        | Type::BooleanLiteral(_)
+        | Type::BigIntLiteral(_)
+        | Type::TemplateLiteral { .. } => true,
+        Type::Union(members) => members
+            .iter()
+            .any(|member| literal_constraint(member, constraints)),
+        // `V extends T["kind"]` with `T extends { kind: "a" | "b" }` keeps
+        // `"a"`, as the property's constraint is primitive.
+        Type::IndexedAccess { object, index } => constraint_property(object, index, constraints)
+            .is_some_and(|property| literal_constraint(&property, constraints)),
+        // `K extends keyof T` (or `Extract<keyof T, string>`) keeps `"a"` a
+        // literal, as in tsc.
+        bound => super::constraint_literals::literal_bound(bound),
+    }
+}
+
+/// The property `object[index]` names in `object`'s declared bound, when
+/// `object` is a type parameter of the call bounded by an object type and
+/// `index` a literal key.
+fn constraint_property(
+    object: &Type,
+    index: &Type,
+    constraints: &BTreeMap<String, Type>,
+) -> Option<Type> {
+    let Type::TypeVar(name) = object.peel() else {
+        return None;
+    };
+    let Type::Object { fields, .. } = constraints.get(name)?.peel() else {
+        return None;
+    };
+    let Type::StringLiteral(key) = index.peel() else {
+        return None;
+    };
+    fields.get(key).map(|field| field.ty.clone())
+}
+
+/// A concrete union arm offers only a fallback candidate. Constrained
+/// parameters decide whether it fits after their dependent bounds resolve.
+fn bind_unconstrained_union_fallbacks(
+    sub: &mut TypeParamSubstitution,
+    parameters: &crate::GenericParameters,
+) {
+    let names: Vec<_> = parameters
+        .iter()
+        .filter(|name| !parameters.constraints.contains_key(*name))
+        .cloned()
+        .collect();
+    sub.bind_whole_union_fallbacks_named(&names);
+}
+
 /// The type parameters a context-sensitive callback fixes by typing a
 /// parameter of its own (see `type_params_bindable_by_later_arguments`), and the
 /// parameters that callbacks are passed for.
@@ -2838,7 +3982,7 @@ fn mentions_only_in_functions(ty: &Type, name: &str) -> bool {
         Type::Union(members) => members
             .iter()
             .all(|member| mentions_only_in_functions(member, name)),
-        Type::Object { fields, index } => {
+        Type::Object { fields, index, .. } => {
             index.is_none()
                 && fields
                     .values()
@@ -2857,17 +4001,23 @@ fn is_literal_member_of(arg: &Type, param: &Type) -> bool {
 }
 
 /// The type field `name` of an object literal is expected to have, from the
-/// expected type's own field or its index signature.
+/// expected type's own field or the index signature that applies to it.
 fn expected_field_hint(
     name: &str,
     expected_fields: Option<&BTreeMap<String, crate::ObjectField>>,
-    expected_index: Option<&crate::IndexSignature>,
+    expected_indexes: &[crate::IndexSignature],
+    types: super::assignable::TypeResolver<'_>,
 ) -> Option<Type> {
     // An optional field also takes `undefined`; a record key's value doesn't.
     expected_fields
         .and_then(|fields| fields.get(name))
         .map(crate::ObjectField::read_ty)
-        .or_else(|| expected_index.map(|index| (*index.value).clone()))
+        .or_else(|| {
+            super::records::applicable_index(expected_indexes, &types, |index| {
+                crate::property_keys::matches_name(&index.key, name, types.limits)
+            })
+            .map(|index| *index.value)
+        })
 }
 
 /// Whether `inner` lies within `outer`.
@@ -3029,7 +4179,15 @@ fn expand_inferred_interfaces(
             expansion.expanding.pop();
             expanded
         }
-        Type::Object { fields, index } => Type::Object {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => Type::Object {
+            more_indexes: more_indexes
+                .iter()
+                .map(|index| index.map_types(|value| expand(value, expansion)))
+                .collect(),
             fields: fields
                 .iter()
                 .map(|(name, field)| {
@@ -3045,7 +4203,7 @@ fn expand_inferred_interfaces(
                 .collect(),
             index: index
                 .as_ref()
-                .map(|index| index.map_value(|value| expand(value, expansion))),
+                .map(|index| index.map_types(|value| expand(value, expansion))),
         },
         Type::Array(element) => Type::Array(Box::new(expand(element, expansion))),
         Type::Tuple(elements) => Type::Tuple(elements.map(|element| expand(element, expansion))),
@@ -3274,6 +4432,29 @@ fn writable_view_for(ret: &Type, want: &Type) -> Type {
     }
 }
 
+pub(super) fn instantiate_method_signature(
+    signature: &crate::MethodSig,
+    bindings: &BTreeMap<String, Type>,
+    limits: &crate::type_size::TypeLimits,
+) -> Result<crate::MethodSig, crate::type_size::TypeTooLarge> {
+    let substitute = |candidate: &mut crate::MethodSig| {
+        let bindings: BTreeMap<_, _> = bindings
+            .iter()
+            .filter(|(name, _)| !candidate.generics.names.contains(name))
+            .map(|(name, ty)| (name.clone(), ty.clone()))
+            .collect();
+        candidate.try_map_types(|ty| substitute_typevars(ty, &bindings, limits))
+    };
+    let mut result = signature.clone();
+    result.overloads.clear();
+    substitute(&mut result)?;
+    for mut candidate in signature.signatures().skip(1) {
+        substitute(&mut candidate)?;
+        result.append_signatures(candidate);
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3300,6 +4481,7 @@ mod tests {
             substitute_typevars(&arr, &bindings, &crate::type_size::TypeLimits::default()).unwrap();
         assert_eq!(out, Type::Array(Box::new(Type::String)));
         let func = Type::Function {
+            generics: Default::default(),
             params: vec![Type::TypeVar("T".into())],
             ret: Box::new(Type::TypeVar("T".into())),
             predicate: None,
@@ -3311,6 +4493,7 @@ mod tests {
         assert_eq!(
             out,
             Type::Function {
+                generics: Default::default(),
                 params: vec![Type::String],
                 ret: Box::new(Type::String),
                 predicate: None,
@@ -3335,7 +4518,7 @@ mod tests {
 
     #[test]
     fn substitute_typevars_charges_each_copy_of_a_binding() {
-        crate::type_size::tests::on_compiler_stack(
+        crate::compiler_thread::on_test_stack(
             substitute_typevars_charges_each_copy_of_a_binding_inner,
         );
     }
@@ -3512,6 +4695,9 @@ mod tests {
                 collect_expr_types(ta, *receiver, out);
                 collect_expr_types(ta, *value, out);
             }
+            TypedStmtKind::SuperSet { value, .. } => {
+                collect_expr_types(ta, *value, out);
+            }
             TypedStmtKind::AssignIndex {
                 receiver,
                 index,
@@ -3624,8 +4810,16 @@ mod tests {
                     collect_expr_types(ta, *a, out);
                 }
             }
-            crate::TypedExprKind::CallClosure { callee, args } => {
+            crate::TypedExprKind::CallClosure {
+                receiver,
+                type_args: _,
+                callee,
+                args,
+            } => {
                 collect_expr_types(ta, *callee, out);
+                if let Some(receiver) = receiver {
+                    collect_expr_types(ta, *receiver, out);
+                }
                 for a in args {
                     collect_expr_types(ta, *a, out);
                 }
@@ -3681,7 +4875,7 @@ mod tests {
                 ret,
                 ..
             } => {
-                assert_eq!(generics, &vec!["T".to_string()]);
+                assert_eq!(generics.names, vec!["T".to_string()]);
                 assert_eq!(
                     params,
                     &vec![Param::new("x", Type::TypeVar("T".to_string()))]

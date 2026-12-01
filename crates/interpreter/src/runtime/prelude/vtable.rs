@@ -9,8 +9,8 @@
 //! the host with no codegen change.
 //!
 //! [`dispatch_vtable_slot`] is the **consumer**: given a `(ref $Object)`, it reads
-//! field 0 (`$VTable`), pulls the slot funcref and `call_ref`s it — the array slots
-//! use it to re-enter each element's own slot, exactly as the Wasm bodies did.
+//! field 0 (`$VTable`) and invokes the registered Rust body for a host-owned
+//! slot. Generated and custom slots run through their own function references.
 //!
 //! The slot algorithms mirror the Wasm bodies they replace (`prelude::string` and
 //! `prelude::array`) byte-for-byte: the FNV-1a hash and JSON escaping must agree so
@@ -37,6 +37,24 @@ use crate::runtime::prelude::keep::keep_all;
 const FNV_OFFSET: u32 = 0x811c_9dc5;
 const FNV_PRIME: u32 = 0x0100_0193;
 
+type HostVtableBody = dyn for<'a, 'b> Fn(
+        &'a mut Caller<'b, StoreData>,
+        &'a [Val],
+        &'a mut [Val],
+    ) -> Box<dyn std::future::Future<Output = wasmtime::Result<()>> + Send + 'a>
+    + Send
+    + Sync;
+
+struct HostVtableFunction {
+    func: Func,
+    body: std::sync::Arc<HostVtableBody>,
+}
+
+pub(crate) struct HostVtableBodies {
+    global: Global,
+    slots: [std::sync::Arc<HostVtableBody>; 4],
+}
+
 /// Direct handles to the three host-owned vtable globals, returned by
 /// [`install_vtable_module`] so they can be cached in `HostAbi` — host fns read
 /// them from the store rather than via the prelude instance's re-exports.
@@ -50,11 +68,60 @@ pub(crate) struct HostVtables {
     pub bigint: Global,
     pub closure: Global,
     pub regex: Global,
-    pub regex_match_box: Global,
     /// The identity vtable for host-only backing structs (stdlib `URL`,
     /// `Response`, fs `Stat`, …): `toString` → "[object Object]", `toJson` →
     /// the value's properties, reference-identity equality, hash 0.
     pub opaque: Global,
+    pub iterators: IteratorVtables,
+}
+
+/// The `Symbol.toStringTag` JavaScript gives a built-in iterator, which its
+/// `toString` names: `[object Array Iterator]`.
+#[derive(Clone, Copy)]
+pub(crate) enum IteratorTag {
+    /// An array's iterator, and a `Uint8Array`'s (JavaScript's typed arrays
+    /// share the array iterator).
+    Array,
+    Map,
+    Set,
+    String,
+    /// `String#matchAll`'s iterator.
+    RegExpString,
+}
+
+impl IteratorTag {
+    fn to_string_text(self) -> &'static str {
+        match self {
+            Self::Array => "[object Array Iterator]",
+            Self::Map => "[object Map Iterator]",
+            Self::Set => "[object Set Iterator]",
+            Self::String => "[object String Iterator]",
+            Self::RegExpString => "[object RegExp String Iterator]",
+        }
+    }
+}
+
+/// One vtable per [`IteratorTag`]: the object vtable's slots, with a
+/// `toString` that names the tag.
+#[derive(Clone, Copy)]
+pub(crate) struct IteratorVtables {
+    array: Global,
+    map: Global,
+    set: Global,
+    string: Global,
+    regexp_string: Global,
+}
+
+impl IteratorVtables {
+    pub(crate) fn get(&self, tag: IteratorTag) -> Global {
+        match tag {
+            IteratorTag::Array => self.array,
+            IteratorTag::Map => self.map,
+            IteratorTag::Set => self.set,
+            IteratorTag::String => self.string,
+            IteratorTag::RegExpString => self.regexp_string,
+        }
+    }
 }
 
 /// Build the host-owned vtable globals and define them under
@@ -76,7 +143,6 @@ pub fn install_vtable_module(
     let bigint_vt = build_bigint_vtable(store, &intr)?;
     let closure_vt = build_closure_vtable(store, &intr)?;
     let regex_vt = build_regex_vtable(store, &intr)?;
-    let regex_match_box_vt = build_regex_match_box_vtable(store, &intr)?;
     let opaque_vt = build_opaque_vtable(store, &intr)?;
     Ok(HostVtables {
         opaque: define_vtable(linker, store, &intr, "opaque_vtable", opaque_vt)?,
@@ -95,13 +161,25 @@ pub fn install_vtable_module(
         bigint: define_vtable(linker, store, &intr, "bigint_vtable", bigint_vt)?,
         closure: define_vtable(linker, store, &intr, "closure_vtable", closure_vt)?,
         regex: define_vtable(linker, store, &intr, "regex_vtable", regex_vt)?,
-        regex_match_box: define_vtable(
-            linker,
-            store,
-            &intr,
-            "regex_match_box_vtable",
-            regex_match_box_vt,
-        )?,
+        iterators: install_iterator_vtables(linker, store, &intr)?,
+    })
+}
+
+fn install_iterator_vtables(
+    linker: &mut Linker<StoreData>,
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+) -> wasmtime::Result<IteratorVtables> {
+    let mut define = |name: &str, tag: IteratorTag| {
+        let slots = build_iterator_vtable(store, intr, tag)?;
+        define_vtable(linker, store, intr, name, slots)
+    };
+    Ok(IteratorVtables {
+        array: define("array_iterator_vtable", IteratorTag::Array)?,
+        map: define("map_iterator_vtable", IteratorTag::Map)?,
+        set: define("set_iterator_vtable", IteratorTag::Set)?,
+        string: define("string_iterator_vtable", IteratorTag::String)?,
+        regexp_string: define("regexp_string_iterator_vtable", IteratorTag::RegExpString)?,
     })
 }
 
@@ -113,17 +191,17 @@ fn define_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
     name: &str,
-    slots: [Func; 4],
+    slots: [HostVtableFunction; 4],
 ) -> wasmtime::Result<Global> {
     let pre = StructRefPre::new(&mut *store, intr.vtable.clone());
     let vtable = StructRef::new(
         &mut *store,
         &pre,
         &[
-            Val::FuncRef(Some(slots[0])),
-            Val::FuncRef(Some(slots[1])),
-            Val::FuncRef(Some(slots[2])),
-            Val::FuncRef(Some(slots[3])),
+            Val::FuncRef(Some(slots[0].func)),
+            Val::FuncRef(Some(slots[1].func)),
+            Val::FuncRef(Some(slots[2].func)),
+            Val::FuncRef(Some(slots[3].func)),
         ],
     )?;
     let gty = GlobalType::new(
@@ -136,6 +214,12 @@ fn define_vtable(
     let global = Global::new(&mut *store, gty, Val::AnyRef(Some(vtable.to_anyref())))?;
     let field = crate::mangle::prelude(name);
     linker.define(&mut *store, super::MODULE_NAME, field.as_str(), global)?;
+    let bodies = &mut store.data_mut().host_vtable_bodies;
+    bodies.try_reserve(1).map_err(fatal_host_error)?;
+    bodies.push(HostVtableBodies {
+        global,
+        slots: slots.map(|slot| slot.body),
+    });
     Ok(global)
 }
 
@@ -143,9 +227,9 @@ fn define_vtable(
 // Consumer
 // ---------------------------------------------------------------------------
 
-/// Re-enter `object`'s vtable `slot` via `call_ref`: read field 0 (`$VTable`),
-/// pull the slot funcref, and call it with `object` as the leading argument
-/// followed by `extra` (e.g. `equals`' second operand). Returns the slot's result.
+/// Invoke `object`'s vtable `slot`, using its registered Rust body for a host
+/// vtable or its function reference otherwise. `object` leads the arguments,
+/// followed by `extra` (e.g. `equals`' second operand).
 pub(crate) async fn dispatch_vtable_slot(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
@@ -175,13 +259,56 @@ pub(crate) async fn dispatch_vtable_slot(
     args.try_reserve_exact(count).map_err(fatal_host_error)?;
     args.push(*object);
     args.extend_from_slice(extra);
-    let mut out = [Val::null_any_ref()];
     enter_walk(caller)?;
-    let call_result = func.call_async(&mut *caller, &args, &mut out).await;
+    let call_result = call_vtable_slot(caller, &vt, func, slot, &args).await;
     leave_walk(caller);
-    call_result?;
+    call_result
+}
+
+/// Host-owned slots share the bounded host walk, so nested built-ins can call
+/// the same body without adding an engine entry at every level. Identity checks
+/// keep generated and custom hooks on the engine's normal execution path.
+async fn call_vtable_slot(
+    caller: &mut Caller<'_, StoreData>,
+    vtable: &Rooted<StructRef>,
+    func: Func,
+    slot: usize,
+    args: &[Val],
+) -> wasmtime::Result<Val> {
+    let body = host_vtable_body(caller, vtable, slot)?;
+    let mut out = [Val::null_any_ref()];
+    if let Some(body) = body {
+        crate::runtime::host::check_host_abi(&func.ty(&*caller), args, &out)?;
+        fuel::charge_call(&mut *caller)?;
+        std::pin::Pin::from(body(caller, args, &mut out)).await?;
+    } else {
+        func.call_async(&mut *caller, args, &mut out).await?;
+    }
     let [result] = out;
     Ok(result)
+}
+
+fn host_vtable_body(
+    caller: &mut Caller<'_, StoreData>,
+    vtable: &Rooted<StructRef>,
+    slot: usize,
+) -> wasmtime::Result<Option<std::sync::Arc<HostVtableBody>>> {
+    // Global reads and reference comparisons invoke no callbacks and cannot
+    // change the registry, so each index remains within this fixed length.
+    for index in 0..caller.data().host_vtable_bodies.len() {
+        let entry = &caller.data().host_vtable_bodies[index];
+        let global = entry.global;
+        let body = entry.slots.get(slot).cloned();
+        let Val::AnyRef(Some(candidate)) = global.get(&mut *caller) else {
+            return Err(fatal_host_error("host vtable global is not an object"));
+        };
+        if Rooted::ref_eq(&*caller, vtable, &candidate)? {
+            return body
+                .map(Some)
+                .ok_or_else(|| fatal_host_error("invalid host vtable slot"));
+        }
+    }
+    Ok(None)
 }
 
 /// Undefined shares the object vtable but has no structural fields. Its JSON
@@ -251,7 +378,11 @@ fn leave_walk(caller: &mut Caller<'_, StoreData>) {
 
 /// Direct guest `call_ref` bypasses the dispatcher. Establish its outer scope;
 /// nested host dispatches and generated structural bodies own their own entries.
-fn host_vtable_func<F>(store: &mut Store<StoreData>, ty: wasmtime::FuncType, body: F) -> Func
+fn host_vtable_func<F>(
+    store: &mut Store<StoreData>,
+    ty: wasmtime::FuncType,
+    body: F,
+) -> HostVtableFunction
 where
     F: for<'a, 'b> Fn(
             &'a mut Caller<'b, StoreData>,
@@ -263,9 +394,10 @@ where
         + Sync
         + 'static,
 {
-    let body = std::sync::Arc::new(body);
-    fuel::host_func_async(store, ty, move |mut caller, params, results| {
-        let body = std::sync::Arc::clone(&body);
+    let body: std::sync::Arc<HostVtableBody> = std::sync::Arc::new(body);
+    let registered_body = std::sync::Arc::clone(&body);
+    let func = fuel::host_func_async(store, ty, move |mut caller, params, results| {
+        let body = std::sync::Arc::clone(&registered_body);
         Box::new(async move {
             let outer = caller.data().vtable_walk_depth == 0;
             if outer {
@@ -277,7 +409,8 @@ where
             }
             result
         })
-    })
+    });
+    HostVtableFunction { func, body }
 }
 
 // ---------------------------------------------------------------------------
@@ -287,7 +420,7 @@ where
 fn build_string_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = host_vtable_func(
         &mut *store,
         intr.to_string_fn.clone(),
@@ -446,7 +579,7 @@ pub(super) fn string_equals(
 fn build_array_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let raw_string = intr.raw_string.clone();
     let string_ty = intr.string.clone();
     let to_string = host_vtable_func(
@@ -552,7 +685,7 @@ async fn array_equals(
     let Some(other_st) = as_opt_struct(caller, other)? else {
         return Ok(false);
     };
-    if !StructType::eq(&other_st.ty(&caller)?, array_ty) {
+    if !other_st.matches_ty(&*caller, array_ty)? {
         return Ok(false);
     }
     if let (Val::AnyRef(Some(a)), Val::AnyRef(Some(b))) = (recv, other)
@@ -605,7 +738,7 @@ async fn array_hash(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime:
 fn build_object_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = host_vtable_func(
         &mut *store,
         intr.to_string_fn.clone(),
@@ -682,7 +815,36 @@ fn build_object_vtable(
     Ok([to_string, to_json, equals, hash])
 }
 
-async fn object_override(
+/// A built-in iterator's vtable: the object vtable's, with a `toString` that
+/// names `tag` unless the iterator carries its own `toString`.
+fn build_iterator_vtable(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+    tag: IteratorTag,
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
+    let [_, to_json, equals, hash] = build_object_vtable(store, intr)?;
+    let to_string = host_vtable_func(
+        &mut *store,
+        intr.to_string_fn.clone(),
+        move |caller, params, results| {
+            Box::new(async move {
+                let text =
+                    match object_override(&mut *caller, abi_arg(params, 0)?, "toString").await? {
+                        Some(value) => value,
+                        None => Val::AnyRef(Some(
+                            write_submilli_string_struct(&mut *caller, tag.to_string_text())?
+                                .to_anyref(),
+                        )),
+                    };
+                *abi_result(results, 0)? = text;
+                Ok(())
+            })
+        },
+    );
+    Ok([to_string, to_json, equals, hash])
+}
+
+pub(crate) async fn object_override(
     caller: &mut Caller<'_, StoreData>,
     recv: &Val,
     name: &str,
@@ -692,19 +854,22 @@ async fn object_override(
         return Ok(None);
     }
     let wanted: Vec<u16> = name.encode_utf16().collect();
-    for (key, value) in read_object_entries(caller, recv, name)? {
-        if key == wanted && is_function(caller, &value)? {
-            let closure = super::closure::read(caller, &value, name)?;
-            let result = closure.call_with_arguments(caller, *recv, &[]).await?;
-            // A `Record` field can hold a conversion of any return type, and
-            // every reader of the result takes its payload as code units.
-            if !super::collection::is_a(caller, &result, &intr.string)? {
-                let error =
-                    crate::runtime::host::type_error(format!("{name} must return a string"));
-                return Err(crate::runtime::host::throw_host_error(caller, error));
-            }
-            return Ok(Some(result));
+    let Some(slot) = super::object::find_own_data_slot(caller, recv, &wanted)? else {
+        return Ok(None);
+    };
+    let st = as_struct(caller, recv, name)?;
+    let values = super::object::field_array(caller, &st, 2)?;
+    let value = values.get(&mut *caller, slot)?;
+    if is_function(caller, &value)? {
+        let closure = super::closure::read(caller, &value, name)?;
+        let result = closure.call_with_arguments(caller, *recv, &[]).await?;
+        // A `Record` field can hold a conversion of any return type, and
+        // every reader of the result takes its payload as code units.
+        if !super::collection::is_a(caller, &result, &intr.string)? {
+            let error = crate::runtime::host::type_error(format!("{name} must return a string"));
+            return Err(crate::runtime::host::throw_host_error(caller, error));
         }
+        return Ok(Some(result));
     }
     Ok(None)
 }
@@ -784,10 +949,13 @@ fn json_property_slots(
             continue;
         }
         let name = names.get(&mut *caller, slot)?;
-        if super::object::field_is_private(caller, &name)? {
+        let getter = super::object::is_accessor_slot(caller, &name)?;
+        if (getter && super::object::field_is_private(caller, &name)?)
+            || super::object::is_method_slot(caller, &name)?
+            || super::object::is_protocol_slot(caller, &name)?
+        {
             continue;
         }
-        let getter = super::object::is_accessor_slot(caller, &name)?;
         let mut units = read_string_units(caller, &name, "JSON property name")?;
         if getter {
             let getter_prefix = [
@@ -800,6 +968,9 @@ fn json_property_slots(
                 continue;
             }
             units.drain(..getter_prefix.len());
+            if super::object::find_own_data_slot(caller, recv, &units)?.is_some() {
+                continue;
+            }
         } else {
             let value = values.get(&mut *caller, slot)?;
             if !super::object::field_is_present(caller, &name, &value)? {
@@ -807,6 +978,22 @@ fn json_property_slots(
             }
         }
         entries.push((units, slot, getter));
+    }
+    if super::iterator::is_builtin_result(caller, &object)? {
+        // A result may have acquired properties through Object.assign. Integer
+        // indices precede the other keys; those retain their insertion order.
+        fuel::charge(&mut *caller, fuel::ELEM, entries.len() as u64)?;
+        if entries
+            .iter()
+            .any(|entry| super::object::integer_key(&entry.0).is_some())
+        {
+            fuel::charge_host_fuel(&mut *caller, fuel::sort_cost(entries.len() as u64))?;
+            entries.sort_unstable_by_key(|(name, slot, _)| {
+                let index = super::object::integer_key(name);
+                (index.is_none(), index.unwrap_or(*slot))
+            });
+        }
+        return Ok(entries);
     }
     let _sort_memory = super::array::sort::reserve_key_sort_memory(caller, entries.len())?;
     let mut indices = Vec::new();
@@ -883,9 +1070,17 @@ async fn object_equals(
     }
     let lhs_object = as_struct(caller, recv, "Object#equals receiver")?;
     let rhs_object = as_struct(caller, other, "Object#equals other")?;
-    for object in [lhs_object, rhs_object] {
-        let vtable = object.field(&mut *caller, 0)?;
-        if super::collection::is_a(caller, &vtable, &intr.class_vtable)? {
+    let lhs_vtable = lhs_object.field(&mut *caller, 0)?;
+    let rhs_vtable = rhs_object.field(&mut *caller, 0)?;
+    let lhs_is_class = super::collection::is_a(caller, &lhs_vtable, &intr.class_vtable)?;
+    let rhs_is_class = super::collection::is_a(caller, &rhs_vtable, &intr.class_vtable)?;
+    if lhs_is_class || rhs_is_class {
+        let (true, true, Val::AnyRef(Some(lv)), Val::AnyRef(Some(rv))) =
+            (lhs_is_class, rhs_is_class, lhs_vtable, rhs_vtable)
+        else {
+            return Ok(false);
+        };
+        if !Rooted::ref_eq(&caller, &lv, &rv)? {
             return Ok(false);
         }
     }
@@ -909,6 +1104,7 @@ async fn object_equals(
         let rhs_name = names.get(&mut *caller, slot)?;
         let rhs_value = values.get(&mut *caller, slot)?;
         if !super::object::field_is_present(caller, &rhs_name, &rhs_value)?
+            || super::object::is_method_slot(caller, &rhs_name)?
             || !object_field_equals(caller, lhs_value, &rhs_value).await?
         {
             return Ok(false);
@@ -999,11 +1195,17 @@ pub(crate) fn read_object_entries(
         let value = values.get(&mut *caller, i)?;
         if !super::object::field_is_present(caller, &field_name, &value)?
             || super::object::is_accessor_slot(caller, &field_name)?
+            || super::object::is_method_slot(caller, &field_name)?
         {
             continue;
         }
-        let field_name = read_string_units(caller, &field_name, name)?;
-        entries.push((field_name, value));
+        let units = read_string_units(caller, &field_name, name)?;
+        if super::object::is_protocol_slot(caller, &field_name)?
+            && super::object::find_own_data_slot(caller, recv, &units)?.is_some()
+        {
+            continue;
+        }
+        entries.push((units, value));
     }
     Ok(entries)
 }
@@ -1029,7 +1231,7 @@ fn json_number(n: f64) -> String {
 fn build_boxed_number_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = host_vtable_func(
         &mut *store,
         intr.to_string_fn.clone(),
@@ -1093,7 +1295,7 @@ fn build_boxed_number_vtable(
 fn build_boxed_boolean_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = host_vtable_func(
         &mut *store,
         intr.to_string_fn.clone(),
@@ -1170,7 +1372,7 @@ fn boxed_boolean_spell(
 fn build_bigint_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = host_vtable_func(
         &mut *store,
         intr.to_string_fn.clone(),
@@ -1282,7 +1484,7 @@ fn bigint_equals(
 fn build_uint8array_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = host_vtable_func(
         &mut *store,
         intr.to_string_fn.clone(),
@@ -1383,7 +1585,7 @@ fn uint8array_equals(
 fn build_closure_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = object_object_slot(store, intr.to_string_fn.clone());
     let to_json = host_vtable_func(
         &mut *store,
@@ -1402,15 +1604,19 @@ fn build_closure_vtable(
         intr.hash_fn.clone(),
         |caller, params, results| {
             Box::new(async move {
-                let object = as_struct(caller, &params[0], "Closure#hash")?;
-                if matches!(object.field(&mut *caller, 3)?, Val::I64(0)) {
-                    let original = super::closure::original(caller, params[0])?;
+                // A hybrid shares this vtable but has no hash field of its
+                // own: it hashes as the closure it holds.
+                let function =
+                    super::closure::hybrid_closure(caller, &params[0])?.unwrap_or(params[0]);
+                let object = as_struct(caller, &function, "Closure#hash")?;
+                if matches!(object.field(&mut *caller, 4)?, Val::I64(0)) {
+                    let original = super::closure::original(caller, function)?;
                     identity_hash(caller, &original)?;
                     let original = as_struct(caller, &original, "Closure#hash original")?;
-                    let id = original.field(&mut *caller, 3)?;
-                    object.set_field(&mut *caller, 3, id)?;
+                    let id = original.field(&mut *caller, 4)?;
+                    object.set_field(&mut *caller, 4, id)?;
                 }
-                results[0] = Val::I32(identity_hash(caller, &params[0])? as i32);
+                results[0] = Val::I32(identity_hash(caller, &function)? as i32);
                 Ok(())
             })
         },
@@ -1421,35 +1627,13 @@ fn build_closure_vtable(
 fn build_regex_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = host_vtable_func(
         &mut *store,
         intr.to_string_fn.clone(),
         |caller, params, results| {
             Box::new(async move {
                 *abi_result(results, 0)? = regex_to_string(&mut *caller, abi_arg(params, 0)?)?;
-                Ok(())
-            })
-        },
-    );
-    let to_json = empty_object_json_slot(store, intr);
-    let equals = ref_identity_equals_slot(store, intr);
-    let hash = identity_hash_slot(store, intr);
-    Ok([to_string, to_json, equals, hash])
-}
-
-fn build_regex_match_box_vtable(
-    store: &mut Store<StoreData>,
-    intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
-    let to_string = host_vtable_func(
-        &mut *store,
-        intr.to_string_fn.clone(),
-        |caller, params, results| {
-            Box::new(async move {
-                // The match text ($string) sits in field 1 — hand it back as-is.
-                let st = as_struct(&mut *caller, abi_arg(params, 0)?, "RegExpMatch#toString")?;
-                *abi_result(results, 0)? = st.field(&mut *caller, 1)?;
                 Ok(())
             })
         },
@@ -1467,7 +1651,7 @@ fn build_regex_match_box_vtable(
 fn build_opaque_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
-) -> wasmtime::Result<[Func; 4]> {
+) -> wasmtime::Result<[HostVtableFunction; 4]> {
     let to_string = object_object_slot(store, intr.to_string_fn.clone());
     let to_json = host_value_json_slot(store, intr);
     let equals = ref_identity_equals_slot(store, intr);
@@ -1493,7 +1677,7 @@ fn regex_to_string(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime::
 }
 
 /// Slot returning the literal `[object Object]`.
-fn object_object_slot(store: &mut Store<StoreData>, ty: wasmtime::FuncType) -> Func {
+fn object_object_slot(store: &mut Store<StoreData>, ty: wasmtime::FuncType) -> HostVtableFunction {
     host_vtable_func(&mut *store, ty, |caller, _params, results| {
         Box::new(async move {
             let st = write_submilli_string_struct(&mut *caller, "[object Object]")?;
@@ -1504,7 +1688,10 @@ fn object_object_slot(store: &mut Store<StoreData>, ty: wasmtime::FuncType) -> F
 }
 
 /// `toJson` slot returning the literal `{}`.
-fn empty_object_json_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> Func {
+fn empty_object_json_slot(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+) -> HostVtableFunction {
     host_vtable_func(
         &mut *store,
         intr.to_json_fn.clone(),
@@ -1520,7 +1707,7 @@ fn empty_object_json_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -
 
 /// `toJson` slot of a host-backed value: the properties its interface's
 /// getters read, or `{}` for a value no interface describes.
-fn host_value_json_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> Func {
+fn host_value_json_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> HostVtableFunction {
     host_vtable_func(
         &mut *store,
         intr.to_json_fn.clone(),
@@ -1528,7 +1715,7 @@ fn host_value_json_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> 
             Box::new(async move {
                 let value = abi_arg(params, 0)?;
                 let object = as_struct(caller, value, "host value toJson")?;
-                let properties = crate::stdlib::abi::json_properties(caller, &object)?;
+                let properties = crate::stdlib::abi::host_properties(caller, &object)?;
                 let output = serialization::host_value(caller, &object, properties).await?;
                 let st = write_submilli_string_struct_units(&mut *caller, output.units())?;
                 *abi_result(results, 0)? = Val::AnyRef(Some(st.to_anyref()));
@@ -1539,7 +1726,10 @@ fn host_value_json_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> 
 }
 
 /// `equals` slot with `ref.eq` semantics (null == null, otherwise identity).
-fn ref_identity_equals_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> Func {
+fn ref_identity_equals_slot(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+) -> HostVtableFunction {
     host_vtable_func(
         &mut *store,
         intr.equals_fn.clone(),
@@ -1558,7 +1748,7 @@ fn ref_identity_equals_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes)
 }
 
 /// Fallback hash for opaque host values without identity metadata.
-fn zero_hash_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> Func {
+fn zero_hash_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> HostVtableFunction {
     host_vtable_func(
         &mut *store,
         intr.hash_fn.clone(),
@@ -1571,7 +1761,7 @@ fn zero_hash_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> Func {
     )
 }
 
-fn identity_hash_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> Func {
+fn identity_hash_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> HostVtableFunction {
     host_vtable_func(
         &mut *store,
         intr.hash_fn.clone(),
@@ -1992,9 +2182,9 @@ pub(crate) fn declare_walk_guards(defs: &mut crate::PackageDeclaration) {
     }
 }
 
+/// Whether `value` is a function: a closure, or a hybrid that holds one.
 fn is_function(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<bool> {
-    let closure = intrinsic_types(&mut *caller)?.closure.clone();
-    super::collection::is_a(caller, value, &closure)
+    super::value::is_callable(caller, value)
 }
 
 #[cfg(test)]

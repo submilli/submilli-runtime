@@ -31,6 +31,9 @@ use crate::CapabilitySchema;
 // v10: `submilli:fs` `Info` drops `pathLimit`, so its intrinsic layout loses a field.
 // v12: a package exporting `finalizer` also exports the check embedders restore
 // its argument through; without it, cleanup cannot run.
+// v15: interface narrowing metadata can carry `RegExpMatchArray`.
+// v19: object types and interface declarations carry several index signatures
+// (`more_indexes`).
 //
 // The release skill increments this on every runtime release, even when the
 // metadata and declaration shapes are unchanged. A mismatch means `pkg.wasm`
@@ -38,7 +41,8 @@ use crate::CapabilitySchema;
 // retained sources and does not execute it. The number still gates those file
 // shapes, so a reader that asks for a runnable artifact refuses a version it
 // does not understand instead of decoding it with the wrong types.
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 14;
+// v21: closure property state and deletable match-array metadata change Wasm layouts.
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 22;
 
 const WASM_FILE: &str = "pkg.wasm";
 const CAPABILITIES_FILE: &str = "capabilities.yaml";
@@ -794,7 +798,8 @@ mod tests {
                 mangled_name: mangle::package_symbol("@pied-piper/util", "greet"),
                 declaration_span: Span::new(file, 0, 12).unwrap(),
                 kind: ValueKind::Function {
-                    generics: vec!["T".to_string()],
+                    overloads: Vec::new(),
+                    generics: interpreter::GenericParameters::unconstrained(vec!["T".to_string()]),
                     params: vec![
                         Param::with_default(
                             "name",
@@ -807,6 +812,7 @@ mod tests {
                     type_predicate: Some(TypePredicate {
                         parameter_index: 0,
                         asserted_type: Type::String,
+                        kind: interpreter::PredicateKind::Guard,
                     }),
                     doc: doc(file, "/** Greet someone. @param name who */"),
                 },
@@ -828,8 +834,9 @@ mod tests {
         methods.insert(
             "rename".to_string(),
             MethodSig {
+                overloads: Vec::new(),
                 optional: false,
-                generics: Vec::new(),
+                generics: Default::default(),
                 params: vec![Param::new("name", Type::String)],
                 ret: Type::Void,
                 predicate: None,
@@ -843,10 +850,14 @@ mod tests {
                 mangled_name: mangle::package_symbol("@pied-piper/util", "Thing"),
                 declaration_span: Span::new(file, 20, 40).unwrap(),
                 kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    more_indexes: Vec::new(),
                     index: None,
-                    generics: Vec::new(),
+                    generics: Default::default(),
                     methods,
                     properties,
+                    call: None,
+                    construct: None,
                     dispatch: Dispatch::Direct,
                     doc: doc(file, "/** Thing docs. */"),
                 },
@@ -883,6 +894,7 @@ mod tests {
         fields.insert("label".to_string(), ObjectField::required(Type::String));
         fields.insert("count".to_string(), ObjectField::optional(Type::Number));
         defs.shapes.push(interpreter::Shape::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields,
         });

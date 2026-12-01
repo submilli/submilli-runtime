@@ -99,11 +99,26 @@ fn walk(
         Type::Number => Ok(json!({ "type": "number" })),
         Type::NumberLiteral(n) => Ok(json!({ "const": n.0 })),
         Type::String => Ok(json!({ "type": "string" })),
+        Type::TemplateLiteral { .. } => {
+            if contains_number_domain(peeled) {
+                return Err(reject(
+                    path,
+                    "numeric template substitutions cannot be represented faithfully in this JSON Schema dialect",
+                ));
+            }
+            let pattern = crate::property_keys::pattern(peeled)
+                .ok_or_else(|| reject(path, "unsupported template substitution in schema"))?;
+            Ok(json!({ "type": "string", "pattern": format!("^(?:{pattern})$(?![\\s\\S])") }))
+        }
         Type::StringLiteral(s) => Ok(json!({ "const": s })),
         Type::Boolean => Ok(json!({ "type": "boolean" })),
         Type::BooleanLiteral(b) => Ok(json!({ "const": b })),
         Type::Null => Ok(json!({ "type": "null" })),
-        Type::Object { fields, index } => {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
             // `BTreeMap` iteration is field-name order, so `properties` and
             // `required` come out canonical without sorting here.
             let mut properties = serde_json::Map::new();
@@ -120,12 +135,40 @@ fn walk(
                     required.push(Value::String(name.clone()));
                 }
             }
-            Ok(json!({
+            let mut schema = json!({
                 "type": "object",
                 "properties": Value::Object(properties),
                 "required": Value::Array(required),
-                "additionalProperties": match index { Some(index) => walk(&index.value, expand, path, seen)?, None => Value::Bool(false) },
-            }))
+                "additionalProperties": false,
+            });
+            // A `string` signature constrains the names no pattern matches. The
+            // names a pattern matches fit its value, which fits the `string`
+            // one's too: declarations reject signatures that disagree.
+            let mut patterns = serde_json::Map::new();
+            let mut string_value = None;
+            for index in crate::stored_index_signatures(index, more_indexes) {
+                let value = walk(&index.value, expand, path, seen)?;
+                if matches!(index.key.peel(), Type::String) {
+                    string_value = Some(value);
+                } else if contains_number_domain(&index.key) {
+                    return Err(reject(
+                        path,
+                        "number index signatures require canonical JavaScript number keys, which this JSON Schema dialect cannot express; use Record<string, V> for structured output",
+                    ));
+                } else {
+                    let pattern = crate::property_keys::pattern(&index.key)
+                        .ok_or_else(|| reject(path, "unsupported index key domain in schema"))?;
+                    patterns.insert(format!("^(?:{pattern})$(?![\\s\\S])"), value);
+                }
+            }
+            if !patterns.is_empty() {
+                schema["patternProperties"] = Value::Object(patterns);
+                schema["additionalProperties"] = Value::Bool(true);
+            }
+            if let Some(value) = string_value {
+                schema["additionalProperties"] = value;
+            }
+            Ok(schema)
         }
         Type::Array(elem) => {
             let restore = path.len();
@@ -135,12 +178,53 @@ fn walk(
             Ok(json!({ "type": "array", "items": items }))
         }
         Type::Tuple(elems) => {
+            let rest_schema = if let Some(variadic) = &elems.variadic {
+                if elems.has_suffix() {
+                    return Err(reject(
+                        path,
+                        "variadic tuples with trailing elements cannot be expressed in JSON Schema",
+                    ));
+                }
+                let expanded_spread = match variadic.ty.peel() {
+                    Type::AliasRef { .. } => expand(&variadic.ty),
+                    _ => variadic.ty.as_ref().clone(),
+                };
+                let Type::Array(rest_elem) = expanded_spread.peel() else {
+                    return Err(reject(
+                        path,
+                        "variadic tuple with unresolved spread type cannot be expressed in JSON Schema",
+                    ));
+                };
+                let restore = path.len();
+                path.push_str("[]");
+                let schema = walk(rest_elem, expand, path, seen)?;
+                path.truncate(restore);
+                Some(schema)
+            } else {
+                None
+            };
+            if elems.elements.is_empty()
+                && let Some(rest_schema) = rest_schema
+            {
+                return Ok(json!({
+                    "type": "array",
+                    "items": rest_schema,
+                }));
+            }
             let mut items = Vec::with_capacity(elems.len());
             for (i, elem) in elems.iter().enumerate() {
                 let restore = path.len();
                 path.push_str(&format!("[{i}]"));
                 items.push(walk(elem, expand, path, seen)?);
                 path.truncate(restore);
+            }
+            if let Some(rest_schema) = rest_schema {
+                return Ok(json!({
+                    "type": "array",
+                    "prefixItems": Value::Array(items),
+                    "items": rest_schema,
+                    "minItems": elems.required_len(),
+                }));
             }
             let len = elems.len();
             Ok(json!({
@@ -228,7 +312,13 @@ fn walk(
             path,
             "enums need their variants resolved — use a union of literals",
         )),
-        Type::TypeVar(_) | Type::GenericParam { .. } => Err(reject(
+        Type::TypeVar(_)
+        | Type::GenericParam { .. }
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. }
+        | Type::Mapped { .. }
+        | Type::Conditional { .. }
+        | Type::Intersection(_) => Err(reject(
             path,
             "generic type parameters are erased — the schema is emitted at compile time",
         )),
@@ -258,6 +348,18 @@ fn push_field(path: &mut String, name: &str) {
     path.push_str(name);
 }
 
+fn contains_number_domain(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Number | Type::BigInt => true,
+        Type::TemplateLiteral {
+            substitutions: members,
+            ..
+        }
+        | Type::Union(members) => members.iter().any(contains_number_domain),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -268,6 +370,7 @@ mod tests {
 
     fn obj(fields: &[(&str, Type, bool)]) -> Type {
         Type::Object {
+            more_indexes: Vec::new(),
             index: None,
             fields: fields
                 .iter()
@@ -296,6 +399,100 @@ mod tests {
             name: name.to_string(),
             args: Vec::new(),
         }
+    }
+
+    #[test]
+    fn template_schema_preserves_adjacent_holes_and_surrogate_literals() {
+        let mut prefix = "id_".to_string();
+        crate::literal_units::push_lone_surrogate(&mut prefix, 0xd800);
+        let template = Type::TemplateLiteral {
+            parts: vec![prefix, String::new(), "end".into()],
+            substitutions: vec![Type::String, Type::String],
+        };
+        let schema = json_schema(&template).unwrap();
+        assert_eq!(
+            schema["pattern"],
+            r"^(?:\u0069\u0064\u005f\ud800[\s\S][\s\S]*\u0065\u006e\u0064)$(?![\s\S])"
+        );
+        let record = Type::Object {
+            more_indexes: Vec::new(),
+            fields: Default::default(),
+            index: Some(crate::IndexSignature {
+                string_keyof_includes_number: false,
+                key: Box::new(template),
+                value: Box::new(Type::Boolean),
+                readonly: false,
+            }),
+        };
+        let schema = json_schema(&record).unwrap();
+        assert_eq!(schema["patternProperties"].as_object().unwrap().len(), 1);
+        assert_eq!(schema["additionalProperties"], true);
+    }
+
+    #[test]
+    fn several_signatures_give_a_pattern_each_beside_the_string_one() {
+        let signature = |key: Type, value: Type| crate::IndexSignature {
+            string_keyof_includes_number: true,
+            key: Box::new(key),
+            value: Box::new(value),
+            readonly: false,
+        };
+        let pattern = |prefix: &str| Type::TemplateLiteral {
+            parts: vec![prefix.into(), String::new()],
+            substitutions: vec![Type::String],
+        };
+        let patterns_only = Type::Object {
+            fields: Default::default(),
+            index: Some(signature(pattern("a"), Type::Number)),
+            more_indexes: vec![signature(pattern("b"), Type::String)],
+        };
+        let schema = json_schema(&patterns_only).unwrap();
+        let properties = schema["patternProperties"].as_object().unwrap();
+        assert_eq!(properties.len(), 2);
+        assert!(properties.values().any(|value| value["type"] == "number"));
+        assert!(properties.values().any(|value| value["type"] == "string"));
+        assert_eq!(schema["additionalProperties"], true);
+        let with_string = Type::Object {
+            fields: Default::default(),
+            index: Some(signature(
+                Type::String,
+                Type::union(vec![Type::Number, Type::String]),
+            )),
+            more_indexes: vec![signature(pattern("a"), Type::Number)],
+        };
+        let schema = json_schema(&with_string).unwrap();
+        assert_eq!(schema["patternProperties"].as_object().unwrap().len(), 1);
+        assert!(schema["additionalProperties"].is_object(), "{schema}");
+    }
+
+    #[test]
+    fn numeric_domains_refuse_inexact_schema_patterns() {
+        let template = Type::TemplateLiteral {
+            parts: vec!["id_".into(), String::new()],
+            substitutions: vec![Type::Number],
+        };
+        assert!(
+            json_schema(&template)
+                .unwrap_err()
+                .reason
+                .contains("faithfully")
+        );
+        let record = Type::Object {
+            more_indexes: Vec::new(),
+            fields: Default::default(),
+            index: Some(crate::IndexSignature {
+                string_keyof_includes_number: false,
+                key: Box::new(Type::Number),
+                value: Box::new(Type::Boolean),
+                readonly: false,
+            }),
+        };
+        assert!(
+            json_schema(&record)
+                .unwrap_err()
+                .reason
+                .contains("canonical")
+        );
     }
 
     #[test]
@@ -382,12 +579,62 @@ mod tests {
                 Type::union(vec![Type::String, Type::Undefined]),
             ],
             optional: 1,
+            variadic: None,
         });
         let schema = json_schema(&tuple).expect("optional tuple schema");
         assert_eq!(schema["minItems"], json!(1));
         assert_eq!(schema["maxItems"], json!(2));
         assert_eq!(schema["prefixItems"][1], json!({"type":"string"}));
         assert_eq!(schema["items"], json!(false));
+    }
+
+    #[test]
+    fn variadic_tuple_schema_handles_prefix_and_rejects_suffix_or_unresolved() {
+        let with_prefix = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let schema = json_schema(&with_prefix).expect("variadic tuple with prefix");
+        assert_eq!(schema["minItems"], json!(1));
+        assert_eq!(schema["prefixItems"], json!([{"type": "string"}]));
+        assert_eq!(schema["items"], json!({"type": "number"}));
+        assert!(schema.get("maxItems").is_none());
+
+        let only_rest = Type::Tuple(crate::types::TupleType {
+            elements: vec![],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 0,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        let rest_schema = json_schema(&only_rest).expect("unnormalized rest-only tuple");
+        assert!(rest_schema.get("prefixItems").is_none());
+        assert_eq!(rest_schema["items"], json!({"type": "number"}));
+
+        let with_suffix = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String, Type::Boolean],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::Number))),
+            }),
+        });
+        assert!(json_schema(&with_suffix).is_err());
+
+        let unresolved = Type::Tuple(crate::types::TupleType {
+            elements: vec![Type::String],
+            optional: 0,
+            variadic: Some(crate::types::Variadic {
+                at: 1,
+                ty: Box::new(Type::TypeVar("U".into())),
+            }),
+        });
+        assert!(json_schema(&unresolved).is_err());
     }
 
     #[test]
@@ -470,6 +717,7 @@ mod tests {
         // This shape compiles today under the cast gate, which returns `None`
         // for `Function`. The schema gate must name `handler`.
         let handler = Type::Function {
+            generics: Default::default(),
             params: vec![Type::Number],
             ret: Box::new(Type::Number),
             predicate: None,
@@ -493,6 +741,7 @@ mod tests {
     #[test]
     fn nested_field_path_is_built_through_objects_and_arrays() {
         let handler = Type::Function {
+            generics: Default::default(),
             params: Vec::new(),
             ret: Box::new(Type::Void),
             predicate: None,

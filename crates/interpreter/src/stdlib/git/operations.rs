@@ -44,7 +44,7 @@ pub(super) fn remotes(snapshot: &Snapshot) -> Result<Value> {
 }
 
 pub fn head_entries(snapshot: &Snapshot) -> Result<Entries> {
-    let tree = if snapshot.repo.head()?.is_unborn() {
+    let tree = if head_is_unborn(snapshot)? {
         gix::ObjectId::empty_tree(gix::hash::Kind::Sha1)
     } else {
         super::history::resolve_commit(snapshot, "HEAD")?
@@ -275,7 +275,7 @@ pub(super) fn status(snapshot: &Snapshot) -> Result<Value> {
 }
 
 /// A `null` member is an absent one: the guest reads the field as `undefined`.
-fn without_absent(mut value: Value) -> Value {
+pub(super) fn without_absent(mut value: Value) -> Value {
     if let Value::Object(fields) = &mut value {
         fields.retain(|_, field| !field.is_null());
     }
@@ -283,8 +283,8 @@ fn without_absent(mut value: Value) -> Value {
 }
 
 pub fn current_branch(snapshot: &Snapshot) -> Result<Option<String>> {
-    let head = snapshot.repo.head()?;
-    let Some(name) = head.referent_name() else {
+    let head = snapshot.repo.find_reference("HEAD")?;
+    let gix::refs::TargetRef::Symbolic(name) = head.target() else {
         return Ok(None);
     };
     snapshot.validate_reference_spelling(name.as_bstr().to_str()?)?;
@@ -293,12 +293,25 @@ pub fn current_branch(snapshot: &Snapshot) -> Result<Option<String>> {
         .to_str()?
         .strip_prefix("refs/heads/")
         .ok_or_else(|| wasmtime::Error::msg("git: HEAD must target a local branch"))?;
-    if !head.is_unborn() && snapshot.repo.find_reference(name)?.try_id().is_none() {
+    if let Some(target) = snapshot.repo.try_find_reference(name)?
+        && target.try_id().is_none()
+    {
         bail!(
             "git: symbolic local branch aliases are unsupported; select a direct branch with native Git"
         );
     }
     Ok(Some(branch.to_owned()))
+}
+
+/// Whether `HEAD` is a direct symbolic reference whose target does not yet exist.
+/// Checks a single hop rather than calling `repo.head()`, which follows multi-hop
+/// symbolic chains and would treat a dangling alias as unborn.
+pub(super) fn head_is_unborn(snapshot: &Snapshot) -> Result<bool> {
+    let head = snapshot.repo.find_reference("HEAD")?;
+    let gix::refs::TargetRef::Symbolic(name) = head.target() else {
+        return Ok(false);
+    };
+    Ok(snapshot.repo.try_find_reference(name)?.is_none())
 }
 
 pub(super) fn log(snapshot: &Snapshot, opts: &Value) -> Result<Value> {
@@ -307,15 +320,35 @@ pub(super) fn log(snapshot: &Snapshot, opts: &Value) -> Result<Value> {
     if limit == 0 || limit > 1000 {
         bail!("git.log: limit must be 1..1000");
     }
-    let mut commits = Vec::new();
-    if snapshot.repo.head()?.is_unborn() {
-        return Ok(json!({"commits":[]}));
+    let path = optional_text(opts, "path")?;
+    let revision = optional_text(opts, "ref")?;
+    if let Some(path) = path.as_deref() {
+        validate_path(path)?;
     }
-    let head = super::history::resolve_commit(snapshot, "HEAD")?.id;
-    let cache = snapshot.history_cache.as_ref().ok_or_else(|| {
-        crate::runtime::host::fatal_host_error("git: history cache was not installed")
-    })?;
-    let ids = cache.page(snapshot, head, offset, limit)?;
+    let mut commits = Vec::new();
+    // An explicit ref must resolve even when HEAD is an unborn branch.
+    let head = if head_is_unborn(snapshot)? {
+        None
+    } else {
+        Some(super::history::resolve_commit(snapshot, "HEAD")?.id)
+    };
+    let start = if let Some(revision) = revision.as_deref() {
+        super::history::resolve_commit(snapshot, revision)?.id
+    } else if let Some(head) = head {
+        head
+    } else {
+        return Ok(json!({"commits":[]}));
+    };
+    let ids = if let Some(path) = path.as_deref() {
+        file_history(snapshot, start, path, offset, limit)?
+    } else if head == Some(start) {
+        let cache = snapshot.history_cache.as_ref().ok_or_else(|| {
+            crate::runtime::host::fatal_host_error("git: history cache was not installed")
+        })?;
+        cache.page(snapshot, start, offset, limit)?
+    } else {
+        super::history::commit_page(snapshot, start, offset, limit)?
+    };
     let more = ids.len() > limit as usize;
     commits
         .try_reserve_exact(ids.len().min(limit as usize))
@@ -324,7 +357,13 @@ pub(super) fn log(snapshot: &Snapshot, opts: &Value) -> Result<Value> {
         snapshot.check_cancelled()?;
         let commit = super::object::commit(snapshot, *id, snapshot.max_bytes)?;
         let decoded = commit.decode()?;
-        commits.push(json!({"id":commit.id.to_string(),"message":decoded.message.to_str_lossy(),"authorName":decoded.author()?.name.to_str_lossy(),"authorEmail":decoded.author()?.email.to_str_lossy()}));
+        let author = decoded.author()?;
+        commits.push(json!({
+            "id": commit.id.to_string(),
+            "message": decoded.message.to_str_lossy(),
+            "authorName": author.name.to_str_lossy(),
+            "authorEmail": author.email.to_str_lossy(),
+        }));
     }
     let next = if more {
         Some(
@@ -347,9 +386,144 @@ fn page_number(options: &Value, name: &str, default: u64) -> Result<u64> {
     }
 }
 
+fn optional_text(options: &Value, name: &str) -> Result<Option<String>> {
+    match options.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => bail!("git.log: {name} must be a string"),
+    }
+}
+
+/// History of one repository-relative file, bounded like an unfiltered page.
+fn file_history(
+    snapshot: &Snapshot,
+    start: gix::ObjectId,
+    path: &str,
+    offset: u64,
+    limit: u64,
+) -> Result<Vec<gix::ObjectId>> {
+    let mut entries =
+        std::collections::HashMap::<gix::ObjectId, Option<(u32, gix::ObjectId)>>::new();
+    super::history::file_history_page(snapshot, start, offset, limit, |snapshot, tree, budget| {
+        if let Some(cached) = entries.get(&tree) {
+            return Ok((*cached, 0));
+        }
+        if entries.len() == super::log_cache::MAX_ENTRIES {
+            bail!("git: history resource limit exceeded");
+        }
+        let (entry, bytes) = path_entry(snapshot, tree, path, budget)?;
+        entries
+            .try_reserve(1)
+            .map_err(crate::runtime::host::fatal_host_error)?;
+        entries.insert(tree, entry);
+        Ok((entry, bytes))
+    })
+}
+
+/// The tree entry at `path`, and the decoded-tree bytes charged for the lookup.
+/// A missing path is `None`, not an error: history compares absence too.
+fn path_entry(
+    snapshot: &Snapshot,
+    mut id: gix::ObjectId,
+    path: &str,
+    budget: u64,
+) -> Result<(Option<(u32, gix::ObjectId)>, u64)> {
+    let mut bytes = 0u64;
+    let mut depth = 0usize;
+    let mut components = path.split('/').peekable();
+    while let Some(component) = components.next() {
+        snapshot.check_cancelled()?;
+        if depth > super::storage::MAX_NESTING {
+            bail!("git: tree nesting limit exceeded");
+        }
+        let tree = super::object::tree(snapshot, id, budget.saturating_sub(bytes) / 4)?;
+        bytes = bytes.saturating_add((tree.data.len() as u64).saturating_mul(4));
+        if bytes > budget {
+            bail!("git: tree memory limit exceeded");
+        }
+        let Some((mode, child)) = find_tree_child(snapshot, &tree, component)? else {
+            return Ok((None, bytes));
+        };
+        if components.peek().is_some() {
+            if !mode.is_tree() {
+                return Ok((None, bytes));
+            }
+            id = child;
+            depth += 1;
+            continue;
+        }
+        return Ok((Some((mode.value() as u32, child)), bytes));
+    }
+    Ok((None, bytes))
+}
+
 pub fn resolve_tree(snapshot: &Snapshot, revision: &str) -> Result<Entries> {
     let commit = super::history::resolve_commit(snapshot, revision)?;
     tree_entries(snapshot, commit.tree_id()?.detach())
+}
+
+pub(super) fn ls(snapshot: &Snapshot, revision: &str, path: &str) -> Result<Value> {
+    if !path.is_empty() {
+        validate_path(path)?;
+    }
+    let mut id = super::history::resolve_commit(snapshot, revision)?
+        .tree_id()?
+        .detach();
+    let mut bytes = 0u64;
+    let mut depth = 0usize;
+    if !path.is_empty() {
+        for component in path.split('/') {
+            snapshot.check_cancelled()?;
+            if depth > super::storage::MAX_NESTING {
+                bail!("git: tree nesting limit exceeded");
+            }
+            let tree =
+                super::object::tree(snapshot, id, snapshot.max_bytes.saturating_sub(bytes) / 4)?;
+            bytes = bytes.saturating_add((tree.data.len() as u64).saturating_mul(4));
+            if bytes > snapshot.max_bytes {
+                bail!("git.ls: tree memory limit exceeded");
+            }
+            let (mode, child) = find_tree_child(snapshot, &tree, component)?
+                .ok_or_else(|| wasmtime::Error::msg("git.ls: path not found"))?;
+            if !mode.is_tree() {
+                bail!("git.ls: path is not a directory");
+            }
+            id = child;
+            depth += 1;
+        }
+        // Children are one level deeper than the directory. `show` refuses that level.
+        if depth > super::storage::MAX_NESTING {
+            bail!("git: tree nesting limit exceeded");
+        }
+    }
+    let tree = super::object::tree(snapshot, id, snapshot.max_bytes.saturating_sub(bytes) / 4)?;
+    bytes = bytes.saturating_add((tree.data.len() as u64).saturating_mul(4));
+    if bytes > snapshot.max_bytes {
+        bail!("git.ls: tree memory limit exceeded");
+    }
+    let mut entries = Vec::new();
+    let max_bytes = snapshot.max_bytes;
+    for_each_tree_child(snapshot, &tree, |name, mode, _id| {
+        let kind = if mode.is_tree() {
+            "directory"
+        } else if [0o100644, 0o100755, 0o120000].contains(&(mode.value() as u32)) {
+            "file"
+        } else {
+            bail!("git: submodules and special tree modes are unsupported");
+        };
+        let child = if path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{path}/{name}")
+        };
+        bytes = bytes.saturating_add(child.len() as u64 + 128);
+        if bytes > max_bytes || entries.len() >= MAX_PATHS {
+            return Err(memory_limit("tree resource"));
+        }
+        entries.push(json!({"path": child, "kind": kind}));
+        Ok(())
+    })?;
+    Ok(json!(entries))
 }
 
 pub fn show(snapshot: &Snapshot, revision: &str, path: &str) -> Result<Vec<u8>> {
@@ -412,8 +586,24 @@ fn find_tree_child(
     tree: &gix::Tree<'_>,
     component: &str,
 ) -> Result<Option<(gix::objs::tree::EntryMode, gix::ObjectId)>> {
-    let mut folded = std::collections::HashSet::new();
     let mut child = None;
+    for_each_tree_child(snapshot, tree, |name, mode, id| {
+        if name == component {
+            child = Some((mode, id));
+        }
+        Ok(())
+    })?;
+    Ok(child)
+}
+
+/// Every immediate child. Refuses a name `validate_path` rejects, and two names
+/// that differ only by case.
+fn for_each_tree_child(
+    snapshot: &Snapshot,
+    tree: &gix::Tree<'_>,
+    mut visit: impl FnMut(&str, gix::objs::tree::EntryMode, gix::ObjectId) -> Result<()>,
+) -> Result<()> {
+    let mut folded = std::collections::HashSet::new();
     for entry in tree.iter() {
         snapshot.check_cancelled()?;
         let entry = entry?;
@@ -429,7 +619,7 @@ fn find_tree_child(
             .try_reserve(
                 name.len()
                     .checked_mul(3)
-                    .ok_or_else(|| wasmtime::Error::msg("git.show: filename size overflow"))?,
+                    .ok_or_else(|| wasmtime::Error::msg("git: filename size overflow"))?,
             )
             .map_err(crate::runtime::host::fatal_host_error)?;
         lowercase.extend(name.chars().flat_map(char::to_lowercase));
@@ -439,11 +629,9 @@ fn find_tree_child(
         if !folded.insert(lowercase) {
             bail!("git: case-colliding tree paths are unsupported");
         }
-        if name == component {
-            child = Some((entry.mode(), entry.object_id()));
-        }
+        visit(name, entry.mode(), entry.object_id())?;
     }
-    Ok(child)
+    Ok(())
 }
 
 pub(super) fn append_patch(
@@ -706,13 +894,20 @@ fn select_add_path(snapshot: &Snapshot, selected: &mut BTreeSet<String>, path: &
     Ok(())
 }
 
-pub fn commit(snapshot: &Snapshot, message: &str, identity: &super::GitConfig) -> Result<String> {
+pub fn commit(
+    snapshot: &Snapshot,
+    message: &str,
+    allow_empty: bool,
+    identity: &super::GitConfig,
+) -> Result<String> {
     if message.trim().is_empty() {
         bail!("git.commit: message must not be empty");
     }
     let files = index_entries(snapshot)?;
-    if files == head_entries(snapshot)? {
-        bail!("git.commit: no staged changes");
+    if !allow_empty && files == head_entries(snapshot)? {
+        bail!(
+            "git.commit: no staged changes; stage files with add(), or pass {{ allowEmpty: true }} to record a commit without changes"
+        );
     }
     let mut editor = snapshot
         .repo
@@ -732,7 +927,7 @@ pub fn commit(snapshot: &Snapshot, message: &str, identity: &super::GitConfig) -
         email: identity.email.clone().into(),
         time: gix::date::Time::now_utc(),
     };
-    let parents = if snapshot.repo.head()?.is_unborn() {
+    let parents = if head_is_unborn(snapshot)? {
         None
     } else {
         Some(super::history::resolve_commit(snapshot, "HEAD")?.id)
@@ -806,8 +1001,40 @@ pub fn replace_worktree(snapshot: &Snapshot, next: &Entries) -> Result<()> {
             continue;
         }
         let (mode, id) = *entry;
-        snapshot.stage_worktree_file(path, mode, &blob_contents(snapshot, id)?)?;
-        change.place.push(path.clone());
+        let contents = blob_contents(snapshot, id)?;
+        snapshot.stage_worktree_file(path, mode, &contents)?;
+        change.place.push(super::stage::StagedWorktreeFile::new(
+            path.clone(),
+            mode,
+            contents.len(),
+        ));
+    }
+    write_index(snapshot, next)?;
+    *pending = Some(change);
+    Ok(())
+}
+
+/// Stages the initial checkout for a fresh `Repository.clone` into a
+/// verified-empty directory. `next` must already have been validated by
+/// [`tree_entries`].
+pub fn checkout_fresh_worktree(snapshot: &Snapshot, next: &Entries) -> Result<()> {
+    let mut pending = snapshot
+        .pending_worktree
+        .try_borrow_mut()
+        .map_err(|_| invariant_trap("git: pending worktree already borrowed"))?;
+    let mut change = super::stage::WorktreeChange {
+        remove: Vec::new(),
+        place: Vec::with_capacity(next.len()),
+    };
+    for (path, &(mode, id)) in next {
+        snapshot.check_cancelled()?;
+        let contents = blob_contents(snapshot, id)?;
+        snapshot.stage_worktree_file(path, mode, &contents)?;
+        change.place.push(super::stage::StagedWorktreeFile::new(
+            path.clone(),
+            mode,
+            contents.len(),
+        ));
     }
     write_index(snapshot, next)?;
     *pending = Some(change);
@@ -948,7 +1175,7 @@ impl IgnoreBudget {
             source,
             Some(std::path::Path::new("")),
             Default::default(),
-        );
+        )?;
         Ok(())
     }
 }
@@ -987,7 +1214,7 @@ mod tests {
         for contents in ["first", "second"] {
             snapshot.dir.write("file", contents).unwrap();
             add(&snapshot, &["file".into()]).unwrap();
-            ids.push(commit(&snapshot, contents, &identity).unwrap());
+            ids.push(commit(&snapshot, contents, false, &identity).unwrap());
         }
         let first = log(&snapshot, &json!({"limit":1})).unwrap();
         assert_eq!(first["commits"][0]["id"], ids[1]);
