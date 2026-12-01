@@ -1,0 +1,138 @@
+//! `submilli usage …` — the anonymous daily usage count: whether it is on and
+//! what turns it off, turning it off or on for this install, and the event it
+//! sends. None of these commands sends the count.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use clap::Subcommand;
+use submilli_shared::usage::{self, OptOut, Setting};
+
+/// The command `show` prints the event for. Every command sends its own name.
+const SHOWN_COMMAND: &str = "run";
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(subcommand)]
+    cmd: Option<UsageCmd>,
+}
+
+#[derive(Subcommand)]
+enum UsageCmd {
+    /// Show whether the count is on, what turns it off, the install id, and
+    /// the file that keeps them (the default).
+    Status,
+    /// Turn the count off for this install and forget its install id.
+    Off,
+    /// Turn the count back on. The variables that turn it off still do.
+    On,
+    /// Print the event a command sends, without sending anything.
+    Show,
+}
+
+impl Args {
+    /// The command path telemetry counts this invocation under.
+    pub fn label(&self) -> &'static str {
+        match self.cmd {
+            None | Some(UsageCmd::Status) => "usage.status",
+            Some(UsageCmd::Off) => "usage.off",
+            Some(UsageCmd::On) => "usage.on",
+            Some(UsageCmd::Show) => "usage.show",
+        }
+    }
+}
+
+pub fn execute(args: Args) -> Result<ExitCode> {
+    let state_dir = submilli_build::default_data_root();
+    let result = match args.cmd.unwrap_or(UsageCmd::Status) {
+        UsageCmd::Status => Ok(status(&state_dir)),
+        UsageCmd::Off => turn_off(&state_dir),
+        UsageCmd::On => turn_on(&state_dir),
+        UsageCmd::Show => show(&state_dir),
+    };
+    match result {
+        Ok(output) => {
+            println!("{output}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            Ok(ExitCode::from(1))
+        }
+    }
+}
+
+fn status(state_dir: &Path) -> String {
+    let status = usage::cli_status(state_dir);
+    let mut lines = Vec::new();
+    if status.off.is_empty() {
+        lines.push("usage count: on".to_owned());
+    } else {
+        lines.push("usage count: off".to_owned());
+        lines.extend(
+            status
+                .off
+                .iter()
+                .map(|reason| format!("  {}", why(*reason))),
+        );
+    }
+    let install_id = match (&status.install_id, status.off.is_empty()) {
+        (Some(id), _) => id.as_str(),
+        (None, true) => "none yet, made by the first command counted",
+        (None, false) => "none",
+    };
+    lines.push(format!("install id: {install_id}"));
+    lines.push(format!("state file: {}", status.state_file.display()));
+    lines.push(format!("details: {}", usage::DOCS_URL));
+    lines.join("\n")
+}
+
+fn turn_off(state_dir: &Path) -> Result<String> {
+    let path = usage::set_cli_setting(state_dir, Setting::Off)
+        .with_context(|| format!("cannot save the setting in {}", state_dir.display()))?;
+    Ok(format!(
+        "✓ turned the usage count off, saved in {}",
+        path.display()
+    ))
+}
+
+fn turn_on(state_dir: &Path) -> Result<String> {
+    usage::set_cli_setting(state_dir, Setting::On)
+        .with_context(|| format!("cannot save the setting in {}", state_dir.display()))?;
+    let mut message = "✓ turned the usage count on".to_owned();
+    let off = usage::cli_status(state_dir).off;
+    if !off.is_empty() {
+        let reasons: Vec<String> = off.into_iter().map(why).collect();
+        message.push_str(&format!(", but it stays off: {}", reasons.join("; ")));
+    }
+    Ok(message)
+}
+
+/// The event on standard output, so it can be piped, and what it means on
+/// standard error.
+fn show(state_dir: &Path) -> Result<String> {
+    let event =
+        usage::cli_event_json(state_dir, SHOWN_COMMAND).context("cannot build the usage event")?;
+    let status = usage::cli_status(state_dir);
+    eprintln!(
+        "The event `submilli {SHOWN_COMMAND}` sends when the day's count is due. Other commands send their own name as `command`. Nothing was sent."
+    );
+    if status.install_id.is_none() {
+        eprintln!("This install has no id yet, so `distinct_id` is a new one that is not kept.");
+    }
+    if !status.off.is_empty() {
+        eprintln!("The count is off, so nothing is sent. See `submilli usage status`.");
+    }
+    Ok(event)
+}
+
+fn why(reason: OptOut) -> String {
+    match reason {
+        OptOut::Setting => "turned off with `submilli usage off`".to_owned(),
+        OptOut::SubmilliUsage => "SUBMILLI_USAGE turns it off".to_owned(),
+        OptOut::DoNotTrack => "DO_NOT_TRACK is set".to_owned(),
+        OptOut::Ci(variable) => format!("{variable} is set, so this is a CI run"),
+        OptOut::NoKey => "this build has no usage key (builds from source have none)".to_owned(),
+    }
+}

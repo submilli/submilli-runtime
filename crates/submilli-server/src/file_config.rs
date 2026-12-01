@@ -19,9 +19,10 @@
 //! `values.yaml`, a PaaS dashboard) loses without warning to a mounted
 //! ConfigMap.
 //!
-//! Three pre-existing variables deliberately sit outside this ladder:
+//! Four pre-existing variables deliberately sit outside this ladder:
 //! `SUBMILLI_HOME` only feeds *defaults*, `SUBMILLI_TELEMETRY` has veto
-//! semantics, and `SUBMILLI_MCP_ALLOWED_HOSTS` is additive.
+//! semantics, `SUBMILLI_MCP_ALLOWED_HOSTS` is additive, and `SUBMILLI_USAGE`
+//! can only turn the usage count off, as the config file's `usage` can.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,7 @@ use submilli_server::{
 };
 use submilli_shared::github::GithubToken;
 use submilli_shared::secret_store::check_key;
+use submilli_shared::usage::Setting;
 
 use crate::Cli;
 
@@ -209,6 +211,11 @@ pub struct FileConfig {
     /// thing the report could carry, so it is a separate opt-in. Same rules as
     /// `telemetry`; `SUBMILLI_TELEMETRY_INCLUDE_SOURCE` can also opt in.
     pub telemetry_include_source: Option<bool>,
+    /// The anonymous daily usage count, on by default in release builds.
+    /// `false` turns it off for this server before it writes, prints, or
+    /// sends anything. `SUBMILLI_USAGE=0`, `DO_NOT_TRACK=1`, and CI turn it
+    /// off too, and no source turns it back on over another's off.
+    pub usage: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -520,6 +527,7 @@ pub(crate) fn resolve(cli: Cli) -> Result<Resolved> {
                 .as_deref(),
             file.telemetry_include_source,
         );
+    let usage = usage_setting(file.usage);
     let shutdown_grace = shutdown_grace(&cli, &file, &env)?;
     let (addr, config) = merge(cli, file, env)?;
     Ok(Resolved {
@@ -527,6 +535,7 @@ pub(crate) fn resolve(cli: Cli) -> Result<Resolved> {
         config,
         telemetry,
         telemetry_include_source,
+        usage,
         shutdown_grace,
         log_file,
     })
@@ -648,6 +657,9 @@ pub(crate) struct Resolved {
     /// Whether telemetry error reports carry the failed program's source.
     /// Always `false` when `telemetry` is.
     pub telemetry_include_source: bool,
+    /// The server's own usage-count setting. The variables that also turn
+    /// the count off are read where it is sent.
+    pub usage: Setting,
     pub shutdown_grace: Duration,
 }
 
@@ -1098,6 +1110,17 @@ fn combine_telemetry(env_setting: Option<&str>, file_setting: Option<bool>) -> b
             "1" | "true" | "yes" | "on"
         ),
         None => file_setting == Some(true),
+    }
+}
+
+/// Only `false` in the file turns the usage count off here. `SUBMILLI_USAGE`
+/// and the other opt-outs are read with the CLI's, by the code that sends it,
+/// and nothing turns it back on over them.
+fn usage_setting(file_setting: Option<bool>) -> Setting {
+    if file_setting == Some(false) {
+        Setting::Off
+    } else {
+        Setting::On
     }
 }
 
@@ -1718,6 +1741,17 @@ network:
             assert!(!combine_telemetry(Some(value), None));
             assert!(!combine_telemetry(Some(value), Some(true)));
         }
+    }
+
+    #[test]
+    fn the_usage_setting_turns_the_count_off_only_when_false() {
+        let cfg: FileConfig = serde_yml::from_str("usage: false\n").unwrap();
+        assert_eq!(cfg.usage, Some(false));
+        assert_eq!(usage_setting(cfg.usage), Setting::Off);
+        let cfg: FileConfig = serde_yml::from_str("usage: true\n").unwrap();
+        assert_eq!(usage_setting(cfg.usage), Setting::On);
+        assert!(FileConfig::default().usage.is_none());
+        assert_eq!(usage_setting(None), Setting::On);
     }
 
     #[test]

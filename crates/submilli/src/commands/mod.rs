@@ -16,6 +16,7 @@ pub mod secret;
 pub mod server;
 pub mod skill;
 pub mod upgrade;
+pub mod usage;
 
 /// The front end the CLI compiles scripts with.
 pub(crate) fn front_end() -> &'static dyn interpreter::FrontEnd {

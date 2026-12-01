@@ -355,7 +355,10 @@ fn main() -> Result<()> {
     // Read before `resolve` takes the flags: no config field carries it.
     let create_volume_dir = cli.create_volume_dir;
     let mut resolved = file_config::resolve(cli)?;
-    submilli_shared::usage::report_server(&submilli_server::config::default_server_root());
+    submilli_shared::usage::report_server(
+        &submilli_server::config::default_server_root(),
+        resolved.usage,
+    );
 
     // Init before the async runtime starts so the guard binds the Sentry hub for
     // every worker thread the runtime spawns. Skipped when telemetry is disabled

@@ -1,13 +1,13 @@
 ---
 title: "Server settings"
-description: "Every submilli-server setting with its config-file key, flag, and SUBMILLI_* variable, the precedence between them, and the tokens, directories, secret store, volumes, outbound network block, limits, telemetry, health, logs, audit trail, and shutdown they control."
+description: "Every submilli-server setting with its config-file key, flag, and SUBMILLI_* variable, the precedence between them, and the tokens, directories, secret store, volumes, outbound network block, limits, telemetry, usage count, health, logs, audit trail, and shutdown they control."
 slug: reference/server-settings
 sidebar:
   order: 9
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "4fd25e80ab03421f894c3b86542d20fe0ebdb0bedfb35538f511df59df9175d0"
+  contentHash: "7d92b282888ce11d94a187b35776703663b5e1f4fd8465a3ebb1bc23837ba0e3"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -78,6 +78,7 @@ flat names listed. A dash means the form doesn't exist.
 | — | — | `SUBMILLI_DENY_WARNINGS` | `1` or unset | unset | Refuse every Package install that has a code warning, whatever the caller asks. |
 | `telemetry` | — | `SUBMILLI_TELEMETRY` | boolean | `false` | Report to the Submilli maintainers. See [`telemetry`](#telemetry). |
 | `telemetry_include_source` | — | `SUBMILLI_TELEMETRY_INCLUDE_SOURCE` | boolean | `false` | Attach failed programs' source to reports. |
+| `usage` | — | `SUBMILLI_USAGE` | boolean | `true` | Send the anonymous daily usage count. The variable turns it off with `0`, `false`, `no`, or `off` and ignores other values. See [`usage`](#usage). |
 | `logging.file` | `--log-file` | `SUBMILLI_LOG_FILE` | path | standard output | Append server logs to a file. See [Logs](#logs). |
 | `logging.audit.enabled` | — | — | boolean | `true` | Write audit records. See [Audit trail](#audit-trail). |
 | `logging.audit.file` | — | — | path | the log's output | Append audit records to a file of their own. |
@@ -100,8 +101,8 @@ When sources disagree, the most specific wins:
 Some settings add up instead. The `network` grants and `mcp_allowed_hosts`
 combine across every source, and `allow_unauthenticated` is on when any
 source turns it on. For `telemetry`, `false` in the file wins over the
-variable. `SUBMILLI_HOME` moves the base of every default path
-(`~/.submilli` when unset).
+variable. For `usage`, any source that turns it off wins. `SUBMILLI_HOME`
+moves the base of every default path (`~/.submilli` when unset).
 
 ## Value formats
 
@@ -333,13 +334,35 @@ Off by default. When on, the server reports to the Submilli maintainers:
 | The failed program's source and its full error, including the backtrace or the diagnostics that quote its lines | `telemetry` and `telemetry_include_source` are both on |
 | Client IP addresses, request headers, the hosts of programs' outbound calls | Never |
 
-Separately from `telemetry`, a release build of the server sends an
-anonymous usage count when it starts and on each later day it runs, at most
-once a day: its version, OS, and architecture, and the short names of the
-clients it served, such as `submilli` for the Python SDK, under a random id
-kept in `~/.submilli/server/usage.json` (`SUBMILLI_HOME` moves its base).
-`SUBMILLI_USAGE=0` or `DO_NOT_TRACK=1` turns it off, and it is never sent in
-CI. [Usage data](/docs/reference/cli#usage-data) lists exactly what is sent.
+`telemetry` doesn't control the anonymous usage count. [`usage`](#usage)
+does.
+
+## `usage`
+
+On by default. A release build of the server sends an anonymous usage
+count when it starts and on each later UTC day it runs: its version, OS, and
+CPU architecture, and the short names of the clients whose requests it
+accepted, such as `submilli` for the Python SDK. It sends them under a
+random install id kept in `$SUBMILLI_HOME/server/usage.json`, which also
+holds the client names until they are sent. The first time, the server
+prints one line about it to standard error.
+
+These turn it off, and no source turns it back on over another:
+
+- `usage: false` in the config file.
+- `SUBMILLI_USAGE` set to `0`, `false`, `no`, or `off`.
+- `DO_NOT_TRACK` set to any value other than `0`, `false`, `no`, or `off`.
+- A CI variable, such as `CI` set to a value other than `false` or `0`,
+  or `GITHUB_ACTIONS`.
+
+```yaml title="server.yaml (fragment)"
+usage: false
+```
+
+While the count is off, the server writes no `usage.json`, prints nothing
+about it, and sends nothing. `submilli usage off` turns off only the CLI's
+count. [Usage data](/docs/reference/usage-data) lists each field the server
+sends, where it goes, and what it never carries.
 
 ## Health and status
 

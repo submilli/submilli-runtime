@@ -37,6 +37,9 @@ enum Cmd {
     Skill(commands::skill::SkillCmd),
     /// Replace this executable with the latest published release.
     Upgrade(commands::upgrade::Args),
+    /// Show, turn off, or turn on the anonymous daily usage count, or print
+    /// the event it sends.
+    Usage(commands::usage::Args),
     /// Author a blueprint file locally (scaffold, edit).
     #[command(subcommand)]
     Blueprint(commands::blueprint::BlueprintCmd),
@@ -73,10 +76,9 @@ fn main() -> anyhow::Result<ExitCode> {
         commands::skill::warn_if_outdated();
     }
     record_invocation(&cli.cmd);
-    submilli_shared::usage::report_cli(
-        command_name(&cli.cmd),
-        &submilli_build::default_data_root(),
-    );
+    if let Some(command) = command_name(&cli.cmd) {
+        submilli_shared::usage::report_cli(command, &submilli_build::default_data_root());
+    }
     // Compilation recurses with program nesting and needs the interpreter's
     // documented stack; the main thread's size is platform-dependent.
     std::thread::Builder::new()
@@ -99,6 +101,7 @@ fn execute(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Builtins(args) => commands::builtins::execute(args),
         Cmd::Skill(cmd) => commands::skill::execute(cmd),
         Cmd::Upgrade(args) => commands::upgrade::execute(args),
+        Cmd::Usage(args) => commands::usage::execute(args),
         Cmd::Blueprint(cmd) => commands::blueprint::execute(cmd),
         Cmd::Secret(cmd) => commands::secret::execute(cmd),
         Cmd::Mcp(cmd) => commands::mcp::execute(cmd),
@@ -109,8 +112,9 @@ fn execute(cmd: Cmd) -> anyhow::Result<ExitCode> {
 }
 
 /// The top-level subcommand, the only part of a command the usage count sends.
-fn command_name(cmd: &Cmd) -> &'static str {
-    match cmd {
+/// `None` for `usage`, which never sends the count it shows and changes.
+fn command_name(cmd: &Cmd) -> Option<&'static str> {
+    Some(match cmd {
         Cmd::Run(_) => "run",
         Cmd::Check(_) => "check",
         Cmd::Build(_) => "build",
@@ -120,13 +124,14 @@ fn command_name(cmd: &Cmd) -> &'static str {
         Cmd::Builtins(_) => "builtins",
         Cmd::Skill(_) => "skill",
         Cmd::Upgrade(_) => "upgrade",
+        Cmd::Usage(_) => return None,
         Cmd::Blueprint(_) => "blueprint",
         Cmd::Secret(_) => "secret",
         Cmd::Mcp(_) => "mcp",
         Cmd::Github(_) => "github",
         Cmd::Server(_) => "server",
         Cmd::Playground(_) => "playground",
-    }
+    })
 }
 
 /// One counter per CLI invocation, tagged with the (static) command path and the
@@ -152,6 +157,7 @@ fn invocation_attrs(cmd: &Cmd) -> (&'static str, Vec<(&'static str, bool)>) {
         Cmd::Builtins(a) => ("builtins", a.metric_flags()),
         Cmd::Skill(_) => ("skill", Vec::new()),
         Cmd::Upgrade(_) => ("upgrade", Vec::new()),
+        Cmd::Usage(args) => (args.label(), Vec::new()),
         Cmd::Blueprint(sub) => (blueprint_label(sub), Vec::new()),
         Cmd::Secret(sub) => (secret_label(sub), Vec::new()),
         Cmd::Mcp(sub) => (mcp_label(sub), Vec::new()),

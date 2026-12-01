@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "b34dde8e32755ab9732849596e7ed39c8201c1931cc794c78bd30c7538ce3d31"
+  contentHash: "24e0fd16af742d20a184edd9e49d75258da9e94b3d9da36f99521ee6c06adcd6"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -19,7 +19,7 @@ mcp auth-status`, generated from the binary's `--help`.
 
 ## Command tree
 
-`submilli` has fourteen top-level commands. Local commands run on this
+`submilli` has fifteen top-level commands. Local commands run on this
 machine and need no server. Server commands send HTTP requests to a
 running `submilli-server`.
 
@@ -34,6 +34,7 @@ running `submilli-server`.
 | `builtins` | List the language built-ins, or print the declarations of named ones | Local |
 | `skill` | Install, check, and update the coding-assistant skill | Local, and `sync` fetches releases |
 | `upgrade` | Replace `submilli` and `submilli-server` with a published release | Local, fetches releases |
+| `usage` | Show, turn off, or turn on the anonymous usage count, and print the event it sends | Local |
 | `blueprint` | Create and edit a local `blueprint.yaml` | Local |
 | `secret` | Manage the local secret store | Local |
 | `mcp` | Authenticate a Blueprint's OAuth MCP servers into the local secret store | Local, contacts the MCP server's OAuth host |
@@ -140,7 +141,7 @@ empty, otherwise under `~/.submilli`.
 | `github_token` | The stored GitHub token. Owner-only (`0600`) | `github authenticate`, and removed by `github deauthenticate` |
 | `skill-release.json` | The cached result of the daily skill-release check | `skill sync` |
 | `cli-release.json` | The cached result of the daily CLI-release check | `skill sync` |
-| `usage.json` | The random install id and the last day the [usage count](#usage-data) was sent | Every command, unless the count is off |
+| `usage.json` | The [usage count](#usage-data)'s random install id and the last day it was sent, or `{"usage":"off"}` after `usage off` | Every command except `usage`, unless the count is off. `usage off` writes the off setting and `usage on` removes it |
 | `server/` | A local `submilli-server`'s own state. The CLI never reads or writes it | `submilli-server` |
 
 The secret store is not encrypted. A separate `secrets/` and `server/`
@@ -149,43 +150,25 @@ apart.
 
 ## Usage data
 
-Release builds of `submilli` and `submilli-server` send an anonymous usage
-count, at most once a day (UTC) per installation, so the maintainers can tell
-how many installations are in use. The first time, the command prints one line
-about it to standard error. The CLI sends the count when it runs a command.
-The server sends it when it starts and, while it runs, on each later day. The
-count is one `runtime_active` event sent to PostHog, and it holds only these
-properties:
+Release builds of `submilli` send an anonymous usage count, at most once a
+day (UTC) per installation: the version, the OS and CPU architecture, and
+the top-level command name, such as `run`, under a random install id kept
+in `usage.json`. The first count prints one line about it to standard
+error. The count never carries arguments, flags, paths, or code.
 
-| Property | Value |
+| Command | Does |
 | --- | --- |
-| `version` | The Submilli version, such as `0.6.4` |
-| `os`, `arch` | The operating system and CPU architecture, such as `linux` and `x86_64` |
-| `binary` | `cli` or `server` |
-| `command` | The `submilli` subcommand, such as `run`, without its arguments or flags. CLI only |
-| `clients` | The clients whose requests the server accepted since its previous count, by short name, sorted: `submilli` (the Python SDK), `@submilli/sdk`, `langchain-submilli`, `openai-agents-submilli`, `@submilli/ai-sdk`, `@submilli/mastra`, `claude-agent-sdk`, `submilli-cli`, or `other`. The name comes from the request's `User-Agent`, which is never sent itself. Server only |
-| `first_run` | `true` until a count has been sent from this installation |
-| `schema_version` | `1` |
+| `submilli usage`, `submilli usage status` | Shows whether the count is on, each reason it is off, the install id, and the state file |
+| `submilli usage off` | Turns the count off for this installation and forgets its install id |
+| `submilli usage on` | Removes the setting `usage off` saved |
+| `submilli usage show` | Prints the event the CLI sends, without sending it |
 
-It is sent under a random id kept in `usage.json` in the state directory
-(`server/usage.json` for the server, which also keeps the client names
-until they are sent). The id is not derived from the
-machine, the user, a path, or a network address. The event asks PostHog
-not to look up a location from the IP address (`$geoip_disable`) and not to
-build a person profile (`$process_person_profile`). Sending runs in the
-background with a 2-second limit. It never delays or fails a command and
-prints no errors.
-
-Nothing is sent, and no `usage.json` is written, when any of these hold:
-
-- `SUBMILLI_USAGE` is `0`, `false`, `no`, or `off`.
-- `DO_NOT_TRACK` is set to any value other than `0`, `false`, `no`, or `off`.
-- `CI` is set to any value other than `false` or `0`, or another CI
-  variable is set, such as `GITHUB_ACTIONS`, `GITLAB_CI`, or `BUILDKITE`.
-- The build carries no usage key, as in a build from source.
-
-`SUBMILLI_TELEMETRY` is separate and stays off by default: it controls crash
-reports and per-command counters, not this count.
+`SUBMILLI_USAGE=0`, `DO_NOT_TRACK=1`, and CI turn the count off too, and a
+build from source sends nothing. `SUBMILLI_TELEMETRY` controls crash
+reports and per-command counters, which are separate from this count and
+off by default. [Usage data](/docs/reference/usage-data) lists each field
+of the event, when it is sent, what it never carries, where it goes, and
+each way to turn it off.
 
 ## Package projects (`submilli build`)
 
@@ -808,6 +791,70 @@ Options:
       --version <TAG>  Release tag to install (for example v0.2.0). Defaults to the latest release
       --check          Report the latest release without installing it; exit 1 if it is newer
   -h, --help           Print help
+```
+
+## `submilli usage`
+
+```text
+Show, turn off, or turn on the anonymous daily usage count, or print the event it sends
+
+Usage: submilli usage [COMMAND]
+
+Commands:
+  status  Show whether the count is on, what turns it off, the install id, and the file that keeps
+          them (the default)
+  off     Turn the count off for this install and forget its install id
+  on      Turn the count back on. The variables that turn it off still do
+  show    Print the event a command sends, without sending anything
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+### `submilli usage status`
+
+```text
+Show whether the count is on, what turns it off, the install id, and the file that keeps them (the
+default)
+
+Usage: submilli usage status
+
+Options:
+  -h, --help  Print help
+```
+
+### `submilli usage off`
+
+```text
+Turn the count off for this install and forget its install id
+
+Usage: submilli usage off
+
+Options:
+  -h, --help  Print help
+```
+
+### `submilli usage on`
+
+```text
+Turn the count back on. The variables that turn it off still do
+
+Usage: submilli usage on
+
+Options:
+  -h, --help  Print help
+```
+
+### `submilli usage show`
+
+```text
+Print the event a command sends, without sending anything
+
+Usage: submilli usage show
+
+Options:
+  -h, --help  Print help
 ```
 
 ## `submilli blueprint`
