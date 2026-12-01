@@ -116,7 +116,7 @@ ENTRYPOINT ["/usr/local/bin/submilli-server"]
 #
 # Everything else repeats `runtime`, so keep the two in step: same uid, state
 # directory, environment, port, health check and entrypoint.
-FROM debian:13-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS render
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS render
 
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
