@@ -1,3 +1,4 @@
+import * as filmIdentityHelpers from '../src/lib/film-identity.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -7,21 +8,27 @@ import { attributionFor, mergeAttribution, safeUrl } from '../src/lib/analytics-
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function browser({ consent, optedOut = false, search = '', session = new Map(), hostname = 'submilli.ai', storageFailure = false, attribution, cookieStore = { value: '' }, readyState = 'complete', sdkFailure = false, deferSdk = false, idleCallback = true } = {}) {
+async function browser({ consent, optedOut = false, search = '', session = new Map(), hostname = 'submilli.ai', storageFailure = false, attribution, cookieStore = { value: '' }, readyState = 'complete', sdkFailure = false, deferSdk = false, idleCallback = true, fragment = '', exchange, previousId } = {}) {
   const storage = new Map(consent ? [['submilli.analytics-consent.v1', consent]] : []);
   if (attribution) storage.set('submilli.attribution.v1', JSON.stringify(attribution));
   const events = [], times = [], listeners = {}, buttons = {};
-  const location = { href: `https://${hostname}/docs/${search}`, pathname: '/docs/', search, host: hostname, hostname };
+  const actions = [];
+  const location = { hash: fragment, href: `https://${hostname}/docs/${search}${fragment}`, pathname: '/docs/', search, host: hostname, hostname };
   const storageApi = values => ({ getItem: key => { if (storageFailure) throw new Error('blocked'); return values.get(key) ?? null; }, setItem: (key, value) => { if (storageFailure) throw new Error('blocked'); values.set(key, value); }, removeItem: key => values.delete(key) });
   let options, initCount = 0, stopped = 0, sdkLoads = 0;
   const posthog = {
-    init(_key, value) { options = value; initCount++; },
+    init(_key, value) { options = value; initCount++; actions.push(['init', value]); },
+    get_distinct_id: () => previousId ?? 'anonymous',
+    get_property: key => key === '$user_id' ? previousId : undefined,
+    identify: id => actions.push(['identify', id]),
+    reset: value => actions.push(['reset', value]),
+    set_config: value => actions.push(['set_config', value]),
     has_opted_out_capturing: () => optedOut,
     opt_in_capturing() { optedOut = false; },
     opt_out_capturing() { optedOut = true; },
     stopSessionRecording() { stopped++; },
-    register() {},
-    capture(event, properties, captureOptions) { events.push(options.before_send({ event, properties })); times.push(captureOptions?.timestamp); },
+    register(value) { actions.push(['register', value]); },
+    capture(event, properties, captureOptions) { actions.push(['capture', event]); events.push(options.before_send({ event, properties })); times.push(captureOptions?.timestamp); },
   };
   class Element { closest() { return this; } }
   const document = {
@@ -45,10 +52,13 @@ async function browser({ consent, optedOut = false, search = '', session = new M
   let deliverSdk;
   const delivered = deferSdk ? new Promise(resolve => { deliverSdk = resolve; }) : undefined;
   const __loadPosthog = async () => { sdkLoads++; await delivered; if (sdkFailure) throw new Error('blocked'); return { default: posthog }; };
-  const context = { __loadPosthog, attributionFor, mergeAttribution, safeUrl, location, document, window, localStorage: storageApi(storage), sessionStorage: storageApi(session), URL, URLSearchParams, Element };
+  const context = { ...filmIdentityHelpers, __loadPosthog, attributionFor, mergeAttribution, safeUrl, location, document, window, localStorage: storageApi(storage), sessionStorage: storageApi(session), URL, URLSearchParams, Element };
+  context.fetch = (...args) => { actions.push(['exchange', ...args]); return exchange(...args); };
+  context.history = { state: null, replaceState(_state, _title, path) { actions.push(['scrub']); location.href = new URL(path, location.href).href; location.hash = ''; } };
+  vm.runInNewContext(readFileSync(new URL('../src/lib/film-grant-head.js', import.meta.url), 'utf8'), context);
   vm.runInNewContext(js, context);
   await settle();
-  return { events, times, buttons, listeners, timers, location, storage, deliverSdk, capture: context.capture, get options() { return options; }, get stopped() { return stopped; }, get initCount() { return initCount; }, get sdkLoads() { return sdkLoads; }, click(cta, analyticsLocation, analyticsIntegration) { const target = new Element(); target.href = 'https://calendar.google.com/book?private=value'; target.dataset = { analyticsCta: cta, analyticsLocation, analyticsIntegration }; listeners.click({ target }); } };
+  return { actions, events, times, buttons, listeners, timers, location, storage, deliverSdk, capture: context.capture, get options() { return options; }, get stopped() { return stopped; }, get initCount() { return initCount; }, get sdkLoads() { return sdkLoads; }, click(cta, analyticsLocation, analyticsIntegration) { const target = new Element(); target.href = 'https://calendar.google.com/book?private=value'; target.dataset = { analyticsCta: cta, analyticsLocation, analyticsIntegration }; listeners.click({ target }); } };
 }
 
 test('default tracking deduplicates route notification and emits next route', async () => {
@@ -354,4 +364,80 @@ test('the SDK stays out of the initial script bundle', () => {
   const source = readFileSync(new URL('../src/lib/analytics-client.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /^import (?!type ).*from 'posthog-js';/m);
   assert.match(source, /await import\('posthog-js'\)/);
+});
+
+const grant = 'X'.repeat(43);
+const recipient = 'e7d587a7-8afd-4214-b17a-70f1393c6bad';
+const prior = '35caf3b2-06d1-4c8e-8ceb-b640d9ebc125';
+const validRecipient = async () => Response.json({ recipient_id: recipient, attribution_source: 'recipient_link' });
+const filmBrowser = async options => {
+  const h = await browser(options);
+  return { calls: h.actions, url: h.location.href };
+};
+
+test('redeems the scrubbed grant before SDK setup and identifies before pageview or replay', async () => {
+  const { calls, url } = await filmBrowser({fragment: '#_smi='+grant, exchange: validRecipient});
+  const order = calls.map(c => c[0]);
+  assert.deepEqual(order.slice(0,3), ['scrub','exchange','init']);
+  assert.ok(!url.includes(grant));
+  const [, endpoint, request] = calls[1];
+  assert.equal(endpoint, 'https://submilli-video-links.ehud696555.chatgpt.site/identity/exchange');
+  assert.equal(request.credentials, 'omit');
+  assert.equal(request.referrerPolicy, 'no-referrer');
+  assert.deepEqual(JSON.parse(request.body), { grant, audience: 'https://submilli.ai' });
+  assert.ok(calls.find(c => c[0] === 'init').at(-1).disable_session_recording);
+  assert.ok(order.indexOf('identify') < order.indexOf('set_config'));
+  assert.ok(order.indexOf('identify') < order.indexOf('capture'));
+  assert.ok(!order.includes('reset'));
+  assert.equal(calls.find(c => c[0] === 'identify')[1], recipient);
+  assert.ok(!JSON.stringify(calls.filter(c => c[0] !== 'exchange')).includes(grant));
+});
+
+test('recipient switch resets the identified browser before identifying the next recipient', async () => {
+  const { calls } = await filmBrowser({fragment: '#_smi='+grant, previousId:prior, exchange:validRecipient});
+  const names = calls.map(c=>c[0]);
+  assert.ok(names.indexOf('reset') >= 0 && names.indexOf('reset') < names.indexOf('identify'));
+  assert.equal(calls.find(c=>c[0] === 'reset')[1], true);
+});
+
+test('failed, empty, and malformed handoffs suppress all SDK capture; a reload resets stale identity', async () => {
+  const tab = new Map();
+  for (const fragment of ['#_smi=', '#_smi=wrong', '#_smi='+grant]) {
+    const v = await filmBrowser({fragment, session:tab, previousId:prior, exchange: async () => new Response(null,{status:403})});
+    assert.equal(v.calls[0][0],'scrub');
+    assert.ok(!v.url.includes('_smi'));
+    assert.equal(v.calls.some(c=>c[0] === 'init'), false);
+  }
+  const v = await filmBrowser({session:tab, previousId:prior});
+  const names = v.calls.map(c=>c[0]);
+  assert.ok(names.indexOf('reset') >= 0 && names.indexOf('reset') < names.indexOf('capture'));
+  assert.equal(names.includes('exchange'),false);
+});
+
+test('the handoff is scrubbed even when the reader opts out; no exchange, SDK, or pageview', async () => {
+  const v = await filmBrowser({fragment:'#_smi='+grant, consent:'denied', exchange:validRecipient});
+  assert.deepEqual(v.calls.map(c=>c[0]), ['scrub']);
+});
+
+
+test('a grant pasted on the current route starts a clean document before the running router handles it', () => {
+  let onHash, next, stopped = false;
+  const location = new URL('https://submilli.ai/docs/');
+  location.replace = value => { next = new URL(value); };
+  const context = { URL, location, sessionStorage: new Map(),
+    history: { replaceState(_state, _title, value) { location.href = new URL(value, location.href).href; } },
+    window: { addEventListener(name, fn, capture) { if (name === 'hashchange' && capture) onHash = fn; } },
+  };
+  const bootstrap = readFileSync(new URL('../src/lib/film-grant-head.js', import.meta.url), 'utf8');
+  vm.runInNewContext(bootstrap, context);
+  location.hash = '_smi=' + grant;
+  onHash({ stopImmediatePropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.equal(location.hash, '');
+  assert.equal(next.search, '?_smi_reload=1');
+  assert.equal(next.hash, '#_smi=' + grant);
+  location.href = next.href;
+  vm.runInNewContext(bootstrap, context);
+  assert.equal(location.hash + location.search, '');
+  assert.equal(context.window.__submilliFilmGrant, grant);
 });

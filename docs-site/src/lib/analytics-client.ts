@@ -1,3 +1,4 @@
+import { takeFilmGrant, pendingFilmHandoff, sdkConsentDenied, exchangeFilmGrant, applyFilmIdentity, type FilmIdentity } from './film-identity';
 import type { PostHog } from 'posthog-js';
 import { attributionFor, mergeAttribution, safeUrl } from './analytics-utils';
 
@@ -6,6 +7,10 @@ const host = import.meta.env.PUBLIC_POSTHOG_HOST;
 const consentKey = 'submilli.analytics-consent.v1';
 const consentCookie = 'submilli_analytics_consent';
 const attributionKey = 'submilli.attribution.v1';
+const filmGrant = takeFilmGrant(window);
+const recoverIdentity = filmGrant === undefined && pendingFilmHandoff(() => sessionStorage);
+let filmIdentity: FilmIdentity | null = null;
+let filmExchange: Promise<FilmIdentity | null> | undefined;
 let active = false;
 // Set once the SDK has loaded and initialized.
 let posthog: PostHog | undefined;
@@ -194,7 +199,7 @@ async function loadSdk(apiKey: string, apiHost: string) {
 		save_campaign_params: false,
 		capture_pageview: false,
 		capture_pageleave: false,
-		disable_session_recording: location.hostname !== 'submilli.ai' || isTest,
+		disable_session_recording: Boolean(filmIdentity) || recoverIdentity || location.hostname !== 'submilli.ai' || isTest,
 		enable_recording_console_log: false,
 		capture_exceptions: false,
 		session_recording: {
@@ -209,10 +214,12 @@ async function loadSdk(apiKey: string, apiHost: string) {
 		},
 		disable_surveys: true,
 		advanced_disable_feature_flags: true,
+		...(Boolean(filmIdentity) || recoverIdentity ? { advanced_disable_flags: true } : {}),
 		person_profiles: 'identified_only',
 		persistence: 'localStorage',
 		before_send(event) {
 			if (!event) return event;
+		  if ((filmGrant !== undefined || recoverIdentity) && !active && event.event !== '$identify') return null;
 			event.properties.is_test = isTest;
 			for (const field of ['$current_url', '$referrer']) {
 				if (event.properties[field]) event.properties[field] = safeUrl(event.properties[field]);
@@ -232,6 +239,10 @@ function activate(startedAt: Date) {
 		// While the SDK was opted out, an "Allow" pressed here does not reach back.
 		queued = queued.filter(held => !held.beforeAllow);
 	}
+	if (filmIdentity || recoverIdentity) {
+		applyFilmIdentity(posthog, filmIdentity, () => sessionStorage);
+		posthog.set_config({ disable_session_recording: false, advanced_disable_flags: false });
+	}
 	active = true;
 	const attribution = recordAttribution();
 	posthog.register({ first_touch: attribution.first, latest_touch: attribution.latest });
@@ -244,6 +255,12 @@ async function start() {
 	loading = true;
 	const startedAt = new Date();
 	try {
+		if (filmGrant !== undefined) {
+			if (!filmGrant || hasDeclined() || sdkConsentDenied(key, () => localStorage, () => document.cookie)) return;
+			filmExchange ??= exchangeFilmGrant(filmGrant, fetch);
+			filmIdentity = await filmExchange;
+			if (!filmIdentity || hasDeclined() || sdkConsentDenied(key, () => localStorage, () => document.cookie)) return;
+		}
 		// Saved before the download, so a visit that ends early keeps its campaign source.
 		recordAttribution();
 		if (!posthog) {
