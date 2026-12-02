@@ -1,0 +1,18 @@
+[
+  {
+    "film": "submilli-overview-light",
+    "filmId": "submilli-overview",
+    "theme": "light",
+    "title": "Submilli — How it works",
+    "revision": 21,
+    "videoId": "submilli-overview-light-cut21",
+    "releaseId": "2b4a68d1a2c55820f386d65bdb8af3e1e70aa6d8e57cf358f7c5b9412773e55f",
+    "fingerprint": "2b4a68d1a2c55820f386d65bdb8af3e1e70aa6d8e57cf358f7c5b9412773e55f",
+    "durationSeconds": 264.2,
+    "media": "/assets/2b4a68d1a2c55820f386d65bdb8af3e1e70aa6d8e57cf358f7c5b9412773e55f.mp4",
+    "poster": "/assets/be22805f4fd04b0fda0e24cc7e0c058e38bfb172bb562a7a8fccee945161e608.jpg",
+    "captions": "/assets/47d02d62ee6e26fe6623d30a06d2fd3c6f609af140033ede947a95a0cdb4eadd.vtt",
+    "transcript": "/assets/8cdf62a35d0219f4589a7a9f968d736ba387d7d00b200a51cee6aa0683b0a23c.txt",
+    "publishedAt": "2026-12-02T14:42:17Z"
+  }
+]

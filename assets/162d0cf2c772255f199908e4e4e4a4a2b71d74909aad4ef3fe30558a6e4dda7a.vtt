@@ -1,0 +1,90 @@
+WEBVTT
+
+00:00:01.300 --> 00:00:05.499
+Most agents cost roughly the same on
+their hundredth run as on their first.
+
+00:00:05.841 --> 00:00:08.097
+A Submilli agent learns from every run,
+
+00:00:08.396 --> 00:00:11.739
+and its cost falls until the work runs
+as pure code.
+
+00:00:12.436 --> 00:00:13.739
+This is Submilli:
+
+00:00:14.015 --> 00:00:16.852
+the enterprise platform for
+self-improving agents.
+
+00:00:17.585 --> 00:00:21.888
+Today, a typical agent pays its model to
+rethink every step.
+
+00:00:22.551 --> 00:00:25.051
+Two runs of the same task can differ.
+
+00:00:25.724 --> 00:00:28.682
+On Submilli, the model writes a small
+program,
+
+00:00:28.820 --> 00:00:30.816
+and the tool calls run as code.
+
+00:00:31.351 --> 00:00:33.579
+The whole task can take one turn.
+
+00:00:34.483 --> 00:00:36.151
+On the AppWorld benchmark,
+
+00:00:36.198 --> 00:00:40.616
+a smaller model on Submilli passed more
+tasks than a larger model without it,
+
+00:00:40.831 --> 00:00:42.887
+and was twenty-nine times cheaper.
+
+00:00:43.495 --> 00:00:45.717
+Here is how a Submilli agent learns.
+
+00:00:46.000 --> 00:00:50.078
+It spots repeated steps and turns them
+into reusable functions.
+
+00:00:50.644 --> 00:00:55.818
+A person approves each one. Matching
+tasks then run as deterministic code,
+
+00:00:56.039 --> 00:00:58.126
+with no call to the agent's model.
+
+00:00:58.734 --> 00:01:01.182
+All of this comes with enterprise
+security.
+
+00:01:01.824 --> 00:01:03.684
+To run agents in production,
+
+00:01:03.822 --> 00:01:07.559
+teams stitch many products together. On
+Submilli,
+
+00:01:07.711 --> 00:01:09.895
+it is one platform that you control.
+
+00:01:10.654 --> 00:01:13.523
+Submilli can also work with your
+existing harness,
+
+00:01:13.651 --> 00:01:16.031
+by running your agents' tool calls and
+code.
+
+00:01:16.415 --> 00:01:20.685
+Either way, every action passes one
+gate, under your rules.
+
+00:01:21.499 --> 00:01:25.579
+Submilli: the enterprise platform for
+self-improving agents.

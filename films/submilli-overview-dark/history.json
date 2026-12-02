@@ -1,0 +1,18 @@
+[
+  {
+    "film": "submilli-overview-dark",
+    "filmId": "submilli-overview",
+    "theme": "dark",
+    "title": "Submilli — How it works",
+    "revision": 21,
+    "videoId": "submilli-overview-dark-cut21",
+    "releaseId": "97c34b187b4e021938a6134bdfe83bb08ba26fdbc158c5d2d44cf6dc19e98aaf",
+    "fingerprint": "97c34b187b4e021938a6134bdfe83bb08ba26fdbc158c5d2d44cf6dc19e98aaf",
+    "durationSeconds": 264.2,
+    "media": "/assets/97c34b187b4e021938a6134bdfe83bb08ba26fdbc158c5d2d44cf6dc19e98aaf.mp4",
+    "poster": "/assets/5ecd4bf9035e582368a1d7c83725b31c49547ca17a7e3e41f8502cec77469248.jpg",
+    "captions": "/assets/47d02d62ee6e26fe6623d30a06d2fd3c6f609af140033ede947a95a0cdb4eadd.vtt",
+    "transcript": "/assets/8cdf62a35d0219f4589a7a9f968d736ba387d7d00b200a51cee6aa0683b0a23c.txt",
+    "publishedAt": "2026-12-02T14:42:17Z"
+  }
+]
