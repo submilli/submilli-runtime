@@ -240,7 +240,9 @@ function activate(startedAt: Date) {
 		queued = queued.filter(held => !held.beforeAllow);
 	}
 	if (filmIdentity || recoverIdentity) {
-		applyFilmIdentity(posthog, filmIdentity, () => sessionStorage);
+		if (applyFilmIdentity(posthog, filmIdentity, () => sessionStorage)) {
+		  try { localStorage.removeItem(attributionKey); } catch {}
+		}
 		posthog.set_config({ disable_session_recording: false, advanced_disable_flags: false });
 	}
 	active = true;
@@ -262,7 +264,7 @@ async function start() {
 			if (!filmIdentity || hasDeclined() || sdkConsentDenied(key, () => localStorage, () => document.cookie)) return;
 		}
 		// Saved before the download, so a visit that ends early keeps its campaign source.
-		recordAttribution();
+		if (!filmIdentity && !recoverIdentity) recordAttribution();
 		if (!posthog) {
 			// The SDK is the largest script on a docs page. Fetch it after the page
 			// has loaded so it does not compete with the text, styles, and fonts.

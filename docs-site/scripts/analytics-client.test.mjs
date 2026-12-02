@@ -394,10 +394,12 @@ test('redeems the scrubbed grant before SDK setup and identifies before pageview
 });
 
 test('recipient switch resets the identified browser before identifying the next recipient', async () => {
-  const { calls } = await filmBrowser({fragment: '#_smi='+grant, previousId:prior, exchange:validRecipient});
+  const campaign = { first: { utm_source: 'prior_campaign' }, latest: { utm_source: 'prior_campaign' } };
+  const { calls } = await filmBrowser({fragment: '#_smi='+grant, previousId:prior, attribution:campaign, exchange:validRecipient});
   const names = calls.map(c=>c[0]);
   assert.ok(names.indexOf('reset') >= 0 && names.indexOf('reset') < names.indexOf('identify'));
   assert.equal(calls.find(c=>c[0] === 'reset')[1], true);
+  assert.ok(!JSON.stringify(calls.filter(c=>c[0] === 'register')).includes('prior_campaign'));
 });
 
 test('failed, empty, and malformed handoffs suppress all SDK capture; a reload resets stale identity', async () => {

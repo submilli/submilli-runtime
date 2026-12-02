@@ -46,10 +46,12 @@ export function applyFilmIdentity(sdk: PostHog, identity: FilmIdentity | null, t
   // A reload following an interrupted or rejected exchange starts a fresh anonymous visit.
   // Credit for a forwarded film link belongs to its intended recipient.
   const identified = sdk.get_property('$user_state') === 'identified' || Boolean(sdk.get_property('$user_id'));
-  if (!identity || (identified && sdk.get_distinct_id() !== identity.recipient_id)) sdk.reset(true);
+  const reset = !identity || (identified && sdk.get_distinct_id() !== identity.recipient_id);
+  if (reset) sdk.reset(true);
   if (identity) {
     sdk.identify(identity.recipient_id);
     sdk.register({ attribution_source: identity.attribution_source });
   }
   try { tab().removeItem(pendingKey); } catch {}
+  return reset;
 }
