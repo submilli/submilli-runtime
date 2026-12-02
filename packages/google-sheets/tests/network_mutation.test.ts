@@ -2,6 +2,7 @@ import { patch } from "submilli:http";
 import * as secrets from "submilli:secrets";
 import { label } from "submilli:test";
 import {
+    addComment,
     appendValues,
     batchClearValues,
     batchGetValues,
@@ -9,13 +10,18 @@ import {
     batchUpdateValues,
     clearValues,
     createSpreadsheet,
+    deleteComment,
+    deleteCommentReply,
     findCells,
+    getCommentLocation,
     getSheet,
     getSpreadsheet,
     getValues,
+    replyToComment,
     SheetUpdate,
     toMarkdown,
     toRecords,
+    updateCommentPost,
     updateValues,
 } from "@submilli/google-sheets";
 
@@ -128,7 +134,53 @@ function main(): void {
         const notesSheetId = batchRes.replies[2].kind === "addSheet" ? batchRes.replies[2].properties.sheetId : -1;
         assert(notesSheetId >= 0, "new tab sheetId");
 
-        // 4. Clear values + delete temp tab + readback with grid data.
+        // 4. Native cell-anchored comment: add, readback + anchor location, reply/resolve, delete.
+        const createdComment = addComment(
+            spreadsheetId,
+            { sheetId: dealsSheetId, rowIndex: 1, columnIndex: 2 },
+            "Live anchored comment check",
+        );
+        assert(createdComment.commentId.length > 0, "created comment has commentId");
+        assert(createdComment.anchorId.length > 0, "created comment has non-empty anchorId");
+
+        const withComments = getSpreadsheet(spreadsheetId, { includeComments: true });
+        assert(withComments !== null, "re-read spreadsheet with comments");
+        if (withComments !== null) {
+            const matched = withComments.comments.find((c) => c.commentId === createdComment.commentId);
+            assert(matched !== undefined, "created comment appears in spreadsheet.comments");
+            if (matched !== undefined) {
+                assert(
+                    matched.location !== undefined
+                        && matched.location.sheetId === dealsSheetId
+                        && matched.location.a1 === "Deals!C2",
+                    "comment.location pre-populated on live anchor",
+                );
+                const loc = getCommentLocation(withComments, matched);
+                assert(loc !== null && loc.sheetId === dealsSheetId && loc.a1 === "Deals!C2", "getCommentLocation resolves live anchor");
+            }
+        }
+        updateCommentPost(spreadsheetId, createdComment.commentId, createdComment.headPost.postId, "Edited live cell comment check");
+        const tempReply = replyToComment(spreadsheetId, createdComment.commentId, { content: "Temporary reply" });
+        assert(tempReply.postId.length > 0, "temporary comment reply created");
+        deleteCommentReply(spreadsheetId, createdComment.commentId, tempReply.postId);
+        const afterEdit = getSpreadsheet(spreadsheetId, { includeComments: true });
+        assert(afterEdit !== null, "re-read spreadsheet after comment post update");
+        if (afterEdit !== null) {
+            const editedThread = afterEdit.comments.find((c) => c.commentId === createdComment.commentId);
+            assert(editedThread !== undefined && editedThread.headPost.content === "Edited live cell comment check", "edited head post persisted");
+            if (editedThread !== undefined) {
+                const deletedTempReply = editedThread.replies.find((r) => r.postId === tempReply.postId);
+                assert(
+                    deletedTempReply === undefined || deletedTempReply.deleted === true,
+                    "deleted reply removed or marked deleted",
+                );
+            }
+        }
+        const reply = replyToComment(spreadsheetId, createdComment.commentId, { content: "Verified", commentAction: "RESOLVE" });
+        assert(reply.postId.length > 0, "comment reply created");
+        deleteComment(spreadsheetId, createdComment.commentId);
+
+        // 5. Clear values + delete temp tab + readback with grid data.
         const cleared = clearValues(spreadsheetId, "Deals!B4");
         assert(cleared.clearedRange.length > 0, "clearValues succeeded");
         const batchCleared = batchClearValues(spreadsheetId, ["Deals!B4"]);

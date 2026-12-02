@@ -1,16 +1,18 @@
 ---
 import { DOCS_MEETING_URL } from '../lib/contact-links';
+import { invitationFor } from '../lib/docs-invitation';
 
 const { entry } = Astro.locals.starlightRoute;
+const { integration, headline } = invitationFor(entry.id);
 const endpoint = import.meta.env.PUBLIC_CONTACT_ENDPOINT;
 const eligible = Boolean(endpoint) && entry.id !== '404' && !entry.data.sidebar.hidden
 	&& !Astro.url.pathname.startsWith('/docs/videos/embed/');
 ---
 
-{eligible && <aside class="docs-invitation" data-docs-invitation data-endpoint={endpoint} hidden aria-label="Stay in touch">
+{eligible && <aside class="docs-invitation" data-docs-invitation data-endpoint={endpoint} data-integration={integration} hidden aria-label="Stay in touch">
 	<button class="docs-invitation__dismiss" type="button" data-invitation-dismiss aria-label="Dismiss invitation">×</button>
 	<div class="docs-invitation__copy">
-		<strong>Building with Submilli?</strong>
+		<strong>{headline}</strong>
 		<span>Tell us what you’re working on.</span>
 	</div>
 	<form>
@@ -18,13 +20,14 @@ const eligible = Boolean(endpoint) && entry.id !== '404' && !entry.data.sidebar.
 		<input id="docs-invitation-email" type="email" autocomplete="email" placeholder="you@example.com" required />
 		<button type="submit" data-invitation-submit>Let’s chat</button>
 	</form>
-	<a class="docs-invitation__meeting" data-analytics-cta="meeting" data-analytics-location="docs-invitation" href={DOCS_MEETING_URL} target="_blank" rel="noopener">Prefer a quick call? <span>Book a time <span aria-hidden="true">→</span></span></a>
+	<a class="docs-invitation__meeting" data-analytics-cta="meeting" data-analytics-location="docs-invitation" data-analytics-integration={integration} href={DOCS_MEETING_URL} target="_blank" rel="noopener">Prefer a quick call? <span>Book a time <span aria-hidden="true">→</span></span></a>
 	<p class="docs-invitation__message" data-invitation-message role="status" aria-live="polite"></p>
 </aside>}
 
 {eligible && <script>
+	import { capture } from '../lib/analytics-client';
 	import { startDocsInvitation } from '../lib/docs-invitation-client';
-	startDocsInvitation();
+	startDocsInvitation(capture);
 </script>}
 
 <style>

@@ -86,7 +86,7 @@ const host = {
 };
 
 async function loadPackage() {
-    const modules = ['errors', 'types', 'parse', 'request', 'helpers', 'blocks', 'lib'];
+    const modules = ['errors', 'types', 'helpers', 'parse', 'request', 'blocks', 'lib'];
     const sources = await Promise.all(
         modules.map((name) => readFile(new URL(`../src/${name}.ts`, import.meta.url), 'utf8')),
     );
@@ -915,6 +915,7 @@ test('getDocument includeComments auto-sets SUGGESTIONS_INLINE and parses commen
     assert.equal(doc.comments[0].commentId, 'c-1');
     assert.equal(doc.comments[0].plainTextQuote, 'overdue risk items');
     assert.equal(doc.comments[0].replies[0].commentAction, 'RESOLVE');
+    assert.deepEqual(doc.comments[0].ranges, [{ startIndex: 1, endIndex: 19, segmentId: undefined, tabId: 't.0' }]);
     assert.equal(doc.suggestions.length, 1);
     assert.equal(doc.suggestions[0].suggestionId, 'suggest.1');
     const ranges = docs.getCommentRanges(doc, doc.comments[0]);
@@ -1132,7 +1133,189 @@ test('addComment, replyToComment, comment/suggestion batchUpdate, and writeMode 
     assert.equal(nested.comments[0].replies.length, 1);
     assert.equal(nested.comments[0].replies[0].postId, 'p-r');
     assert.deepEqual(
+        nested.comments[0].ranges,
+        [{ startIndex: 3, endIndex: 9, segmentId: undefined, tabId: 't.child' }],
+    );
+    assert.deepEqual(
         docs.getCommentRanges(nested, nested.comments[0]),
         [{ startIndex: 3, endIndex: 9, segmentId: undefined, tabId: 't.child' }],
     );
+});
+
+test('updateCommentPost, deleteCommentReply, deleteComment helpers encode requests and enforce capabilities', () => {
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        commentUpdateState: 'ALL_SAVED',
+        replies: [{}],
+    }));
+    docs.updateCommentPost(
+        'https://docs.google.com/document/d/doc1/edit',
+        'c-1',
+        'p-head',
+        'Edited first post',
+        { requiredRevisionId: 'rev-1' },
+    );
+    assert.deepEqual(checks[0], { capability: 'submilli/google-docs.updateCommentPost', context: { documentId: 'doc1' } });
+    assert.deepEqual(requests[0].body, {
+        requests: [{ updateCommentPost: { commentId: 'c-1', postId: 'p-head', content: 'Edited first post' } }],
+        writeControl: { requiredRevisionId: 'rev-1' },
+    });
+
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        commentUpdateState: 'ALL_SAVED',
+        replies: [{}],
+    }));
+    docs.deleteCommentReply('doc1', 'c-1', 'p-reply', { targetRevisionId: 'rev-2' });
+    assert.deepEqual(checks[0], { capability: 'submilli/google-docs.deleteCommentReply', context: { documentId: 'doc1' } });
+    assert.deepEqual(requests[0].body, {
+        requests: [{ deleteCommentReply: { commentId: 'c-1', postId: 'p-reply' } }],
+        writeControl: { targetRevisionId: 'rev-2' },
+    });
+
+    reset();
+    on('POST', 'documents/doc1:batchUpdate', reply(200, {
+        documentId: 'doc1',
+        commentUpdateState: 'ALL_SAVED',
+        replies: [{}],
+    }));
+    docs.deleteComment('doc1', 'c-1', { requiredRevisionId: 'rev-3' });
+    assert.deepEqual(checks[0], { capability: 'submilli/google-docs.deleteComment', context: { documentId: 'doc1' } });
+    assert.deepEqual(requests[0].body, {
+        requests: [{ deleteComment: { commentId: 'c-1' } }],
+        writeControl: { requiredRevisionId: 'rev-3' },
+    });
+
+    // Revision-control conflict is rejected before any HTTP request
+    reset();
+    assert.throws(
+        () => docs.deleteComment('doc1', 'c-1', { requiredRevisionId: 'rev-1', targetRevisionId: 'rev-2' }),
+        (e) => e instanceof docs.DocsError && e.code === 'invalid_input',
+    );
+    assert.equal(requests.length, 0);
+
+    // ALL_FAILED_UNKNOWN_REASON surfaces DocsError("comment_failed") across all three helpers
+    for (const invoke of [
+        () => docs.updateCommentPost('doc1', 'c-1', 'p-head', 'Edited'),
+        () => docs.deleteCommentReply('doc1', 'c-1', 'p-reply'),
+        () => docs.deleteComment('doc1', 'c-1'),
+    ]) {
+        reset();
+        on('POST', 'documents/doc1:batchUpdate', reply(200, {
+            documentId: 'doc1',
+            commentUpdateState: 'ALL_FAILED_UNKNOWN_REASON',
+            replies: [{}],
+        }));
+        assert.throws(invoke, (e) => e instanceof docs.DocsError && e.code === 'comment_failed');
+    }
+
+    // Unanchored, dangling anchorId, and empty-ranges anchor all leave comment.ranges undefined
+    reset();
+    on('GET', /^documents\/doc1\?/, reply(200, {
+        documentId: 'doc1',
+        title: 'Edge Anchors',
+        commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED',
+        tabs: [
+            {
+                tabProperties: { tabId: 't.0', title: 'Main', index: 0, nestingLevel: 0 },
+                documentTab: {
+                    body: { content: [] },
+                    commentAnchors: {
+                        'kix.empty': { anchorId: 'kix.empty', ranges: [] },
+                    },
+                },
+            },
+        ],
+        comments: [
+            {
+                commentId: 'c-unanchored',
+                anchorId: '',
+                plainTextQuote: '',
+                status: 'OPEN',
+                headPost: { postId: 'p-1', content: 'Drive comment', contentHtml: 'Drive comment', author: { displayName: 'A' } },
+                replies: [],
+            },
+            {
+                commentId: 'c-dangling',
+                anchorId: 'kix.missing',
+                plainTextQuote: '',
+                status: 'OPEN',
+                headPost: { postId: 'p-2', content: 'Dangling', contentHtml: 'Dangling', author: { displayName: 'A' } },
+                replies: [],
+            },
+            {
+                commentId: 'c-empty-ranges',
+                anchorId: 'kix.empty',
+                plainTextQuote: '',
+                status: 'OPEN',
+                headPost: { postId: 'p-3', content: 'Empty ranges', contentHtml: 'Empty ranges', author: { displayName: 'A' } },
+                replies: [],
+            },
+        ],
+    }));
+    const edgeDoc = docs.getDocument('doc1', { includeComments: true });
+    assert.equal(edgeDoc.comments[0].ranges, undefined);
+    assert.equal(edgeDoc.comments[1].ranges, undefined);
+    assert.equal(edgeDoc.comments[2].ranges, undefined);
+
+    // Multi-tab anchor accumulation follows pre-order traversal and does not alias commentAnchors or sibling comments
+    reset();
+    on('GET', /^documents\/doc1\?/, reply(200, {
+        documentId: 'doc1',
+        title: 'Shared Multi-Tab Anchor',
+        commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED',
+        tabs: [
+            {
+                tabProperties: { tabId: 't.0', title: 'Parent', index: 0, nestingLevel: 0 },
+                documentTab: {
+                    body: { content: [] },
+                    commentAnchors: {
+                        'kix.shared': { anchorId: 'kix.shared', ranges: [{ startIndex: 1, endIndex: 4 }] },
+                    },
+                },
+                childTabs: [
+                    {
+                        tabProperties: { tabId: 't.child', title: 'Child', index: 0, nestingLevel: 1, parentTabId: 't.0' },
+                        documentTab: {
+                            body: { content: [] },
+                            commentAnchors: {
+                                'kix.shared': { anchorId: 'kix.shared', ranges: [{ startIndex: 10, endIndex: 15 }] },
+                            },
+                        },
+                    },
+                ],
+            },
+        ],
+        comments: [
+            {
+                commentId: 'c-a',
+                anchorId: 'kix.shared',
+                plainTextQuote: 'a',
+                status: 'OPEN',
+                headPost: { postId: 'p-a', content: 'First', contentHtml: 'First', author: { displayName: 'A' } },
+                replies: [],
+            },
+            {
+                commentId: 'c-b',
+                anchorId: 'kix.shared',
+                plainTextQuote: 'b',
+                status: 'OPEN',
+                headPost: { postId: 'p-b', content: 'Second', contentHtml: 'Second', author: { displayName: 'B' } },
+                replies: [],
+            },
+        ],
+    }));
+    const sharedDoc = docs.getDocument('doc1', { includeComments: true });
+    const expectedSharedRanges = [
+        { startIndex: 1, endIndex: 4, segmentId: undefined, tabId: 't.0' },
+        { startIndex: 10, endIndex: 15, segmentId: undefined, tabId: 't.child' },
+    ];
+    assert.deepEqual(sharedDoc.comments[0].ranges, expectedSharedRanges);
+    assert.deepEqual(sharedDoc.comments[1].ranges, expectedSharedRanges);
+    assert.deepEqual(docs.getCommentRanges(sharedDoc, 'kix.shared'), expectedSharedRanges);
+    sharedDoc.comments[0].ranges[0].endIndex = 999;
+    assert.equal(sharedDoc.comments[1].ranges[0].endIndex, 4);
+    assert.equal(sharedDoc.tabs[0].documentTab.commentAnchors.get('kix.shared').ranges[0].endIndex, 4);
 });

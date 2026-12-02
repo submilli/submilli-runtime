@@ -191,6 +191,10 @@ pub struct ServerConfig {
     /// path and read on every install, so replacing the file rotates the
     /// token without a restart.
     pub github_token_file: Option<PathBuf>,
+    /// Send the anonymous daily usage count once the server listens, unless
+    /// the environment turns it off. Off by default: the `submilli-server`
+    /// binary turns it on from its `usage` setting.
+    pub usage_count: bool,
 }
 
 pub use submilli_shared::OAuthProvider;

@@ -37,6 +37,9 @@ enum Cmd {
     Skill(commands::skill::SkillCmd),
     /// Replace this executable with the latest published release.
     Upgrade(commands::upgrade::Args),
+    /// Show, turn off, or turn on the anonymous daily usage count, or print
+    /// the event it sends.
+    Usage(commands::usage::Args),
     /// Author a blueprint file locally (scaffold, edit).
     #[command(subcommand)]
     Blueprint(commands::blueprint::BlueprintCmd),
@@ -73,13 +76,26 @@ fn main() -> anyhow::Result<ExitCode> {
         commands::skill::warn_if_outdated();
     }
     record_invocation(&cli.cmd);
-    // Compilation recurses with program nesting and needs the interpreter's
-    // documented stack; the main thread's size is platform-dependent.
-    std::thread::Builder::new()
+    let usage_send = command_name(&cli.cmd).and_then(submilli_shared::usage::report_cli);
+    let outcome = run_command(cli.cmd);
+    // A command that sent the day's usage event, first or again, gives the
+    // send up to 300 ms more to end. Every other command exits at once.
+    if let Some(sending) = usage_send {
+        sending.wait();
+    }
+    outcome
+}
+
+/// Runs the command on a thread of its own. Compilation recurses with program
+/// nesting and needs the interpreter's documented stack; the main thread's
+/// size is platform-dependent.
+fn run_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
+    let command = std::thread::Builder::new()
         .name("submilli-command".into())
         .stack_size(interpreter::compiler_limits::COMPILER_STACK_BYTES)
-        .spawn(move || execute(cli.cmd))
-        .map_err(|error| anyhow::anyhow!("cannot start the command thread: {error}"))?
+        .spawn(move || execute(cmd))
+        .map_err(|error| anyhow::anyhow!("cannot start the command thread: {error}"))?;
+    command
         .join()
         .map_err(|_| anyhow::anyhow!("the command thread panicked"))?
 }
@@ -95,6 +111,7 @@ fn execute(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Builtins(args) => commands::builtins::execute(args),
         Cmd::Skill(cmd) => commands::skill::execute(cmd),
         Cmd::Upgrade(args) => commands::upgrade::execute(args),
+        Cmd::Usage(args) => commands::usage::execute(args),
         Cmd::Blueprint(cmd) => commands::blueprint::execute(cmd),
         Cmd::Secret(cmd) => commands::secret::execute(cmd),
         Cmd::Mcp(cmd) => commands::mcp::execute(cmd),
@@ -102,6 +119,31 @@ fn execute(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Server(cmd) => commands::server::execute(cmd),
         Cmd::Playground(args) => commands::playground::execute(args),
     }
+}
+
+/// The top-level subcommand, the only part of a command the usage count sends.
+/// `None` for `usage`, which never sends the count it shows and changes, and
+/// for the playground's child, which the `start` that spawned it counted.
+fn command_name(cmd: &Cmd) -> Option<&'static str> {
+    Some(match cmd {
+        Cmd::Run(_) => "run",
+        Cmd::Check(_) => "check",
+        Cmd::Build(_) => "build",
+        Cmd::Install(_) => "install",
+        Cmd::Docs(_) => "docs",
+        Cmd::Search(_) => "search",
+        Cmd::Builtins(_) => "builtins",
+        Cmd::Skill(_) => "skill",
+        Cmd::Upgrade(_) => "upgrade",
+        Cmd::Usage(_) => return None,
+        Cmd::Blueprint(_) => "blueprint",
+        Cmd::Secret(_) => "secret",
+        Cmd::Mcp(_) => "mcp",
+        Cmd::Github(_) => "github",
+        Cmd::Server(_) => "server",
+        Cmd::Playground(args) if args.is_child() => return None,
+        Cmd::Playground(_) => "playground",
+    })
 }
 
 /// One counter per CLI invocation, tagged with the (static) command path and the
@@ -127,6 +169,7 @@ fn invocation_attrs(cmd: &Cmd) -> (&'static str, Vec<(&'static str, bool)>) {
         Cmd::Builtins(a) => ("builtins", a.metric_flags()),
         Cmd::Skill(_) => ("skill", Vec::new()),
         Cmd::Upgrade(_) => ("upgrade", Vec::new()),
+        Cmd::Usage(args) => (args.label(), Vec::new()),
         Cmd::Blueprint(sub) => (blueprint_label(sub), Vec::new()),
         Cmd::Secret(sub) => (secret_label(sub), Vec::new()),
         Cmd::Mcp(sub) => (mcp_label(sub), Vec::new()),
@@ -197,5 +240,43 @@ fn server_label(cmd: &commands::server::ServerCmd) -> &'static str {
         ServerCmd::Mcp(_) => "server.mcp",
         ServerCmd::Docs(_) => "server.docs",
         ServerCmd::Trust(_) => "server.trust",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command_name_of(args: &[&str]) -> Option<&'static str> {
+        let cli = Cli::try_parse_from(std::iter::once("submilli").chain(args.iter().copied()))
+            .expect("parse the command line");
+        command_name(&cli.cmd)
+    }
+
+    #[test]
+    fn the_usage_count_names_the_top_level_command_only() {
+        assert_eq!(command_name_of(&["check", "main.ts"]), Some("check"));
+        assert_eq!(
+            command_name_of(&["blueprint", "lint", "blueprint.yaml"]),
+            Some("blueprint")
+        );
+        assert_eq!(command_name_of(&["usage", "show"]), None);
+    }
+
+    /// `playground start` re-executes itself as `--child` to serve. Only the
+    /// start a person ran counts.
+    #[test]
+    fn only_the_playground_start_counts_never_its_child() {
+        assert_eq!(command_name_of(&["playground"]), Some("playground"));
+        assert_eq!(
+            command_name_of(&["playground", "start"]),
+            Some("playground")
+        );
+        assert_eq!(
+            command_name_of(&["playground", "start", "--foreground"]),
+            Some("playground")
+        );
+        assert_eq!(command_name_of(&["playground", "start", "--child"]), None);
+        assert_eq!(command_name_of(&["playground", "--child"]), None);
     }
 }

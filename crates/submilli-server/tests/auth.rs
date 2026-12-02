@@ -6,7 +6,7 @@ mod in_memory_config;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::http::header::{AUTHORIZATION, USER_AGENT, WWW_AUTHENTICATE};
 use axum::http::{Method, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -268,4 +268,42 @@ async fn a_server_without_tokens_admits_every_caller() {
         status(&router, Method::GET, "/v1/status", Some(USER)).await,
         StatusCode::OK
     );
+}
+
+/// The usage count names a request's client only once the guard admitted the
+/// request, so a probe, a scanner, or a refused token never counts.
+#[tokio::test]
+async fn only_admitted_requests_name_a_client_for_the_usage_count() {
+    let (router, _packages) = router();
+    // No other test here sends this product, so tests running alongside
+    // cannot add its name.
+    let client = "claude-agent-sdk";
+    let request = |path: &str, token: Option<&str>| {
+        let mut request = Request::builder()
+            .method(Method::GET)
+            .uri(path)
+            .header(USER_AGENT, format!("{client}/0.0.0"));
+        if let Some(token) = token {
+            request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        request.body(Body::empty()).expect("request")
+    };
+    let wrong = "wrong-token-0123456789abcdef0123456789";
+    for (path, token, refused) in [
+        ("/healthz", None, StatusCode::OK),
+        ("/v1/status", None, StatusCode::UNAUTHORIZED),
+        ("/v1/status", Some(wrong), StatusCode::UNAUTHORIZED),
+        ("/v1/status", Some(USER), StatusCode::FORBIDDEN),
+    ] {
+        let response = router.clone().oneshot(request(path, token)).await;
+        assert_eq!(response.expect("response").status(), refused, "{path}");
+        let noted = submilli_shared::usage::take_clients();
+        assert!(!noted.contains(client), "{path} {token:?}: {noted:?}");
+    }
+    let response = router
+        .clone()
+        .oneshot(request("/v1/status", Some(ADMIN)))
+        .await;
+    assert_eq!(response.expect("response").status(), StatusCode::OK);
+    assert!(submilli_shared::usage::take_clients().contains(client));
 }

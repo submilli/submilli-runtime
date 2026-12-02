@@ -19,9 +19,10 @@
 //! `values.yaml`, a PaaS dashboard) loses without warning to a mounted
 //! ConfigMap.
 //!
-//! Three pre-existing variables deliberately sit outside this ladder:
-//! `SUBMILLI_HOME` only feeds *defaults*, `SUBMILLI_TELEMETRY` has veto
-//! semantics, and `SUBMILLI_MCP_ALLOWED_HOSTS` is additive.
+//! Some variables deliberately sit outside this ladder: `SUBMILLI_HOME` only
+//! feeds *defaults*, `SUBMILLI_TELEMETRY` has veto semantics,
+//! `SUBMILLI_MCP_ALLOWED_HOSTS` is additive, and `SUBMILLI_USAGE` can only
+//! turn the usage count off, as the config file's `usage` can.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -209,6 +210,11 @@ pub struct FileConfig {
     /// thing the report could carry, so it is a separate opt-in. Same rules as
     /// `telemetry`; `SUBMILLI_TELEMETRY_INCLUDE_SOURCE` can also opt in.
     pub telemetry_include_source: Option<bool>,
+    /// The anonymous daily usage count, on by default in release builds.
+    /// `false` turns it off for this server before it writes, prints, or
+    /// sends anything. `SUBMILLI_USAGE=0`, `DO_NOT_TRACK=1`, and CI turn it
+    /// off too, and no source turns it back on over another's off.
+    pub usage: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1101,6 +1107,13 @@ fn combine_telemetry(env_setting: Option<&str>, file_setting: Option<bool>) -> b
     }
 }
 
+/// Only `false` in the file turns the usage count off here. `SUBMILLI_USAGE`
+/// and the other opt-outs are read with the CLI's, by the code that sends it,
+/// and nothing turns it back on over them.
+fn usage_count(file_setting: Option<bool>) -> bool {
+    file_setting != Some(false)
+}
+
 /// Merge of the CLI flags, environment, and parsed [`FileConfig`]. Split out
 /// from [`resolve`] so the precedence rules are unit-testable without reading
 /// the process environment — though not entirely without disk I/O, since the
@@ -1221,6 +1234,7 @@ fn merge(cli: Cli, file: FileConfig, env: EnvConfig) -> Result<(SocketAddr, Serv
         volumes: file.volumes,
         volume_root,
         github_token_file: file.github_token_file,
+        usage_count: usage_count(file.usage),
         ..ServerConfig::default()
     };
     Ok((addr, config))
@@ -1718,6 +1732,17 @@ network:
             assert!(!combine_telemetry(Some(value), None));
             assert!(!combine_telemetry(Some(value), Some(true)));
         }
+    }
+
+    #[test]
+    fn the_usage_setting_turns_the_count_off_only_when_false() {
+        let cfg: FileConfig = serde_yml::from_str("usage: false\n").unwrap();
+        assert_eq!(cfg.usage, Some(false));
+        assert!(!usage_count(cfg.usage));
+        let cfg: FileConfig = serde_yml::from_str("usage: true\n").unwrap();
+        assert!(usage_count(cfg.usage));
+        assert!(FileConfig::default().usage.is_none());
+        assert!(usage_count(None));
     }
 
     #[test]

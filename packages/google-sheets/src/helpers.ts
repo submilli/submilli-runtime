@@ -2,7 +2,11 @@ import { validationError } from "./errors";
 import {
     CellMatch,
     CellValue,
+    CommentAnchor,
+    CommentLocation,
+    CommentThread,
     FindCellsOptions,
+    GridRange,
     ParsedA1Range,
     Sheet,
     Spreadsheet,
@@ -36,6 +40,52 @@ export function getSheet(spreadsheet: Spreadsheet, titleOrId: string | number): 
         }
     }
     return null;
+}
+
+/**
+ * Resolve the anchored sheet, `GridRange`, and formatted A1 address for a
+ * spreadsheet comment thread (or raw `anchorId`) fetched with `includeComments: true`.
+ * Anchored threads returned by `getSpreadsheet(..., { includeComments: true })`
+ * also carry this value directly on `comment.location`.
+ * @param spreadsheet Spreadsheet returned by `getSpreadsheet(..., { includeComments: true })`.
+ * @param anchorIdOrComment Either a `CommentThread` or its `anchorId` string.
+ * @returns The resolved `CommentLocation`, or `null` when unanchored or not found.
+ */
+export function getCommentLocation(
+    spreadsheet: Spreadsheet,
+    anchorIdOrComment: string | CommentThread,
+): CommentLocation | null {
+    const anchorId = typeof anchorIdOrComment === "string" ? anchorIdOrComment : anchorIdOrComment.anchorId;
+    if (anchorId.length === 0) return null;
+    for (const sheet of spreadsheet.sheets) {
+        for (const anchor of sheet.commentAnchors) {
+            if (anchor.anchorId === anchorId) {
+                return buildCommentLocation(sheet, anchor);
+            }
+        }
+    }
+    return null;
+}
+
+// Package-internal helper shared with `parseSpreadsheet` (not re-exported from `lib.ts`).
+// Indexes sheet comment anchors once per spreadsheet parse (`O(anchors + comments)`).
+export function populateCommentLocations(sheets: Sheet[], comments: CommentThread[]): void {
+    if (comments.length === 0) return;
+    const byAnchorId = new Map<string, { sheet: Sheet; anchor: CommentAnchor }>();
+    for (const sheet of sheets) {
+        for (const anchor of sheet.commentAnchors) {
+            if (anchor.anchorId.length > 0 && !byAnchorId.has(anchor.anchorId)) {
+                byAnchorId.set(anchor.anchorId, { sheet: sheet, anchor: anchor });
+            }
+        }
+    }
+    for (const comment of comments) {
+        if (comment.anchorId.length === 0) continue;
+        const entry = byAnchorId.get(comment.anchorId);
+        if (entry !== undefined) {
+            comment.location = buildCommentLocation(entry.sheet, entry.anchor);
+        }
+    }
 }
 
 /**
@@ -418,6 +468,40 @@ export function findCells(values: CellValue[][], query: string, options: FindCel
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+function buildCommentLocation(sheet: Sheet, anchor: CommentAnchor): CommentLocation {
+    const sheetTitle = sheet.properties.title;
+    return {
+        anchorId: anchor.anchorId,
+        sheetId: sheet.properties.sheetId,
+        sheetTitle: sheetTitle,
+        range: cloneGridRange(anchor.range),
+        a1: formatAnchorA1(sheetTitle, anchor.range),
+    };
+}
+
+function cloneGridRange(range: GridRange): GridRange {
+    const out: GridRange = { sheetId: range.sheetId };
+    if (range.startRowIndex !== undefined) out.startRowIndex = range.startRowIndex;
+    if (range.endRowIndex !== undefined) out.endRowIndex = range.endRowIndex;
+    if (range.startColumnIndex !== undefined) out.startColumnIndex = range.startColumnIndex;
+    if (range.endColumnIndex !== undefined) out.endColumnIndex = range.endColumnIndex;
+    return out;
+}
+
+function formatAnchorA1(sheetTitle: string, range: GridRange): string {
+    try {
+        return formatA1({
+            sheetName: sheetTitle.length > 0 ? sheetTitle : undefined,
+            startRowIndex: range.startRowIndex,
+            endRowIndex: range.endRowIndex,
+            startColumnIndex: range.startColumnIndex,
+            endColumnIndex: range.endColumnIndex,
+        });
+    } catch (_err) {
+        return "";
+    }
+}
 
 function splitSheetPrefix(
     trimmed: string,

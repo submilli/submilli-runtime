@@ -22,7 +22,7 @@ WORKDIR="$(mktemp -d)"
 cleanup() {
     docker compose --env-file "$WORKDIR/.env" -p "$PROJECT" -f "$WORKDIR/compose.yaml" \
         -f "$WORKDIR/compose.override.yaml" -f "$WORKDIR/compose.store.yaml" \
-        down -v >/dev/null 2>&1 || true
+        -f "$WORKDIR/compose.no-usage.yaml" down -v >/dev/null 2>&1 || true
     rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
@@ -70,6 +70,10 @@ extract_fence "compose.override.yaml (fragment)" "$WORKDIR/tls-submilli.yaml"
 sed -i.bak 's#image: your-application#image: curlimages/curl:8.10.1#' \
     "$WORKDIR/compose.override.yaml"
 rm -f "$WORKDIR/compose.override.yaml.bak"
+# Submilli's own test runs stay out of the usage count. The container sees none
+# of the runner's CI variables, so the server is told directly.
+printf 'services:\n  submilli:\n    environment:\n      SUBMILLI_USAGE: "0"\n' \
+    >"$WORKDIR/compose.no-usage.yaml"
 
 ADMIN_TOKEN="$(openssl rand -hex 32)"
 APP_TOKEN="$(openssl rand -hex 32)"
@@ -81,7 +85,8 @@ head -c 32 /dev/urandom | base64 >"$WORKDIR/submilli-store-key"
 chmod 0444 "$WORKDIR/server.yaml" "$WORKDIR/app-token" "$WORKDIR/submilli-store-key"
 
 COMPOSE=(docker compose --env-file "$WORKDIR/.env" -p "$PROJECT" -f "$WORKDIR/compose.yaml" \
-    -f "$WORKDIR/compose.override.yaml" -f "$WORKDIR/compose.store.yaml")
+    -f "$WORKDIR/compose.override.yaml" -f "$WORKDIR/compose.store.yaml" \
+    -f "$WORKDIR/compose.no-usage.yaml")
 
 # Validate the merged files without emitting the resolved configuration, which
 # contains both bearer tokens by design.

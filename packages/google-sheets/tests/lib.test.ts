@@ -1,6 +1,7 @@
 import * as secrets from "submilli:secrets";
 import { label } from "submilli:test";
 import {
+    addComment,
     appendValues,
     batchClearValues,
     batchGetValues,
@@ -10,20 +11,25 @@ import {
     clearValues,
     columnToLetter,
     createSpreadsheet,
+    deleteComment,
+    deleteCommentReply,
     findCells,
     formatA1,
     fromRecords,
+    getCommentLocation,
     getSheet,
     getSpreadsheet,
     getValues,
     letterToColumn,
     parseA1,
+    replyToComment,
     SheetsError,
     SheetUpdate,
     Spreadsheet,
     toCsv,
     toMarkdown,
     toRecords,
+    updateCommentPost,
     updateValues,
 } from "@submilli/google-sheets";
 
@@ -134,6 +140,20 @@ function main(): void {
                 filterViews: [],
                 protectedRanges: [],
                 charts: [],
+                commentAnchors: [
+                    {
+                        anchorId: "anc-1",
+                        range: { sheetId: 0, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 2, endColumnIndex: 3 },
+                    },
+                    {
+                        anchorId: "anc-multi",
+                        range: { sheetId: 0, startRowIndex: 0, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: 2 },
+                    },
+                    {
+                        anchorId: "anc-bad-bounds",
+                        range: { sheetId: 0, startRowIndex: 5, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 1 },
+                    },
+                ],
             },
             {
                 properties: {
@@ -150,13 +170,92 @@ function main(): void {
                 filterViews: [],
                 protectedRanges: [],
                 charts: [],
+                commentAnchors: [],
+            },
+            {
+                properties: {
+                    sheetId: 99,
+                    title: "",
+                    index: 2,
+                    sheetType: "GRID",
+                    hidden: false,
+                    rightToLeft: false,
+                },
+                data: [],
+                merges: [],
+                conditionalFormats: [],
+                filterViews: [],
+                protectedRanges: [],
+                charts: [],
+                commentAnchors: [
+                    {
+                        anchorId: "anc-untitled-cell",
+                        range: { sheetId: 99, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 1 },
+                    },
+                    {
+                        anchorId: "anc-untitled-sheet",
+                        range: { sheetId: 99 },
+                    },
+                ],
             },
         ],
         namedRanges: [],
+        commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED",
+        comments: [
+            {
+                commentId: "c-1",
+                anchorId: "anc-1",
+                plainTextQuote: "42000",
+                status: "OPEN",
+                headPost: {
+                    postId: "p-1",
+                    content: "Check this total",
+                    contentHtml: "Check this total",
+                    author: { displayName: "Ada", anonymous: false, me: true },
+                    createTime: "2026-12-01T00:00:00Z",
+                    updateTime: "2026-12-01T00:00:00Z",
+                    deleted: false,
+                    fromImportedSpreadsheet: false,
+                    fromCopiedSpreadsheet: false,
+                },
+                replies: [],
+            },
+            {
+                commentId: "c-unanchored",
+                anchorId: "",
+                plainTextQuote: "",
+                status: "OPEN",
+                headPost: {
+                    postId: "p-2",
+                    content: "General note",
+                    contentHtml: "General note",
+                    author: { displayName: "Ada", anonymous: false, me: true },
+                    createTime: "2026-12-01T00:00:00Z",
+                    updateTime: "2026-12-01T00:00:00Z",
+                    deleted: false,
+                    fromImportedSpreadsheet: false,
+                    fromCopiedSpreadsheet: false,
+                },
+                replies: [],
+            },
+        ],
     };
     assert(getSheet(sampleSpreadsheet, "Deals")?.properties.sheetId === 0, "getSheet by title");
     assert(getSheet(sampleSpreadsheet, 42)?.properties.title === "Summary", "getSheet by numeric sheetId");
     assert(getSheet(sampleSpreadsheet, "Missing") === null, "getSheet returns null when absent");
+    const loc = getCommentLocation(sampleSpreadsheet, sampleSpreadsheet.comments[0]);
+    assert(loc !== null && loc.sheetId === 0 && loc.sheetTitle === "Deals" && loc.a1 === "Deals!C2", "getCommentLocation resolves sheet and A1 address");
+    const multiLoc = getCommentLocation(sampleSpreadsheet, "anc-multi");
+    assert(multiLoc !== null && multiLoc.a1 === "Deals!A1:B3", "getCommentLocation formats multi-cell ranges");
+    const untitledCellLoc = getCommentLocation(sampleSpreadsheet, "anc-untitled-cell");
+    assert(untitledCellLoc !== null && untitledCellLoc.sheetId === 99 && untitledCellLoc.a1 === "A1", "getCommentLocation formats untitled cell anchor without sheet prefix");
+    const untitledSheetLoc = getCommentLocation(sampleSpreadsheet, "anc-untitled-sheet");
+    assert(untitledSheetLoc !== null && untitledSheetLoc.a1 === "", "getCommentLocation returns empty a1 for untitled whole-sheet anchor");
+    const badBoundsLoc = getCommentLocation(sampleSpreadsheet, "anc-bad-bounds");
+    assert(badBoundsLoc !== null && badBoundsLoc.a1 === "", "getCommentLocation returns empty a1 for malformed range bounds");
+    assert(getCommentLocation(sampleSpreadsheet, sampleSpreadsheet.comments[1]) === null, "getCommentLocation returns null for unanchored CommentThread");
+    assert(getCommentLocation(sampleSpreadsheet, "missing") === null, "getCommentLocation returns null for unknown anchor");
+    assert(getCommentLocation(sampleSpreadsheet, "") === null, "getCommentLocation returns null for empty anchor");
 
     const grid: CellValue[][] = [
         [" Name ", "Amount", "Active", "Notes"],
@@ -361,6 +460,74 @@ function main(): void {
     assert(failure(() => { letterToColumn("ZZZZZZZZZZZZ"); }) === "invalid_input", "column overflow rejected");
     assert(failure(() => { columnToLetter(-1); }) === "invalid_input", "negative column index rejected");
     assert(failure(() => { columnToLetter(Number.MAX_SAFE_INTEGER); }) === "invalid_input", "MAX_SAFE_INTEGER column index overflow rejected");
+
+    label("native comment options and mutations validate client-side before network");
+    assert(failure(() => {
+        getSpreadsheet("ss1", { includeComments: true, commentsViewMode: "COMMENTS_VIEW_MODE_OMITTED" });
+    }) === "invalid_input", "includeComments: true conflicts with COMMENTS_VIEW_MODE_OMITTED");
+    assert(failure(() => {
+        getSpreadsheet("ss1", { includeComments: true, commentsViewMode: "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS" });
+    }) === "invalid_input", "includeComments: true conflicts with COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS");
+    assert(failure(() => {
+        getSpreadsheet("ss1", { includeComments: false, commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED" });
+    }) === "invalid_input", "includeComments: false conflicts with COMMENTS_VIEW_MODE_INCLUDED");
+    assert(failure(() => {
+        getSpreadsheet("ss1", { includeComments: false, commentsViewMode: "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS" });
+    }) === "invalid_input", "includeComments: false conflicts with COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS");
+    assert(failure(() => {
+        addComment("ss1", { sheetId: -1, rowIndex: 0, columnIndex: 0 }, "Check");
+    }) === "invalid_input", "addComment rejects negative sheetId");
+    assert(failure(() => {
+        addComment("ss1", { sheetId: 0, rowIndex: 0, columnIndex: 0 }, "   ");
+    }) === "invalid_input", "addComment rejects blank content");
+    assert(failure(() => {
+        addComment("ss1", { sheetId: 0, rowIndex: 0, columnIndex: 0 }, "🚀".repeat(513));
+    }) === "invalid_input", "addComment rejects content over 2048 UTF-8 bytes");
+    assert(failure(() => {
+        addComment("ss1", { sheetId: 0, rowIndex: 0, columnIndex: 0 }, "a".repeat(2045) + "🚀");
+    }) === "invalid_input", "addComment rejects 2049 UTF-8 bytes");
+    assert(failure(() => {
+        addComment("ss1", { sheetId: 0, rowIndex: 0, columnIndex: 0 }, "a".repeat(2046) + "\ud800");
+    }) === "invalid_input", "addComment counts lone surrogate as 3 UTF-8 bytes");
+    assert(failure(() => {
+        replyToComment("ss1", "   ", { content: "hi" });
+    }) === "invalid_input", "replyToComment rejects blank commentId");
+    assert(failure(() => {
+        replyToComment("ss1", "c-1", {});
+    }) === "invalid_input", "replyToComment requires content or commentAction");
+    assert(failure(() => {
+        replyToComment("ss1", "c-1", { commentAction: "RESOLVE", assigneeEmail: "a@example.com" });
+    }) === "invalid_input", "replyToComment rejects assigneeEmail combined with commentAction");
+    assert(failure(() => {
+        batchUpdate("ss1", [{ kind: "updateCommentPost", commentId: "c-1", postId: "   ", content: "updated" }]);
+    }) === "invalid_input", "updateCommentPost rejects blank postId");
+    assert(failure(() => {
+        updateCommentPost("ss1", "", "p-1", "updated");
+    }) === "invalid_input", "updateCommentPost helper rejects empty commentId");
+    assert(failure(() => {
+        updateCommentPost("ss1", "c-1", "", "updated");
+    }) === "invalid_input", "updateCommentPost helper rejects empty postId");
+    assert(failure(() => {
+        updateCommentPost("ss1", "c-1", "p-1", "   ");
+    }) === "invalid_input", "updateCommentPost helper rejects blank content");
+    assert(failure(() => {
+        updateCommentPost("ss1", "c-1", "p-1", "a".repeat(2045) + "🚀");
+    }) === "invalid_input", "updateCommentPost helper rejects content over 2048 UTF-8 bytes");
+    assert(failure(() => {
+        batchUpdate("ss1", [{ kind: "deleteComment", commentId: "" }]);
+    }) === "invalid_input", "deleteComment rejects empty commentId");
+    assert(failure(() => {
+        deleteComment("ss1", "   ");
+    }) === "invalid_input", "deleteComment helper rejects blank commentId");
+    assert(failure(() => {
+        batchUpdate("ss1", [{ kind: "deleteCommentReply", commentId: "c-1", postId: "" }]);
+    }) === "invalid_input", "deleteCommentReply rejects empty postId");
+    assert(failure(() => {
+        deleteCommentReply("ss1", "   ", "p-1");
+    }) === "invalid_input", "deleteCommentReply helper rejects blank commentId");
+    assert(failure(() => {
+        deleteCommentReply("ss1", "c-1", "   ");
+    }) === "invalid_input", "deleteCommentReply helper rejects blank postId");
 
     label("unbound access token is reported before any HTTP request");
     if (secrets.get("GOOGLE_ACCESS_TOKEN") === undefined) {

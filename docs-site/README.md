@@ -36,6 +36,37 @@ automated clients are excluded explicitly in `lychee.toml`.
 To run the fixture checks locally, install Lychee and set
 `LYCHEE_BIN=/path/to/lychee`, then run `npm run check:links:fixtures`.
 
+## Web vitals
+
+The `Web vitals` job in the `Documentation` workflow fails a pull request that
+crosses one of these budgets on the built site:
+
+| Check | Budget | Where |
+| --- | --- | --- |
+| Largest Contentful Paint | 2500 ms | `lighthouserc.json` |
+| Cumulative Layout Shift | 0.1 | `lighthouserc.json` |
+| Total Blocking Time | 200 ms | `lighthouserc.json` |
+| Script transferred per page | 60 KiB | `lighthouserc.json` |
+| Click to next paint (the lab stand-in for INP) | 200 ms | `scripts/check-interaction-latency.mjs` |
+
+Page load is measured by Lighthouse on a simulated phone and slow network, as
+the median of three runs on five pages. Click response runs real clicks in
+Chrome with the CPU slowed four times. The Lighthouse reports are in the run's
+`web-vitals-reports` artifact.
+
+Run the same checks locally from the repository root, after a build. Both need a
+local Chrome; set `CHROME_PATH` to use another Chromium.
+
+```sh
+npm --prefix docs-site run build
+npx @lhci/cli@0.15.1 autorun --config=docs-site/lighthouserc.json
+npm --prefix docs-site run check:interaction-latency
+```
+
+These are lab checks. They block every other host, including the video embeds,
+and run without analytics, which starts only on `submilli.ai`. What readers actually experience
+is the `$web_vitals` event in PostHog (Web analytics, Web vitals tab).
+
 ## Editing
 
 Use the [writing framework](../docs/WRITING.md) to define a chapter's purpose and reader
@@ -225,6 +256,13 @@ The docs site uses the existing PostHog project when `PUBLIC_POSTHOG_KEY` and
 `PUBLIC_POSTHOG_HOST` are set in the hosting environment. The key is a public
 capture token; do not put a secret in source or commit an environment file.
 
+The SDK is the largest script on a docs page, so it is downloaded after the page
+has loaded (when the browser is idle, or after four seconds if an embed is slow);
+"Allow analytics" downloads it at once. Events captured before it is ready are
+held and sent after the pageview, each with its own time. Campaign attribution is
+saved right away. A visit that leaves before the SDK is ready is not counted, and
+its replay starts at that point rather than at first paint.
+
 Analytics follows the marketing site’s opt-out behavior and respects the existing
 `submilli.analytics-consent.v1` preference and PostHog opt-out. Readers can change
 the preference using the docs analytics settings. Automatic capture, automatic
@@ -256,7 +294,11 @@ The event inventory is `$pageview` (`page_path`, `$current_url`),
 `booking_cta_clicked` contract (`cta_location: docs` or `docs-invitation`,
 `booking_provider: google_calendar`, `destination`, `external`) so website
 funnels can include docs traffic. CTA IDs cover `meeting`, `website`, `github`,
-`agent_setup`, `view_markdown`, and `agent_docs`.
+`agent_setup`, `view_markdown`, and `agent_docs`. The reader invitation adds
+`docs_invitation_shown`, `docs_invitation_submitted`, and
+`docs_invitation_dismissed` (`page_path`, `integration`), and its meeting link's
+`docs_cta_clicked` and `booking_cta_clicked` also carry `integration`; see
+"Reader invitation" below. Every event carries `schema_version: 1` and `is_test`.
 Synthetic verification can add `?analytics_test=1` (or a verification UTM). The
 marker is sticky for the browser tab session, but marked sessions are suppressed:
 the SDK does not initialize and no events are captured, including after navigating
@@ -285,6 +327,21 @@ an email form plus the same Google scheduler as the header. It takes no
 focus and does not block navigation. Set `PUBLIC_CONTACT_ENDPOINT` to a verified
 production contact-intake URL to enable it; without an endpoint it stays hidden.
 Excluded routes include 404, hidden sidebar pages and standalone video embeds.
+
+On the harness tutorials the headline names the integration, for example
+"Building with OpenAI Agents?". `src/lib/docs-invitation.ts` maps those page
+slugs to integration IDs (`deep_agents`, `mastra`, `openai_agents`,
+`claude_agent_sdk`, `vercel_ai_sdk`); every other page reads "Building with
+Submilli?" with the integration `none`.
+
+The invitation reports through the docs analytics client, so its consent,
+opt-out, preview and test-session rules apply. It emits `docs_invitation_shown`
+once per page view when it becomes visible, `docs_invitation_submitted` only
+after the endpoint confirms `{ "ok": true }`, and `docs_invitation_dismissed`
+when the reader closes it before saving an email. Each carries `page_path`,
+`integration`, and `schema_version: 1`. The meeting link's
+`data-analytics-integration` adds `integration` to its click events. The
+contact payload does not include the integration.
 
 The endpoint accepts JSON `{ "email": "reader@example.com", "form_id": "docs-invitation" }`
 and must return a 2xx `{ "ok": true }` only after durable contact storage.

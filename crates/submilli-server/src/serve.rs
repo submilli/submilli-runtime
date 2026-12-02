@@ -114,6 +114,7 @@ async fn serve_opened(
     let tls = config.tls.clone();
     let settings_hash = crate::audit::settings_hash(&config, addr, shutdown_grace);
     let allow_unauthenticated = matches!(config.auth, crate::auth::AuthConfig::Disabled);
+    let usage_count = config.usage_count;
     config.blueprints = Some(prepare_blueprint_store(&config).await?);
     let state = AppState::new(config).await?;
     let audit = state.audit().clone();
@@ -148,6 +149,11 @@ async fn serve_opened(
     let idempotency = state.idempotency().clone();
     let router = app(state);
     crate::metrics::server_start();
+    // Only a server that started counts: after logging, the runtime, and the
+    // bind succeeded.
+    if usage_count {
+        submilli_shared::usage::report_server();
+    }
     tracing::info!(addr = %bound, protocol = if tls.is_some() { "https" } else { "http" }, "submilli-server listening");
 
     let result = if let Some(tls) = tls {

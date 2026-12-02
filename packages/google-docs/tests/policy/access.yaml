@@ -26,6 +26,15 @@ permissions:
     - capability: submilli/google-docs.replyToComment
       filter: documentId == "allowedDoc123"
       action: allow
+    - capability: submilli/google-docs.updateCommentPost
+      filter: documentId == "allowedDoc123"
+      action: allow
+    - capability: submilli/google-docs.deleteComment
+      filter: documentId == "allowedDoc123"
+      action: allow
+    - capability: submilli/google-docs.deleteCommentReply
+      filter: documentId == "allowedDoc123"
+      action: allow
     - capability: submilli/google-docs.createDocument
       action: allow
   # Deliberate sentinel: allowed calls must reach `secrets.get`, which is denied

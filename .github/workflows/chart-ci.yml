@@ -187,7 +187,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          helm install upgrade-probe charts/submilli --namespace chart-ci --wait --timeout 6m
+          # The pods run the published image and see none of the runner's CI
+          # variables, so this keeps them out of the usage count.
+          no_usage='extraEnv=[{"name":"SUBMILLI_USAGE","value":"0"}]'
+          helm install upgrade-probe charts/submilli --namespace chart-ci --wait --timeout 6m \
+            --set-json "$no_usage"
 
           # Provision through the same CLI users use. Reapplying after upgrade
           # decrypts the persisted value during blueprint registration.
@@ -209,7 +213,8 @@ jobs:
           cp -r charts/submilli /tmp/bumped
           sed -i 's/^version: .*/version: 9.9.9/' /tmp/bumped/Chart.yaml
 
-          if ! helm upgrade upgrade-probe /tmp/bumped --namespace chart-ci --wait --timeout 6m 2>/tmp/upgrade.err; then
+          if ! helm upgrade upgrade-probe /tmp/bumped --namespace chart-ci --wait --timeout 6m \
+            --set-json "$no_usage" 2>/tmp/upgrade.err; then
             echo "::error::helm upgrade failed across a chart version bump"
             cat /tmp/upgrade.err
             if grep -q 'updates to statefulset spec for fields other than' /tmp/upgrade.err; then
@@ -231,4 +236,11 @@ jobs:
       - name: Run chart-testing (install)
         run: |
           # Validate the selected release chart even on a retry with no diff.
-          ct install --config .github/ci/ct.yaml --all
+          # SUBMILLI_USAGE keeps the published image's pods out of the usage
+          # count. `--set-json` replaces the whole `extraEnv` list (Helm has no
+          # flag that appends to one), so it would drop an `extraEnv` that a
+          # charts/submilli/ci values file sets. None sets one. To add one, put
+          # SUBMILLI_USAGE in it and in each other values file, and remove
+          # this flag.
+          ct install --config .github/ci/ct.yaml --all \
+            --helm-extra-set-args '--set-json=extraEnv=[{"name":"SUBMILLI_USAGE","value":"0"}]'

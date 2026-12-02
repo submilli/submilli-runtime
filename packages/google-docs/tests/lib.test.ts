@@ -12,6 +12,8 @@ import {
     appendBlocks,
     batchUpdate,
     createDocument,
+    deleteComment,
+    deleteCommentReply,
     extractTables,
     findText,
     flattenTabs,
@@ -23,6 +25,7 @@ import {
     replyToComment,
     toMarkdown,
     toPlainText,
+    updateCommentPost,
 } from "@submilli/google-docs";
 
 function textRun(startIndex: number, endIndex: number, text: string, bold?: boolean, url?: string): ParagraphElement {
@@ -601,8 +604,32 @@ function main(): void {
         batchUpdate("doc1", [{ kind: "updateCommentPost", postId: "p1", content: "hi" }]);
     }) === "invalid_input", "updateCommentPost requires commentId or suggestionId");
     assert(failure(() => {
+        updateCommentPost("doc1", "", "p1", "hi");
+    }) === "invalid_input", "updateCommentPost rejects empty commentId");
+    assert(failure(() => {
+        updateCommentPost("doc1", "c1", "", "hi");
+    }) === "invalid_input", "updateCommentPost rejects empty postId");
+    assert(failure(() => {
+        updateCommentPost("doc1", "c1", "p1", "   ");
+    }) === "invalid_input", "updateCommentPost rejects blank content");
+    assert(failure(() => {
+        updateCommentPost("doc1", "c1", "p1", "a".repeat(2045) + "🚀");
+    }) === "invalid_input", "updateCommentPost rejects content over 2048 UTF-8 bytes");
+    assert(failure(() => {
+        updateCommentPost("doc1", "c1", "p1", "hi", { requiredRevisionId: "r1", targetRevisionId: "r2" });
+    }) === "invalid_input", "updateCommentPost rejects both requiredRevisionId and targetRevisionId");
+    assert(failure(() => {
         batchUpdate("doc1", [{ kind: "deleteComment", commentId: "   " }]);
     }) === "invalid_input", "deleteComment rejects blank commentId");
+    assert(failure(() => {
+        deleteComment("doc1", "");
+    }) === "invalid_input", "deleteComment helper rejects empty commentId");
+    assert(failure(() => {
+        deleteCommentReply("doc1", "  ", "p1");
+    }) === "invalid_input", "deleteCommentReply helper rejects blank commentId");
+    assert(failure(() => {
+        deleteCommentReply("doc1", "c1", "  ");
+    }) === "invalid_input", "deleteCommentReply helper rejects blank postId");
     assert(failure(() => {
         batchUpdate("doc1", [{ kind: "acceptSuggestion", suggestionId: "" }]);
     }) === "invalid_input", "acceptSuggestion rejects empty suggestionId");

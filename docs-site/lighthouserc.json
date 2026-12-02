@@ -1,0 +1,27 @@
+{
+  "ci": {
+    "collect": {
+      "staticDistDir": "docs-site/dist",
+      "numberOfRuns": 3,
+      "url": [
+        "http://localhost/docs/",
+        "http://localhost/docs/quickstart/",
+        "http://localhost/docs/why/",
+        "http://localhost/docs/tutorials/connect-deepagents/",
+        "http://localhost/docs/reference/permissions/"
+      ],
+      "settings": {
+        "onlyCategories": ["performance"],
+        "chromeFlags": "--headless=new --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE localhost\""
+      }
+    },
+    "assert": {
+      "assertions": {
+        "largest-contentful-paint": ["error", { "maxNumericValue": 2500, "aggregationMethod": "median" }],
+        "cumulative-layout-shift": ["error", { "maxNumericValue": 0.1, "aggregationMethod": "median" }],
+        "total-blocking-time": ["error", { "maxNumericValue": 200, "aggregationMethod": "median" }],
+        "resource-summary:script:size": ["error", { "maxNumericValue": 61440 }]
+      }
+    }
+  }
+}

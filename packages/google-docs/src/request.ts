@@ -5,12 +5,15 @@ import {
     ColorHex,
     CommentAction,
     CommentsViewMode,
+    DeleteCommentReplyUpdate,
+    DeleteCommentUpdate,
     DocLocation,
     DocRange,
     DocUpdate,
     DocumentStylePatch,
     GetDocumentOptions,
     IndexLocation,
+    InsertCommentUpdate,
     LinkInput,
     ParagraphBorderInput,
     ParagraphStylePatch,
@@ -25,6 +28,7 @@ import {
     TableRange,
     TableRowStylePatch,
     TextStylePatch,
+    UpdateCommentPostUpdate,
     WriteMode,
 } from "./types";
 
@@ -512,38 +516,19 @@ function encodeChipAndTabUpdate(update: DocUpdate, defaultTabId: string | undefi
 
 function encodeCommentAndSuggestionUpdate(update: DocUpdate, defaultTabId: string | undefined): Record<string, unknown> | null {
     if (update.kind === "insertComment") {
-        const payload: Record<string, unknown> = {
-            range: rangeApi(update.range, defaultTabId, false),
-            content: requireBoundedText(update.content, "insertComment.content"),
-        };
-        if (update.assigneeEmailAddress !== undefined) {
-            payload["assigneeEmailAddress"] = requireBoundedText(
-                update.assigneeEmailAddress,
-                "insertComment.assigneeEmailAddress",
-            );
-        }
-        return { insertComment: payload };
+        return encodeInsertComment(update, defaultTabId);
     }
     if (update.kind === "addCommentReply") {
         return encodeAddCommentReply(update);
     }
     if (update.kind === "updateCommentPost") {
-        const payload: Record<string, unknown> = {
-            postId: requireNonEmpty(update.postId, "updateCommentPost.postId"),
-            content: requireBoundedText(update.content, "updateCommentPost.content"),
-        };
-        applyThreadTarget(payload, update.commentId, update.suggestionId, "updateCommentPost");
-        return { updateCommentPost: payload };
+        return encodeUpdateCommentPost(update);
     }
     if (update.kind === "deleteComment") {
-        return { deleteComment: { commentId: requireNonEmpty(update.commentId, "deleteComment.commentId") } };
+        return encodeDeleteComment(update);
     }
     if (update.kind === "deleteCommentReply") {
-        const payload: Record<string, unknown> = {
-            postId: requireNonEmpty(update.postId, "deleteCommentReply.postId"),
-        };
-        applyThreadTarget(payload, update.commentId, update.suggestionId, "deleteCommentReply");
-        return { deleteCommentReply: payload };
+        return encodeDeleteCommentReply(update);
     }
     if (update.kind === "acceptSuggestion") {
         return { acceptSuggestion: { suggestionId: requireNonEmpty(update.suggestionId, "acceptSuggestion.suggestionId") } };
@@ -557,7 +542,44 @@ function encodeCommentAndSuggestionUpdate(update: DocUpdate, defaultTabId: strin
     return null;
 }
 
-function encodeAddCommentReply(update: AddCommentReplyUpdate): Record<string, unknown> {
+// Individual comment encoders are exported for top-level comment helpers in `lib.ts` so they
+// bypass the full `encodeUpdate` dispatcher and stay within the compiler's authority-analysis limit.
+export function encodeInsertComment(update: InsertCommentUpdate, defaultTabId: string | undefined): Record<string, unknown> {
+    const payload: Record<string, unknown> = {
+        range: rangeApi(update.range, defaultTabId, false),
+        content: requireBoundedText(update.content, "insertComment.content"),
+    };
+    if (update.assigneeEmailAddress !== undefined) {
+        payload["assigneeEmailAddress"] = requireBoundedText(
+            update.assigneeEmailAddress,
+            "insertComment.assigneeEmailAddress",
+        );
+    }
+    return { insertComment: payload };
+}
+
+export function encodeUpdateCommentPost(update: UpdateCommentPostUpdate): Record<string, unknown> {
+    const payload: Record<string, unknown> = {
+        postId: requireNonEmpty(update.postId, "updateCommentPost.postId"),
+        content: requireBoundedText(update.content, "updateCommentPost.content"),
+    };
+    applyThreadTarget(payload, update.commentId, update.suggestionId, "updateCommentPost");
+    return { updateCommentPost: payload };
+}
+
+export function encodeDeleteComment(update: DeleteCommentUpdate): Record<string, unknown> {
+    return { deleteComment: { commentId: requireNonEmpty(update.commentId, "deleteComment.commentId") } };
+}
+
+export function encodeDeleteCommentReply(update: DeleteCommentReplyUpdate): Record<string, unknown> {
+    const payload: Record<string, unknown> = {
+        postId: requireNonEmpty(update.postId, "deleteCommentReply.postId"),
+    };
+    applyThreadTarget(payload, update.commentId, update.suggestionId, "deleteCommentReply");
+    return { deleteCommentReply: payload };
+}
+
+export function encodeAddCommentReply(update: AddCommentReplyUpdate): Record<string, unknown> {
     const payload: Record<string, unknown> = {};
     const target = applyThreadTarget(payload, update.commentId, update.suggestionId, "addCommentReply");
     const post: Record<string, unknown> = {};

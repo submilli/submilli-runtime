@@ -57,6 +57,7 @@ import {
     UpdateReply,
     WeightedFontFamily,
 } from "./types";
+import { populateCommentRanges } from "./helpers";
 
 // ---------------------------------------------------------------------------
 // Public entry points (helpers below callers)
@@ -96,6 +97,7 @@ export function parseDocument(raw: unknown): Document {
         const parsed = parseCommentThread(rawComment);
         if (parsed !== null) comments.push(parsed);
     }
+    populateCommentRanges(tabs, comments);
     const suggestions: SuggestionThread[] = [];
     for (const rawSuggestion of arrayAt(rec, "suggestions")) {
         const parsed = parseSuggestionThread(rawSuggestion);

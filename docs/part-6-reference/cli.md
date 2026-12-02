@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "760fe654d64df554390b14e5933693a60603e73fc8d7cf65ef7e93b33c281df0"
+  contentHash: "b4cd2210fdf81b96e78c7b5ef5a353ee8034270d0f0cd44104e1558312728802"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -19,7 +19,7 @@ mcp auth-status`, generated from the binary's `--help`.
 
 ## Command tree
 
-`submilli` has fourteen top-level commands. Local commands run on this
+`submilli` has fifteen top-level commands. Local commands run on this
 machine and need no server. Server commands send HTTP requests to a
 running `submilli-server`.
 
@@ -34,6 +34,7 @@ running `submilli-server`.
 | `builtins` | List the language built-ins, or print the declarations of named ones | Local |
 | `skill` | Install, check, and update the coding-assistant skill | Local, and `sync` fetches releases |
 | `upgrade` | Replace `submilli` and `submilli-server` with a published release | Local, fetches releases |
+| `usage` | Show, turn off, or turn on the anonymous usage count, and print the event it sends | Local |
 | `blueprint` | Create and edit a local `blueprint.yaml` | Local |
 | `secret` | Manage the local secret store | Local |
 | `mcp` | Authenticate a Blueprint's OAuth MCP servers into the local secret store | Local, contacts the MCP server's OAuth host |
@@ -124,6 +125,7 @@ An error that stopped the command before it could report one begins with
 | `SUBMILLI_SKILL_SOURCE` | `skill sync` | Repository URL skill releases are downloaded from. Must be `https`, or `http` on loopback |
 | `SUBMILLI_RELEASE_SOURCE` | `upgrade`, `skill sync` | Repository URL CLI releases are downloaded from. Must be `https`, or `http` on loopback. Default `https://github.com/submilli/submilli-runtime` |
 | `SUBMILLI_TELEMETRY` | Every command | `1`, `true`, `yes`, or `on` sends crash reports and per-command counters (command name and which flags were set, never their values). Off by default |
+| `SUBMILLI_USAGE`, `DO_NOT_TRACK` | Every command | Turn off the [usage count](#usage-data). [Usage data](/docs/reference/usage-data#turn-it-off) lists the values that do |
 
 ## State directory
 
@@ -138,11 +140,26 @@ empty, otherwise under `~/.submilli`.
 | `github_token` | The stored GitHub token. Owner-only (`0600`) | `github authenticate`, and removed by `github deauthenticate` |
 | `skill-release.json` | The cached result of the daily skill-release check | `skill sync` |
 | `cli-release.json` | The cached result of the daily CLI-release check | `skill sync` |
+| `usage.json`, `usage.lock` | The [usage count](#usage-data)'s random install id and its latest day's event, or `{"usage":"off"}` after `usage off`, and the lock that guards them. A save cut off at exit can leave `usage.json.tmp`, which the next save replaces. Without `SUBMILLI_HOME`, they are in `$HOME/.submilli` on Linux and macOS and in `%USERPROFILE%\.submilli` on Windows | Every command except `usage`, unless the count is off. `usage off` writes the off setting and `usage on` removes it |
 | `server/` | A local `submilli-server`'s own state. The CLI never reads or writes it | `submilli-server` |
 
 The secret store is not encrypted. A separate `secrets/` and `server/`
 keep the CLI's plaintext store and a local server's encrypted store
 apart.
+
+## Usage data
+
+Release builds of `submilli` send an anonymous usage count, which PostHog
+stores as at most one event per installation and UTC day. The event names
+the top-level command, such as `run`, and never its arguments, flags, or
+paths. The first count prints one line about it to standard error. The
+first command of each day saves the event, sends it, and waits up to 300 ms
+at exit for the send, so it can take up to 300 ms longer. Until PostHog
+confirms the event, at most one command a minute sends it again and waits
+as long. [`submilli usage`](#submilli-usage) shows whether the count is on,
+turns it off or on, and prints the event.
+[Usage data](/docs/reference/usage-data) lists each field of the event,
+when it is sent, and each way to turn it off.
 
 ## Package projects (`submilli build`)
 
@@ -765,6 +782,70 @@ Options:
       --version <TAG>  Release tag to install (for example v0.2.0). Defaults to the latest release
       --check          Report the latest release without installing it; exit 1 if it is newer
   -h, --help           Print help
+```
+
+## `submilli usage`
+
+```text
+Show, turn off, or turn on the anonymous daily usage count, or print the event it sends
+
+Usage: submilli usage [COMMAND]
+
+Commands:
+  status  Show whether the count is on, what turns it off, the install id, and the file that keeps
+          them (the default)
+  off     Turn the count off for this install and forget its install id
+  on      Turn the count back on. The variables that turn it off still do
+  show    Print the event a command sends, without sending anything
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+### `submilli usage status`
+
+```text
+Show whether the count is on, what turns it off, the install id, and the file that keeps them (the
+default)
+
+Usage: submilli usage status
+
+Options:
+  -h, --help  Print help
+```
+
+### `submilli usage off`
+
+```text
+Turn the count off for this install and forget its install id
+
+Usage: submilli usage off
+
+Options:
+  -h, --help  Print help
+```
+
+### `submilli usage on`
+
+```text
+Turn the count back on. The variables that turn it off still do
+
+Usage: submilli usage on
+
+Options:
+  -h, --help  Print help
+```
+
+### `submilli usage show`
+
+```text
+Print the event a command sends, without sending anything
+
+Usage: submilli usage show
+
+Options:
+  -h, --help  Print help
 ```
 
 ## `submilli blueprint`

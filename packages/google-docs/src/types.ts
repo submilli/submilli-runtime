@@ -805,6 +805,11 @@ export interface CommentThread {
     commentId: string;
     /** ID of the `CommentAnchor` in the document tab; empty if unanchored. */
     anchorId: string;
+    /**
+     * Resolved UTF-16 ranges in the document for this comment's anchor, populated
+     * automatically by `getDocument(..., { includeComments: true })` when anchored.
+     */
+    ranges?: DocRange[];
     /** Plain-text snippet quoted from the document when the comment was created. */
     plainTextQuote: string;
     /** Whether the thread is `"OPEN"` or `"RESOLVED"`. */
