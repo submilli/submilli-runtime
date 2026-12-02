@@ -15,16 +15,19 @@ pub(crate) fn doc(literal: &str) -> Option<DocComment> {
     crate::doc(FileId::PRELUDE, literal)
 }
 
-/// A non-generic `Temporal.<local>` interface reference whose nominal identity
-/// matches the `TypeSymbol` the namespace registers (`extend(prelude("Temporal"),
-/// local)`, `#`-segmented — distinct from the dotted registry/display name).
+/// A non-generic `Temporal.<local>` reference whose nominal identity matches
+/// the `TypeSymbol` the namespace registers (`extend(prelude("Temporal"),
+/// local)`, `#`-segmented — distinct from the dotted registry/display name):
+/// a class reference for a Temporal class (`PlainDate`), an interface
+/// reference for the rest (`PlainDateConstructor`, the options bags).
 pub(crate) fn temporal_ref(local: &str) -> Type {
-    Type::interface_ref(
-        crate::Package::prelude(),
-        format!("Temporal.{local}"),
-        crate::mangle::extend(&crate::mangle::prelude("Temporal"), local),
-        Vec::new(),
-    )
+    let name = format!("Temporal.{local}");
+    let mangled = crate::mangle::extend(&crate::mangle::prelude("Temporal"), local);
+    if super::temporal::TemporalClass::from_local(local).is_some() {
+        Type::class_ref(crate::Package::prelude(), name, mangled, Vec::new())
+    } else {
+        Type::interface_ref(crate::Package::prelude(), name, mangled, Vec::new())
+    }
 }
 
 pub const MODULE_NAME: &str = "submilli:prelude";
@@ -618,11 +621,19 @@ mod tests {
             ) {
                 continue;
             }
-            // `Error` and its built-in subclasses, `Map`, `Set` and `RegExp` are the
-            // prelude-declared classes (host-implemented).
+            // `Error` and its built-in subclasses, `Map`, `Set`, `RegExp` and the
+            // Temporal types are the prelude-declared classes (host-implemented).
             if matches!(
                 *name,
                 "Error"
+                    | "Temporal#Instant"
+                    | "Temporal#Duration"
+                    | "Temporal#ZonedDateTime"
+                    | "Temporal#PlainDate"
+                    | "Temporal#PlainTime"
+                    | "Temporal#PlainDateTime"
+                    | "Temporal#PlainYearMonth"
+                    | "Temporal#PlainMonthDay"
                     | "Map"
                     | "Set"
                     | "QuotaExceededError"

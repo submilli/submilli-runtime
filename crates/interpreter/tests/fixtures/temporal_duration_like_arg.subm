@@ -1,6 +1,6 @@
 // DurationLike forgiveness: arithmetic methods accept a `{...}` options bag
-// directly, lowering it as `new Temporal.Duration({...})` (the Temporal
-// proposal's DurationLike rule — the methods run `Duration.from` on the bag).
+// directly (the Temporal proposal's DurationLike rule — the methods run
+// `Duration.from` on the bag).
 
 function main(): void {
   const a: Temporal.Instant = Temporal.Instant.from("2024-03-09T15:30:45Z");
@@ -13,7 +13,7 @@ function main(): void {
   assert(earlier.toString() === "2024-03-09T15:00:45Z", "subtract { minutes: 30 }");
 
   // Equivalent to the explicit constructor form.
-  const explicit: Temporal.Instant = a.add(new Temporal.Duration({ hours: 1 }));
+  const explicit: Temporal.Instant = a.add(new Temporal.Duration(0, 0, 0, 0, 1));
   assert(later.equals(explicit), "literal coercion matches explicit Duration");
 
   // Duration#add / #subtract also accept the bag.

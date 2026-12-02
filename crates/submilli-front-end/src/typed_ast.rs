@@ -1656,6 +1656,11 @@ pub enum InterfaceCarrier {
     RegExp,
     RegExpMatch,
     RegExpMatchArray,
+    /// An instance of the prelude `Temporal.Instant` class or a subclass, the
+    /// same test as `instanceof Temporal.Instant`; each `Temporal*` carrier
+    /// tests its class so. The Temporal types are classes, so a front end
+    /// tests them with `InstanceOf` rather than through an interface's
+    /// carriers.
     TemporalInstant,
     TemporalDuration,
     TemporalZonedDateTime,

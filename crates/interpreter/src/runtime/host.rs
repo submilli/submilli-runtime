@@ -84,12 +84,12 @@ fn install_prelude(
         super::prelude::map::build_tombstone(store, intr.object.clone(), vtables.object)?;
     let collection_null =
         super::prelude::map::build_tombstone(store, intr.object.clone(), vtables.object)?;
-    let temporal = super::prelude::temporal::install_abi(linker, store, &intr)?;
     let error_subclass_type =
         super::prelude::error::build_error_subclass_types(store.engine(), &intr)?.1;
     let map_backing_type = super::prelude::map::map_backing_struct(store.engine(), &intr)?;
     let set_backing_type = super::prelude::set::set_backing_struct(store.engine(), &intr)?;
     let string_vtable = vtables.string.get(&mut *store);
+    let temporal = super::prelude::temporal::install_abi(linker, store, &intr, string_vtable)?;
     let map_class = super::prelude::map::install_class(linker, store, &intr, string_vtable)?;
     let set_class = super::prelude::set::install_class(linker, store, &intr, string_vtable)?;
     let regexp_class = super::prelude::regex::install_class(linker, store, &intr, string_vtable)?;

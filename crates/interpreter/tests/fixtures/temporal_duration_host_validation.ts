@@ -1,7 +1,7 @@
 function main(): void {
   let mixedConstructorFields = false;
   try {
-    new Temporal.Duration({ hours: 12, minutes: -6 });
+    new Temporal.Duration(0, 0, 0, 0, 12, -6);
   } catch (error: Error) {
     mixedConstructorFields =
       error.message.includes("Temporal.Duration") &&

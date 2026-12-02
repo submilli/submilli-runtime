@@ -4024,10 +4024,7 @@ function main(): string {
         let bytes = compile("function main(): void { }");
         // User functions, module start, output shim, field lookup, and numeric remainder.
         assert_eq!(function_count(&bytes), 5);
-        let stable_imports: Vec<_> = imports(&bytes)
-            .into_iter()
-            .filter(|(_, name)| !is_sub421_temporal_getter_import(name))
-            .collect();
+        let stable_imports = imports(&bytes);
         assert!(
             stable_imports.contains(&(
                 crate::runtime::prelude::MODULE_NAME.to_string(),
@@ -4056,53 +4053,6 @@ function main(): string {
         );
         assert_eq!(data_count(&bytes), None);
         assert!(data_segments(&bytes).is_empty());
-    }
-
-    fn is_sub421_temporal_getter_import(name: &str) -> bool {
-        matches!(
-            name,
-            "Temporal#PlainDate#monthCode"
-                | "Temporal#PlainDate#dayOfYear"
-                | "Temporal#PlainDate#weekOfYear"
-                | "Temporal#PlainDate#yearOfWeek"
-                | "Temporal#PlainDate#daysInWeek"
-                | "Temporal#PlainDate#daysInMonth"
-                | "Temporal#PlainDate#daysInYear"
-                | "Temporal#PlainDate#monthsInYear"
-                | "Temporal#PlainDate#inLeapYear"
-                | "Temporal#PlainTime#millisecond"
-                | "Temporal#PlainTime#microsecond"
-                | "Temporal#PlainDateTime#dayOfWeek"
-                | "Temporal#PlainDateTime#monthCode"
-                | "Temporal#PlainDateTime#dayOfYear"
-                | "Temporal#PlainDateTime#weekOfYear"
-                | "Temporal#PlainDateTime#yearOfWeek"
-                | "Temporal#PlainDateTime#daysInWeek"
-                | "Temporal#PlainDateTime#daysInMonth"
-                | "Temporal#PlainDateTime#daysInYear"
-                | "Temporal#PlainDateTime#monthsInYear"
-                | "Temporal#PlainDateTime#inLeapYear"
-                | "Temporal#PlainDateTime#millisecond"
-                | "Temporal#PlainDateTime#microsecond"
-                | "Temporal#PlainYearMonth#monthCode"
-                | "Temporal#PlainYearMonth#daysInMonth"
-                | "Temporal#PlainYearMonth#daysInYear"
-                | "Temporal#PlainYearMonth#monthsInYear"
-                | "Temporal#PlainYearMonth#inLeapYear"
-                | "Temporal#PlainMonthDay#monthCode"
-                | "Temporal#ZonedDateTime#monthCode"
-                | "Temporal#ZonedDateTime#dayOfYear"
-                | "Temporal#ZonedDateTime#weekOfYear"
-                | "Temporal#ZonedDateTime#yearOfWeek"
-                | "Temporal#ZonedDateTime#daysInWeek"
-                | "Temporal#ZonedDateTime#daysInMonth"
-                | "Temporal#ZonedDateTime#daysInYear"
-                | "Temporal#ZonedDateTime#monthsInYear"
-                | "Temporal#ZonedDateTime#inLeapYear"
-                | "Temporal#ZonedDateTime#millisecond"
-                | "Temporal#ZonedDateTime#microsecond"
-                | "Temporal#ZonedDateTime#nanosecond"
-        )
     }
 
     #[test]
@@ -4906,7 +4856,7 @@ function main(): number { return counter + max_iterations; }"#,
                    const id0 = i0.until(i1); const id1 = i1.since(i0); \
                    const iz = i0.toZonedDateTimeISO(\"UTC\"); \
                    assert(Temporal.Instant.compare(i0, i2) === 0 && i0.equals(i2) && i0.toString().length > 0 && i0.toJSON().length > 0 && i3.epochMilliseconds > 0 && id0.seconds === id1.seconds && iz.year === 2024); \
-                   const dur0 = new Temporal.Duration({ hours: 1 }); const dur1 = Temporal.Duration.from(\"PT1H\"); \
+                   const dur0 = new Temporal.Duration(0, 0, 0, 0, 1); const dur1 = Temporal.Duration.from(\"PT1H\"); \
                    assert(Temporal.Duration.compare(dur0, dur1) === 0 && Temporal.ZonedDateTime.compare(iz, iz) === 0); \
                    const ni = Temporal.Now.instant(); const ntz = Temporal.Now.timeZoneId(); const nz = Temporal.Now.zonedDateTimeISO(\"UTC\"); \
                    assert(ni.epochMilliseconds > 0 && ntz.length > 0 && nz.timeZoneId === \"UTC\"); \
@@ -5133,14 +5083,17 @@ function main(): number { return counter + max_iterations; }"#,
             ("PlainMonthDay", "with"),
             ("PlainMonthDay", "toPlainDate"),
         ] {
-            let key = crate::mangle::extend(
-                &crate::mangle::extend(&crate::mangle::prelude("Temporal"), iface),
-                method,
+            // A Temporal class's property is a getter, imported as its slot.
+            let owner = crate::mangle::extend(&crate::mangle::prelude("Temporal"), iface);
+            let key = crate::mangle::extend(&owner, method);
+            let getter = crate::mangle::extend(
+                &owner,
+                &crate::codegen::classes::accessor_getter_name(method),
             );
             assert!(
                 imp.iter()
                     .any(|(m, n, _, _)| m == crate::runtime::prelude::MODULE_NAME
-                        && n == key.as_str()),
+                        && (n == key.as_str() || n == getter.as_str())),
                 "Temporal#{iface}#{method} should import from the prelude host module"
             );
         }

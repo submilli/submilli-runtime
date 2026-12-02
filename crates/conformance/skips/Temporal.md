@@ -18,10 +18,10 @@ rules (SKIPS.md) cover every per-member `prop-desc.js` / `length.js` /
 `subclassing-ignored.js` / `toStringTag/` / `constructor.js` and the
 coercion-trap (`order-of-operations.js`, `options-wrong-type.js`,
 `*-wrong-type.js`, `roundingincrement-nan.js`, …) material without further
-note. Standard adaptations used throughout the ports: positional `new
-Temporal.<Type>(...)` constructors → `from(ISO string)` /
-`fromEpochNanoseconds()` / `new Temporal.Duration({...})` (the field-bag
-form), `TemporalHelpers.assert*` → field-by-field `assertSameValue` helpers,
+note. Standard adaptations used throughout the ports: the older ports
+replace positional `new Temporal.<Type>(...)` constructors with
+`from(ISO string)` / `fromEpochNanoseconds()`, from before the Temporal types
+were classes (new ports keep the constructors), `TemporalHelpers.assert*` → field-by-field `assertSameValue` helpers,
 heterogeneous tuple tables → typed helper functions, numeric separators
 dropped from bigint literals (the existing ports predate separator support;
 new ports can keep them).

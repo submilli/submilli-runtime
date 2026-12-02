@@ -12,12 +12,26 @@ use crate::{
     DefaultValue, NamespaceSymbol, PackageDeclaration, Param, Span, Type, ValueKind, ValueSymbol,
 };
 
+/// `ty` as codegen imports `Temporal.Now.<name>`.
+fn now_type(types: &DirectTypes, name: &str, ty: FuncType) -> wasmtime::Result<FuncType> {
+    super::super::class::host_type(
+        &types.engine,
+        &types.intr,
+        &shared::prelude_key("Now", name),
+        ty,
+    )
+}
+
 pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
     register_host_value_async(
         linker,
         MODULE_NAME,
         shared::prelude_key("Now", "instant"),
-        FuncType::new(&types.engine, [], [types.object.clone()]),
+        now_type(
+            types,
+            "instant",
+            FuncType::new(&types.engine, [], [types.object.clone()]),
+        )?,
         |caller, _params| {
             Box::pin(async move {
                 let instant = effects::execute(caller, "Temporal.Now.instant", (), |_, _, ()| {
@@ -32,7 +46,11 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         MODULE_NAME,
         shared::prelude_key("Now", "timeZoneId"),
-        FuncType::new(&types.engine, [], [types.string.clone()]),
+        now_type(
+            types,
+            "timeZoneId",
+            FuncType::new(&types.engine, [], [types.string.clone()]),
+        )?,
         |caller, _params| {
             Box::pin(async move {
                 let id = effects::execute(caller, "Temporal.Now.timeZoneId", (), |_, _, ()| {
@@ -48,11 +66,15 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         MODULE_NAME,
         shared::prelude_key("Now", "zonedDateTimeISO"),
-        FuncType::new(
-            &types.engine,
-            [types.object.clone()],
-            [types.object.clone()],
-        ),
+        now_type(
+            types,
+            "zonedDateTimeISO",
+            FuncType::new(
+                &types.engine,
+                [types.object.clone()],
+                [types.object.clone()],
+            ),
+        )?,
         |caller, params| {
             Box::pin(async move {
                 let time_zone = match abi_arg(params, 0)? {
@@ -88,11 +110,15 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         MODULE_NAME,
         shared::prelude_key("Now", "zonedDateTime"),
-        FuncType::new(
-            &types.engine,
-            [types.object.clone()],
-            [types.object.clone()],
-        ),
+        now_type(
+            types,
+            "zonedDateTime",
+            FuncType::new(
+                &types.engine,
+                [types.object.clone()],
+                [types.object.clone()],
+            ),
+        )?,
         |caller, params| {
             Box::pin(async move {
                 let time_zone = match abi_arg(params, 0)? {
@@ -128,11 +154,15 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         MODULE_NAME,
         shared::prelude_key("Now", "plainDateISO"),
-        FuncType::new(
-            &types.engine,
-            [types.object.clone()],
-            [types.object.clone()],
-        ),
+        now_type(
+            types,
+            "plainDateISO",
+            FuncType::new(
+                &types.engine,
+                [types.object.clone()],
+                [types.object.clone()],
+            ),
+        )?,
         |caller, params| {
             Box::pin(async move {
                 let z = now_zoned(caller, abi_arg(params, 0)?, "Temporal.Now.plainDateISO").await?;
@@ -150,11 +180,15 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         MODULE_NAME,
         shared::prelude_key("Now", "plainTimeISO"),
-        FuncType::new(
-            &types.engine,
-            [types.object.clone()],
-            [types.object.clone()],
-        ),
+        now_type(
+            types,
+            "plainTimeISO",
+            FuncType::new(
+                &types.engine,
+                [types.object.clone()],
+                [types.object.clone()],
+            ),
+        )?,
         |caller, params| {
             Box::pin(async move {
                 let z = now_zoned(caller, abi_arg(params, 0)?, "Temporal.Now.plainTimeISO").await?;
@@ -173,11 +207,15 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         MODULE_NAME,
         shared::prelude_key("Now", "plainDateTimeISO"),
-        FuncType::new(
-            &types.engine,
-            [types.object.clone()],
-            [types.object.clone()],
-        ),
+        now_type(
+            types,
+            "plainDateTimeISO",
+            FuncType::new(
+                &types.engine,
+                [types.object.clone()],
+                [types.object.clone()],
+            ),
+        )?,
         |caller, params| {
             Box::pin(async move {
                 let z =

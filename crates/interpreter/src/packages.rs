@@ -3483,7 +3483,7 @@ mod tests {
         // The binding, the interface, and the constructor side — the whole
         // slice, not whichever map is walked first.
         assert!(slice.contains("const Instant: Temporal.InstantConstructor;"));
-        assert!(slice.contains("interface Instant {"));
+        assert!(slice.contains("class Instant {"));
         assert!(slice.contains("interface InstantConstructor {"));
         // Wrapped in its namespace, so the reader learns `Temporal.Instant.from`.
         assert!(slice.starts_with("namespace Temporal {"), "{slice}");
@@ -3633,7 +3633,7 @@ mod tests {
         assert!(full.starts_with("namespace Temporal {"));
         for member in ["Instant", "ZonedDateTime", "PlainDate", "Duration"] {
             assert!(
-                full.contains(&format!("interface {member} {{")),
+                full.contains(&format!("class {member} {{")),
                 "missing {member}"
             );
         }
@@ -3902,7 +3902,15 @@ mod tests {
             [
                 "Map.[[MapData]]",
                 "RegExp.[[RegExpMatcher]]",
-                "Set.[[SetData]]"
+                "Set.[[SetData]]",
+                "Temporal.Duration.[[TemporalValue]]",
+                "Temporal.Instant.[[TemporalValue]]",
+                "Temporal.PlainDate.[[TemporalValue]]",
+                "Temporal.PlainDateTime.[[TemporalValue]]",
+                "Temporal.PlainMonthDay.[[TemporalValue]]",
+                "Temporal.PlainTime.[[TemporalValue]]",
+                "Temporal.PlainYearMonth.[[TemporalValue]]",
+                "Temporal.ZonedDateTime.[[TemporalValue]]"
             ]
         );
     }

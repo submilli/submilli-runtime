@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "078ff42675fcafa849ff925e5046f62e045fddf28f34775a7072a9d9b3d3a8b5"
+  contentHash: "1a2399f5d04383b1e946ecf956c2dda7ab29ffcea2e922987b73f8ddf9248877"
   confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
@@ -989,15 +989,16 @@ A span of time, expressed as separate calendar (`years`/`months`/`weeks`/`days`)
 | `readonly sign: number` | `-1`, `0`, or `1`: the Duration's overall direction (every slot shares this sign). |
 | `readonly weeks: number` | Calendar-weeks slot. |
 | `readonly years: number` | Calendar-years slot. |
+| `constructor(years?: number, months?: number, weeks?: number, days?: number, hours?: number, minutes?: number, seconds?: number, milliseconds?: number, microseconds?: number, nanoseconds?: number)` |  |
 | `abs(): Temporal.Duration` | Returns a Duration with every slot's absolute value (a non-negative Duration). |
-| `add(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Returns `this + d` as a new Duration. |
+| `add(d: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.Duration` | Returns `this + d` as a new Duration. |
 | `negated(): Temporal.Duration` | Returns a Duration with every field's sign flipped. |
 | `round(roundTo: string \| Temporal.DurationRoundOptions): Temporal.Duration` | Rounds this Duration — `round("hour")` (smallestUnit shorthand) or `round({ smallestUnit, largestUnit, roundingMode, roundingIncrement, relativeTo })`. |
-| `subtract(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Returns `this - d` as a new Duration. |
+| `subtract(d: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.Duration` | Returns `this - d` as a new Duration. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toString(options?: Temporal.DurationToStringOptions): string` | Returns the ISO 8601 duration form (e.g. `"PT1H30M"`), optionally rounded/formatted. |
 | `total(totalOf: string \| Temporal.DurationTotalOptions): number` | Total length of this Duration in a unit — `total("hours")` or `total({ unit, relativeTo })`. |
-| `with(fields: Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Returns a copy of this Duration with the given slots replaced (e.g. `d.with({ hours: 5 })`); unlisted slots are kept. |
+| `with(fields: Temporal.DurationFields \| Temporal.Duration): Temporal.Duration` | Returns a copy of this Duration with the given slots replaced (e.g. `d.with({ hours: 5 })`); unlisted slots are kept. |
 
 ### `Temporal.DurationCompareOptions`
 
@@ -1013,14 +1014,14 @@ Constructor object for `Temporal.Duration`.
 
 | Member | Description |
 | --- | --- |
-| `new (fields: Temporal.DurationFields): Temporal.Duration` | Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). |
-| `compare(a: string \| Temporal.Duration \| Temporal.DurationFields, b: string \| Temporal.Duration \| Temporal.DurationFields, options?: Temporal.DurationCompareOptions): number` | Compares two Durations: `-1`, `0`, or `1`. |
-| `from(item: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Duration` | Build a Duration from an ISO 8601 string (e.g. `"PT1H30M"`), an existing Duration, or a fields bag (`{ hours: 1 }`). |
+| `new (years?: number, months?: number, weeks?: number, days?: number, hours?: number, minutes?: number, seconds?: number, milliseconds?: number, microseconds?: number, nanoseconds?: number): Temporal.Duration` | Construct from JavaScript's positional arguments, in the ISO calendar. |
+| `compare(a: string \| Temporal.DurationFields \| Temporal.Duration, b: string \| Temporal.DurationFields \| Temporal.Duration, options?: Temporal.DurationCompareOptions): number` | Compares two Durations: `-1`, `0`, or `1`. |
+| `from(item: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.Duration` | Build a Duration from an ISO 8601 string (e.g. `"PT1H30M"`), an existing Duration, or a fields bag (`{ hours: 1 }`). |
 | `fromJson(value: unknown): Temporal.Duration` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
 ### `Temporal.DurationFields`
 
-Options bag for `new Temporal.Duration({...})`.
+Fields bag for `Temporal.Duration.from({...})`.
 
 | Member | Description |
 | --- | --- |
@@ -1074,11 +1075,12 @@ A point in time, to nanosecond precision.
 | --- | --- |
 | `readonly epochMilliseconds: number` | Milliseconds since the Unix epoch (1970-01-01T00:00:00Z). |
 | `readonly epochNanoseconds: bigint` | Nanoseconds since the Unix epoch as a `bigint` (full precision). |
-| `add(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Instant` | Returns a new Instant `d` later. |
+| `constructor(epochNanoseconds: bigint)` |  |
+| `add(d: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.Instant` | Returns a new Instant `d` later. |
 | `equals(other: string \| Temporal.Instant \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` refer to the same instant. |
 | `round(roundTo: string \| Temporal.InstantRoundOptions): Temporal.Instant` | Rounds this Instant to the requested time unit and increment. |
 | `since(other: string \| Temporal.Instant \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the Duration from `other` to `this` (positive if `this` is later). |
-| `subtract(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.Instant` | Returns a new Instant `d` earlier. |
+| `subtract(d: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.Instant` | Returns a new Instant `d` earlier. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toString(): string` | Returns the ISO 8601 representation (e.g. `"2024-03-09T15:30:45.123Z"`). |
 | `toZonedDateTimeISO(tz: string \| Temporal.ZonedDateTime): Temporal.ZonedDateTime` | Project this Instant onto the IANA time zone `tz`. |
@@ -1090,6 +1092,7 @@ Constructor object for `Temporal.Instant`.
 
 | Member | Description |
 | --- | --- |
+| `new (epochNanoseconds: bigint): Temporal.Instant` | Construct from JavaScript's positional arguments, in the ISO calendar. |
 | `compare(a: string \| Temporal.Instant \| Temporal.ZonedDateTime, b: string \| Temporal.Instant \| Temporal.ZonedDateTime): number` | Orders two Instants: -1, 0, or 1. |
 | `from(item: string \| Temporal.Instant \| Temporal.ZonedDateTime): Temporal.Instant` | Parse an ISO 8601 instant string (e.g. `"2024-03-09T15:30:45.123Z"`). |
 | `fromEpochMilliseconds(ms: number): Temporal.Instant` | Construct an Instant from milliseconds since the Unix epoch. |
@@ -1125,10 +1128,11 @@ A calendar date (year, month, day) with no time or time zone.
 | `readonly weekOfYear: number` | ISO week number. |
 | `readonly year: number` | Calendar year. |
 | `readonly yearOfWeek: number` | ISO week-numbering year. |
-| `add(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDate` | Returns a new value with `duration` added. |
+| `constructor(isoYear: number, isoMonth: number, isoDay: number)` |  |
+| `add(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainDate` | Returns a new value with `duration` added. |
 | `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
 | `since(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
-| `subtract(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDate` | Returns a new value with `duration` subtracted. |
+| `subtract(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainDate` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDateTime(time?: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime): Temporal.PlainDateTime` | Combines this date with `time` (default midnight) into a `PlainDateTime`. |
 | `toPlainMonthDay(): Temporal.PlainMonthDay` | The month-and-day part as a `PlainMonthDay`. |
@@ -1144,6 +1148,7 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
+| `new (isoYear: number, isoMonth: number, isoDay: number): Temporal.PlainDate` | Construct from JavaScript's positional arguments, in the ISO calendar. |
 | `compare(a: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, b: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime): number` | Orders two values: -1, 0, or 1. |
 | `from(item: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainDate` | Convert a Temporal value, ISO string, or ISO fields bag. |
 | `fromJson(value: unknown): Temporal.PlainDate` | Construct from an already parsed JSON value, using the same conversion as `from`. |
@@ -1183,10 +1188,11 @@ A calendar date and wall-clock time with no time zone.
 | `readonly weekOfYear: number` | ISO week number. |
 | `readonly year: number` | Calendar year. |
 | `readonly yearOfWeek: number` | ISO week-numbering year. |
-| `add(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDateTime` | Returns a new value with `duration` added. |
+| `constructor(isoYear: number, isoMonth: number, isoDay: number, hour?: number, minute?: number, second?: number, millisecond?: number, microsecond?: number, nanosecond?: number)` |  |
+| `add(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainDateTime` | Returns a new value with `duration` added. |
 | `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
 | `since(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
-| `subtract(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainDateTime` | Returns a new value with `duration` subtracted. |
+| `subtract(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainDateTime` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(): Temporal.PlainDate` | The calendar-date part as a `PlainDate`. |
 | `toPlainMonthDay(): Temporal.PlainMonthDay` | The month-and-day part as a `PlainMonthDay`. |
@@ -1203,6 +1209,7 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
+| `new (isoYear: number, isoMonth: number, isoDay: number, hour?: number, minute?: number, second?: number, millisecond?: number, microsecond?: number, nanosecond?: number): Temporal.PlainDateTime` | Construct from JavaScript's positional arguments, in the ISO calendar. |
 | `compare(a: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, b: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime): number` | Orders two values: -1, 0, or 1. |
 | `from(item: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; second?: number; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainDateTime` | Convert a Temporal value, ISO string, or ISO fields bag. |
 | `fromJson(value: unknown): Temporal.PlainDateTime` | Construct from an already parsed JSON value, using the same conversion as `from`. |
@@ -1241,6 +1248,7 @@ A calendar month and day with no year or time zone (e.g. `06-07`).
 | `readonly day: number` | Day of the month (1–31). |
 | `readonly month: number` | Calendar month (1–12). |
 | `readonly monthCode: string` | ISO month code, e.g. `"M06"`. |
+| `constructor(isoMonth: number, isoDay: number)` |  |
 | `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainMonthDay \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(fields: Temporal.PlainMonthDayToDateFields): Temporal.PlainDate` | Adds a `year` to make a `PlainDate`; a Feb-29 month-day constrains to Feb-28 in a non-leap year. |
@@ -1253,6 +1261,7 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
+| `new (isoMonth: number, isoDay: number): Temporal.PlainMonthDay` | Construct from JavaScript's positional arguments, in the ISO calendar. |
 | `from(item: string \| { calendar?: string; day: number; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainMonthDay \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainMonthDay` | Convert a Temporal value, ISO string, or ISO fields bag. |
 | `fromJson(value: unknown): Temporal.PlainMonthDay` | Construct from an already parsed JSON value, using the same conversion as `from`. |
 
@@ -1285,10 +1294,11 @@ A wall-clock time (hour, minute, second, nanosecond) with no date or time zone.
 | `readonly minute: number` | Minute of the hour (0–59). |
 | `readonly nanosecond: number` | Nanoseconds within the second (0–999_999_999). |
 | `readonly second: number` | Second of the minute (0–59). |
-| `add(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainTime` | Returns a new value with `duration` added. |
+| `constructor(hour?: number, minute?: number, second?: number, millisecond?: number, microsecond?: number, nanosecond?: number)` |  |
+| `add(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainTime` | Returns a new value with `duration` added. |
 | `equals(other: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
 | `since(other: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
-| `subtract(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainTime` | Returns a new value with `duration` subtracted. |
+| `subtract(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainTime` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toString(): string` | The ISO 8601 string form. |
 | `until(other: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `this` until `other`. |
@@ -1300,6 +1310,7 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
+| `new (hour?: number, minute?: number, second?: number, millisecond?: number, microsecond?: number, nanosecond?: number): Temporal.PlainTime` | Construct from JavaScript's positional arguments, in the ISO calendar. |
 | `compare(a: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, b: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime): number` | Orders two values: -1, 0, or 1. |
 | `from(item: string \| { hour?: number; microsecond?: number; millisecond?: number; minute?: number; nanosecond?: number; second?: number } \| Temporal.PlainDateTime \| Temporal.PlainTime \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainTime` | Convert a Temporal value, ISO string, or ISO fields bag. |
 | `fromJson(value: unknown): Temporal.PlainTime` | Construct from an already parsed JSON value, using the same conversion as `from`. |
@@ -1330,10 +1341,11 @@ A calendar year and month with no day or time zone (e.g. `2026-06`).
 | `readonly monthCode: string` | ISO month code, e.g. `"M06"`. |
 | `readonly monthsInYear: number` | Months in this year. |
 | `readonly year: number` | Calendar year. |
-| `add(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainYearMonth` | Returns a new value with `duration` added. |
+| `constructor(isoYear: number, isoMonth: number)` |  |
+| `add(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainYearMonth` | Returns a new value with `duration` added. |
 | `equals(other: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` denote the same value. |
 | `since(other: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | The `Duration` from `other` since which `this` occurs. |
-| `subtract(duration: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.PlainYearMonth` | Returns a new value with `duration` subtracted. |
+| `subtract(duration: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.PlainYearMonth` | Returns a new value with `duration` subtracted. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(fields: Temporal.PlainYearMonthToDateFields): Temporal.PlainDate` | Adds a `day` to make a `PlainDate`; the day constrains to the month length. |
 | `toString(): string` | The ISO 8601 string form. |
@@ -1346,6 +1358,7 @@ Constructor object, accessed via the `Temporal` binding.
 
 | Member | Description |
 | --- | --- |
+| `new (isoYear: number, isoMonth: number): Temporal.PlainYearMonth` | Construct from JavaScript's positional arguments, in the ISO calendar. |
 | `compare(a: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime, b: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime): number` | Orders two values: -1, 0, or 1. |
 | `from(item: string \| { calendar?: string; era?: string; eraYear?: number; month?: number; monthCode?: string; year?: number } \| Temporal.PlainDate \| Temporal.PlainDateTime \| Temporal.PlainYearMonth \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.PlainYearMonth` | Convert a Temporal value, ISO string, or ISO fields bag. |
 | `fromJson(value: unknown): Temporal.PlainYearMonth` | Construct from an already parsed JSON value, using the same conversion as `from`. |
@@ -1409,12 +1422,13 @@ An Instant paired with an IANA time zone.
 | `readonly weekOfYear: number` | ISO week number. |
 | `readonly year: number` | Calendar year in this time zone. |
 | `readonly yearOfWeek: number` | ISO week-numbering year. |
-| `add(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.ZonedDateTime` | Returns a new ZonedDateTime `d` later. |
+| `constructor(epochNanoseconds: bigint, timeZone: string)` |  |
+| `add(d: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.ZonedDateTime` | Returns a new ZonedDateTime `d` later. |
 | `equals(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime): boolean` | `true` if `this` and `other` have the same instant **and** the same time-zone id. |
 | `round(roundTo: string \| Temporal.ZonedDateTimeRoundOptions): Temporal.ZonedDateTime` | Rounds this ZonedDateTime in its time zone, from day through nanosecond precision. |
 | `since(other: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime, options?: Temporal.SinceUntilOptions): Temporal.Duration` | Returns the calendar-aware Duration from `other` to `this`. |
 | `startOfDay(): Temporal.ZonedDateTime` | Returns the first valid instant on this date in the current time zone. |
-| `subtract(d: string \| Temporal.Duration \| Temporal.DurationFields): Temporal.ZonedDateTime` | Returns a new ZonedDateTime `d` earlier. |
+| `subtract(d: string \| Temporal.DurationFields \| Temporal.Duration): Temporal.ZonedDateTime` | Returns a new ZonedDateTime `d` earlier. |
 | `toInstant(): Temporal.Instant` | Drops the time-zone, returns the underlying Instant. |
 | `toJSON(): string` | Returns the ISO string form used by JSON.stringify. |
 | `toPlainDate(): Temporal.PlainDate` | The wall-clock calendar date in this time zone, as a tz-free `PlainDate`. |
@@ -1431,6 +1445,7 @@ Constructor object for `Temporal.ZonedDateTime`.
 
 | Member | Description |
 | --- | --- |
+| `new (epochNanoseconds: bigint, timeZone: string): Temporal.ZonedDateTime` | Construct from JavaScript's positional arguments, in the ISO calendar. |
 | `compare(a: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime, b: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime): number` | Orders two ZonedDateTimes by their exact instant: -1, 0, or 1. |
 | `from(item: string \| { calendar?: string; day: number; era?: string; eraYear?: number; hour?: number; microsecond?: number; millisecond?: number; minute?: number; month?: number; monthCode?: string; nanosecond?: number; offset?: string; second?: number; timeZone: string \| Temporal.ZonedDateTime; year?: number } \| Temporal.ZonedDateTime, options?: { overflow?: "constrain" \| "reject" }): Temporal.ZonedDateTime` | Parse an ISO 8601 zoned datetime with bracketed tz (e.g. `"2026-01-15T10:00:00-05:00[America/New_York]"`). |
 | `fromJson(value: unknown): Temporal.ZonedDateTime` | Construct from an already parsed JSON value, using the same conversion as `from`. |

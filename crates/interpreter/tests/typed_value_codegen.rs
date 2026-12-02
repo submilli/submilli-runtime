@@ -111,7 +111,7 @@ fn dynamically_constructs_a_namespaced_constructor() {
         function main(): number {
             const c = Temporal.Duration;
             if (String(c) !== "function Duration() { [native code] }") return -1;
-            return (new c({ hours: 3 })).hours;
+            return (new c(0, 0, 0, 0, 3)).hours;
         }
     "#;
     assert_eq!(run(source, |_| {}), "3");

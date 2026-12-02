@@ -1,8 +1,7 @@
 // test262: test/built-ins/Temporal/Duration/prototype/round/days-24-hours.js
-// new Temporal.Duration(...) positional args -> field-bag form.
 
 function main(): void {
-  const hours25 = new Temporal.Duration({ hours: 25 });
+  const hours25 = new Temporal.Duration(0, 0, 0, 0, 25);
 
   const rounded = hours25.round({ largestUnit: "days" });
   assertSameValue(rounded.years, 0, "years");

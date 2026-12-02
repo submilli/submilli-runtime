@@ -1,12 +1,12 @@
+use super::super::class::register_fn;
 use crate::runtime::host::{abi_arg, abi_result};
 use wasmtime::{FuncType, HeapType, Linker, RefType, ValType};
 
 use super::super::shared::*;
 use super::super::{DirectTypes, shared};
 use crate::runtime::StoreData;
-use crate::runtime::host::register_host_fn;
 use crate::runtime::intrinsic_types::IntrinsicTypes;
-use crate::{DefaultValue, PackageDeclaration, Param, Type};
+use crate::{PackageDeclaration, Param, Type};
 
 pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
     let engine = &types.engine;
@@ -15,7 +15,7 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         engine,
         obj,
-        "PlainYearMonthConstructor",
+        super::super::TemporalClass::PlainYearMonth,
         super::super::like::plain_year_month,
     )?;
     for method in ["toString", "toJSON"] {
@@ -89,7 +89,7 @@ fn reg_plain_year_month_duration_op(
 ) -> wasmtime::Result<()> {
     let label = format!("PlainYearMonth.{method}");
     let add = method == "add";
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainYearMonth", method),
@@ -135,7 +135,7 @@ fn reg_plain_year_month_with(
     _engine: &wasmtime::Engine,
     ty: FuncType,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainYearMonth", "with"),
@@ -163,7 +163,7 @@ fn reg_plain_year_month_pair_op(
 ) -> wasmtime::Result<()> {
     let label = format!("PlainYearMonth.{method}");
     let until = method == "until";
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainYearMonth", method),
@@ -200,7 +200,7 @@ fn reg_plain_year_month_to_plain_date(
     linker: &mut Linker<StoreData>,
     ty: FuncType,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainYearMonth", "toPlainDate"),
@@ -237,7 +237,6 @@ fn reg_plain_year_month_to_plain_date(
 
 pub(crate) fn declare(defs: &mut PackageDeclaration) {
     let ty = || shared::temporal_type("PlainYearMonth");
-    let receiver = || Param::new("receiver", ty());
     shared::declare_direct_fn(
         defs,
         "from",
@@ -247,25 +246,6 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
             super::super::like::overflow_param(),
         ],
         ty(),
-    );
-    for method in ["toString", "toJSON"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("PlainYearMonth", method),
-            vec![receiver()],
-            Type::String,
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "equals",
-        shared::prelude_key("PlainYearMonth", "equals"),
-        vec![
-            receiver(),
-            Param::new("other", super::super::like::like_type("PlainYearMonth")),
-        ],
-        Type::Boolean,
     );
     shared::declare_direct_fn(
         defs,
@@ -277,71 +257,4 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
         ],
         Type::Number,
     );
-    let duration_like = || {
-        Param::new(
-            "duration",
-            Type::Union(vec![
-                Type::String,
-                shared::temporal_type("Duration"),
-                shared::object_shape_type(&shared::DURATION_FIELD_NAMES),
-            ]),
-        )
-    };
-    for method in ["add", "subtract"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("PlainYearMonth", method),
-            vec![receiver(), duration_like()],
-            ty(),
-        );
-    }
-    for method in ["until", "since"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("PlainYearMonth", method),
-            vec![
-                receiver(),
-                Param::new("other", super::super::like::like_type("PlainYearMonth")),
-                Param::with_default(
-                    "options",
-                    Type::Union(vec![Type::any_object(), Type::Undefined]),
-                    DefaultValue::Undefined,
-                ),
-            ],
-            shared::temporal_type("Duration"),
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "with",
-        shared::prelude_key("PlainYearMonth", "with"),
-        vec![receiver(), Param::new("fields", Type::any_object())],
-        ty(),
-    );
-    shared::declare_direct_fn(
-        defs,
-        "toPlainDate",
-        shared::prelude_key("PlainYearMonth", "toPlainDate"),
-        vec![receiver(), Param::new("fields", Type::any_object())],
-        shared::temporal_type("PlainDate"),
-    );
-    for (field, ret) in [
-        ("year", Type::Number),
-        ("month", Type::Number),
-        ("monthCode", Type::String),
-        ("daysInMonth", Type::Number),
-        ("daysInYear", Type::Number),
-        ("monthsInYear", Type::Number),
-        ("inLeapYear", Type::Boolean),
-    ] {
-        shared::declare_direct_fn(
-            defs,
-            field,
-            shared::prelude_key("PlainYearMonth", field),
-            vec![receiver()],
-            ret,
-        );
-    }
 }

@@ -1,5 +1,7 @@
 //! Rust implementations of the prelude's Temporal surface.
 
+mod class;
+pub(crate) use class::TemporalClass;
 mod duration;
 mod instant;
 pub(crate) mod like;
@@ -59,14 +61,16 @@ pub(crate) fn install_abi(
     linker: &mut Linker<StoreData>,
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
+    string_vtable: wasmtime::Val,
 ) -> wasmtime::Result<TemporalAbi> {
-    shared::install_abi(linker, store, intr, MODULE_NAME)
+    shared::install_abi(linker, store, intr, MODULE_NAME, string_vtable)
 }
 
 pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     zoned_date_time::prepare_zones()?;
     now::prepare_system_zone()?;
     let types = DirectTypes::new(linker)?;
+    class::register_constructors(linker, &types.engine, &types.intr)?;
     duration::install(linker, &types)?;
     instant::install(linker, &types)?;
     now::install(linker, &types)?;
@@ -88,35 +92,30 @@ pub fn declare(defs: &mut PackageDeclaration) {
     plain_year_month::declare(defs);
     plain_month_day::declare(defs);
     zoned_date_time::declare(defs);
-    for name in JSON_TYPES {
+    for class in TemporalClass::ALL {
+        let name = class.local();
+        shared::declare_direct_fn(
+            defs,
+            name,
+            class.construct_key(),
+            class::constructor_params(class),
+            shared::temporal_type(name),
+        );
         shared::declare_direct_fn(
             defs,
             "fromJson",
-            shared::prelude_key(&format!("{name}Constructor"), "fromJson"),
+            shared::prelude_key(&class.constructor_interface(), "fromJson"),
             vec![crate::Param::new("value", crate::Type::Unknown)],
             shared::temporal_type(name),
         );
     }
 }
 
-pub(crate) const JSON_TYPES: [&str; 8] = [
-    "Instant",
-    "Duration",
-    "ZonedDateTime",
-    "PlainDate",
-    "PlainTime",
-    "PlainDateTime",
-    "PlainYearMonth",
-    "PlainMonthDay",
-];
-
 /// The decoder is selected by nominal prelude identity, never a display name.
 pub(crate) fn from_json_function(ty: &crate::Type) -> Option<crate::MangledName> {
-    let crate::Type::InterfaceRef { mangled, .. } = ty.peel() else {
+    let crate::Type::ClassRef { mangled, .. } = ty.peel() else {
         return None;
     };
-    JSON_TYPES
-        .into_iter()
-        .find(|name| *mangled == crate::mangle::extend(&crate::mangle::prelude("Temporal"), name))
-        .map(|name| shared::prelude_key(&format!("{name}Constructor"), "fromJson"))
+    TemporalClass::from_key(mangled)
+        .map(|class| shared::prelude_key(&class.constructor_interface(), "fromJson"))
 }

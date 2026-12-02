@@ -1,5 +1,5 @@
 function main(): void {
-  const base: Temporal.Duration = new Temporal.Duration({ hours: 1, minutes: 30 });
+  const base: Temporal.Duration = new Temporal.Duration(0, 0, 0, 0, 1, 30);
 
   // with(): replace listed slots, keep the rest.
   const replaced: Temporal.Duration = base.with({ minutes: 45 });
@@ -25,7 +25,7 @@ function main(): void {
   // blank: true only when every slot is zero.
   assert(!base.blank, "non-empty duration is not blank");
   assert(neg.blank === false, "negative duration is not blank");
-  const empty: Temporal.Duration = new Temporal.Duration({});
+  const empty: Temporal.Duration = new Temporal.Duration();
   assert(empty.blank, "empty duration is blank");
   assert(empty.sign === 0, "empty duration has sign 0");
 }

@@ -2190,30 +2190,6 @@ impl<'a> Inferer<'a> {
                 "RegExpExecArray" => {
                     carriers.insert(crate::InterfaceCarrier::RegExpMatch);
                 }
-                "Temporal.Instant" => {
-                    carriers.insert(crate::InterfaceCarrier::TemporalInstant);
-                }
-                "Temporal.Duration" => {
-                    carriers.insert(crate::InterfaceCarrier::TemporalDuration);
-                }
-                "Temporal.ZonedDateTime" => {
-                    carriers.insert(crate::InterfaceCarrier::TemporalZonedDateTime);
-                }
-                "Temporal.PlainDate" => {
-                    carriers.insert(crate::InterfaceCarrier::TemporalPlainDate);
-                }
-                "Temporal.PlainTime" => {
-                    carriers.insert(crate::InterfaceCarrier::TemporalPlainTime);
-                }
-                "Temporal.PlainDateTime" => {
-                    carriers.insert(crate::InterfaceCarrier::TemporalPlainDateTime);
-                }
-                "Temporal.PlainYearMonth" => {
-                    carriers.insert(crate::InterfaceCarrier::TemporalPlainYearMonth);
-                }
-                "Temporal.PlainMonthDay" => {
-                    carriers.insert(crate::InterfaceCarrier::TemporalPlainMonthDay);
-                }
                 "TextEncoder" | "TextDecoder" => {
                     carriers.insert(crate::InterfaceCarrier::ObjectShape);
                 }
@@ -2522,7 +2498,15 @@ impl<'a> Inferer<'a> {
                 });
             }
             for (name, field) in declared {
-                if accessors.iter().any(|accessor| accessor.name() == name) {
+                // An accessor reads no stored field, and an internal slot is
+                // not readable by name.
+                if accessors.iter().any(|accessor| accessor.name() == name)
+                    || crate::package_declaration::is_internal_slot(
+                        symbol.mangled_name.as_str(),
+                        name,
+                        field,
+                    )
+                {
                     continue;
                 }
                 if let std::collections::btree_map::Entry::Vacant(entry) =
