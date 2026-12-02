@@ -153,6 +153,8 @@ fn limits(config: &RuntimeConfig, services: &HostServices) -> RunLimits {
         max_store_bytes: config.max_store_bytes,
         http_max_response_size: config.http_max_response_size,
         http_max_download_size: config.http_max_download_size,
+        ws_max_response_size: config.ws_max_response_size,
+        ws_max_timeout_ms: config.ws_max_timeout_ms,
         timeout: config.timeout,
         async_yield_fuel: config.async_yield_fuel,
         llm: services.llm_budget.as_ref().map(|budget| {
@@ -194,6 +196,8 @@ pub(crate) fn restore_limits(
     config.max_store_bytes = saved.max_store_bytes;
     config.http_max_response_size = saved.http_max_response_size;
     config.http_max_download_size = saved.http_max_download_size;
+    config.ws_max_response_size = saved.ws_max_response_size;
+    config.ws_max_timeout_ms = saved.ws_max_timeout_ms;
     config.timeout = saved.timeout;
     config.async_yield_fuel = saved.async_yield_fuel;
     services.llm_budget = saved.llm.as_ref().map(|saved| {

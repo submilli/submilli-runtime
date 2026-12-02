@@ -104,6 +104,10 @@ struct LimitsRecord {
     http_max_response_size: u64,
     #[serde(default = "legacy_http_max_size")]
     http_max_download_size: u64,
+    #[serde(default = "default_ws_max_response_size")]
+    ws_max_response_size: u64,
+    #[serde(default = "default_ws_max_timeout_ms")]
+    ws_max_timeout_ms: u64,
     timeout: Option<Duration>,
     async_yield_fuel: Option<u64>,
     #[serde(with = "model_option")]
@@ -120,6 +124,14 @@ const LEGACY_HTTP_MAX_SIZE: u64 = 50 * 1024 * 1024;
 
 fn legacy_http_max_size() -> u64 {
     LEGACY_HTTP_MAX_SIZE
+}
+
+fn default_ws_max_response_size() -> u64 {
+    interpreter::runtime::DEFAULT_WS_MAX_RESPONSE_SIZE
+}
+
+fn default_ws_max_timeout_ms() -> u64 {
+    interpreter::runtime::DEFAULT_WS_MAX_TIMEOUT_MS
 }
 
 #[derive(Serialize, Deserialize)]
@@ -298,6 +310,8 @@ mod tests {
                 max_store_bytes: config.max_store_bytes,
                 http_max_response_size: config.http_max_response_size,
                 http_max_download_size: config.http_max_download_size,
+                ws_max_response_size: config.ws_max_response_size,
+                ws_max_timeout_ms: config.ws_max_timeout_ms,
                 timeout: config.timeout,
                 async_yield_fuel: config.async_yield_fuel,
                 llm: None,

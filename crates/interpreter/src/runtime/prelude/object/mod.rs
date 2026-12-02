@@ -141,6 +141,197 @@ pub(crate) fn field_count(
     index::len(caller, &object)
 }
 
+/// Scalar property value read from a plain guest object (`string | number | boolean | null`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PlainScalar {
+    String(String),
+    Number(f64),
+    Bool(bool),
+    Null,
+}
+
+/// Verify that `obj` is an exact plain `$ObjectShape` data object without
+/// accessors, methods, protocol slots, or private fields.
+///
+/// Rejects class instances, `Error`, arrays, maps, host backings, and objects
+/// carrying getters/setters, methods, or private fields with `TypeError`.
+/// Bounds iteration by `index::len` and charges `fuel::ELEM` per inspected slot.
+pub(crate) fn ensure_plain_data_object(
+    caller: &mut Caller<'_, StoreData>,
+    obj: &Val,
+    context: &str,
+) -> wasmtime::Result<()> {
+    use crate::runtime::fuel;
+
+    let st = plain_object_struct(caller, obj, context)?;
+    let names = field_array(caller, &st, 1)?;
+    let count = index::len(caller, &st)?;
+    for slot in 0..count {
+        fuel::charge(&mut *caller, fuel::ELEM, 1)?;
+        let name = names.get(&mut *caller, slot)?;
+        ensure_plain_data_slot(caller, &name, context)?;
+    }
+    Ok(())
+}
+
+/// Read present own data properties from an exact plain `$ObjectShape` object,
+/// requiring every value to be a JSON scalar (`string | finite number | boolean | null`).
+///
+/// Rejects class instances, `Error`, arrays, maps, host backings, accessors, methods,
+/// protocol slots, private fields, lone UTF-16 surrogates, `undefined`, `NaN`/`Infinity`,
+/// and non-scalar values with `TypeError`. Bounds iteration strictly by `index::len`
+/// (never `names.len()`, avoiding spare slots on dynamically grown objects), charges
+/// `fuel::ELEM` per inspected slot, and checks raw UTF-16 code-unit lengths before
+/// copying strings out of Wasm GC.
+pub(crate) fn bounded_plain_scalar_entries(
+    caller: &mut Caller<'_, StoreData>,
+    obj: &Val,
+    max_entries: usize,
+    max_total_bytes: usize,
+    context: &str,
+) -> wasmtime::Result<Vec<(String, PlainScalar)>> {
+    use crate::runtime::fuel;
+    use crate::runtime::host::{range_error, read_boxed_number};
+    use crate::runtime::prelude::collection::unbox_bool;
+
+    let st = plain_object_struct(caller, obj, context)?;
+    let intr = intrinsic_types(&mut *caller)?;
+    let names = field_array(caller, &st, 1)?;
+    let values = field_array(caller, &st, 2)?;
+    let count = index::len(caller, &st)?;
+
+    let mut out = Vec::new();
+    let mut total_bytes: usize = 0;
+
+    for slot in 0..count {
+        fuel::charge(&mut *caller, fuel::ELEM, 1)?;
+        let name = names.get(&mut *caller, slot)?;
+        let value = values.get(&mut *caller, slot)?;
+        ensure_plain_data_slot(caller, &name, context)?;
+        if !field_is_present(caller, &name, &value)? {
+            continue;
+        }
+        if out.len() >= max_entries {
+            return Err(range_error(format!(
+                "{context}: at most {max_entries} entries allowed"
+            )));
+        }
+        let key = read_bounded_strict_utf8_string(
+            caller,
+            &name,
+            &mut total_bytes,
+            max_total_bytes,
+            "property names",
+            context,
+        )?;
+
+        let scalar = if matches!(value, Val::AnyRef(None)) {
+            PlainScalar::Null
+        } else if super::undefined::is_undefined(caller, &value)? {
+            return Err(type_error(format!(
+                "{context}: property values must be string, finite number, boolean, or null (not undefined)"
+            )));
+        } else if is_a(caller, &value, &intr.string)? {
+            let text = read_bounded_strict_utf8_string(
+                caller,
+                &value,
+                &mut total_bytes,
+                max_total_bytes,
+                "string values",
+                context,
+            )?;
+            PlainScalar::String(text)
+        } else if is_a(caller, &value, &intr.boxed_number)? {
+            let n = read_boxed_number(caller, &value, context)?;
+            if !n.is_finite() {
+                return Err(type_error(format!(
+                    "{context}: numeric values must be finite"
+                )));
+            }
+            // Normalize -0.0 to 0.0 for deterministic fingerprinting and equality.
+            let n = if n == 0.0 { 0.0 } else { n };
+            PlainScalar::Number(n)
+        } else if is_a(caller, &value, &intr.boxed_boolean)? {
+            PlainScalar::Bool(unbox_bool(caller, &value)?)
+        } else {
+            return Err(type_error(format!(
+                "{context}: property values must be string, finite number, boolean, or null"
+            )));
+        };
+        out.push((key, scalar));
+    }
+    Ok(out)
+}
+
+fn plain_object_struct(
+    caller: &mut Caller<'_, StoreData>,
+    obj: &Val,
+    context: &str,
+) -> wasmtime::Result<Rooted<StructRef>> {
+    let intr = intrinsic_types(&mut *caller)?;
+    let Val::AnyRef(Some(any)) = obj else {
+        return Err(type_error(format!("{context}: expected a plain object")));
+    };
+    let Some(st) = any.as_struct(&mut *caller)? else {
+        return Err(type_error(format!("{context}: expected a plain object")));
+    };
+    if !StructType::eq(&st.ty(&*caller)?, &intr.object_shape) {
+        return Err(type_error(format!("{context}: expected a plain object")));
+    }
+    Ok(st)
+}
+
+fn ensure_plain_data_slot(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+    context: &str,
+) -> wasmtime::Result<()> {
+    if is_accessor_slot(caller, name)?
+        || is_method_slot(caller, name)?
+        || is_protocol_slot(caller, name)?
+        || field_is_private(caller, name)?
+    {
+        return Err(type_error(format!(
+            "{context}: expected a plain data object without accessors, methods, or private fields"
+        )));
+    }
+    Ok(())
+}
+
+fn read_bounded_strict_utf8_string(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+    total_bytes: &mut usize,
+    max_total_bytes: usize,
+    label: &str,
+    context: &str,
+) -> wasmtime::Result<String> {
+    use crate::runtime::fuel;
+    use crate::runtime::host::{range_error, read_string_arg_units, string_code_unit_len};
+
+    let remaining = max_total_bytes.saturating_sub(*total_bytes);
+    let units_len = string_code_unit_len(caller, val, context)?;
+    if units_len > remaining {
+        return Err(range_error(format!(
+            "{context}: exceeds maximum size of {max_total_bytes} bytes"
+        )));
+    }
+    let raw = read_string_arg_units(caller, val, context)?;
+    fuel::charge(&mut *caller, fuel::SCAN, raw.len() as u64)?;
+    let text = String::from_utf16(&raw).map_err(|_| {
+        type_error(format!(
+            "{context}: {label} must not contain lone UTF-16 surrogates"
+        ))
+    })?;
+    *total_bytes = total_bytes.saturating_add(text.len());
+    if *total_bytes > max_total_bytes {
+        return Err(range_error(format!(
+            "{context}: exceeds maximum size of {max_total_bytes} bytes"
+        )));
+    }
+    Ok(text)
+}
+
 /// The `$ObjectShape` field arrays `(field_names, object_fields)` of `obj`, or
 /// `None` when `obj` is any other (non-null) value — the "no fields" path.
 fn shape_arrays(

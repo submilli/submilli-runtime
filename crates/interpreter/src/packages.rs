@@ -1128,6 +1128,7 @@ fn module_description(name: &str) -> &'static str {
         "submilli:url" => "URL parse/build and query-string handling. Pure compute.",
         "submilli:variables" => "Immutable Blueprint/session configuration for packages.",
         "submilli:uuid" => "UUID v4/v7 generation and validation.",
+        "submilli:ws" => "Single-shot durable WebSocket RPC exchanges.",
         _ => "",
     }
 }

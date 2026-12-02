@@ -120,9 +120,10 @@ pub use vfs::{
 pub use watchdog::Watchdog;
 
 pub use crate::stdlib::http::{
-    AuthProxy, AuthProxyError, HttpClient, HttpError, HttpRequest, HttpResponse, NetworkPolicy,
-    NoopAuthProxy, ReqwestHttpClient,
+    AuthProxy, AuthProxyError, HttpClient, HttpError, HttpRequest, HttpResponse,
+    HttpTransportPolicy, NetworkPolicy, NoopAuthProxy, ReqwestHttpClient,
 };
+pub use crate::stdlib::ws::{WsClient, WsError, WsOutcome, WsRequest};
 
 use std::cell::RefCell;
 use std::io::Write;
@@ -171,6 +172,14 @@ pub struct StoreData {
     pub http_max_download_size: u64,
     /// Operator ceiling for a download, including streaming its body.
     pub http_max_download_timeout_ms: u64,
+    /// Optional embedder override for `submilli:ws`. When `None`, `submilli:ws`
+    /// builds the default `tokio-tungstenite` client inheriting `http_client`'s
+    /// [`NetworkPolicy`] (or failing closed to [`NetworkPolicy::deny_private`]).
+    pub ws_client: Option<Arc<dyn WsClient>>,
+    /// Operator ceiling for cumulative inbound payload bytes on one `ws.exchange`.
+    pub ws_max_response_size: u64,
+    /// Operator ceiling for one `ws.exchange` end-to-end deadline in milliseconds.
+    pub ws_max_timeout_ms: u64,
     pub auth_proxy: Arc<dyn AuthProxy>,
     /// Immutable configuration resolved by the trusted session creator.
     pub variables: Arc<std::collections::BTreeMap<String, String>>,
@@ -325,8 +334,11 @@ pub(crate) const MAX_STRUCTURAL_WALK_NODES: u32 = 100_000;
 pub const DEFAULT_FS_MAX_READ_SIZE: u64 = 50 * 1024 * 1024;
 
 pub const DEFAULT_HTTP_MAX_RESPONSE_SIZE: u64 = 50 * 1024 * 1024;
-
 pub const DEFAULT_HTTP_MAX_DOWNLOAD_SIZE: u64 = 500 * 1024 * 1024;
+
+pub const DEFAULT_WS_MAX_RESPONSE_SIZE: u64 = 4 * 1024 * 1024;
+pub const DEFAULT_WS_MAX_TIMEOUT_MS: u64 = 60_000;
+pub use crate::stdlib::ws::MAX_WS_RESPONSE_SIZE;
 
 #[derive(Clone, Copy)]
 pub struct LinkedPackageModule<'a> {
@@ -344,6 +356,8 @@ impl StoreData {
         let mut data = Self::with_vfs_and_cap(run_id, vfs, config.max_store_bytes);
         data.http_max_response_size = config.http_max_response_size;
         data.http_max_download_size = config.http_max_download_size;
+        data.ws_max_response_size = config.ws_max_response_size;
+        data.ws_max_timeout_ms = config.ws_max_timeout_ms;
         data
     }
 
@@ -372,6 +386,9 @@ impl StoreData {
             http_max_response_size: DEFAULT_HTTP_MAX_RESPONSE_SIZE,
             http_max_download_size: DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
             http_max_download_timeout_ms: 60_000,
+            ws_client: None,
+            ws_max_response_size: DEFAULT_WS_MAX_RESPONSE_SIZE,
+            ws_max_timeout_ms: DEFAULT_WS_MAX_TIMEOUT_MS,
             auth_proxy: crate::stdlib::http::default_auth_proxy(),
             variables: Arc::default(),
             secret_provider: Arc::new(secrets::NoopSecretProvider),
@@ -565,6 +582,8 @@ pub struct RuntimeConfig {
     pub max_store_bytes: u64,
     pub http_max_response_size: u64,
     pub http_max_download_size: u64,
+    pub ws_max_response_size: u64,
+    pub ws_max_timeout_ms: u64,
     pub timeout: Option<Duration>,
     pub async_yield_fuel: Option<u64>,
 }
@@ -585,6 +604,8 @@ impl Default for RuntimeConfig {
             max_store_bytes: DEFAULT_MAX_STORE_BYTES,
             http_max_response_size: DEFAULT_HTTP_MAX_RESPONSE_SIZE,
             http_max_download_size: DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
+            ws_max_response_size: DEFAULT_WS_MAX_RESPONSE_SIZE,
+            ws_max_timeout_ms: DEFAULT_WS_MAX_TIMEOUT_MS,
             timeout: None,
             // 10K fuel ≈ ~10K wasm instructions. At the default fuel budget a
             // CPU-bound full-budget call yields thousands of times before

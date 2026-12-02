@@ -21,7 +21,7 @@ async fn tls_downgrades_require_permission_and_never_forward_proxy_credentials()
         })
         .await;
     let config = ServerConfig::builder_with_provider(Arc::new(
-        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+        tokio_rustls::rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "0535e6b18dca68653b821e5d4be24b13f7a672023757bde24e857760a90609af"
+  contentHash: "01438ddeafd167a8b93955dff756c596209676b59306e0855b0589a30e10a0f3"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -183,11 +183,13 @@ error: case.yaml: invalid blueprint name: blueprint name 'my agent' contains cha
 | Type | boolean |
 | Default | `false` |
 
-`true` permits `http://` requests through `submilli:http`, including
-Package calls and downloads. With `false`, only `https://` is permitted. An
-`http://` request to a host that has an [`auth_proxy`](#auth_proxy) rule is
-permitted only when that rule's own `allow_insecure_http` is `true` as well.
-The check applies to every redirect too.
+`true` permits `http://` requests through `submilli:http` (including Package
+calls and downloads) and `ws://` exchanges through `submilli:ws`. With
+`false`, only `https://` and `wss://` are permitted. An `http://` request to a
+host that has an [`auth_proxy`](#auth_proxy) rule is permitted only when that
+rule's own `allow_insecure_http` is `true` as well. The check applies to every
+HTTP redirect too. A host covered by `auth_proxy` always requires `wss://` on
+`submilli:ws`.
 
 ## idle_timeout
 
@@ -525,10 +527,11 @@ error: case.yaml: cannot validate package `@pied-piper/billing` capabilities: pa
 ## auth_proxy
 
 A list of rules, each adding credentials to outbound `submilli:http`
-requests to one host. For a request, the first rule whose `host` equals the
-request's host applies. The permission check runs before it. A request that
-received credentials follows a redirect only to the same scheme, host, and
-port.
+requests to one host. `submilli:ws` never receives `auth_proxy` credentials,
+and hosts listed here cannot be contacted over `ws://`. For an HTTP request,
+the first rule whose `host` equals the request's host applies. The permission
+check runs before it. A request that received credentials follows a redirect
+only to the same scheme, host, and port.
 
 | Field | Type | Required | Default | Constraints |
 | --- | --- | --- | --- | --- |

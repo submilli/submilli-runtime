@@ -41,6 +41,7 @@ pub mod test;
 pub mod url;
 pub mod uuid;
 pub mod variables;
+pub mod ws;
 
 use wasmtime::Linker;
 
@@ -240,6 +241,7 @@ fn core_package_declarations() -> Vec<PackageDeclaration> {
         url::package_declaration(),
         uuid::package_declaration(),
         variables::package_declaration(),
+        ws::package_declaration(),
     ]
 }
 
@@ -259,6 +261,7 @@ fn install_core_host_functions(linker: &mut Linker<StoreData>) -> wasmtime::Resu
     url::install(linker)?;
     uuid::install(linker)?;
     variables::install(linker)?;
+    ws::install(linker)?;
     Ok(())
 }
 

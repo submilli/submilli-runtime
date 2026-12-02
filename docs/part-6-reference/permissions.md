@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "ad384c86245661e86e64ff5cbf84eda54d9dda8a07dafe73e3f6ef10973b8939"
+  contentHash: "1dc30a3322e65dd0b191d567dde65069c4d473d2e0a0cfd07d7142814d4f7087"
   confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
@@ -134,7 +134,7 @@ These are refused before the rules are read, whatever `default` says:
 
 | Source | Names | Fields |
 | --- | --- | --- |
-| The standard library | `cost.report`, `embedding.embed`, `fs.*`, `git.*`, `http.*`, `llm.call`, `human.ask`, `secrets.get`, `variables.get`, `session.*` | In the tables below |
+| The standard library | `cost.report`, `embedding.embed`, `fs.*`, `git.*`, `http.*`, `llm.call`, `human.ask`, `secrets.get`, `variables.get`, `session.*`, `ws.exchange` | In the tables below |
 | A Package | Chosen by its author, such as `pied-piper.example/credits.apply` | Declared by its `@capability` tags ([Package manifest](/docs/reference/package-manifest)) |
 | An MCP server the Blueprint declares | `mcp.<server>`, such as `mcp.linear` | `tool`, `transport` ([MCP servers](/docs/reference/mcp-servers)) |
 | The application's tools a harness declares for a session | `tools.call` | `tool` ([Application tools](/docs/reference/http-api#application-tools)) |
@@ -165,7 +165,7 @@ out, and a condition on a missing field is false.
 | Field | Capabilities | A rule sees |
 | --- | --- | --- |
 | `path`, `from`, `to`, `vfs_path` | `fs.*`, `git.*`, `http.download` | The absolute path, resolved against the working directory, with `.` and `..` resolved (`/notes/../secrets.txt` is `/secrets.txt`) |
-| `host` | `http.*` | The host without port or trailing dot (`https://api.example.com./` is `api.example.com`) |
+| `host` | `http.*`, `ws.exchange` | The host without port or trailing dot (`https://api.example.com./` is `api.example.com`) |
 | `remote` | `git.clone`, `git.fetch`, `git.push` | The full HTTPS URL, host in lowercase, default port removed (`https://GitHub.com:443/pied-piper/./project.git` is `https://github.com/pied-piper/project.git`) |
 
 ### Checks some operations make
@@ -303,6 +303,12 @@ read checks the requested alias name and grants no access to its target name.
 | Capability | Fields | Operation | Example filter |
 | --- | --- | --- | --- |
 | `variables.get` | `name: string` | Read an immutable Blueprint/session configuration variable | `name == "BROWSER_STORE_NAME"` |
+
+### `submilli:ws`
+
+| Capability | Fields | Operation | Example filter |
+| --- | --- | --- | --- |
+| `ws.exchange` | `host: string`, `path: string`, `protocol: string`, `message_count: number`, `payload_bytes: number`, `timeout_ms: number` | Perform one atomic WebSocket RPC exchange (connect, send frames, receive reply, close) | `host == "connect.example.com" and protocol == "wss"` |
 
 ### `@mcp`
 

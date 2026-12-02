@@ -8,32 +8,48 @@ import { check } from "submilli:security";
 import * as kv from "submilli:session";
 import { get as getVariable } from "submilli:variables";
 import { encodeComponent } from "submilli:url";
+import { ExchangeResult, exchange } from "submilli:ws";
 import {
     ActOptions,
     ActResult,
+    CDP_AP_SOUTHEAST,
+    CDP_EU_CENTRAL,
+    CDP_US_EAST,
+    CDP_US_WEST,
     ExtractOptions,
     ExtractResult,
     GotoOptions,
     ObserveOptions,
     ObservedAction,
+    OpenTabOptions,
+    OpenedTab,
+    ReplayOptions,
     STAGEHAND_AP_SOUTHEAST,
     STAGEHAND_EU_CENTRAL,
     STAGEHAND_US_EAST,
     STAGEHAND_US_WEST,
     StagehandOptions,
+    assertNoCredentialEcho,
     buildActBody,
+    buildCloseTargetRequest,
+    buildCreateTargetRequest,
     buildExtractBody,
     buildGotoBody,
     buildObserveBody,
     buildReplayBody,
     buildStartBody,
+    checkedWsTimeout,
     copyAction,
+    mapWsHandshakeError,
     normalizeActJson,
+    normalizeCloseTargetJson,
+    normalizeCreateTargetJson,
     normalizeEndJson,
     normalizeNavigateJson,
     normalizeExtractJson,
     normalizeObserveJson,
     normalizeStartJson,
+    resolveReplayArgs,
     scopeSelector,
     stagehandStart,
 } from "./stagehand";
@@ -45,6 +61,7 @@ import {
     Viewport,
     browserbaseHttpError,
     copyVariables,
+    frameIdValue,
     pageTarget,
     liveQuery,
     normalizeLiveViewJson,
@@ -77,10 +94,13 @@ export interface CurrentStagehand {
 }
 export {
     StagehandOptions,
+    OpenTabOptions,
+    OpenedTab,
     GotoOptions,
     WaitUntil,
     ObservedAction,
     ActOptions,
+    ReplayOptions,
     ActResult,
     ObserveOptions,
     ExtractOptions,
@@ -246,7 +266,7 @@ export class StagehandSession {
     /**
      * Open a URL. The check covers the submitted host, path, and protocol, not redirects.
      * @param url Absolute HTTP or HTTPS URL, without credentials.
-     * @param options Optional wait condition and timeout. Omit it to wait for `domcontentloaded`.
+     * @param options Optional wait condition, timeout, and `frameId`. Omit it to wait for `domcontentloaded`.
      * @capability browserbase.com/navigate { host: string, path: string, protocol: string }
      */
     goto(url: string, options: GotoOptions = {}): void {
@@ -258,10 +278,61 @@ export class StagehandSession {
         });
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
-        const { waitUntil, timeoutMs } = options;
+        const { waitUntil, timeoutMs, frameId } = options;
         const settle = waitUntil ?? "domcontentloaded";
-        const body = buildGotoBody(url, settle, timeoutMs);
+        const body = buildGotoBody(url, settle, timeoutMs, frameId);
         normalizeNavigateJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/navigate", body)));
+    }
+
+    /**
+     * Open a new browser tab at `url` and return its `frameId` handle.
+     * The navigation check covers only the submitted URL, not redirects.
+     * Returns as soon as the target is created without waiting for page load;
+     * call `goto(url, { frameId })` afterward when load completion is needed.
+     * Opening a foreground tab (`background` false/omitted) changes active-tab
+     * focus, so pass `{ frameId }` explicitly on subsequent calls once multiple
+     * tabs are open.
+     * @param url Absolute HTTP or HTTPS URL, without credentials.
+     * @param options Optional `background` flag and RPC timeout (1–60000 ms, default 15000).
+     * @returns Handle carrying the new tab's `frameId` (matches `liveView().pages[i].id`).
+     * @capability browserbase.com/navigate { host: string, path: string, protocol: string }
+     */
+    openTab(url: string, options: OpenTabOptions = {}): OpenedTab {
+        const target = pageTarget(url);
+        check("browserbase.com/navigate", {
+            host: target.host,
+            path: target.path,
+            protocol: target.protocol,
+        });
+        const sessionId = resourceId(this.sessionId, "sessionId");
+        const regionName = requireStagehandRegion(this.region);
+        const { background, timeoutMs } = options;
+        const rpcTimeout = checkedWsTimeout(timeoutMs ?? 15000);
+        const payload = buildCreateTargetRequest(url, background ?? false);
+        const key = apiKey();
+        const reply = stagehandCdpExchange(regionName, key, sessionId, payload, rpcTimeout);
+        const targetId = normalizeCreateTargetJson(reply);
+        assertNoCredentialEcho(targetId, key);
+        return { frameId: targetId };
+    }
+
+    /**
+     * Close an open browser tab by its `frameId` (from `openTab` or `liveView().pages[i].id`).
+     * @param frameId Tab/frame id to close.
+     * @param timeoutMs Optional RPC timeout in milliseconds, 1–60000. Default 15000.
+     * @returns Whether Browserbase reported the tab closed.
+     * @capability browserbase.com/stagehand {}
+     */
+    closeTab(frameId: string, timeoutMs?: number): boolean {
+        check("browserbase.com/stagehand", {});
+        const sessionId = resourceId(this.sessionId, "sessionId");
+        const regionName = requireStagehandRegion(this.region);
+        const id = frameIdValue(frameId);
+        const rpcTimeout = checkedWsTimeout(timeoutMs ?? 15000);
+        const payload = buildCloseTargetRequest(id);
+        const key = apiKey();
+        const reply = stagehandCdpExchange(regionName, key, sessionId, payload, rpcTimeout);
+        return normalizeCloseTargetJson(reply);
     }
 
     /**
@@ -269,7 +340,7 @@ export class StagehandSession {
      * such as "click the Sign in button". The instruction is not code or a CSS selector.
      * A false `success` flag is returned, not thrown. Use `replay` for an observed selector.
      * @param instruction Natural-language description of one action, 1–2000 characters. Split multi-step tasks into separate calls.
-     * @param options Optional placeholders and timeout.
+     * @param options Optional placeholders, timeout, and `frameId`.
      * @returns What Stagehand did.
      * @capability browserbase.com/stagehand {}
      */
@@ -277,7 +348,7 @@ export class StagehandSession {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
-        const { variables, timeoutMs } = options;
+        const { variables, timeoutMs, frameId } = options;
         let ownedVariables: NamedVariable[] | undefined = undefined;
         if (variables !== undefined) {
             const copied: NamedVariable[] = [];
@@ -291,21 +362,23 @@ export class StagehandSession {
             }
             ownedVariables = copyVariables(copied);
         }
-        const body = buildActBody(instruction, ownedVariables, timeoutMs);
+        const body = buildActBody(instruction, ownedVariables, timeoutMs, frameId);
         return normalizeActJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/act", body)));
     }
 
     /**
      * Replay one action returned by `observe`. This does not call the model.
      * @param action Action previously returned by `observe`.
-     * @param timeoutMs Optional timeout in milliseconds, 1–120000.
+     * @param options Optional `{ timeoutMs, frameId }` bag (or legacy numeric `timeoutMs`, 1–120000).
+     * @param frameId Optional target tab or frame id when `options` is numeric or omitted.
      * @returns What Stagehand did.
      * @capability browserbase.com/stagehand {}
      */
-    replay(action: ObservedAction, timeoutMs?: number): ActResult {
+    replay(action: ObservedAction, options?: ReplayOptions | number, frameId?: string): ActResult {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
+        const resolved = resolveReplayArgs(options, frameId);
         const selector = action.selector;
         const description = action.description;
         const method = action.method;
@@ -314,14 +387,14 @@ export class StagehandSession {
         const copiedArgs: string[] = [];
         for (const argument of args) copiedArgs.push(argument);
         const owned = copyAction({ selector: selector, description: description, method: method, arguments: copiedArgs, backendNodeId: backendNodeId });
-        const body = buildReplayBody(owned, timeoutMs);
+        const body = buildReplayBody(owned, resolved.timeoutMs, resolved.frameId);
         return normalizeActJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/act", body)));
     }
 
     /**
      * Use the model to find possible actions on the current page without performing them.
      * @param instruction Natural-language description of what to look for, such as "find the checkout button". Omit it to observe the page generally.
-     * @param options Optional scope selectors and timeout.
+     * @param options Optional scope selectors, timeout, and `frameId`.
      * @returns Planned actions. Empty when nothing matched.
      * @capability browserbase.com/stagehand {}
      */
@@ -329,14 +402,14 @@ export class StagehandSession {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
-        const { selector, ignoreSelectors, timeoutMs } = options;
+        const { selector, ignoreSelectors, timeoutMs, frameId } = options;
         const scope = scopeSelector(selector);
         let ignored: string[] | undefined = undefined;
         if (ignoreSelectors !== undefined) {
             ignored = [];
             for (const item of ignoreSelectors) ignored.push(item);
         }
-        const body = buildObserveBody(instruction, scope, ignored, timeoutMs);
+        const body = buildObserveBody(instruction, scope, ignored, timeoutMs, frameId);
         return normalizeObserveJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/observe", body)));
     }
 
@@ -344,7 +417,7 @@ export class StagehandSession {
      * Use the model to read structured data from the current page. Does not click or navigate.
      * @param instruction Natural-language description of the data to read, such as "extract each product's name and price". Omit it to extract against `schema` alone.
      * @param schema JSON Schema text. Pass `JSON.stringify(schema)` so this method does not re-read a caller object. Omit it for an untyped result.
-     * @param options Optional scope selectors, screenshot, and timeout.
+     * @param options Optional scope selectors, screenshot, timeout, and `frameId`.
      * @returns Extracted data and the provider action id.
      * @capability browserbase.com/stagehand {}
      */
@@ -352,14 +425,14 @@ export class StagehandSession {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
-        const { selector, ignoreSelectors, screenshot, timeoutMs } = options;
+        const { selector, ignoreSelectors, screenshot, timeoutMs, frameId } = options;
         const scope = scopeSelector(selector);
         let ignored: string[] | undefined = undefined;
         if (ignoreSelectors !== undefined) {
             ignored = [];
             for (const item of ignoreSelectors) ignored.push(item);
         }
-        const body = buildExtractBody(instruction, schema, scope, ignored, screenshot ?? false, timeoutMs);
+        const body = buildExtractBody(instruction, schema, scope, ignored, screenshot ?? false, timeoutMs, frameId);
         return normalizeExtractJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/extract", body)));
     }
 
@@ -428,13 +501,38 @@ function stagehandRegion(region: string): string | undefined {
     return undefined;
 }
 
+function requireStagehandRegion(region: string): string {
+    const valid = stagehandRegion(region);
+    if (valid === undefined) {
+        throw new BrowserbaseError("invalid_argument", "region must be us-west-2, us-east-1, eu-central-1, or ap-southeast-1");
+    }
+    return valid;
+}
+
 function stagehandPost(region: string, suffix: string, body: string | null): Response {
+    const validRegion = requireStagehandRegion(region);
     const headers = authHeaders();
-    if (region === "us-west-2") return post(STAGEHAND_US_WEST + suffix, body, headers);
-    if (region === "us-east-1") return post(STAGEHAND_US_EAST + suffix, body, headers);
-    if (region === "eu-central-1") return post(STAGEHAND_EU_CENTRAL + suffix, body, headers);
-    if (region === "ap-southeast-1") return post(STAGEHAND_AP_SOUTHEAST + suffix, body, headers);
-    throw new BrowserbaseError("invalid_argument", "region must be us-west-2, us-east-1, eu-central-1, or ap-southeast-1");
+    // Hosted Stagehand REST defaults to v2.5.9 without `x-sdk-version`, which ignores
+    // `frameId` on `/navigate` and rejects v3 `/act` payloads.
+    headers.set("x-sdk-version", "3.0.0");
+    if (validRegion === "us-west-2") return post(STAGEHAND_US_WEST + suffix, body, headers);
+    if (validRegion === "us-east-1") return post(STAGEHAND_US_EAST + suffix, body, headers);
+    if (validRegion === "eu-central-1") return post(STAGEHAND_EU_CENTRAL + suffix, body, headers);
+    return post(STAGEHAND_AP_SOUTHEAST + suffix, body, headers);
+}
+
+function stagehandCdpExchange(region: string, key: string, sessionId: string, payload: string, timeoutMs: number): ExchangeResult {
+    const validRegion = requireStagehandRegion(region);
+    const query = "?apiKey=" + encodeComponent(key) + "&sessionId=" + encodeComponent(sessionId);
+    const options = { matchJson: { id: 1 }, timeoutMs: timeoutMs };
+    try {
+        if (validRegion === "us-west-2") return exchange(CDP_US_WEST + query, payload, options);
+        if (validRegion === "us-east-1") return exchange(CDP_US_EAST + query, payload, options);
+        if (validRegion === "eu-central-1") return exchange(CDP_EU_CENTRAL + query, payload, options);
+        return exchange(CDP_AP_SOUTHEAST + query, payload, options);
+    } catch (cause) {
+        throw mapWsHandshakeError(cause);
+    }
 }
 
 function endStagehandRemote(sessionId: string, region: string): void {
@@ -466,11 +564,16 @@ function schemaFragment(schema: unknown): string {
     return encoded;
 }
 
-function authHeaders(): Map<string, string> {
+function apiKey(): string {
     const key = secrets.get("BROWSERBASE_API_KEY");
     if (key === undefined || key.trim().length === 0) {
         throw new BrowserbaseError("missing_credentials", "Bind BROWSERBASE_API_KEY in the blueprint before using Browserbase");
     }
+    return key;
+}
+
+function authHeaders(): Map<string, string> {
+    const key = apiKey();
     const headers = new Map<string, string>();
     headers.set("X-BB-API-Key", key);
     headers.set("Accept", "application/json");

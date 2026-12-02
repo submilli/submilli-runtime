@@ -2,6 +2,8 @@
 
 use url::Url;
 
+use crate::stdlib::url::host_without_trailing_dots;
+
 /// Custom HTTP transports must check the initial destination and every redirect
 /// with this policy before sending. A request without a policy keeps the
 /// embedder's existing transport behavior.
@@ -25,12 +27,37 @@ impl HttpTransportPolicy {
         if !self.allow_insecure_http {
             return Err(TransportPolicyError::BlueprintRequiresHttps);
         }
+        let target_host = host_without_trailing_dots(url);
         if let Some((host, false)) = self
             .auth_proxy_hosts
             .iter()
-            .find(|(host, _)| Some(host.as_str()) == url.host_str())
+            .find(|(host, _)| target_host.eq_ignore_ascii_case(host.trim_end_matches('.')))
         {
             return Err(TransportPolicyError::RuleRequiresHttps(host.clone()));
+        }
+        Ok(())
+    }
+
+    /// Check a WebSocket destination against this transport policy.
+    /// Requires `wss://` unless `allow_insecure_http` is enabled, and unconditionally
+    /// refuses `ws://` for hosts covered by `auth_proxy_hosts` because `submilli:ws`
+    /// never injects auth-proxy credentials.
+    pub fn check_ws_destination(&self, url: &Url) -> Result<(), TransportPolicyError> {
+        match url.scheme() {
+            "wss" => return Ok(()),
+            "ws" => {}
+            _ => return Err(TransportPolicyError::UnsupportedWsScheme),
+        }
+        if !self.allow_insecure_http {
+            return Err(TransportPolicyError::BlueprintRequiresWss);
+        }
+        let target_host = host_without_trailing_dots(url);
+        if let Some((host, _)) = self
+            .auth_proxy_hosts
+            .iter()
+            .find(|(host, _)| target_host.eq_ignore_ascii_case(host.trim_end_matches('.')))
+        {
+            return Err(TransportPolicyError::AuthProxyHostRequiresWss(host.clone()));
         }
         Ok(())
     }
@@ -50,8 +77,11 @@ impl HttpTransportPolicy {
 pub enum TransportPolicyError {
     BlueprintRequiresHttps,
     RuleRequiresHttps(String),
+    BlueprintRequiresWss,
+    AuthProxyHostRequiresWss(String),
     CrossOriginRedirect,
     UnsupportedScheme,
+    UnsupportedWsScheme,
 }
 
 impl std::fmt::Display for TransportPolicyError {
@@ -64,10 +94,20 @@ impl std::fmt::Display for TransportPolicyError {
                 f,
                 "HTTPS required: auth_proxy rule for host '{host}' requires its own allow_insecure_http: true",
             ),
+            Self::BlueprintRequiresWss => f.write_str(
+                "WSS required: cleartext ws:// is disabled unless allow_insecure_http is enabled",
+            ),
+            Self::AuthProxyHostRequiresWss(host) => write!(
+                f,
+                "WSS required: host '{host}' has an auth_proxy rule and cannot be contacted over cleartext ws://",
+            ),
             Self::CrossOriginRedirect => f.write_str(
                 "auth_proxy credentials require a same-origin redirect (same scheme, host, and effective port)",
             ),
             Self::UnsupportedScheme => f.write_str("HTTP requests require an http or https URL"),
+            Self::UnsupportedWsScheme => {
+                f.write_str("WebSocket requests require a ws or wss URL")
+            }
         }
     }
 }

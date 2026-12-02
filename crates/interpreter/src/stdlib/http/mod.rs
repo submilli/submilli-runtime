@@ -40,9 +40,8 @@ use crate::stdlib::abi::{
 use crate::stdlib::dot_segments::refuse_dot_segments;
 use crate::stdlib::fs::backend_error;
 use crate::stdlib::shared::{check_and_approve_call, require_writable};
-use redirect_guard::{
-    CapabilityGuard, DownloadTarget, GuardedRequest, RequestForm, host_and_path, request_check,
-};
+pub(crate) use redirect_guard::host_and_path;
+use redirect_guard::{CapabilityGuard, DownloadTarget, GuardedRequest, RequestForm, request_check};
 use transport::{DownloadMeta, DownloadProgress, http_failure_outcome};
 
 pub const MODULE_NAME: &str = "submilli:http";
@@ -654,7 +653,7 @@ fn download_limit(value: f64, min: u64, ceiling: u64, name: &str) -> wasmtime::R
 
 /// An options-bag field, `None` when absent — an omitted optional field may
 /// still occupy a slot holding `undefined`, which reads as absent.
-fn present_field(
+pub(crate) fn present_field(
     caller: &mut Caller<'_, StoreData>,
     obj: &Val,
     name: &str,
@@ -1448,6 +1447,10 @@ function main(): void {
             req.headers
                 .push(("x-injected".to_string(), "yes".to_string()));
             Ok(req)
+        }
+
+        fn transport_policy(&self) -> Option<Arc<super::HttpTransportPolicy>> {
+            None
         }
     }
 
@@ -4051,6 +4054,10 @@ function main(): void {
                 redirect_guard: None,
                 ..req
             })
+        }
+
+        fn transport_policy(&self) -> Option<Arc<crate::stdlib::http::HttpTransportPolicy>> {
+            None
         }
     }
 

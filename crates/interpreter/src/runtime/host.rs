@@ -343,6 +343,16 @@ pub(crate) fn read_uint8_array_arg(
     read_uint8_array_range(caller, arr, 0, len, name)
 }
 
+/// Byte length of a `$Uint8Array` value, read in O(1) without copying its bytes.
+pub(crate) fn uint8_array_len(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+    name: &str,
+) -> wasmtime::Result<usize> {
+    let arr = uint8_array_backing(caller, val, name)?;
+    usize::try_from(arr.len(&mut *caller)?).map_err(fatal_host_error)
+}
+
 /// `len` bytes of a `$Uint8Array` from `offset`, copied in one pass and
 /// charged for what is copied. A failed read is a catchable error labelled
 /// `name`: a raw-ABI package can pass a payload that is not an `i8` array.
@@ -598,6 +608,33 @@ pub fn read_string_arg(
             "{name} expects a string, got {other:?}"
         ))),
     }
+}
+
+/// UTF-16 code-unit length of a `$string` value, read in O(1) without cloning.
+pub(crate) fn string_code_unit_len(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+    name: &str,
+) -> wasmtime::Result<usize> {
+    let Val::AnyRef(Some(any)) = val else {
+        return Err(type_error(format!("{name} expects a string")));
+    };
+    let Some(string) = any.as_struct(&mut *caller)? else {
+        return Err(type_error(format!("{name} expects a string")));
+    };
+    let string_ty = intrinsic_types(&mut *caller)?.string.clone();
+    if !string.matches_ty(&*caller, &string_ty)? {
+        return Err(type_error(format!("{name} expects a string")));
+    }
+    let raw = match string.field(&mut *caller, 1)? {
+        Val::AnyRef(Some(raw)) => raw.unwrap_array(&mut *caller)?,
+        _ => {
+            return Err(fatal_host_error(format!(
+                "{name}: malformed string payload"
+            )));
+        }
+    };
+    usize::try_from(raw.len(&mut *caller)?).map_err(fatal_host_error)
 }
 
 /// Read a string without replacing lone surrogates at a UTF-8 boundary.
@@ -1925,6 +1962,7 @@ pub(crate) const CALL_MODULES: &[&str] = &[
     crate::stdlib::agents::MODULE_NAME,
     crate::stdlib::skills::MODULE_NAME,
     crate::stdlib::human::MODULE_NAME,
+    crate::stdlib::ws::MODULE_NAME,
     super::mcp::MCP_MODULE_NAME,
     super::tools::TOOLS_MODULE_NAME,
 ];

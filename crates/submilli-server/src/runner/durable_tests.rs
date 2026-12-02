@@ -396,6 +396,8 @@ async fn restore_limits_preserves_accepted_http_size_caps_across_config_changes(
     let admitted = RuntimeConfig {
         http_max_response_size: 16 * 1024 * 1024,
         http_max_download_size: 256 * 1024 * 1024,
+        ws_max_response_size: 2 * 1024 * 1024,
+        ws_max_timeout_ms: 20_000,
         ..RuntimeConfig::default()
     };
     let mut svc = services();
@@ -403,10 +405,14 @@ async fn restore_limits_preserves_accepted_http_size_caps_across_config_changes(
     let program = capture_program("function main() {}".into(), blueprint, &svc, &admitted);
     assert_eq!(program.limits.http_max_response_size, 16 * 1024 * 1024);
     assert_eq!(program.limits.http_max_download_size, 256 * 1024 * 1024);
+    assert_eq!(program.limits.ws_max_response_size, 2 * 1024 * 1024);
+    assert_eq!(program.limits.ws_max_timeout_ms, 20_000);
 
     let updated = RuntimeConfig {
         http_max_response_size: 128 * 1024 * 1024,
         http_max_download_size: 1024 * 1024 * 1024,
+        ws_max_response_size: 8 * 1024 * 1024,
+        ws_max_timeout_ms: 45_000,
         ..RuntimeConfig::default()
     };
     let root = tempfile::tempdir().unwrap();
@@ -425,4 +431,6 @@ async fn restore_limits_preserves_accepted_http_size_caps_across_config_changes(
     );
     assert_eq!(restored.http_max_response_size, 16 * 1024 * 1024);
     assert_eq!(restored.http_max_download_size, 256 * 1024 * 1024);
+    assert_eq!(restored.ws_max_response_size, 2 * 1024 * 1024);
+    assert_eq!(restored.ws_max_timeout_ms, 20_000);
 }

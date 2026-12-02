@@ -257,6 +257,9 @@ pub(crate) fn context(value: &Value) -> std::io::Result<Value> {
         "remoteName",
         "branch",
         "transport",
+        "protocol",
+        "message_count",
+        "payload_bytes",
     ];
     let mut fields = Map::new();
     for key in FIELDS {
