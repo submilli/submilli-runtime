@@ -522,7 +522,6 @@ mod tests {
                 "JSON",
                 "Lowercase",
                 "Map",
-                "MapConstructor",
                 "MissingValueError",
                 "NoAnswerError",
                 "NoInfer",
@@ -549,7 +548,6 @@ mod tests {
                 "Required",
                 "ReturnType",
                 "Set",
-                "SetConstructor",
                 "String",
                 "StringConstructor",
                 "SyntaxError",
@@ -620,11 +618,13 @@ mod tests {
             ) {
                 continue;
             }
-            // `Error` and its built-in subclasses are the prelude-declared
-            // classes (host-implemented).
+            // `Error` and its built-in subclasses, `Map` and `Set` are the
+            // prelude-declared classes (host-implemented).
             if matches!(
                 *name,
                 "Error"
+                    | "Map"
+                    | "Set"
                     | "QuotaExceededError"
                     | "TimeoutError"
                     | "MissingValueError"
@@ -661,12 +661,10 @@ mod tests {
                 "Boolean",
                 "Infinity",
                 "JSON",
-                "Map",
                 "NaN",
                 "Number",
                 "Object",
                 "RegExp",
-                "Set",
                 "String",
                 "TextDecoder",
                 "TextEncoder",

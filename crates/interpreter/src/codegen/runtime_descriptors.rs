@@ -472,7 +472,8 @@ pub fn prepare_descriptor_data(
     symbols: &mut SymbolTable,
 ) {
     let types: Vec<Type> = symbols.type_descriptor_functions.keys().cloned().collect();
-    if symbols.generic_environment_type.is_some() {
+    // Poisoned descriptors test as `never` and name themselves with this.
+    if symbols.type_descriptor_functions.contains_key(&Type::Never) {
         pool.intern_text(super::generic_binding::POISONED_NAME);
     }
     for ty in types {

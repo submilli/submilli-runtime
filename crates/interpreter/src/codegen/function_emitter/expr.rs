@@ -242,6 +242,12 @@ fn emit_expr_value(
             crate::codegen::init_guard::emit_check(emitter, ctx, mangled);
             emit_function_ref(emitter, ctx, mangled, &expr.ty)?;
         }
+        TypedExprKind::ClassValue { class } => {
+            // Reading the class before its declaration has run throws, as
+            // JavaScript's does.
+            crate::codegen::init_guard::emit_check(emitter, ctx, class);
+            emit_class_value(emitter, ctx, class, &expr.ty)?;
+        }
         TypedExprKind::Call { mangled, args, .. } => {
             crate::codegen::init_guard::emit_check(emitter, ctx, mangled);
             if args.is_empty() {
@@ -908,6 +914,56 @@ fn emit_static_value(
     Ok(())
 }
 
+/// A class read as a value: the run's one constructor value for the class
+/// (`ObjectConstructor##classValue`), which carries a closure adapting the
+/// class's constructor, so `new` through the value constructs it.
+fn emit_class_value(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    class: &crate::MangledName,
+    result_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let constructor = crate::mangle::extend(class, "constructor");
+    let signature = ctx
+        .symbols
+        .class_value_signature(class)
+        .ok_or_else(|| {
+            crate::codegen::internal_failure(format!(
+                "the class `{class}` read as a value has a construct adapter"
+            ))
+        })?
+        .clone();
+    super::emit_inline_string_literal(emitter, ctx, class.as_str())?;
+    emit_function_ref(emitter, ctx, &constructor, &signature)?;
+    let helper = ctx
+        .symbols
+        .prelude_func_idx("ObjectConstructor##classValue")
+        .ok_or_else(|| crate::codegen::internal_failure("the class value helper is imported"))?;
+    emitter.instruction(Instruction::Call(helper));
+    let object = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?
+        .object;
+    // The contract types a class value `unknown` or as an interface, both
+    // an `$Object`; the value is a closure of the host's own type, which no
+    // other type the front end could give it describes.
+    match ctx.symbols.value_type(result_ty)? {
+        ValType::Ref(RefType {
+            heap_type: HeapType::Concrete(idx),
+            nullable,
+        }) if idx == object => {
+            if !nullable {
+                emitter.instruction(Instruction::RefAsNonNull);
+            }
+            Ok(())
+        }
+        _ => Err(crate::codegen::internal_failure(format!(
+            "the class `{class}` read as a value is typed `unknown` or as an interface"
+        ))),
+    }
+}
+
 fn emit_function_ref(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -1017,7 +1073,7 @@ fn emit_symbol_call(
             },
             &[],
         )?;
-        crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty)?;
+        crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty, &[])?;
         emitter.instruction(Instruction::Call(target.wasm_idx));
     } else {
         emit_direct_call(
@@ -1729,7 +1785,7 @@ fn emit_generic_call(
         }
     }
     if crate::codegen::field_guards::guarded_constructor(ctx, mangled, result_ty)? {
-        crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty)?;
+        crate::codegen::field_guards::constructor_argument(emitter, ctx, result_ty, &[])?;
     }
     if ctx.symbols.runtime_generic_functions.contains(mangled) {
         crate::codegen::runtime_descriptors::require_direct_schema(ctx, mangled, type_args)?;
@@ -1805,7 +1861,7 @@ fn emit_object_literal(
             optional: field.optional,
             is_accessor: false,
             is_method: false,
-            is_private: false,
+            privacy: crate::codegen::field_names::Privacy::Public,
         })
         .collect();
     let intrinsics = ctx
@@ -3975,7 +4031,7 @@ fn emit_spread_shape_checked(
             optional: field.optional,
             is_accessor: false,
             is_method: false,
-            is_private: false,
+            privacy: crate::codegen::field_names::Privacy::Public,
         })
         .collect();
     let names_global = ctx
@@ -7192,6 +7248,21 @@ fn emit_class_property_read(
     result_ty: &Type,
     check_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    // A built-in class's getter (`Map#size`) is nothing a field or own
+    // property can shadow, so the read calls its vtable slot rather than
+    // scanning the payload for its closure.
+    let getter = crate::codegen::classes::accessor_getter_name(property);
+    if let Type::ClassRef { mangled, .. } = receiver_ty.lowered()
+        && let Some(struct_idx) = ctx.symbols.class_struct_type_idx(mangled)
+        && let Some(builtin) = crate::codegen::classes::prelude_ancestor(
+            ctx.symbols,
+            struct_idx,
+            &crate::codegen::classes::BUILTIN_COLLECTIONS,
+        )
+        && ctx.symbols.class_method_slot(&builtin, &getter).is_some()
+    {
+        return emit_class_vtable_dispatch(emitter, ctx, mangled, &getter, &[], &[], result_ty);
+    }
     let object_shape = ctx
         .symbols
         .intrinsic_type_indices()
@@ -7591,7 +7662,7 @@ pub(super) fn emit_args_into_slots(
 
 /// Direct `super.toString()` targeting a global-scope built-in prototype whose
 /// `toString` is not declared as a class method (`submilli:prelude#Error`, its
-/// built-in subclasses, or `submilli:prelude#Object`).
+/// built-in subclasses, `Map`, `Set`, or `submilli:prelude#Object`).
 fn emit_super_prototype_to_string(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -7616,8 +7687,8 @@ fn emit_super_prototype_to_string(
     if owner.as_str().starts_with("submilli:prelude#")
         && let Some(vtable) = ctx.symbols.class_vtable_global_idx(owner)
     {
-        // Every prelude class is a built-in `Error` class whose vtable slot 0
-        // holds the non-virtual host `Error#toString` implementation.
+        // A prelude class's vtable slot 0 holds its non-virtual host
+        // `toString` (`Error#toString`, `[object Map]`, `[object Set]`).
         emitter.instruction(Instruction::LocalGet(this));
         emitter.instruction(Instruction::GlobalGet(vtable));
         emitter.instruction(Instruction::StructGet {
@@ -7784,11 +7855,15 @@ fn emit_slot_return_cast(
         if target_is_untyped {
             return Ok(());
         }
+        // A method's `Map<K, V>` or `Set<T>` result has the entries the call's
+        // types say: testing the class alone spares a walk of every entry on
+        // each `map.set(…)`.
+        let checked = crate::codegen::cast_check::erase_builtin_collection_args(call_ret_ty);
         crate::codegen::cast_check::emit_checked_cast_on_stack(
             emitter,
             ctx,
             &Type::Unknown,
-            call_ret_ty,
+            checked.as_ref().unwrap_or(call_ret_ty),
         )?;
     }
     crate::codegen::field_guards::attach(emitter, ctx, call_ret_ty)?;

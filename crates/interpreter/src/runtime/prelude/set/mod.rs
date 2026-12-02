@@ -1,12 +1,12 @@
-//! The submilli `Set<T>` — the Rust port of the prelude's hand-written Wasm
-//! hashset (`codegen/prelude/set.rs`).
+//! The submilli `Set<T>`: a prelude class whose methods the host implements.
 //!
-//! Mirrors the `Map` port (`super::map`) with a single `elements` array instead
-//! of separate `keys`/`values`: the same `$Object`-subtype backing struct
-//! (`$SetBacking { vtable, elements, size, order, order_len, hashes, order_positions, identity }`), the same
-//! open-addressing probe, insertion-order ledger, tombstones, resize, and
-//! compaction. Storage stays in the GC heap; host fns drive the logic through
-//! the struct ABI.
+//! Mirrors `Map` (`super::map`) with a single `elements` array instead of
+//! separate `keys`/`values`. A `Set` is an ordinary class instance whose
+//! internal slot `[[SetData]]`, a private field at payload slot 0, holds the
+//! state: `$SetBacking { vtable, elements, size, order, order_len, hashes,
+//! order_positions }`. It uses the same open-addressing probe, insertion-order
+//! ledger, tombstones, resize, and compaction. Storage stays in the GC heap;
+//! host fns drive the logic through the struct ABI.
 //!
 //! Elements hash and compare through the object vtable — slot 3 (`hash`) and
 //! slot 2 (`equals`) via [`dispatch_vtable_slot`] — so `add`/`has`/`delete` (and
@@ -18,8 +18,8 @@
 use crate::runtime::host::{abi_arg, abi_result};
 mod install;
 
-pub(crate) use install::declare_types;
-pub use install::{declare, install};
+pub use install::install;
+pub(crate) use install::{declare_types, install_class};
 
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, FieldType, Finality, Mutability, RefType, Rooted, StorageType,
@@ -30,6 +30,7 @@ use crate::runtime::StoreData;
 use crate::runtime::fuel;
 use crate::runtime::gc_singleton::singleton_struct;
 use crate::runtime::host::{host_map_tombstone, host_object_vtable, write_submilli_array_struct};
+use crate::runtime::host_class::HostClass;
 use crate::runtime::intrinsic_types::{IntrinsicTypes, intrinsic_types};
 use crate::runtime::prelude::closure::{self, Closure};
 use crate::runtime::prelude::collection::{
@@ -58,7 +59,7 @@ const INITIAL_CAPACITY: i32 = 8;
 // ---------------------------------------------------------------------------
 
 /// `$SetBacking` — a non-final `$Object` subtype
-/// `{ vtable, elements, size, order, order_len, hashes, order_positions, identity }`, mirroring
+/// `{ vtable, elements, size, order, order_len, hashes, order_positions }`, mirroring
 /// `declare_intrinsic_types` in codegen. Built as a singleton so it
 /// canonicalizes to the same engine type the guest's `ref.cast` targets.
 /// [`set_backing_matches_codegen`] pins the agreement.
@@ -102,7 +103,6 @@ pub(crate) fn set_backing_struct(
                 mutv,
                 StorageType::ValType(ValType::Ref(RefType::new(false, raw_index.into()))),
             ),
-            FieldType::new(mutv, StorageType::ValType(ValType::I64)),
         ],
     )
 }
@@ -115,13 +115,51 @@ const F_ORDER_LEN: usize = 4;
 const F_HASHES: usize = 5;
 const F_ORDER_POSITIONS: usize = 6;
 
-/// The set's `$SetBacking` receiver, cast from the erased `(ref $Object)`.
+use crate::runtime::host_class::STATE_SLOT;
+
+/// The `Set` class of this store.
+pub(crate) fn class(caller: &Caller<'_, StoreData>) -> wasmtime::Result<HostClass> {
+    caller
+        .data()
+        .host_abi
+        .as_ref()
+        .map(|abi| abi.set_class.clone())
+        .ok_or_else(|| crate::runtime::host::fatal_host_error("Set: prelude is not installed"))
+}
+
+/// Whether `value` is a `Set`: an instance of the class or of a subclass.
+pub(crate) fn is_set(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<bool> {
+    class(caller)?.is_instance(caller, value)
+}
+
+/// Whether `value` is a `Set` built by the class itself, whose overridable
+/// methods are therefore the host's own.
+pub(crate) fn is_exact_set(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<bool> {
+    class(caller)?.is_exact(caller, value)
+}
+
+/// The set's state, read from the `[[SetData]]` slot of the receiver.
 fn backing(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime::Result<Rooted<StructRef>> {
-    let Val::AnyRef(Some(any)) = recv else {
-        return Err(wasmtime::Error::msg("Set method: receiver is null"));
-    };
-    any.as_struct(&mut *caller)?
-        .ok_or_else(|| wasmtime::Error::msg("Set method: receiver is not a $SetBacking"))
+    let instance = crate::runtime::prelude::iterator::as_struct(caller, recv, "Set receiver")?;
+    let state = crate::runtime::host_class::payload_slot(caller, &instance, STATE_SLOT)?;
+    let backing_type = caller
+        .data()
+        .host_abi
+        .as_ref()
+        .map(|abi| abi.set_backing_type.clone())
+        .ok_or_else(|| crate::runtime::host::fatal_host_error("Set: prelude is not installed"))?;
+    if let Val::AnyRef(Some(any)) = state
+        && let Some(state) = any.as_struct(&mut *caller)?
+        && state.matches_ty(&mut *caller, &backing_type)?
+    {
+        return Ok(state);
+    }
+    Err(crate::runtime::host::type_error(
+        "a `Set` method was called on a `Set` whose constructor has not run",
+    ))
 }
 
 /// Read a `$rawArray`/`$rawIndexArray` field of the backing.
@@ -427,12 +465,13 @@ pub(super) fn clear(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime:
     )
 }
 
-/// `Set#size` — the element count as a `number`. Ported (unlike `Map#size`) so
-/// no Set member routes to the Wasm path; reads the backing's `size` field.
+/// `Set#get size`: the element count, boxed as a getter slot returns it.
 pub(super) fn size(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime::Result<Val> {
     let b = backing(caller, recv)?;
     let n = field_i32(caller, &b, F_SIZE)?;
-    Ok(Val::F64((n as f64).to_bits()))
+    Ok(Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, f64::from(n))?.to_anyref(),
+    )))
 }
 
 /// Rehash live elements into a fresh array at the requested capacity, rebuilding
@@ -810,33 +849,60 @@ pub(super) async fn is_disjoint_from(
 // Constructor (`new Set(init)`)
 // ---------------------------------------------------------------------------
 
-/// `new Set(init?)`, the `SetConstructor` construct signature. Builds an empty set, then populates it
-/// from the initializer: `null` → empty; an `$Array` → add each element; a
-/// `$string` → add each code point (surrogate-pair-aware); a `$Set` → its
-/// `values()` cursor; any other value → drive the iterator protocol (an
-/// `iterator()` method if present, else the value itself), reading each
-/// `{ done, value }` result. Elements are deduplicated by `add`.
+/// `new Set(init?)`: a fresh instance, filled from the initializer.
 pub(super) async fn construct(
     caller: &mut Caller<'_, StoreData>,
     init: &Val,
 ) -> wasmtime::Result<Val> {
     let coll = build_empty(caller)?;
+    fill(caller, &coll, init, false).await?;
+    Ok(coll)
+}
+
+/// `super(init?)` of a subclass: attach fresh state to the instance its
+/// constructor made, then fill it. As in JavaScript, the values go through
+/// the instance's own `add`, which the subclass may override.
+pub(super) async fn construct_into(
+    caller: &mut Caller<'_, StoreData>,
+    this: &Val,
+    init: &Val,
+) -> wasmtime::Result<()> {
+    let state = new_state(caller)?;
+    let instance = crate::runtime::prelude::iterator::as_struct(caller, this, "Set receiver")?;
+    crate::runtime::host_class::set_payload_slot(caller, &instance, STATE_SLOT, state)?;
+    let through_add = !is_exact_set(caller, this)?;
+    fill(caller, this, init, through_add).await
+}
+
+/// Add the initializer's values: `null` or `undefined` → none; an `$Array` →
+/// each element; a `$string` → each code point (surrogate-pair-aware); a `Set`
+/// built by the class → its `values()` cursor; any other value → drive the
+/// iterator protocol (an `iterator()` method if present, else the value
+/// itself), reading each `{ done, value }` result. Values are deduplicated by
+/// `add`. `through_add` adds through the receiver's `add` vtable slot rather
+/// than the host's own.
+async fn fill(
+    caller: &mut Caller<'_, StoreData>,
+    coll: &Val,
+    init: &Val,
+    through_add: bool,
+) -> wasmtime::Result<()> {
     if super::undefined::is_nullish(caller, init)? {
-        return Ok(coll);
+        return Ok(());
     }
 
     let intr = intrinsic_types(&mut *caller)?;
     if is_a(caller, init, &intr.array)? {
         for elem in read_array_vals(caller, init)? {
-            add(caller, &coll, &elem).await?;
+            add_value(caller, coll, elem, through_add).await?;
         }
-        return Ok(coll);
+        return Ok(());
     }
     if is_a(caller, init, &intr.string)? {
         for cp in super::collection::string_code_points(caller, init)? {
-            add(caller, &coll, &cp).await?;
+            add_value(caller, coll, cp, through_add).await?;
         }
-        return Ok(coll);
+        return Ok(());
     }
 
     // The iterator, each object its `next()` returns, and a value a getter
@@ -844,7 +910,7 @@ pub(super) async fn construct(
     let kept_iterator = KeptValue::new(caller)?;
     let kept_result = KeptValue::new(caller)?;
     let kept_value = KeptValue::new(caller)?;
-    let it = if is_a(caller, init, &set_backing_struct(caller.engine(), &intr)?)? {
+    let it = if is_exact_set(caller, init)? {
         values(caller, init)?
     } else if let Some(iter_method) = object_field(caller, init, "iterator")? {
         let c = closure::read(caller, &iter_method, "Set ctor iterable")?;
@@ -863,13 +929,34 @@ pub(super) async fn construct(
         let Some(value) = iterator_result_value(caller, &result, &kept_value).await? else {
             break;
         };
-        add(caller, &coll, &value).await?;
+        add_value(caller, coll, value, through_add).await?;
     }
-    Ok(coll)
+    Ok(())
+}
+
+async fn add_value(
+    caller: &mut Caller<'_, StoreData>,
+    coll: &Val,
+    value: Val,
+    through_add: bool,
+) -> wasmtime::Result<()> {
+    if through_add {
+        dispatch_vtable_slot(caller, coll, install::ADD_VTABLE_FIELD, &[value]).await?;
+    } else {
+        add(caller, coll, &value).await?;
+    }
+    Ok(())
+}
+
+/// A fresh empty `Set` instance.
+fn build_empty(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
+    let state = new_state(caller)?;
+    let instance = class(caller)?.new_instance(caller, &[state])?;
+    Ok(Val::AnyRef(Some(instance.to_anyref())))
 }
 
 /// A fresh empty `$SetBacking` carrying the host object vtable.
-fn build_empty(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
+fn new_state(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
     let ty = set_backing_struct(caller.engine(), &intr)?;
     let vtable = host_object_vtable(caller)?;
@@ -889,7 +976,6 @@ fn build_empty(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
             Val::I32(0),
             Val::AnyRef(Some(hashes.to_anyref())),
             Val::AnyRef(Some(positions.to_anyref())),
-            Val::I64(0),
         ],
     )?;
     Ok(Val::AnyRef(Some(st.to_anyref())))

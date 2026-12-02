@@ -77,6 +77,17 @@ pub fn prelude(symbol: &str) -> MangledName {
     package_symbol(PRELUDE_PACKAGE, symbol)
 }
 
+/// Whether a symbol is declared by the prelude (`submilli:prelude#…`).
+pub fn is_prelude_symbol(name: &MangledName) -> bool {
+    is_prelude_name(&name.0)
+}
+
+/// [`is_prelude_symbol`] for a mangled name held as text.
+pub fn is_prelude_name(name: &str) -> bool {
+    name.strip_prefix(PRELUDE_PACKAGE)
+        .is_some_and(|rest| rest.starts_with(SEP))
+}
+
 /// Whether a symbol is declared by Submilli itself (the prelude or a
 /// `submilli:` standard-library module) rather than by a program or package.
 pub fn is_builtin(name: &MangledName) -> bool {

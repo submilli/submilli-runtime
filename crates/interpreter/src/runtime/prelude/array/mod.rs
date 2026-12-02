@@ -980,17 +980,11 @@ pub(super) async fn from(
     let kept_iterator = KeptValue::new(caller)?;
     let kept_result = KeptValue::new(caller)?;
     let kept_value = KeptValue::new(caller)?;
-    let it = if is_a(
-        caller,
-        src,
-        &super::map::map_backing_struct(caller.engine(), &intr)?,
-    )? {
+    // A subclass may override its iteration, so only an exact `Map` or `Set`
+    // takes the direct cursor.
+    let it = if super::map::is_exact_map(caller, src)? {
         super::map::entries(caller, src)?
-    } else if is_a(
-        caller,
-        src,
-        &super::set::set_backing_struct(caller.engine(), &intr)?,
-    )? {
+    } else if super::set::is_exact_set(caller, src)? {
         super::set::values(caller, src)?
     } else if is_a(caller, src, &intr.uint8_array)? {
         super::uint8array::values(caller, src)?

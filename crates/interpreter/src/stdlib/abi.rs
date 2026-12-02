@@ -122,17 +122,46 @@ pub(crate) fn install_field_getters(
     receiver: &ValType,
     view: &HostView,
 ) -> wasmtime::Result<()> {
+    install_field_getters_returning(linker, engine, receiver, view, &[])
+}
+
+/// [`install_field_getters`], where each property in `result_overrides` returns the
+/// given type rather than its field's: a field holding a class instance
+/// (`Map`), whose class type codegen lowers the property to while the
+/// backing struct, mirrored in codegen's intrinsics, can't name it.
+pub(crate) fn install_field_getters_returning(
+    linker: &mut Linker<StoreData>,
+    engine: &wasmtime::Engine,
+    receiver: &ValType,
+    view: &HostView,
+    result_overrides: &[(&str, ValType)],
+) -> wasmtime::Result<()> {
+    if let Some((prop, _)) = result_overrides
+        .iter()
+        .find(|(prop, _)| !view.properties.iter().any(|(name, _)| name == prop))
+    {
+        return Err(fatal_host_error(format!(
+            "{}.{prop}: an overridden getter result names no property",
+            view.interface
+        )));
+    }
     let backing = (view.backing)(engine)?;
     let iface_key = crate::mangle::package_symbol(view.module, view.interface);
     for &(prop, field) in view.properties {
-        let Some(StorageType::ValType(result)) = backing
-            .field(field)
-            .map(|field| field.element_type().clone())
-        else {
-            return Err(fatal_host_error(format!(
-                "{}.{prop}: backing field {field} holds no value",
-                view.interface
-            )));
+        let result = match result_overrides.iter().find(|(name, _)| *name == prop) {
+            Some((_, ty)) => ty.clone(),
+            None => match backing
+                .field(field)
+                .map(|field| field.element_type().clone())
+            {
+                Some(StorageType::ValType(ty)) => ty,
+                _ => {
+                    return Err(fatal_host_error(format!(
+                        "{}.{prop}: backing field {field} holds no value",
+                        view.interface
+                    )));
+                }
+            },
         };
         register_host_fn(
             linker,

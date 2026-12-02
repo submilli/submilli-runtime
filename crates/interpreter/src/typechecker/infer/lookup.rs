@@ -209,8 +209,14 @@ impl<'a> Inferer<'a> {
                 {
                     return None;
                 }
+                let mut sig = resolved.sig;
+                if recv_ty.is_readonly_array() {
+                    for param in &mut sig.params {
+                        param.ty = readonly_callback_receivers(&param.ty, &sym.mangled_name);
+                    }
+                }
                 Some((
-                    resolved.sig,
+                    sig,
                     resolved.bindings,
                     sym.mangled_name.clone(),
                     crate::Dispatch::VTable,
@@ -946,7 +952,9 @@ fn readonly_callback_receivers(ty: &Type, mangled: &crate::MangledName) -> Type 
         params: params
             .iter()
             .map(|param| match param {
-                Type::InterfaceRef { mangled: own, .. } if own == mangled => {
+                Type::InterfaceRef { mangled: own, .. } | Type::ClassRef { mangled: own, .. }
+                    if own == mangled =>
+                {
                     Type::Readonly(Box::new(param.clone()))
                 }
                 _ => param.clone(),

@@ -21,9 +21,9 @@ function main(): void {
   const m: Readonly<Map<string,string>> = new Map<string,string>([["a", "1"]]);
   const get = m.get;
   assert(get === m.get);
-  let failed = false;
-  try { get("a"); } catch (e) { failed = e instanceof TypeError; }
-  assert(failed);
+  // `Map` is a class, and a class's method read as a value is bound to its
+  // instance (SUB-2495; JavaScript reads it unbound, so the call throws).
+  assert(get("a") === "1");
   assert(m.get?.("a") === "1");
   assert(genericLength([1,2]) === 2);
   assert(genericChain([1,2]) === 2);

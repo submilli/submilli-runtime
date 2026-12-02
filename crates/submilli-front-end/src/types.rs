@@ -665,7 +665,8 @@ pub enum Type {
     /// non-literal indices are rejected at typecheck time. Lowers to `(ref $Array)` at runtime.
     Tuple(TupleType),
     /// `readonly T[]` (also spelled `ReadonlyArray<T>`) or `readonly [A, B]`. The inner
-    /// type is always a [`Type::Array`] or [`Type::Tuple`]: the wrapper only forbids
+    /// type is always a [`Type::Array`] or [`Type::Tuple`], or the prelude `Map` or
+    /// `Set` class (`ReadonlyMap`, `ReadonlySet`): the wrapper only forbids
     /// writes, so [`Type::peel`] strips it and every read path sees the plain array.
     /// Write paths (index assignment, mutating methods) must ask
     /// [`Type::is_readonly_array`] before peeling. `Eq`/`Ord` keep it distinct from the
@@ -1168,6 +1169,15 @@ impl Type {
         let name = name.into();
         let mangled = crate::mangle::prelude(&name);
         Type::interface_ref(Package::prelude(), name, mangled, args)
+    }
+
+    /// A non-namespaced prelude class (`Map<K, V>`, `Set<T>`): the prelude
+    /// registers these with `mangled_name = prelude(name)`, as it does its
+    /// interfaces (see [`Type::prelude_interface`]).
+    pub fn prelude_class(name: impl Into<String>, args: Vec<Type>) -> Type {
+        let name = name.into();
+        let mangled = crate::mangle::prelude(&name);
+        Type::class_ref(Package::prelude(), name, mangled, args)
     }
 
     /// The built-in `Error` class reference — the type of `throw`/`catch` values

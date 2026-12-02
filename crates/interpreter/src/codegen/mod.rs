@@ -1653,6 +1653,16 @@ fn codegen_inner(
         let func_idx = next_func_idx;
         crate::codegen::next_index(&mut next_func_idx)?;
         symbols.record_adapter_func_idx(meta.mangled.clone(), func_idx);
+        // A class read as a value constructs through this adapter, which a
+        // dynamic `new` reaches; it applies the constructor's defaults.
+        if let Some(construct) = &meta.constructs {
+            symbols.record_class_value_signature(construct.class.clone(), meta.signature.clone());
+            if let Some(metadata) = construct.argument_metadata.clone() {
+                symbols
+                    .function_argument_metadata
+                    .insert(meta.mangled.clone(), metadata);
+            }
+        }
     }
 
     let closure_coercion_targets = if closure_methods.is_some() {
@@ -1672,9 +1682,29 @@ fn codegen_inner(
     // Class method stubs + per-class getter/setter (vtable/header globals ref.func these).
     class_plan.allocate_funcs(&mut next_func_idx, &mut symbols)?;
     let instance_field_guards = field_guards::allocate(ta, &mut symbols, &mut next_func_idx)?;
+    // A class constructed through a value binds its chain's context rows:
+    // the arguments its `extends` clauses fix, or poisoned descriptors, which
+    // test as `never`.
+    let mut extra_descriptor_types = recursive_validators.descriptor_types.clone();
+    for row in adapter_metas
+        .iter()
+        .filter_map(|meta| meta.constructs.as_ref())
+        .flat_map(|construct| &construct.context_rows)
+    {
+        for arg in &row.args {
+            match arg {
+                field_guards::ContextArgument::Fixed(ty) => {
+                    extra_descriptor_types.insert(ty.clone());
+                }
+                field_guards::ContextArgument::Poisoned => {
+                    extra_descriptor_types.insert(Type::Never);
+                }
+            }
+        }
+    }
     let type_descriptors = runtime_descriptors::allocate(
         ta,
-        &recursive_validators.descriptor_types,
+        &extra_descriptor_types,
         &mut symbols,
         &mut next_func_idx,
     )?;
@@ -4908,15 +4938,16 @@ function main(): number { return counter + max_iterations; }"#,
 
         // Used ported methods route through the Rust prelude-host package under
         // their dispatch key; the dead Wasm prelude wrappers are left unimported.
-        // `Set#size` is a property getter, so checking it routes proves the host
-        // port owns the whole Set surface — nothing falls back to the Wasm prelude.
+        // `Set` is a class: its slots, its getter half `get size` and its
+        // constructor import under the class's own name.
         for (iface, method) in [
             ("String", "repeat"),
             ("Array", "forEach"),
             ("Set", "add"),
             ("Set", "has"),
             ("Set", "delete"),
-            ("Set", "size"),
+            ("Set", "get size"),
+            ("Set", "constructor"),
             ("Number", "toFixed"),
             ("Boolean", "toString"),
             ("NumberConstructor", "isInteger"),
@@ -4964,7 +4995,6 @@ function main(): number { return counter + max_iterations; }"#,
             );
         }
         for iface in [
-            "SetConstructor",
             "TextEncoderConstructor",
             "TextDecoderConstructor",
             "RegExpConstructor",
@@ -6741,7 +6771,7 @@ function main(): void {
                     *boxed = true;
                 }
             }
-            TypedExprKind::LocalNarrowRef { .. } => {}
+            TypedExprKind::LocalNarrowRef { .. } | TypedExprKind::ClassValue { .. } => {}
             TypedExprKind::Closure { params, body, .. } => {
                 for (i, p) in params.iter().enumerate() {
                     if names.iter().any(|n| *n == p.name.name)

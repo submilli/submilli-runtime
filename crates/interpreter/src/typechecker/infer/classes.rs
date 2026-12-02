@@ -1945,10 +1945,28 @@ impl<'a> Inferer<'a> {
         target: &Type,
         target_members: &std::collections::BTreeMap<String, crate::ObjectField>,
     ) -> CarrierFit {
-        let Some((mangled, _, name, args)) = template.interface_routing() else {
-            return CarrierFit::TryEach;
+        // A built-in collection is a class (`Map`, `Set`); other carriers
+        // are interfaces.
+        let (mangled, name, form) = if let Type::ClassRef {
+            mangled,
+            name,
+            args,
+            ..
+        } = template.peel()
+        {
+            (
+                mangled.clone(),
+                name.as_str(),
+                self.resolver().class_full_form(mangled, args),
+            )
+        } else {
+            let Some((mangled, _, name, args)) = template.interface_routing() else {
+                return CarrierFit::TryEach;
+            };
+            let form = self.resolver().interface_full_form(&mangled, name, &args);
+            (mangled, name, form)
         };
-        let Some(form) = self.resolver().interface_full_form(&mangled, name, &args) else {
+        let Some(form) = form else {
             return CarrierFit::TryEach;
         };
         if target_members
@@ -1993,15 +2011,36 @@ impl<'a> Inferer<'a> {
         let Some(symbol) = self.resolver().lookup(mangled, name) else {
             return true;
         };
-        let TypeKind::Interface {
-            generics,
-            methods,
-            properties,
-            ..
-        } = &symbol.kind
-        else {
-            return true;
-        };
+        let (generics, methods, member_types): (_, _, std::collections::BTreeMap<&String, &Type>) =
+            match &symbol.kind {
+                TypeKind::Interface {
+                    generics,
+                    methods,
+                    properties,
+                    ..
+                } => (
+                    generics,
+                    methods,
+                    properties
+                        .iter()
+                        .map(|(name, property)| (name, &property.ty))
+                        .collect(),
+                ),
+                TypeKind::Class {
+                    generics,
+                    methods,
+                    fields,
+                    ..
+                } => (
+                    generics,
+                    methods,
+                    fields
+                        .iter()
+                        .map(|(name, field)| (name, &field.ty))
+                        .collect(),
+                ),
+                _ => return true,
+            };
         let mentions = |ty: &Type| {
             generics
                 .iter()
@@ -2010,9 +2049,7 @@ impl<'a> Inferer<'a> {
         target_members.keys().any(|member| {
             methods.get(member).is_some_and(|sig| {
                 sig.params.iter().any(|param| mentions(&param.ty)) || mentions(&sig.ret)
-            }) || properties
-                .get(member)
-                .is_some_and(|property| mentions(&property.ty))
+            }) || member_types.get(member).is_some_and(|ty| mentions(ty))
         })
     }
 
@@ -2033,7 +2070,7 @@ impl<'a> Inferer<'a> {
             if super::assignable(&array, target, self.resolver()) {
                 carriers.insert(crate::InterfaceCarrier::Array(array));
             }
-            let candidate = Type::prelude_interface("Set".to_string(), vec![element.clone()]);
+            let candidate = Type::prelude_class("Set", vec![element.clone()]);
             if super::assignable(&candidate, target, self.resolver()) {
                 carriers.insert(crate::InterfaceCarrier::Set(element.clone()));
             }
@@ -2057,7 +2094,7 @@ impl<'a> Inferer<'a> {
                 },
             ));
             let set_fit = self.carrier_fit(
-                &Type::prelude_interface("Set".to_string(), vec![Type::Unknown]),
+                &Type::prelude_class("Set", vec![Type::Unknown]),
                 target,
                 members,
             );
@@ -2066,7 +2103,7 @@ impl<'a> Inferer<'a> {
                 crate::InterfaceCarrier::SetAny,
                 crate::InterfaceCarrier::Set,
                 |element| {
-                    let set = Type::prelude_interface("Set".to_string(), vec![element.clone()]);
+                    let set = Type::prelude_class("Set", vec![element.clone()]);
                     super::assignable(&set, target, self.resolver())
                 },
             ));
@@ -2096,14 +2133,13 @@ impl<'a> Inferer<'a> {
             None
         };
         if let Some((key, value)) = exact_map_pair {
-            let candidate =
-                Type::prelude_interface("Map".to_string(), vec![key.clone(), value.clone()]);
+            let candidate = Type::prelude_class("Map", vec![key.clone(), value.clone()]);
             if super::assignable(&candidate, target, self.resolver()) {
                 carriers.insert(crate::InterfaceCarrier::Map(key.clone(), value.clone()));
             }
         } else {
             let fit = self.carrier_fit(
-                &Type::prelude_interface("Map".to_string(), vec![Type::Unknown, Type::Unknown]),
+                &Type::prelude_class("Map", vec![Type::Unknown, Type::Unknown]),
                 target,
                 members,
             );
@@ -2117,10 +2153,8 @@ impl<'a> Inferer<'a> {
                         .iter()
                         .flat_map(|key| {
                             candidates.iter().filter_map(|value| {
-                                let map = Type::prelude_interface(
-                                    "Map".to_string(),
-                                    vec![key.clone(), value.clone()],
-                                );
+                                let map =
+                                    Type::prelude_class("Map", vec![key.clone(), value.clone()]);
                                 super::assignable(&map, target, self.resolver())
                                     .then(|| (key.clone(), value.clone()))
                             })

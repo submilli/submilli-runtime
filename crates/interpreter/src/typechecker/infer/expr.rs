@@ -299,12 +299,8 @@ fn readonly_collection(ty: &Type) -> Option<&'static str> {
         return None;
     }
     match ty.peel() {
-        Type::InterfaceRef { mangled, .. } if *mangled == crate::mangle::prelude("Map") => {
-            Some("Map")
-        }
-        Type::InterfaceRef { mangled, .. } if *mangled == crate::mangle::prelude("Set") => {
-            Some("Set")
-        }
+        Type::ClassRef { mangled, .. } if *mangled == crate::mangle::prelude("Map") => Some("Map"),
+        Type::ClassRef { mangled, .. } if *mangled == crate::mangle::prelude("Set") => Some("Set"),
         _ => None,
     }
 }
@@ -10209,7 +10205,7 @@ impl Inferer<'_> {
         (kind, ty): (TypedExprKind, Type),
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let set_element = |ty: &Type| match ty.peel() {
-            Type::InterfaceRef { mangled, args, .. }
+            Type::ClassRef { mangled, args, .. }
                 if *mangled == crate::mangle::prelude("Set") && args.len() == 1 =>
             {
                 Some(args[0].clone())
@@ -10234,7 +10230,7 @@ impl Inferer<'_> {
         if own == theirs || !assignable(&theirs, &own, self.resolver()) {
             return Ok((kind, ty));
         }
-        Ok((kind, Type::prelude_interface("Set", vec![theirs])))
+        Ok((kind, Type::prelude_class("Set", vec![theirs])))
     }
 
     /// `u.name(args)` where `u` is a union of strings with arrays or tuples,

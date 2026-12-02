@@ -38,11 +38,7 @@ pub fn package_declaration() -> PackageDeclaration {
             declaration_span: Span::at(crate::FileId::HTTP),
             kind: TypeKind::Alias {
                 generics: Default::default(),
-                ty: Type::InterfaceRef { mangled: crate::mangle::prelude("Map"),
-                    package: crate::Package::prelude(),
-                    name: "Map".to_string(),
-                    args: vec![Type::String, Type::String],
-                },
+                ty: Type::prelude_class("Map", vec![Type::String, Type::String]),
                 doc: crate::doc(crate::FileId::HTTP,
                     "/** HTTP header bag: `Map<string, string>` with names lowercased on the wire. Future slice may add case-insensitive lookup. */",
                 ),
@@ -224,12 +220,7 @@ fn headers_type() -> Type {
         package: crate::Package(MODULE_NAME.to_string()),
         name: "Headers".to_string(),
         args: Vec::new(),
-        ty: Box::new(Type::InterfaceRef {
-            mangled: crate::mangle::prelude("Map"),
-            package: crate::Package::prelude(),
-            name: "Map".to_string(),
-            args: vec![Type::String, Type::String],
-        }),
+        ty: Box::new(Type::prelude_class("Map", vec![Type::String, Type::String])),
     }
 }
 

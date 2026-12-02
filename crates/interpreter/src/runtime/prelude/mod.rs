@@ -107,8 +107,6 @@ pub fn package_declaration() -> PackageDeclaration {
     index::declare(&mut defs);
     string::declare(&mut defs);
     array::declare(&mut defs);
-    map::declare(&mut defs);
-    set::declare(&mut defs);
     number::declare(&mut defs);
     object::declare(&mut defs);
     boolean::declare(&mut defs);

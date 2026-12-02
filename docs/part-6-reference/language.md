@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "bbd2ae84d86b84c8e57392009968c2a986e583c414dbbe006eaca3f0be70ccd1"
+  contentHash: "a92a0e815793be6eaddbcc1b230a53bae25a929571132bf572998de82fa173ee"
   confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
@@ -268,7 +268,7 @@ threw. A call the Blueprint doesn't allow throws `PermissionDeniedError`
 
 ```text
 $ submilli builtins Map.get
-interface Map<K, V> {
+class Map<K, V> {
   /**
    * Returns the value associated with `key`, or `undefined` if the key is not present.
    * @param key The key to look up.

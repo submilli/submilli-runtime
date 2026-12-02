@@ -1482,6 +1482,16 @@ pub struct PropertySig {
     pub doc: Option<crate::DocComment>,
 }
 
+/// Whether a field of the class `owner` (its mangled name) is a built-in
+/// class's internal slot (`[[MapData]]`): a prelude class's private field
+/// named as the specification names internal slots. No property lookup finds
+/// it and no rendering shows it.
+pub fn is_internal_slot(owner: &str, name: &str, field: &FieldSig) -> bool {
+    crate::mangle::is_prelude_name(owner)
+        && field.visibility == crate::Visibility::Private
+        && name.starts_with("[[")
+}
+
 /// A class instance field. Unlike [`PropertySig`], a field may be mutable and carries
 /// `visibility`; `readonly` fields are writeable only inside the declaring constructor.
 /// Optional fields widen reads to `T | undefined`.

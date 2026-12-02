@@ -51,22 +51,43 @@ pub(super) fn binds_type_arguments(
     dependencies: &[&crate::PackageDeclaration],
 ) -> Result<bool, crate::compiler_error::CompilerFailure> {
     use crate::TypedExprKind;
+    let dependency_classes: std::collections::BTreeMap<&crate::MangledName, DependencyClass<'_>> =
+        dependencies
+            .iter()
+            .flat_map(|declaration| {
+                declaration
+                    .runtime_types
+                    .values()
+                    .chain(declaration.types.values())
+            })
+            .filter_map(|symbol| match &symbol.kind {
+                crate::TypeKind::Class {
+                    methods, extends, ..
+                } => Some((
+                    &symbol.mangled_name,
+                    DependencyClass {
+                        declares_generic_method: methods
+                            .values()
+                            .any(|method| !method.generics.is_empty()),
+                        parent: extends.as_ref().map(|extends| &extends.parent),
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+    // A prelude class (`Set`) binds them only for a class of this module that
+    // extends it, whose instances carry its methods' payload closures; a
+    // package's class conservatively always does.
     if ta.types.iter().any(|decl| {
         matches!(decl, crate::TypedTypeDecl::Class(class)
-            if class.methods.iter().any(|method| !method.generics.is_empty()))
-    }) || dependencies
-        .iter()
-        .flat_map(|declaration| {
-            declaration
-                .runtime_types
-                .values()
-                .chain(declaration.types.values())
-        })
-        .any(|symbol| {
-            matches!(&symbol.kind, crate::TypeKind::Class { methods, .. }
-                if methods.values().any(|method| !method.generics.is_empty()))
-        })
-    {
+        if class.methods.iter().any(|method| !method.generics.is_empty())
+            || extends_generic_class(
+                &dependency_classes,
+                class.extends.as_ref().map(|extends| &extends.parent),
+            ))
+    }) || dependency_classes.iter().any(|(mangled, class)| {
+        class.declares_generic_method && !crate::mangle::is_prelude_symbol(mangled)
+    }) {
         return Ok(true);
     }
     for id in ta.expr_ids().map_err(crate::codegen::arena_failure)? {
@@ -91,6 +112,30 @@ pub(super) fn binds_type_arguments(
         }
     }
     Ok(false)
+}
+
+/// Whether a class whose parent is `parent` inherits a generic method from a
+/// dependency class: an ancestor in `classes` declares one.
+fn extends_generic_class<'a>(
+    classes: &std::collections::BTreeMap<&'a crate::MangledName, DependencyClass<'a>>,
+    mut parent: Option<&'a crate::MangledName>,
+) -> bool {
+    for _ in 0..=classes.len() {
+        let Some(class) = parent.and_then(|p| classes.get(p)) else {
+            return false;
+        };
+        if class.declares_generic_method {
+            return true;
+        }
+        parent = class.parent;
+    }
+    false
+}
+
+/// A dependency's class, as [`binds_type_arguments`] reads it.
+struct DependencyClass<'a> {
+    declares_generic_method: bool,
+    parent: Option<&'a crate::MangledName>,
 }
 
 /// The `$rebind_generic` helper's type and function indices.
@@ -384,7 +429,7 @@ pub(super) const POISONED_NAME: &str = "a type argument its caller could not pas
 /// Pushes a descriptor standing for a type parameter of a generic function
 /// reached without its type arguments: its test is `never`'s, so checking
 /// any value against it throws, and its name says why.
-fn emit_poisoned_descriptor(
+pub(super) fn emit_poisoned_descriptor(
     emitter: &mut FunctionEmitter<'_>,
     ctx: &CodegenCtx<'_>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {

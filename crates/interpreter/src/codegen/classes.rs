@@ -196,7 +196,11 @@ impl ClassLayout {
                 optional: f.optional || f.over_prototype || f.starts_absent,
                 is_accessor: false,
                 is_method: false,
-                is_private: self.private_members.contains(&f.name),
+                privacy: if f.internal {
+                    super::field_names::Privacy::Internal
+                } else {
+                    self.privacy(&f.name)
+                },
             })
             .collect();
         names.extend(self.payload_slots().map(|s| {
@@ -206,10 +210,18 @@ impl ClassLayout {
                 optional: false,
                 is_accessor,
                 is_method: !is_accessor,
-                is_private: self.private_members.contains(&s.name),
+                privacy: self.privacy(&s.name),
             }
         }));
         names
+    }
+
+    fn privacy(&self, name: &str) -> super::field_names::Privacy {
+        if self.private_members.contains(name) {
+            super::field_names::Privacy::Private
+        } else {
+            super::field_names::Privacy::Public
+        }
     }
 }
 
@@ -223,6 +235,9 @@ struct FieldLayout {
     /// constructors do not see the property before the defining subclass runs
     /// its field setup.
     starts_absent: bool,
+    /// A built-in ancestor's internal slot (`[[MapData]]`), inherited along
+    /// the layout prefix.
+    internal: bool,
     /// Inherited along the layout prefix, so a subclass that does not redeclare
     /// still reads at the narrowed type. See [`crate::FieldNarrowingCheck`].
     narrowing_check: Option<Box<crate::FieldNarrowingCheck>>,
@@ -402,6 +417,7 @@ impl ClassPlan {
                     optional: f.optional,
                     over_prototype: f.over_prototype || shadows_parent,
                     starts_absent: implements_abstract,
+                    internal: false,
                     narrowing_check: f
                         .narrowing_check
                         .clone()
@@ -1134,7 +1150,9 @@ impl ClassPlan {
                 Instruction::RefFunc(class.hash_func_idx),
                 parent_link,
                 Instruction::I32Const(i32::from(
-                    !class.methods.iter().any(|slot| slot.name == "toJson"),
+                    !class.methods.iter().any(|slot| slot.name == "toJson")
+                        && prelude_ancestor(symbols, class.struct_type_idx, &BUILTIN_COLLECTIONS)
+                            .is_none(),
                 )),
             ];
             for vslot in &class.vtable_slots {
@@ -1258,27 +1276,20 @@ impl ClassPlan {
                         .map(|slot| emit_universal_slot_thunk(ctx, &slot.name))
                         .transpose()
                 };
-            let extends_error = ctx
-                .symbols
-                .class_struct_type_idx(&crate::mangle::prelude("Error"))
-                .is_some_and(|error_type| {
-                    ctx.symbols.ref_fits_slot(
-                        RefType {
-                            nullable: false,
-                            heap_type: HeapType::Concrete(class.struct_type_idx),
-                        },
-                        RefType {
-                            nullable: false,
-                            heap_type: HeapType::Concrete(error_type),
-                        },
-                    )
-                });
-            let to_string = match user_method_thunk("toString")? {
-                Some(thunk) => thunk,
-                None if extends_error => {
-                    emit_error_slot_body(ctx.symbols, intrinsics, 0, intrinsics.to_string_fn)?
-                }
-                None => emit_object_vtable_slot_body(
+            // A subclass of a built-in class inherits the universal slots the
+            // host implements: `Error`'s `toString` and `hash` (its `equals` is
+            // identity), and all four of `Map`'s or `Set`'s.
+            let error = prelude_ancestor(ctx.symbols, class.struct_type_idx, &["Error"]);
+            let collection =
+                prelude_ancestor(ctx.symbols, class.struct_type_idx, &BUILTIN_COLLECTIONS);
+            let inherited = error.as_ref().or(collection.as_ref());
+            let ancestor_slot = |ancestor: &MangledName, slot: u32, arity: u32, fn_type: u32| {
+                emit_ancestor_slot_body(ctx.symbols, intrinsics, ancestor, slot, arity, fn_type)
+            };
+            let to_string = match (user_method_thunk("toString")?, inherited) {
+                (Some(thunk), _) => thunk,
+                (None, Some(ancestor)) => ancestor_slot(ancestor, 0, 1, intrinsics.to_string_fn)?,
+                (None, None) => emit_object_vtable_slot_body(
                     ctx.symbols,
                     intrinsics,
                     0,
@@ -1301,56 +1312,44 @@ impl ClassPlan {
             )?);
             let field_count = wasm_u32(class.fields.len())?;
             let describe_class = || format!("the class `{}`", class.name);
-            if extends_error {
+            let equals = if error.is_some() {
                 let mut equals = Function::new([]);
                 equals.instruction(&Instruction::LocalGet(0));
                 equals.instruction(&Instruction::LocalGet(1));
                 equals.instruction(&Instruction::RefEq);
                 equals.instruction(&Instruction::End);
-                code.function(&equals);
+                equals
+            } else if let Some(collection) = &collection {
+                ancestor_slot(collection, 2, 2, intrinsics.equals_fn)?
             } else if !class.abstract_fields.is_empty() {
                 // An unimplemented abstract property may be defined dynamically
                 // via constructor write (`this.x = v`), appending slots past
                 // `class.fields.len()`. Delegate to the host object vtable,
                 // which checks exact class vtable identity and compares all
                 // present own data fields (skipping methods and accessors).
-                code.function(&emit_object_vtable_slot_body(
-                    ctx.symbols,
-                    intrinsics,
-                    2,
-                    2,
-                    intrinsics.equals_fn,
-                )?);
+                emit_object_vtable_slot_body(ctx.symbols, intrinsics, 2, 2, intrinsics.equals_fn)?
             } else {
                 let equals = emit_class_equals_body(field_count, intrinsics);
                 super::check_generated_body(&equals, "equals", describe_class)?;
-                code.function(&equals);
-            }
-            let to_json = match user_method_thunk("toJson")? {
-                Some(thunk) => thunk,
-                None => emit_class_to_json_body(ctx.symbols)?,
+                equals
+            };
+            code.function(&equals);
+            let to_json = match (user_method_thunk("toJson")?, &collection) {
+                (Some(thunk), _) => thunk,
+                (None, Some(collection)) => ancestor_slot(collection, 1, 1, intrinsics.to_json_fn)?,
+                (None, None) => emit_class_to_json_body(ctx.symbols)?,
             };
             code.function(&to_json);
-            if extends_error {
-                code.function(&emit_error_slot_body(
-                    ctx.symbols,
-                    intrinsics,
-                    3,
-                    intrinsics.hash_fn,
-                )?);
+            let hash = if let Some(ancestor) = inherited {
+                ancestor_slot(ancestor, 3, 1, intrinsics.hash_fn)?
             } else if !class.abstract_fields.is_empty() {
-                code.function(&emit_object_vtable_slot_body(
-                    ctx.symbols,
-                    intrinsics,
-                    3,
-                    1,
-                    intrinsics.hash_fn,
-                )?);
+                emit_object_vtable_slot_body(ctx.symbols, intrinsics, 3, 1, intrinsics.hash_fn)?
             } else {
                 let hash = emit_class_hash_body(field_count, intrinsics);
                 super::check_generated_body(&hash, "hash", describe_class)?;
-                code.function(&hash);
-            }
+                hash
+            };
+            code.function(&hash);
         }
         Ok(())
     }
@@ -2365,6 +2364,7 @@ fn parent_prefix(
             optional: layout.optional_fields.contains(name),
             over_prototype: layout.over_prototype_fields.contains(name),
             starts_absent: layout.starts_absent_fields.contains(name),
+            internal: layout.internal_slots.contains(name),
             narrowing_check: layout.narrowing_checks.get(name).cloned().map(Box::new),
         })
         .collect();
@@ -2898,20 +2898,58 @@ fn stub_body() -> Function {
     f
 }
 
-/// An Error subclass's universal slot that forwards to the prelude `Error`
-/// vtable's body for the same slot: `toString` renders the `name` and
-/// `message` every subclass inherits, and `hash` uses identity.
-fn emit_error_slot_body(
+/// The built-in collection classes. Their state is an internal slot, not data
+/// fields, so a script subclass inherits their universal slots rather than the
+/// structural ones; their `size` getter, which nothing can shadow, is read
+/// through the vtable; and a check validates their entries.
+pub(crate) const BUILTIN_COLLECTIONS: [&str; 2] = ["Map", "Set"];
+
+/// The prelude class among `candidates` that the class with struct
+/// `struct_idx` is or extends.
+pub(crate) fn prelude_ancestor(
+    symbols: &SymbolTable,
+    struct_idx: u32,
+    candidates: &[&str],
+) -> Option<MangledName> {
+    candidates
+        .iter()
+        .map(|name| crate::mangle::prelude(name))
+        .find(|ancestor| {
+            symbols
+                .class_struct_type_idx(ancestor)
+                .is_some_and(|ancestor_idx| {
+                    symbols.ref_fits_slot(
+                        RefType {
+                            nullable: false,
+                            heap_type: HeapType::Concrete(struct_idx),
+                        },
+                        RefType {
+                            nullable: false,
+                            heap_type: HeapType::Concrete(ancestor_idx),
+                        },
+                    )
+                })
+        })
+}
+
+/// A universal slot body that calls the same slot of `ancestor`'s vtable.
+fn emit_ancestor_slot_body(
     symbols: &SymbolTable,
     intrinsics: IntrinsicTypeIndices,
+    ancestor: &MangledName,
     slot: u32,
+    arity: u32,
     slot_fn_type: u32,
 ) -> Result<Function, CompilerFailure> {
-    let vtable = symbols
-        .class_vtable_global_idx(&crate::mangle::prelude("Error"))
-        .ok_or_else(|| internal_failure("Error vtable is not imported for its subclass"))?;
+    let vtable = symbols.class_vtable_global_idx(ancestor).ok_or_else(|| {
+        internal_failure(format!(
+            "the vtable of `{ancestor}` is not imported for its subclass"
+        ))
+    })?;
     let mut body = Function::new([]);
-    body.instruction(&Instruction::LocalGet(0));
+    for param in 0..arity {
+        body.instruction(&Instruction::LocalGet(param));
+    }
     body.instruction(&Instruction::GlobalGet(vtable));
     body.instruction(&Instruction::StructGet {
         struct_type_index: intrinsics.vtable,
@@ -3330,6 +3368,7 @@ mod tests {
                     optional: false,
                     over_prototype: false,
                     starts_absent: false,
+                    internal: false,
                     narrowing_check: None,
                 },
                 FieldLayout {
@@ -3337,6 +3376,7 @@ mod tests {
                     optional: false,
                     over_prototype: false,
                     starts_absent: false,
+                    internal: false,
                     narrowing_check: None,
                 },
             ],

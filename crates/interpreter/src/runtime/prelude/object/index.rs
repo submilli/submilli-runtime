@@ -4,8 +4,8 @@
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Rooted, StructRef, Val};
 
 use super::{
-    field_array, field_is_present, field_is_private, is_accessor_slot, is_method_slot,
-    is_protocol_slot,
+    field_array, field_is_internal, field_is_present, field_is_private, is_accessor_slot,
+    is_method_slot, is_protocol_slot,
 };
 use crate::runtime::host::fatal_host_error;
 use crate::runtime::prelude::vtable::{fnv_hash_units, read_string_units, string_hash};
@@ -114,7 +114,7 @@ fn probe_slot(
         {
             let units = read_string_units(caller, &name, "object field name")?;
             fuel::charge(&mut *caller, fuel::SCAN, key.len() as u64)?;
-            if units == key {
+            if units == key && !field_is_internal(caller, &name)? {
                 if accessor {
                     return Ok(Some((slot, true)));
                 }

@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "8683aaaf49a00d9bcdcb5d7c9f34fa8a94e103e229c8243d3c32cecb2b597c1d"
+  contentHash: "fd84b47826374d973d8c94a844613c288357acdec714ffe7e4ae3176e2937105"
   confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
@@ -371,7 +371,9 @@ A hash-backed key-value collection.
 
 | Member | Description |
 | --- | --- |
+| `static groupBy<K, T>(items: readonly T[] \| Iterable<T> \| Iterator<T>, keySelector: (arg0: T, arg1: number) => K): Map<K, T[]>` | Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. |
 | `readonly size: number` | The number of entries currently in the map. |
+| `constructor(entries?: readonly (readonly [K, V])[] \| Iterable<[K, V]> \| Iterator<[K, V]> \| null)` |  |
 | `clear(): void` | Removes every entry. |
 | `delete(key: K): boolean` | Removes `key` from the map. |
 | `entries(): Iterator<[K, V]>` | Returns a lazy `Iterator<[K, V]>` over the entries — the same cursor `for-of` uses. |
@@ -382,19 +384,6 @@ A hash-backed key-value collection.
 | `keys(): Iterator<K>` | Returns a lazy `Iterator<K>` over the keys in insertion order. |
 | `set(key: K, value: V): Map<K, V>` | Associates `value` with `key`, overwriting any prior value. |
 | `values(): Iterator<V>` | Returns a lazy `Iterator<V>` over the values in insertion order. |
-
-| Constant | Description |
-| --- | --- |
-| `Map: MapConstructor` |  |
-
-### `MapConstructor`
-
-Constructor object for `Map`.
-
-| Member | Description |
-| --- | --- |
-| `new <K, V>(entries?: readonly (readonly [K, V])[] \| Iterable<[K, V]> \| Iterator<[K, V]> \| null): Map<K, V>` | Construct a `Map<K, V>`, optionally from an iterable of `[K, V]` entries: `new Map([["a", 1]])`. |
-| `groupBy<K, T>(items: readonly T[] \| Iterable<T> \| Iterator<T>, keySelector: (arg0: T, arg1: number) => K): Map<K, T[]>` | Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. |
 
 ## `MissingValueError`
 
@@ -674,6 +663,7 @@ A hash-backed unique-value collection.
 | Member | Description |
 | --- | --- |
 | `readonly size: number` | The number of elements currently in the set. |
+| `constructor(values?: readonly T[] \| Iterable<T> \| Iterator<T> \| null)` |  |
 | `add(value: T): Set<T>` | Adds `value` to the set. |
 | `clear(): void` | Removes every element. |
 | `delete(value: T): boolean` | Removes `value` from the set. |
@@ -689,19 +679,7 @@ A hash-backed unique-value collection.
 | `keys(): Iterator<T>` | Alias of `values()` — sets have no separate keys. |
 | `symmetricDifference<U>(other: ReadonlySet<U>): Set<T \| U>` | Returns a new set with the elements in exactly one of this set and `other` (the overlap is dropped). |
 | `union<U>(other: ReadonlySet<U>): Set<T \| U>` | Returns a new set with every element of this set and `other`. |
-| `values(): Iterator<T>` | Returns a fresh array of every element in insertion order. |
-
-| Constant | Description |
-| --- | --- |
-| `Set: SetConstructor` |  |
-
-### `SetConstructor`
-
-Constructor object for `Set`.
-
-| Member | Description |
-| --- | --- |
-| `new <T>(values?: readonly T[] \| Iterable<T> \| Iterator<T> \| null): Set<T>` | Construct a `Set<T>`, optionally from an iterable of values: `new Set([1, 2, 2])` dedups to size 2. |
+| `values(): Iterator<T>` | Returns a lazy `Iterator<T>` over the elements in insertion order. |
 
 ## `String`
 

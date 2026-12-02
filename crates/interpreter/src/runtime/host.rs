@@ -89,6 +89,9 @@ fn install_prelude(
         super::prelude::error::build_error_subclass_types(store.engine(), &intr)?.1;
     let map_backing_type = super::prelude::map::map_backing_struct(store.engine(), &intr)?;
     let set_backing_type = super::prelude::set::set_backing_struct(store.engine(), &intr)?;
+    let string_vtable = vtables.string.get(&mut *store);
+    let map_class = super::prelude::map::install_class(linker, store, &intr, string_vtable)?;
+    let set_class = super::prelude::set::install_class(linker, store, &intr, string_vtable)?;
     let member_functions = super::prelude::member::functions(linker, store);
     let member_constants = super::prelude::member::constants(linker, store);
     store.data_mut().host_abi = Some(HostAbi {
@@ -105,6 +108,8 @@ fn install_prelude(
         object_fields_type: intr.object_fields,
         map_backing_type,
         set_backing_type,
+        map_class,
+        set_class,
         string_vtable: vtables.string,
         array_vtable: vtables.array,
         object_vtable: vtables.object,
@@ -771,13 +776,15 @@ pub struct HostAbi {
     pub(crate) field_names_type: ArrayType,
     pub(crate) object_shape_type: StructType,
     pub(crate) object_fields_type: ArrayType,
-    // The collection backings. They are `$Object` subtypes sharing the object
-    // vtable, so the universal slots reach them but must not read their bucket
-    // arrays as an `$ObjectShape` payload — and that check runs once per node
-    // of the structural walk, so the types are recovered here rather than
-    // rebuilt per call.
+    // The collection backings: the state a `Map` or `Set` keeps in its
+    // internal slot, checked on every method call, so the types are recovered
+    // here rather than rebuilt per call.
     pub(crate) map_backing_type: StructType,
     pub(crate) set_backing_type: StructType,
+    /// The built-in `Map` and `Set` classes; their instances hold a backing
+    /// in the `[[MapData]]` / `[[SetData]]` internal slot.
+    pub(crate) map_class: super::host_class::HostClass,
+    pub(crate) set_class: super::host_class::HostClass,
     // The host-owned vtable globals, kept as direct handles so host fns read
     // them straight from the store instead of via the prelude's re-exports.
     pub(crate) string_vtable: Global,

@@ -548,7 +548,10 @@ fn write_node<'a>(
         Type::Array(inner) => {
             let parens = match inner.as_ref() {
                 // `ReadonlyMap<K, V>[]` needs no parentheses.
-                Type::Readonly(element) => !matches!(element.as_ref(), Type::InterfaceRef { .. }),
+                Type::Readonly(element) => !matches!(
+                    element.as_ref(),
+                    Type::InterfaceRef { .. } | Type::ClassRef { .. }
+                ),
                 Type::Union(_)
                 | Type::Function { .. }
                 | Type::Refined { .. }
@@ -565,11 +568,16 @@ fn write_node<'a>(
         }
         Type::Readonly(inner) => {
             // A readonly `Map` or `Set` is spelled `ReadonlyMap` / `ReadonlySet`.
-            out.push(if matches!(inner.as_ref(), Type::InterfaceRef { .. }) {
-                "Readonly"
-            } else {
-                "readonly "
-            })?;
+            out.push(
+                if matches!(
+                    inner.as_ref(),
+                    Type::InterfaceRef { .. } | Type::ClassRef { .. }
+                ) {
+                    "Readonly"
+                } else {
+                    "readonly "
+                },
+            )?;
             push(frames, Frame::Type(inner, child))
         }
         Type::Tuple(tuple) => {

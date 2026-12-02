@@ -175,7 +175,7 @@ pub(crate) fn iter_done(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<
 }
 
 /// Box a `bool` into a `$boxed_boolean` object (the `done` field's value).
-fn box_boolean(caller: &mut Caller<'_, StoreData>, b: bool) -> wasmtime::Result<Val> {
+pub(crate) fn box_boolean(caller: &mut Caller<'_, StoreData>, b: bool) -> wasmtime::Result<Val> {
     let index = if b { 5 } else { 4 };
     if let Some(root) = caller
         .data()

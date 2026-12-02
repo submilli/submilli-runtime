@@ -1821,7 +1821,7 @@ pub(crate) fn drops_readonly(actual: &Type, expected: &Type) -> bool {
         && !expected.is_readonly_array()
         && match expected.peel() {
             Type::Array(_) | Type::Tuple(_) => true,
-            Type::InterfaceRef { mangled, .. } => {
+            Type::ClassRef { mangled, .. } => {
                 *mangled == crate::mangle::prelude("Map")
                     || *mangled == crate::mangle::prelude("Set")
             }

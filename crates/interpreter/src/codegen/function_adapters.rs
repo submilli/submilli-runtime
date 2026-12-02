@@ -17,6 +17,20 @@ pub struct AdapterMeta {
     pub name: String,
     pub mangled: crate::MangledName,
     pub signature: Type,
+    /// The class whose constructor this adapts, for a class read as a value
+    /// (`ClassValue`): a guarded class's constructor takes a hidden argument.
+    pub constructs: Option<ClassConstruct>,
+}
+
+/// A class constructed through a value.
+#[derive(Clone, Debug)]
+pub struct ClassConstruct {
+    pub class: crate::MangledName,
+    /// The constructor's defaults and rest parameter, which the closure
+    /// carries so a dynamic `new` applies them.
+    pub argument_metadata: Option<String>,
+    /// The context row of each generic declaration of its chain.
+    pub context_rows: Vec<super::field_guards::ContextRow>,
 }
 
 /// The closure caches this module exports, from the name a consumer knows the
@@ -261,6 +275,22 @@ pub fn emit_bodies(
         }
         if let Some(types) = types {
             emitter.instruction(Instruction::LocalGet(types));
+        }
+        // A guarded class's constructor takes its instance guards as a hidden
+        // argument; built from the class itself, since a value carries no type
+        // arguments.
+        if let Some(construct) = &meta.constructs
+            && ctx
+                .symbols
+                .recorded_class_guard_layout(&construct.class)?
+                .has_instance_guards
+        {
+            super::field_guards::constructor_argument(
+                &mut emitter,
+                ctx,
+                &target.ret,
+                &construct.context_rows,
+            )?;
         }
         emitter.instruction(Instruction::Call(target_idx));
         if ctx.symbols.resultless_functions.contains(&target_idx) {

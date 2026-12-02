@@ -171,6 +171,14 @@ fn construct_token(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmti
         LazyLock::new(|| crate::mangle::prelude("Object"));
 
     let value = *abi_arg(params, 0)?;
+    // A class read as a value constructs through the closure it carries,
+    // whatever interface types it.
+    let original = super::closure::original(caller, value)?;
+    if let Some(construct) =
+        super::object::static_value::class_value_constructor(caller, &original)?
+    {
+        return write_token(caller, Val::null_any_ref(), "", construct);
+    }
     let mut interface = host::read_string_arg(caller, abi_arg(params, 1)?, "interface")?;
     if interface == OBJECT.as_str() {
         if let Some(actual) = live_constructor_interface(caller, value)? {
@@ -690,24 +698,6 @@ fn native_method_length(interface: &str, name: &str, parameters: &Parameters) ->
         ("Number", "toLocaleString" | "valueOf") => 0,
         ("Boolean", "toString" | "valueOf") => 0,
         ("BigInt", "toLocaleString" | "toString" | "valueOf") => 0,
-        ("Map", "delete" | "forEach" | "get" | "has") => 1,
-        ("Map", "set") => 2,
-        ("Map", "clear" | "entries" | "keys" | "values") => 0,
-        (
-            "Set",
-            "add"
-            | "delete"
-            | "difference"
-            | "forEach"
-            | "has"
-            | "intersection"
-            | "isDisjointFrom"
-            | "isSubsetOf"
-            | "isSupersetOf"
-            | "symmetricDifference"
-            | "union",
-        ) => 1,
-        ("Set", "clear" | "entries" | "keys" | "values") => 0,
         ("RegExp", "exec" | "test") => 1,
         ("RegExp", "compile") => 2,
         ("RegExp", "toString") => 0,
@@ -982,16 +972,6 @@ fn receiver_interface(
     }
     if object.matches_ty(&*caller, &intr.object_shape)? {
         return Ok(Some(crate::mangle::prelude("Object").as_str().to_owned()));
-    }
-    if let Some(abi) = caller.data().host_abi.as_ref() {
-        for (ty, name) in [
-            (&abi.map_backing_type, "Map"),
-            (&abi.set_backing_type, "Set"),
-        ] {
-            if object.matches_ty(&*caller, ty)? {
-                return Ok(Some(crate::mangle::prelude(name).as_str().to_owned()));
-            }
-        }
     }
     Ok(
         super::temporal::shared::temporal_interface(caller, &object)?

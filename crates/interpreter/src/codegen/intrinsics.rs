@@ -721,9 +721,9 @@ pub fn declare_intrinsic_types(types: &mut TypeSection) -> IntrinsicTypeIndices 
         },
     });
 
-    // Generic collections use erased element slots but distinct backing
-    // structs. Keeping their canonical types in every module lets runtime
-    // interface guards distinguish Map and Set from unrelated host objects.
+    // The state a `Map` or `Set` keeps in its internal slot (`[[MapData]]`,
+    // `[[SetData]]`). Checked casts of a `Map<K, V>` or `Set<T>` read it to
+    // validate the entries.
     types.ty().array(&StorageType::Val(ValType::I32), true);
     let bucket_field = FieldType {
         element_type: StorageType::Val(ref_to(raw_array)),
@@ -751,10 +751,6 @@ pub fn declare_intrinsic_types(types: &mut TypeSection) -> IntrinsicTypeIndices 
                     mutable_i32,
                     order_field,
                     order_field,
-                    FieldType {
-                        element_type: StorageType::Val(ValType::I64),
-                        mutable: true,
-                    },
                 ]
                 .into_boxed_slice(),
             }),
@@ -776,10 +772,6 @@ pub fn declare_intrinsic_types(types: &mut TypeSection) -> IntrinsicTypeIndices 
                     mutable_i32,
                     order_field,
                     order_field,
-                    FieldType {
-                        element_type: StorageType::Val(ValType::I64),
-                        mutable: true,
-                    },
                 ]
                 .into_boxed_slice(),
             }),

@@ -1424,6 +1424,7 @@ impl<'a> Walker<'a, '_> {
             | TypedExprKind::Regex { .. }
             | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::FunctionRef { .. }
+            | TypedExprKind::ClassValue { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => Flow::new(),
             TypedExprKind::This => self.this(),
@@ -2084,10 +2085,15 @@ fn may_change(ty: &Type, method: &str) -> bool {
         Type::Union(members) => members.iter().any(|member| may_change(member, method)),
         Type::Array(_) | Type::Tuple(_) => ARRAY_MUTATORS.contains(&method),
         Type::Uint8Array => BYTES_MUTATORS.contains(&method),
+        Type::ClassRef { mangled, .. }
+            if matches!(
+                mangled.as_str(),
+                "submilli:prelude#Map" | "submilli:prelude#Set"
+            ) =>
+        {
+            COLLECTION_MUTATORS.contains(&method)
+        }
         Type::InterfaceRef { mangled, .. } => match mangled.as_str() {
-            "submilli:prelude#Map" | "submilli:prelude#Set" => {
-                COLLECTION_MUTATORS.contains(&method)
-            }
             "submilli:prelude#RegExp"
             | "submilli:prelude#TextEncoder"
             | "submilli:prelude#TextDecoder" => false,
@@ -2120,6 +2126,13 @@ fn is_fresh(ta: &crate::TypedAst, expr: &TypedExpr) -> Result<bool, CompilerFail
             ta.try_expr(*value)
                 .map_err(crate::typechecker::arena_failure)?,
         )?,
+        // `new Map()`, `new Set()`: a built-in class's constructor builds one.
+        TypedExprKind::Call { mangled, .. } | TypedExprKind::GenericCall { mangled, .. } => {
+            matches!(
+                mangled.as_str(),
+                "submilli:prelude#Map#constructor" | "submilli:prelude#Set#constructor"
+            )
+        }
         TypedExprKind::MethodCall {
             receiver,
             iface,
@@ -2159,10 +2172,11 @@ fn compared_by_identity(ty: &Type) -> bool {
     match ty.peel() {
         Type::Null | Type::Undefined => true,
         Type::Union(members) => members.iter().all(compared_by_identity),
-        Type::InterfaceRef { mangled, .. } => matches!(
+        Type::ClassRef { mangled, .. } => matches!(
             mangled.as_str(),
-            "submilli:prelude#Map" | "submilli:prelude#Set" | "submilli:prelude#RegExp"
+            "submilli:prelude#Map" | "submilli:prelude#Set"
         ),
+        Type::InterfaceRef { mangled, .. } => mangled.as_str() == "submilli:prelude#RegExp",
         _ => false,
     }
 }

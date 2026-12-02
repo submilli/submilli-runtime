@@ -1,4 +1,4 @@
-types: 9 of 16 tsc entries compared, 7 differ
+types: 8 of 16 tsc entries compared, 7 differ
 
 line 3: [["", true], ["", 0]]
   tsc:  ([string, number] | [string, true])[]

@@ -166,11 +166,8 @@ fn append_value<'a>(
         }
         let is_array = super::super::collection::is_a(caller, &value, &intr.array)?;
         let is_object = json && uses_default_object_json(caller, &value)?;
-        let is_map = json
-            && matches!(
-                super::collection_backing_kind(caller, &value)?,
-                Some(super::CollectionBacking::Map)
-            );
+        // A subclass may serialize itself; its `toJson` slot answers that.
+        let is_map = json && super::super::map::is_exact_map(caller, &value)?;
         if !is_array && !is_object && !is_map {
             let text = dispatch_vtable_slot(caller, &value, usize::from(json), &[]).await?;
             let units = read_serializer_text(caller, &text)?;
@@ -207,9 +204,7 @@ fn uses_default_object_json(
     value: &Val,
 ) -> wasmtime::Result<bool> {
     let intr = intrinsic_types(&mut *caller)?;
-    if !super::super::collection::is_a(caller, value, &intr.object_shape)?
-        || super::is_collection_backing(caller, value)?
-    {
+    if !super::super::collection::is_a(caller, value, &intr.object_shape)? {
         return Ok(false);
     }
     let object = as_struct(caller, value, "structural serializer value")?;

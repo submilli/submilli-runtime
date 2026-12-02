@@ -181,6 +181,7 @@ fn own_keys(caller: &mut Caller<'_, StoreData>, source: &Val) -> wasmtime::Resul
         let value = values.get(&mut *caller, slot)?;
         let is_method = super::is_method_slot(caller, &name)?;
         if hidden.as_ref().is_some_and(|hidden| hidden.hides(slot))
+            || super::field_is_internal(caller, &name)?
             || (is_method && super::field_is_private(caller, &name)?)
             || super::is_accessor_slot(caller, &name)?
             || super::is_protocol_slot(caller, &name)?

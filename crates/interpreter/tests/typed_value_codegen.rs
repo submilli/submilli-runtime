@@ -7193,3 +7193,733 @@ fn super_method_call_passes_the_methods_type_arguments() {
     assert_eq!(super_parse(Type::Number), "5");
     assert_eq!(super_parse(Type::String), "mismatch");
 }
+
+/// Replace each call of a `…Marker()` named in `classes` with a `ClassValue` of
+/// that class, and each `constructMarker…(c, args…)` with `new c(args…)`: a
+/// construct through the value, as an alternate front end lowers `new c(…)` of
+/// a `c: typeof C`.
+fn class_value_markers(
+    ast: &mut TypedAst,
+    classes: &[(&str, submilli_engine::MangledName)],
+) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let TypedExprKind::Call { mangled, args, .. } = &expr.kind else {
+            continue;
+        };
+        if mangled.as_str().starts_with("main#constructMarker") {
+            let constructor_args = args[1..].to_vec();
+            let authored = constructor_args
+                .iter()
+                .map(|arg| TypedArrayElement::Value(*arg))
+                .collect();
+            ast.try_expr_mut(id).unwrap().kind = TypedExprKind::MethodCall {
+                receiver: args[0],
+                iface: submilli_engine::mangle::prelude("Object"),
+                member: submilli_engine::Member::ConstructSignature(expr.span),
+                args: constructor_args,
+                type_predicate: None,
+            };
+            ast.record_authored_arguments(expr.span, authored);
+            replaced += 1;
+            continue;
+        }
+        if let Some((_, class)) = classes
+            .iter()
+            .find(|(marker, _)| mangled.as_str() == format!("main#{marker}"))
+        {
+            ast.try_expr_mut(id).unwrap().kind = TypedExprKind::ClassValue {
+                class: class.clone(),
+            };
+            replaced += 1;
+        }
+    }
+    replaced
+}
+
+#[test]
+fn a_class_value_behaves_as_a_constructor() {
+    // A class read as a value is a function: `typeof`, its string form, JSON,
+    // a call without `new`, and one value per class.
+    let source = r#"
+        class Box {
+            v: number;
+            constructor(v: number) { this.v = v; }
+        }
+        function mapMarker(): unknown { return 0; }
+        function boxMarker(): unknown { return 0; }
+        function main(): string {
+            const m = mapMarker();
+            const parts: string[] = [typeof m, String(m), JSON.stringify([m, 1])];
+            parts.push(String(m === mapMarker()), String(m === boxMarker()), String(boxMarker()));
+            try {
+                (m as () => unknown)();
+                parts.push("no throw");
+            } catch (e) {
+                parts.push(e instanceof TypeError ? e.message : "other");
+            }
+            return parts.join("|");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            let classes = [
+                ("mapMarker", submilli_engine::mangle::prelude("Map")),
+                (
+                    "boxMarker",
+                    submilli_engine::mangle::package_symbol("main", "Box"),
+                ),
+            ];
+            assert_eq!(class_value_markers(ast, &classes), 4);
+        }),
+        "function|function Map() { [native code] }|[null,1]|true|false|function Box() { [native code] }|Class constructor Map cannot be invoked without 'new'"
+    );
+}
+
+#[test]
+fn new_through_a_class_value_constructs_the_class() {
+    // `new c(arg)` of a class value: a built-in class, a script class, a
+    // generic script class, and a script subclass of a built-in.
+    let source = r#"
+        class Box {
+            v: number;
+            constructor(v: number) { this.v = v; }
+        }
+        class Holder<T> {
+            item: T;
+            constructor(item: T) { this.item = item; }
+        }
+        class Tally extends Map<string, number> {
+            hits: number = 0;
+        }
+        function mapMarker(): unknown { return 0; }
+        function boxMarker(): unknown { return 0; }
+        function holderMarker(): unknown { return 0; }
+        function tallyMarker(): unknown { return 0; }
+        function constructMarker(c: unknown, arg: unknown): unknown { return c; }
+        function main(): string {
+            const parts: string[] = [];
+            const m = constructMarker(mapMarker(), [["a", 1]]);
+            if (m instanceof Map) parts.push(String(m.get("a")), String(m.size));
+            const b = constructMarker(boxMarker(), 7);
+            if (b instanceof Box) parts.push(String(b.v));
+            const h = constructMarker(holderMarker(), "x");
+            if (h instanceof Holder) parts.push(String(h.item));
+            const t = constructMarker(tallyMarker(), [["k", 2]]);
+            if (t instanceof Tally) {
+                parts.push(String(t.get("k")), String(t.hits), String(t instanceof Map));
+            }
+            return parts.join(",");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            let main = |name| submilli_engine::mangle::package_symbol("main", name);
+            let classes = [
+                ("mapMarker", submilli_engine::mangle::prelude("Map")),
+                ("boxMarker", main("Box")),
+                ("holderMarker", main("Holder")),
+                ("tallyMarker", main("Tally")),
+            ];
+            assert_eq!(class_value_markers(ast, &classes), 8);
+        }),
+        "1,1,7,x,2,0,true"
+    );
+}
+
+#[test]
+fn new_through_a_class_value_is_an_edge_to_its_constructor() {
+    // Capability analysis follows `new` through a class value to the class's
+    // constructor, instead of recording a dynamic constructor target.
+    let source = r#"
+        class Box {
+            v: number;
+            constructor(v: number) { this.v = v; }
+        }
+        function boxMarker(): unknown { return 0; }
+        function constructMarker(c: unknown, arg: unknown): unknown { return c; }
+        function make(): unknown {
+            return constructMarker(boxMarker(), 1);
+        }
+        function main(): void {
+            make();
+        }
+    "#;
+    let (mut ast, diagnostics) =
+        submilli_engine::compile::typecheck_to_typed_ast(source, FileId(0));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let box_class = submilli_engine::mangle::package_symbol("main", "Box");
+    assert_eq!(
+        class_value_markers(&mut ast, &[("boxMarker", box_class.clone())]),
+        2
+    );
+    let (sources, _) = submilli_engine::Sources::single("class-value.ts", source).unwrap();
+    let (prelude, host, internal) =
+        submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+    let declaration = submilli_engine::PackageDeclaration::with_package("main");
+    let authority = submilli_engine::authority::analyse(
+        &declaration,
+        &ast,
+        &sources,
+        prelude.iter().chain(host).chain(internal),
+    )
+    .unwrap();
+    let make_edges: Vec<_> = authority
+        .edges
+        .iter()
+        .filter(|edge| edge.caller == "main#make")
+        .collect();
+    assert!(
+        make_edges.iter().all(|edge| !edge.unresolved),
+        "{make_edges:?}"
+    );
+    let constructor = submilli_engine::mangle::extend(&box_class, "constructor");
+    assert!(
+        make_edges
+            .iter()
+            .any(|edge| edge.target.as_deref() == Some(constructor.as_str())),
+        "{make_edges:?}"
+    );
+}
+
+#[test]
+fn new_through_a_host_class_value_resolves_as_new_does() {
+    // `new` through a value of a host class resolves as `new Map()` does,
+    // rather than as a dynamic constructor target.
+    let source = r#"
+        function mapMarker(): unknown { return 0; }
+        function constructMarker(c: unknown): unknown { return c; }
+        function viaValue(): unknown {
+            return constructMarker(mapMarker());
+        }
+        function direct(): unknown {
+            return new Map<string, number>();
+        }
+        function main(): void {
+            viaValue();
+            direct();
+        }
+    "#;
+    let (mut ast, diagnostics) =
+        submilli_engine::compile::typecheck_to_typed_ast(source, FileId(0));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let map_class = submilli_engine::mangle::prelude("Map");
+    assert_eq!(
+        class_value_markers(&mut ast, &[("mapMarker", map_class)]),
+        2
+    );
+    let (sources, _) = submilli_engine::Sources::single("class-value.ts", source).unwrap();
+    let (prelude, host, internal) =
+        submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+    let declaration = submilli_engine::PackageDeclaration::with_package("main");
+    let authority = submilli_engine::authority::analyse(
+        &declaration,
+        &ast,
+        &sources,
+        prelude.iter().chain(host).chain(internal),
+    )
+    .unwrap();
+    let edges = |caller: &str| -> Vec<(Option<String>, bool, Option<String>)> {
+        authority
+            .edges
+            .iter()
+            .filter(|edge| edge.caller == caller)
+            .map(|edge| (edge.target.clone(), edge.unresolved, edge.reason.clone()))
+            .collect()
+    };
+    assert_eq!(edges("main#viaValue"), edges("main#direct"));
+    assert!(
+        edges("main#viaValue")
+            .iter()
+            .all(|(_, _, reason)| reason.as_deref() != Some("dynamic constructor target")),
+        "{:?}",
+        edges("main#viaValue")
+    );
+}
+
+#[test]
+fn new_through_a_class_value_applies_constructor_defaults_and_rest() {
+    // A construct through the value is a dynamic call: the constructor's
+    // defaults fill omitted arguments and its rest parameter packs the others.
+    let source = r#"
+        class Counter {
+            n: number;
+            constructor(n: number = 3) { this.n = n; }
+        }
+        class Sum {
+            total: number;
+            constructor(...xs: number[]) {
+                let total = 0;
+                for (const x of xs) total = total + x;
+                this.total = total;
+            }
+        }
+        function counterMarker(): unknown { return 0; }
+        function sumMarker(): unknown { return 0; }
+        function constructMarker0(c: unknown): unknown { return c; }
+        function constructMarker2(c: unknown, a: unknown, b: unknown): unknown { return c; }
+        function main(): string {
+            const parts: string[] = [];
+            const c = constructMarker0(counterMarker());
+            if (c instanceof Counter) parts.push(String(c.n));
+            const s = constructMarker2(sumMarker(), 2, 5);
+            if (s instanceof Sum) parts.push(String(s.total));
+            const empty = constructMarker0(sumMarker());
+            if (empty instanceof Sum) parts.push(String(empty.total));
+            return parts.join(",");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            let main = |name| submilli_engine::mangle::package_symbol("main", name);
+            let classes = [
+                ("counterMarker", main("Counter")),
+                ("sumMarker", main("Sum")),
+            ];
+            assert_eq!(class_value_markers(ast, &classes), 6);
+        }),
+        "3,7,0"
+    );
+}
+
+/// Typecheck `source`, apply `prepare`, and generate code against the runtime
+/// packages and `dependencies`, without running it.
+fn codegen_only(
+    source: &str,
+    dependencies: Vec<submilli_engine::PackageDeclaration>,
+    prepare: impl FnOnce(&mut TypedAst) + Send + 'static,
+) -> Result<(), String> {
+    let source = source.to_owned();
+    std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (mut ast, diagnostics) =
+                submilli_engine::compile::typecheck_to_typed_ast(&source, FileId(0));
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            prepare(&mut ast);
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let all = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(&dependencies)
+                .collect::<Vec<_>>();
+            submilli_engine::codegen::codegen_with_type_info(
+                &source,
+                "typed-values.ts",
+                FileId(0),
+                &ast,
+                &all,
+            )
+            .map(|_| ())
+            .map_err(|failure| format!("{failure:?}"))
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn new_through_a_class_value_fills_optional_inherited_and_property_parameters() {
+    let source = r#"
+        class Opt {
+            n: number | undefined;
+            constructor(n?: number) { this.n = n; }
+        }
+        class Props {
+            constructor(public x: number = 5, public y: string = "d") {}
+        }
+        class Base {
+            n: number;
+            constructor(n: number = 3) { this.n = n; }
+        }
+        class Derived extends Base {}
+        class Mixed {
+            a: number;
+            rest: number[];
+            constructor(a: number = 1, ...rest: number[]) { this.a = a; this.rest = rest; }
+        }
+        function optMarker(): unknown { return 0; }
+        function propsMarker(): unknown { return 0; }
+        function derivedMarker(): unknown { return 0; }
+        function mixedMarker(): unknown { return 0; }
+        function mapMarker(): unknown { return 0; }
+        function setMarker(): unknown { return 0; }
+        function constructMarker0(c: unknown): unknown { return c; }
+        function constructMarker1(c: unknown, a: unknown): unknown { return c; }
+        function constructMarker3(c: unknown, a: unknown, b: unknown, d: unknown): unknown { return c; }
+        function main(): string {
+            const parts: string[] = [];
+            const o = constructMarker0(optMarker());
+            if (o instanceof Opt) parts.push(String(o.n));
+            const p = constructMarker0(propsMarker());
+            if (p instanceof Props) parts.push(String(p.x) + p.y);
+            const d = constructMarker0(derivedMarker());
+            if (d instanceof Derived) parts.push(String(d.n));
+            const m3 = constructMarker3(mixedMarker(), 7, 8, 9);
+            if (m3 instanceof Mixed) parts.push(String(m3.a) + ":" + m3.rest.join("+"));
+            const u = constructMarker1(mixedMarker(), undefined);
+            if (u instanceof Mixed) parts.push(String(u.a));
+            const map = constructMarker0(mapMarker());
+            if (map instanceof Map) parts.push(String(map.size));
+            const set = constructMarker1(setMarker(), null);
+            if (set instanceof Set) parts.push(String(set.size));
+            return parts.join(",");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            let main = |name| submilli_engine::mangle::package_symbol("main", name);
+            let classes = [
+                ("optMarker", main("Opt")),
+                ("propsMarker", main("Props")),
+                ("derivedMarker", main("Derived")),
+                ("mixedMarker", main("Mixed")),
+                ("mapMarker", submilli_engine::mangle::prelude("Map")),
+                ("setMarker", submilli_engine::mangle::prelude("Set")),
+            ];
+            assert_eq!(class_value_markers(ast, &classes), 14);
+        }),
+        "undefined,5d,3,7:8+9,1,0,0"
+    );
+}
+
+#[test]
+fn a_class_value_read_before_its_declaration_throws() {
+    let source = r#"
+        function cMarker(): unknown { return 0; }
+        function early(): string {
+            try {
+                const v = cMarker();
+                return typeof v;
+            } catch (e) {
+                return e instanceof ReferenceError ? e.message : "other";
+            }
+        }
+        const before: string = early();
+        class C { n: number = 1; }
+        function main(): string { return before + "|" + typeof cMarker(); }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            let classes = [(
+                "cMarker",
+                submilli_engine::mangle::package_symbol("main", "C"),
+            )];
+            assert_eq!(class_value_markers(ast, &classes), 2);
+        }),
+        "Cannot access 'C' before initialization|function"
+    );
+}
+
+/// `source` run twice: `main` constructs through `{construct}` once as a class
+/// value of `class` (the `valueMarker` call) and once with `direct`. For the
+/// value, the test stands in for a front end that records the class's
+/// instance field guards (the `ClassValue` contract): it takes those the
+/// engine typechecker records for `direct`.
+fn value_and_direct(source: &str, class: &str, direct: &str) -> (String, String) {
+    let direct_source = source.replace("{construct}", direct);
+    let class = submilli_engine::mangle::package_symbol("main", class);
+    let (direct_ast, diagnostics) =
+        submilli_engine::compile::typecheck_to_typed_ast(&direct_source, FileId(0));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let guards: Vec<_> = direct_ast
+        .runtime_field_guards
+        .iter()
+        .filter(|(ty, _)| {
+            matches!(ty, Type::ClassRef { mangled, args, .. } if *mangled == class && args.is_empty())
+        })
+        .map(|(ty, guards)| (ty.clone(), guards.clone()))
+        .collect();
+    let type_tests = direct_ast.runtime_type_tests.clone();
+    let through_value = source.replace("{construct}", "constructMarker0(valueMarker())");
+    let through_value = run(&through_value, move |ast| {
+        assert_eq!(class_value_markers(ast, &[("valueMarker", class)]), 2);
+        ast.runtime_field_guards.extend(guards);
+        for (ty, test) in type_tests {
+            ast.runtime_type_tests.entry(ty).or_insert(test);
+        }
+    });
+    let direct = run(&direct_source, |_| {});
+    (through_value, direct)
+}
+
+const VALUE_MARKERS: &str = r#"
+    function valueMarker(): unknown { return 0; }
+    function constructMarker0(c: unknown): unknown { return c; }
+"#;
+
+#[test]
+fn new_through_a_class_value_binds_the_type_arguments_its_extends_clauses_fix() {
+    // `NumChild` fixes `T` to `number` for both generic ancestors, so a
+    // construct through its value guards their fields as `new NumChild()`
+    // does, rather than with poisoned descriptors (which reject the `5`).
+    let source = format!(
+        "{VALUE_MARKERS}{}",
+        r#"
+        class GenericBase<T> {
+            value: T | string | null = null;
+            reset(value: T | string | null): void { this.value = value; }
+        }
+        class GenericChild<T> extends GenericBase<T> {
+            value: T | null = null;
+            read(): T | null { return this.value; }
+        }
+        class NumChild extends GenericChild<number> {}
+        function main(): string {
+            const x: unknown = {construct};
+            if (!(x instanceof GenericChild)) return "not a child";
+            x.reset(5);
+            return String(x.read());
+        }
+    "#
+    );
+    let (through_value, direct) = value_and_direct(&source, "NumChild", "new NumChild()");
+    assert_eq!(through_value, "5");
+    assert_eq!(through_value, direct);
+}
+
+#[test]
+fn new_through_a_class_value_poisons_only_the_arguments_it_leaves_open() {
+    // `C<U>` fixes `Mid`'s `T` to `number` and leaves `U` open: a value binds
+    // `T`, so a `number` passes `T`'s check, and poisons `U`.
+    let source = format!(
+        "{VALUE_MARKERS}{}",
+        r#"
+        class Base<T, U> {
+            value: T | string | null = null;
+            other: U | string | null = null;
+            reset(v: T | string | null): void { this.value = v; }
+            resetOther(v: U | string | null): void { this.other = v; }
+        }
+        class Mid<T, U> extends Base<T, U> {
+            value: T | null = null;
+            other: U | null = null;
+            read(): string { return String(this.value); }
+            readOther(): string { return String(this.other); }
+        }
+        class C<U> extends Mid<number, U> {}
+        function main(): string {
+            const x: unknown = {construct};
+            if (!(x instanceof Mid)) return "not a Mid";
+            const parts: string[] = [];
+            x.reset(5);
+            parts.push(x.read());
+            try {
+                x.resetOther(true);
+                parts.push(x.readOther());
+            } catch (e) {
+                parts.push(e instanceof TypeError ? "TypeError" : "other");
+            }
+            return parts.join(" ");
+        }
+    "#
+    );
+    let (through_value, direct) = value_and_direct(&source, "C", "new C<boolean>()");
+    // A poisoned `U` fails its check only where the front end records the
+    // guards of `C` without arguments, which the engine typechecker can't.
+    assert!(through_value.starts_with("5 "), "{through_value}");
+    assert_eq!(direct, "5 true");
+}
+
+#[test]
+fn new_through_a_class_value_binds_structured_arguments_down_a_chain() {
+    let source = format!(
+        "{VALUE_MARKERS}{}",
+        r#"
+        class Holder<T> {
+            item: T | string | null = null;
+            put(v: T | string | null): void { this.item = v; }
+        }
+        class Narrow<T> extends Holder<T> {
+            item: T | null = null;
+            get(): T | null { return this.item; }
+        }
+        class Lists<X> extends Narrow<X[]> {}
+        class Words extends Lists<string> {}
+        function main(): string {
+            const x: unknown = {construct};
+            if (!(x instanceof Narrow)) return "not a Narrow";
+            const parts: string[] = [];
+            x.put(["a", "b"]);
+            parts.push(String(x.get()));
+            try {
+                x.put([1]);
+                parts.push(String(x.get()));
+            } catch (e) {
+                parts.push(e instanceof TypeError ? "TypeError" : "other");
+            }
+            return parts.join(" ");
+        }
+    "#
+    );
+    let (through_value, direct) = value_and_direct(&source, "Words", "new Words()");
+    assert_eq!(through_value, direct);
+    assert!(through_value.starts_with("a,b "), "{through_value}");
+}
+
+#[test]
+fn a_class_value_compiles_the_tests_of_the_arguments_its_rows_fix() {
+    // Nothing else in the module names `qq` or tests a `Map`: the rows'
+    // descriptors bring their names and classes in themselves.
+    let source = format!(
+        "{VALUE_MARKERS}{}",
+        r#"
+        class Base<T> {
+            b: T | string | null = null;
+        }
+        class Shaped extends Base<{ qq: number }> {}
+        class Mapped extends Base<Map<string, number>> {}
+        function shapedMarker(): unknown { return 0; }
+        function main(): string {
+            const shaped: unknown = constructMarker0(valueMarker());
+            const mapped: unknown = constructMarker0(shapedMarker());
+            return String(shaped instanceof Base) + " " + String(mapped instanceof Base);
+        }
+    "#
+    );
+    let main = |name| submilli_engine::mangle::package_symbol("main", name);
+    let (shaped, mapped) = (main("Shaped"), main("Mapped"));
+    assert_eq!(
+        run(&source, move |ast| {
+            let classes = [("valueMarker", shaped), ("shapedMarker", mapped)];
+            assert_eq!(class_value_markers(ast, &classes), 4);
+        }),
+        "true true"
+    );
+}
+
+#[test]
+fn new_through_a_class_value_follows_reordered_type_parameters() {
+    // `Mid` passes its parameters to `Base` in another order and leaves the
+    // first open: the fixed ones still land on `Base`'s right parameters.
+    let source = format!(
+        "{VALUE_MARKERS}{}",
+        r#"
+        class Base<T, U, V> {
+            t: T | string | null = null;
+            v: V | string | null = null;
+            setT(x: T | string | null): void { this.t = x; }
+            setV(x: V | string | null): void { this.v = x; }
+        }
+        class Narrow<T, U, V> extends Base<T, U, V> {
+            t: T | null = null;
+            v: V | null = null;
+            readT(): string { return String(this.t); }
+            readV(): string { return String(this.v); }
+        }
+        class Mid<V, U, T> extends Narrow<T, U, V> {}
+        class Leaf<Z> extends Mid<Z, boolean, number> {}
+        function main(): string {
+            const x: unknown = {construct};
+            if (!(x instanceof Narrow)) return "not a Narrow";
+            x.setT(5);
+            return x.readT();
+        }
+    "#
+    );
+    let (through_value, direct) = value_and_direct(&source, "Leaf", "new Leaf<string>()");
+    assert_eq!(through_value, "5");
+    assert_eq!(through_value, direct);
+}
+
+#[test]
+fn a_class_value_of_an_imported_guarded_class_compiles() {
+    // The class's rows bind descriptors, which are guard closures, though
+    // nothing else in the module mentions one.
+    let lib = submilli_engine::compile::compile_package(
+        "lib",
+        submilli_engine::ModulePath::from("lib"),
+        &[submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source: r#"
+                export class Base<T> {
+                    v: T | string | null = null;
+                    set(v: T | string | null): void { this.v = v; }
+                }
+                export class Fixed extends Base<number> {
+                    v: number | null = null;
+                }
+            "#,
+        }],
+        &[],
+    )
+    .expect("lib compiles");
+    let class = lib
+        .declaration
+        .types
+        .values()
+        .find(|symbol| symbol.name == "Fixed")
+        .map(|symbol| symbol.mangled_name.clone())
+        .expect("exported class");
+    let source = r#"
+        function fixedMarker(): unknown { return 0; }
+        function main(): string {
+            const constructors: unknown[] = [fixedMarker()];
+            return String(constructors.length);
+        }
+    "#;
+    codegen_only(source, vec![lib.declaration], move |ast| {
+        assert_eq!(class_value_markers(ast, &[("fixedMarker", class)]), 1);
+    })
+    .expect("the rows' descriptors have their closure type");
+}
+
+#[test]
+fn a_class_value_of_an_imported_class_with_an_unexported_ancestor_compiles() {
+    let lib = submilli_engine::compile::compile_package(
+        "lib",
+        submilli_engine::ModulePath::from("lib"),
+        &[submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source: r#"
+                class Hidden { n: number = 1; }
+                export class Pub extends Hidden { m: number = 2; }
+            "#,
+        }],
+        &[],
+    )
+    .expect("lib compiles");
+    let class = lib
+        .declaration
+        .types
+        .values()
+        .find(|symbol| symbol.name == "Pub")
+        .map(|symbol| symbol.mangled_name.clone())
+        .expect("exported class");
+    let source = r#"
+        function pubMarker(): unknown { return 0; }
+        function main(): string { return typeof pubMarker(); }
+    "#;
+    codegen_only(source, vec![lib.declaration], move |ast| {
+        assert_eq!(class_value_markers(ast, &[("pubMarker", class)]), 1);
+    })
+    .expect("the ancestor is in the package's runtime types");
+}
+
+#[test]
+fn a_class_value_typed_other_than_an_object_is_an_internal_failure() {
+    // The contract types a class value `unknown` or as an interface; any
+    // other type is a front-end bug, reported at compile time, not a trap.
+    let source = r#"
+        class C { n: number = 1; }
+        function cMarker(): string { return ""; }
+        function main(): string { return cMarker(); }
+    "#;
+    let failure = codegen_only(source, Vec::new(), |ast| {
+        let classes = [(
+            "cMarker",
+            submilli_engine::mangle::package_symbol("main", "C"),
+        )];
+        assert_eq!(class_value_markers(ast, &classes), 1);
+    })
+    .expect_err("a string-typed class value is rejected");
+    assert!(
+        failure.contains("typed `unknown` or as an interface"),
+        "{failure}"
+    );
+}

@@ -56,7 +56,8 @@ export function main(): void {
   assert(recs[0]?.["a"] === 1, "a kept record reads its fields");
   assert(isRecArrow({}), "arrow guard accepts a plain object");
   assert(!isRec("s"), "a string is not a record");
-  assert(throwsTypeError(() => isRec(new Map<string, number>())), "a Map throws");
+  // A Map is a class instance, an object with no own keys, as in tsc.
+  assert(isRec(new Map<string, number>()), "a Map is a record");
   assert(isUser(JSON.parse('{"name":"a"}')), "a user");
   assert(!isUser(JSON.parse('{"x":1}')), "no name field");
   assert(throwsTypeError(() => isUser(JSON.parse('{"name":1}'))), "a non-string name throws");
