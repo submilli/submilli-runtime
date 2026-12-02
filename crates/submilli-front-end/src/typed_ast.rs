@@ -1650,6 +1650,9 @@ pub enum InterfaceCarrier {
     Map(Type, Type),
     SetAny,
     Set(Type),
+    /// An instance of the prelude `RegExp` class or a subclass, the same test
+    /// as `instanceof RegExp`. `RegExp` is a class, so a front end tests it
+    /// with `InstanceOf` rather than through an interface's carriers.
     RegExp,
     RegExpMatch,
     RegExpMatchArray,

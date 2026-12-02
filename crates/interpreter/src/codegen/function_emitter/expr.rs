@@ -2796,6 +2796,43 @@ fn emit_postfix_unary(
                 )?;
                 return Ok(());
             }
+            let getter = crate::codegen::classes::accessor_getter_name(&name.name);
+            let setter = crate::codegen::classes::accessor_setter_name(&name.name);
+            if let Type::ClassRef { mangled: class, .. } = receiver_ty.lowered()
+                && is_host_class_accessor(ctx, class, &setter)
+                && is_host_class_accessor(ctx, class, &getter)
+            {
+                // `re.lastIndex++`: the built-in class's getter and setter slots.
+                let struct_idx = ctx.symbols.class_struct_type_idx(class).ok_or_else(|| {
+                    crate::codegen::internal_failure("host class struct type recorded")
+                })?;
+                emit_receiver(emitter, ctx, *receiver)?;
+                emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(struct_idx)));
+                let instance = emitter.add_anonymous_local(ValType::Ref(RefType {
+                    nullable: false,
+                    heap_type: HeapType::Concrete(struct_idx),
+                }))?;
+                emitter.instruction(Instruction::LocalSet(instance));
+                emit_accessor_slot_call(emitter, ctx, class, &getter, instance, None, target_ty)?;
+                let old = emitter.add_anonymous_local(ctx.symbols.value_type(target_ty)?)?;
+                emitter.instruction(Instruction::LocalSet(old));
+                emitter.instruction(Instruction::LocalGet(old));
+                emit_postfix_delta(emitter, ctx, op, target_ty);
+                let updated = emitter.add_anonymous_local(ctx.symbols.value_type(target_ty)?)?;
+                emitter.instruction(Instruction::LocalSet(updated));
+                emit_accessor_slot_call(
+                    emitter,
+                    ctx,
+                    class,
+                    &setter,
+                    instance,
+                    Some((updated, target_ty)),
+                    &Type::Void,
+                )?;
+                emitter.instruction(Instruction::Drop);
+                emitter.instruction(Instruction::LocalGet(old));
+                return Ok(());
+            }
             if let Some((getter, setter)) = host_property_accessors(ctx, &receiver_ty, name)? {
                 emit_host_property_postfix(
                     emitter,
@@ -7257,7 +7294,7 @@ fn emit_class_property_read(
         && let Some(builtin) = crate::codegen::classes::prelude_ancestor(
             ctx.symbols,
             struct_idx,
-            &crate::codegen::classes::BUILTIN_COLLECTIONS,
+            &crate::codegen::classes::HOST_CLASSES,
         )
         && ctx.symbols.class_method_slot(&builtin, &getter).is_some()
     {
@@ -8233,6 +8270,76 @@ fn emit_invoke_own_method_value(
 /// cast of the erased return back to `call_ret_ty` — self-sufficiently, since
 /// plain `MethodCall`, optional-chain parts, and the synthesized accessor
 /// calls carry no generic metadata.
+/// Whether `class` is or extends a built-in class and its vtable has the
+/// accessor slot `slot` (`set lastIndex` of a `RegExp`): a typed read or
+/// write of that property calls the slot directly rather than finding its
+/// closure by name.
+pub(super) fn is_host_class_accessor(
+    ctx: &CodegenCtx,
+    class: &crate::MangledName,
+    slot: &str,
+) -> bool {
+    ctx.symbols
+        .class_struct_type_idx(class)
+        .and_then(|struct_idx| {
+            crate::codegen::classes::prelude_ancestor(
+                ctx.symbols,
+                struct_idx,
+                &crate::codegen::classes::HOST_CLASSES,
+            )
+        })
+        .is_some()
+        && ctx.symbols.class_method_slot(class, slot).is_some()
+}
+
+/// Call `class`'s accessor slot `slot` on the instance in `receiver`, passing
+/// the value in `value` to a setter, and leave the result as `ret_ty`.
+pub(super) fn emit_accessor_slot_call(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    class: &crate::MangledName,
+    slot: &str,
+    receiver: u32,
+    value: Option<(u32, &Type)>,
+    ret_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let missing = || crate::codegen::internal_failure("host class accessor slot recorded");
+    let struct_idx = ctx
+        .symbols
+        .class_struct_type_idx(class)
+        .ok_or_else(missing)?;
+    let vtable_idx = ctx
+        .symbols
+        .class_vtable_type_idx(class)
+        .ok_or_else(missing)?;
+    let field = ctx
+        .symbols
+        .class_method_slot(class, slot)
+        .ok_or_else(missing)?;
+    let sig_idx = ctx
+        .symbols
+        .class_method_sig(class, slot)
+        .ok_or_else(missing)?;
+    let abi = ctx.symbols.class_method_abi(class, slot).cloned();
+    emitter.instruction(Instruction::LocalGet(receiver));
+    if let Some((local, ty)) = value {
+        emitter.instruction(Instruction::LocalGet(local));
+        cast::emit_box(emitter, ctx, ty)?;
+    }
+    emitter.instruction(Instruction::LocalGet(receiver));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(struct_idx)));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: struct_idx,
+        field_index: 0,
+    });
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: vtable_idx,
+        field_index: field,
+    });
+    emitter.instruction(Instruction::CallRef(sig_idx));
+    emit_slot_return_cast(emitter, ctx, ret_ty, abi.as_ref())
+}
+
 fn emit_class_vtable_dispatch(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,

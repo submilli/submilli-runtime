@@ -1151,7 +1151,7 @@ impl ClassPlan {
                 parent_link,
                 Instruction::I32Const(i32::from(
                     !class.methods.iter().any(|slot| slot.name == "toJson")
-                        && prelude_ancestor(symbols, class.struct_type_idx, &BUILTIN_COLLECTIONS)
+                        && prelude_ancestor(symbols, class.struct_type_idx, &HOST_CLASSES)
                             .is_none(),
                 )),
             ];
@@ -1278,11 +1278,10 @@ impl ClassPlan {
                 };
             // A subclass of a built-in class inherits the universal slots the
             // host implements: `Error`'s `toString` and `hash` (its `equals` is
-            // identity), and all four of `Map`'s or `Set`'s.
+            // identity), and all four of a host class's (`Map`, `RegExp`).
             let error = prelude_ancestor(ctx.symbols, class.struct_type_idx, &["Error"]);
-            let collection =
-                prelude_ancestor(ctx.symbols, class.struct_type_idx, &BUILTIN_COLLECTIONS);
-            let inherited = error.as_ref().or(collection.as_ref());
+            let host = prelude_ancestor(ctx.symbols, class.struct_type_idx, &HOST_CLASSES);
+            let inherited = error.as_ref().or(host.as_ref());
             let ancestor_slot = |ancestor: &MangledName, slot: u32, arity: u32, fn_type: u32| {
                 emit_ancestor_slot_body(ctx.symbols, intrinsics, ancestor, slot, arity, fn_type)
             };
@@ -1319,8 +1318,8 @@ impl ClassPlan {
                 equals.instruction(&Instruction::RefEq);
                 equals.instruction(&Instruction::End);
                 equals
-            } else if let Some(collection) = &collection {
-                ancestor_slot(collection, 2, 2, intrinsics.equals_fn)?
+            } else if let Some(host) = &host {
+                ancestor_slot(host, 2, 2, intrinsics.equals_fn)?
             } else if !class.abstract_fields.is_empty() {
                 // An unimplemented abstract property may be defined dynamically
                 // via constructor write (`this.x = v`), appending slots past
@@ -1334,9 +1333,9 @@ impl ClassPlan {
                 equals
             };
             code.function(&equals);
-            let to_json = match (user_method_thunk("toJson")?, &collection) {
+            let to_json = match (user_method_thunk("toJson")?, &host) {
                 (Some(thunk), _) => thunk,
-                (None, Some(collection)) => ancestor_slot(collection, 1, 1, intrinsics.to_json_fn)?,
+                (None, Some(host)) => ancestor_slot(host, 1, 1, intrinsics.to_json_fn)?,
                 (None, None) => emit_class_to_json_body(ctx.symbols)?,
             };
             code.function(&to_json);
@@ -2898,11 +2897,15 @@ fn stub_body() -> Function {
     f
 }
 
-/// The built-in collection classes. Their state is an internal slot, not data
-/// fields, so a script subclass inherits their universal slots rather than the
-/// structural ones; their `size` getter, which nothing can shadow, is read
-/// through the vtable; and a check validates their entries.
+/// The built-in collection classes, whose checks validate their entries.
 pub(crate) const BUILTIN_COLLECTIONS: [&str; 2] = ["Map", "Set"];
+
+/// The prelude classes the host implements (`runtime::host_class`). Their
+/// state is an internal slot, not data fields, so a script subclass inherits
+/// their universal slots rather than the structural ones, and their getters
+/// (`Map#size`, `RegExp#source`), which nothing can shadow, are read through
+/// the vtable.
+pub(crate) const HOST_CLASSES: [&str; 3] = ["Map", "Set", "RegExp"];
 
 /// The prelude class among `candidates` that the class with struct
 /// `struct_idx` is or extends.

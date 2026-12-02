@@ -964,7 +964,6 @@ fn receiver_interface(
         (&intr.array, "Array"),
         (&intr.uint8_array, "Uint8Array"),
         (&intr.bigint, "BigInt"),
-        (&intr.regex, "RegExp"),
     ] {
         if object.matches_ty(&*caller, ty)? {
             return Ok(Some(crate::mangle::prelude(name).as_str().to_owned()));

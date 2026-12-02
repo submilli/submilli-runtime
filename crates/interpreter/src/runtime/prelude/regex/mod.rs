@@ -1,9 +1,11 @@
 //! RegExp construction, matching and String regex methods over the regex engine.
 //!
-//! `$regex` fields: vtable, ChargedRegex externref, mutable lastIndex, source,
-//! flags and flag bits. Match arrays extend `$Array` with index, input and groups
-//! at fields 3, 4 and 5. Captures live in the ordinary mutable array backing;
-//! their array vtable provides the usual methods and serialization.
+//! A `RegExp` is an instance of the prelude class, whose `[[RegExpMatcher]]`
+//! internal slot (payload slot 0) holds its state, a `$regex`: vtable,
+//! ChargedRegex externref, mutable lastIndex, source, flags and flag bits.
+//! Match arrays extend `$Array` with index, input and groups at fields 3, 4
+//! and 5. Captures live in the ordinary mutable array backing; their array
+//! vtable provides the usual methods and serialization.
 
 use crate::runtime::host::abi_arg;
 pub(crate) mod engine;
@@ -14,16 +16,17 @@ mod output;
 mod replace_callback;
 
 pub use install::{declare, install};
-pub(crate) use install::{declare_types, replacement_type};
+pub(crate) use install::{declare_types, install_class, replacement_type};
 
 use wasmtime::{Caller, ExternRef, Rooted, StructRef, StructRefPre, Val};
 
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
 use crate::runtime::host::{
-    host_array_vtable, host_regex_vtable, read_string_arg, write_submilli_array_struct,
+    host_array_vtable, host_opaque_vtable, read_string_arg, write_submilli_array_struct,
     write_submilli_string_struct_units,
 };
+use crate::runtime::host_class::{HostClass, STATE_SLOT};
 use crate::runtime::intrinsic_types::intrinsic_types;
 use crate::runtime::prelude::vtable::read_string_units;
 use engine::{ChargedRegex, ExecSnapshot, FlagSet, compile_charged, exec_snapshot};
@@ -33,10 +36,51 @@ use engine::{ChargedRegex, ExecSnapshot, FlagSet, compile_charged, exec_snapshot
 const G_OR_Y: i32 = FlagSet::G.bits() as i32 | FlagSet::Y.bits() as i32;
 
 // ---------------------------------------------------------------------------
+// The class and its state
+// ---------------------------------------------------------------------------
+
+/// The `RegExp` class of this store.
+pub(crate) fn class(caller: &Caller<'_, StoreData>) -> wasmtime::Result<HostClass> {
+    caller
+        .data()
+        .host_abi
+        .as_ref()
+        .map(|abi| abi.regexp_class.clone())
+        .ok_or_else(|| crate::runtime::host::fatal_host_error("RegExp: prelude is not installed"))
+}
+
+/// Whether `value` is a `RegExp`: an instance of the class or of a subclass.
+pub(crate) fn is_regexp(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<bool> {
+    class(caller)?.is_instance(caller, value)
+}
+
+/// The regex's state: the `$regex` in the `[[RegExpMatcher]]` slot of a
+/// `RegExp`.
+fn state(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+    name: &str,
+) -> wasmtime::Result<Rooted<StructRef>> {
+    let object = as_struct(caller, val, name)?;
+    let intr = intrinsic_types(&mut *caller)?;
+    if object.matches_ty(&*caller, &intr.object_shape)?
+        && let Val::AnyRef(Some(any)) =
+            crate::runtime::host_class::payload_slot(caller, &object, STATE_SLOT)?
+        && let Some(state) = any.as_struct(&mut *caller)?
+        && state.matches_ty(&*caller, &intr.regex)?
+    {
+        return Ok(state);
+    }
+    Err(crate::runtime::host::type_error(format!(
+        "{name}: the receiver is not a RegExp, or its constructor has not run"
+    )))
+}
+
+// ---------------------------------------------------------------------------
 // $regex field access
 // ---------------------------------------------------------------------------
 
-/// Cast an erased `(ref null $Object)` receiver to its backing struct.
+/// Cast an erased `(ref null $Object)` receiver to its struct.
 fn as_struct(
     caller: &mut Caller<'_, StoreData>,
     val: &Val,
@@ -194,14 +238,15 @@ fn with_regex<T>(
 // construction
 // ---------------------------------------------------------------------------
 
-/// Calling with a regex and no flags preserves its identity and matching state.
+/// Calling with a regex and no flags preserves its identity and matching
+/// state. As in JavaScript, only a regex whose constructor is `RegExp` itself
+/// is returned: a subclass instance is copied.
 pub(super) fn call_constructor(
     caller: &mut Caller<'_, StoreData>,
     pattern: &Val,
     flags: &Val,
 ) -> wasmtime::Result<Val> {
-    if super::undefined::is_undefined(caller, flags)? && !arg_is_string(caller, pattern)? {
-        let _ = regex_pattern(caller, pattern)?;
+    if super::undefined::is_undefined(caller, flags)? && class(caller)?.is_exact(caller, pattern)? {
         return Ok(*pattern);
     }
     construct_from_pattern(caller, pattern, flags)
@@ -209,6 +254,30 @@ pub(super) fn call_constructor(
 
 /// Normalize the string-or-regex pattern and optional flags for fresh construction.
 pub(super) fn construct_from_pattern(
+    caller: &mut Caller<'_, StoreData>,
+    pattern: &Val,
+    flags: &Val,
+) -> wasmtime::Result<Val> {
+    let state = state_from_pattern(caller, pattern, flags)?;
+    let instance = class(caller)?.new_instance(caller, &[state])?;
+    Ok(Val::AnyRef(Some(instance.to_anyref())))
+}
+
+/// `super(source, flags?)` of a subclass: compile the pattern into the
+/// `[[RegExpMatcher]]` slot of the instance its constructor made.
+pub(super) fn construct_into(
+    caller: &mut Caller<'_, StoreData>,
+    this: &Val,
+    pattern: &Val,
+    flags: &Val,
+) -> wasmtime::Result<()> {
+    let state = state_from_pattern(caller, pattern, flags)?;
+    let instance = as_struct(caller, this, "RegExp receiver")?;
+    crate::runtime::host_class::set_payload_slot(caller, &instance, STATE_SLOT, state)
+}
+
+/// The `$regex` state for a string-or-regex pattern and optional flags.
+fn state_from_pattern(
     caller: &mut Caller<'_, StoreData>,
     pattern: &Val,
     flags: &Val,
@@ -240,19 +309,17 @@ fn regex_pattern(
     caller: &mut Caller<'_, StoreData>,
     pattern: &Val,
 ) -> wasmtime::Result<Rooted<StructRef>> {
-    let regex = as_struct(caller, pattern, "RegExp pattern")?;
-    let regex_ty = intrinsic_types(&mut *caller)?.regex.clone();
-    if !regex.matches_ty(&*caller, &regex_ty)? {
+    if !is_regexp(caller, pattern)? {
         return Err(crate::runtime::host::type_error(
             "RegExp pattern must be a string or RegExp",
         ));
     }
-    Ok(regex)
+    state(caller, pattern, "RegExp pattern")
 }
 
 /// Compile normalized source and flags against the tenant's memory
-/// budget, then build the `$regex` object. The `$string` args are reused verbatim
-/// as the cached `source`/`flags` fields.
+/// budget, then build the `$regex` state. The `$string` args are reused
+/// verbatim as the cached `source`/`flags` fields.
 pub(super) fn construct(
     caller: &mut Caller<'_, StoreData>,
     source: &Val,
@@ -283,7 +350,8 @@ pub(super) fn construct(
     let extern_ref = ExternRef::new(&mut *caller, charged)?;
 
     let regex_ty = intrinsic_types(&mut *caller)?.regex.clone();
-    let vtable = host_regex_vtable(caller)?;
+    // The state is never a guest value, so its vtable is the opaque one.
+    let vtable = host_opaque_vtable(caller)?;
     let pre = StructRefPre::new(&mut *caller, regex_ty);
     let st = StructRef::new(
         &mut *caller,
@@ -390,7 +458,7 @@ pub(super) fn test(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmti
     let params: &[Val; 2] = params.try_into().map_err(|_| {
         crate::runtime::host::fatal_host_error("RegExp#test: invalid argument count")
     })?;
-    let st = as_struct(caller, &params[0], "RegExp#test")?;
+    let st = state(caller, &params[0], "RegExp#test")?;
     let bits = flag_bits(caller, &st)?;
     let input = input::read(caller, &params[1])?;
     let start = if uses_last_index(bits) {
@@ -404,21 +472,27 @@ pub(super) fn test(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmti
 }
 
 pub(super) fn exec(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmtime::Result<Val> {
-    let params: &[Val; 2] = params
-        .try_into()
-        .map_err(|_| wasmtime::Error::msg("exec: invalid argument count"))?;
-    let st = as_struct(caller, abi_arg(params, 0)?, "RegExp#exec")?;
-    let bits = flag_bits(caller, &st)?;
-    let input = input::read(caller, &params[1])?;
+    let st = state(caller, abi_arg(params, 0)?, "RegExp#exec")?;
+    exec_state(caller, &st, abi_arg(params, 1)?)
+}
+
+/// `exec` on a regex's state.
+fn exec_state(
+    caller: &mut Caller<'_, StoreData>,
+    st: &Rooted<StructRef>,
+    input_value: &Val,
+) -> wasmtime::Result<Val> {
+    let bits = flag_bits(caller, st)?;
+    let input = input::read(caller, input_value)?;
     let start = if uses_last_index(bits) {
-        last_index(caller, &st)?
+        last_index(caller, st)?
     } else {
         0
     };
-    let snapshot = exec_at(caller, &st, &input, start)?;
+    let snapshot = exec_at(caller, st, &input, start)?;
     write_last_index(
         caller,
-        &st,
+        st,
         bits,
         snapshot
             .as_ref()
@@ -426,7 +500,7 @@ pub(super) fn exec(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmti
             .transpose()?,
     )?;
     match snapshot {
-        Some(s) => build_match_box(caller, &input, abi_arg(params, 1)?, &s),
+        Some(s) => build_match_box(caller, &input, input_value, &s),
         None => Ok(Val::null_any_ref()),
     }
 }
@@ -437,7 +511,7 @@ pub(super) fn string_field(
     params: &[Val],
     field: usize,
 ) -> wasmtime::Result<Val> {
-    let st = as_struct(caller, abi_arg(params, 0)?, "RegExp property")?;
+    let st = state(caller, abi_arg(params, 0)?, "RegExp property")?;
     st.field(&mut *caller, field)
 }
 
@@ -445,33 +519,42 @@ pub(super) fn last_index_getter(
     caller: &mut Caller<'_, StoreData>,
     params: &[Val],
 ) -> wasmtime::Result<f64> {
-    let st = as_struct(caller, abi_arg(params, 0)?, "RegExp#lastIndex")?;
+    let st = state(caller, abi_arg(params, 0)?, "RegExp#lastIndex")?;
     match st.field(&mut *caller, 2)? {
         Val::F64(bits) => Ok(f64::from_bits(bits)),
         other => wasmtime::bail!("RegExp: lastIndex is {other:?}, not f64"),
     }
 }
 
-/// Store the assigned number unchanged; matching applies ToLength when reading it.
-pub(super) fn last_index_setter(
-    caller: &mut Caller<'_, StoreData>,
-    params: &[Val],
-) -> wasmtime::Result<()> {
-    let Val::F64(bits) = *abi_arg(params, 1)? else {
-        wasmtime::bail!("RegExp#lastIndex: value is not f64");
-    };
-    set_last_index(caller, abi_arg(params, 0)?, f64::from_bits(bits))
-}
-
-/// `re.lastIndex = value`, for the host setter and for a write through a
-/// structural view of the regex.
+/// `re.lastIndex = value`: stores the number unchanged, since matching
+/// applies ToLength when reading it.
 pub(crate) fn set_last_index(
     caller: &mut Caller<'_, StoreData>,
     receiver: &Val,
     value: f64,
 ) -> wasmtime::Result<()> {
-    let st = as_struct(caller, receiver, "RegExp#lastIndex")?;
+    let st = state(caller, receiver, "RegExp#lastIndex")?;
     st.set_field(&mut *caller, 2, Val::F64(value.to_bits()))
+}
+
+/// `/source/flags`: a `RegExp`'s `toString`.
+pub(crate) fn to_source_string(
+    caller: &mut Caller<'_, StoreData>,
+    receiver: &Val,
+) -> wasmtime::Result<Val> {
+    let st = state(caller, receiver, "RegExp#toString")?;
+    let source = st.field(&mut *caller, 3)?;
+    let flags = st.field(&mut *caller, 4)?;
+    let mut out = vec![u16::from(b'/')];
+    out.extend(read_string_units(
+        caller,
+        &source,
+        "RegExp#toString source",
+    )?);
+    out.push(u16::from(b'/'));
+    out.extend(read_string_units(caller, &flags, "RegExp#toString flags")?);
+    let st = write_submilli_string_struct_units(caller, &out)?;
+    Ok(Val::AnyRef(Some(st.to_anyref())))
 }
 
 /// `RegExp.escape(s)` (ES2025): `s` with every character that has a meaning
@@ -544,7 +627,7 @@ pub(super) fn flag(
     params: &[Val],
     mask: i32,
 ) -> wasmtime::Result<bool> {
-    let st = as_struct(caller, abi_arg(params, 0)?, "RegExp flag")?;
+    let st = state(caller, abi_arg(params, 0)?, "RegExp flag")?;
     Ok(flag_bits(caller, &st)? & mask != 0)
 }
 
@@ -663,7 +746,7 @@ pub(super) fn string_match(
     let st = pattern_arg(caller, abi_arg(params, 1)?, "String#match(regex)")?;
     let bits = flag_bits(caller, &st)?;
     if bits & FlagSet::G.bits() as i32 == 0 {
-        return exec(caller, &[Val::AnyRef(Some(st.to_anyref())), input_value]);
+        return exec_state(caller, &st, &input_value);
     }
     st.set_field(&mut *caller, 2, Val::F64(0.0_f64.to_bits()))?;
     let input = input::read(caller, &input_value)?;
@@ -696,7 +779,7 @@ fn pattern_arg(
     name: &str,
 ) -> wasmtime::Result<Rooted<StructRef>> {
     if !arg_is_string(caller, arg)? {
-        return as_struct(caller, arg, name);
+        return state(caller, arg, name);
     }
     let no_flags = Val::AnyRef(Some(
         crate::runtime::host::write_submilli_string_struct(caller, "")?.to_anyref(),
@@ -746,7 +829,7 @@ pub(super) fn string_replace(
         let st = write_submilli_string_struct_units(caller, out.values())?;
         return Ok(Val::AnyRef(Some(st.to_anyref())));
     }
-    let st = as_struct(caller, abi_arg(params, 1)?, "String#replace(regex)")?;
+    let st = state(caller, abi_arg(params, 1)?, "String#replace(regex)")?;
     let all = flag_bits(caller, &st)? & FlagSet::G.bits() as i32 != 0;
     replace_regex(caller, params, &st, all, "String#replace(replacement)")
 }
@@ -798,7 +881,7 @@ pub(super) fn string_replace_all(
         let st = write_submilli_string_struct_units(caller, out.values())?;
         return Ok(Val::AnyRef(Some(st.to_anyref())));
     }
-    let st = as_struct(caller, abi_arg(params, 1)?, "String#replaceAll(regex)")?;
+    let st = state(caller, abi_arg(params, 1)?, "String#replaceAll(regex)")?;
     replace_regex(caller, params, &st, true, "String#replaceAll(replacement)")
 }
 
@@ -842,7 +925,7 @@ pub(super) fn string_split(
         )?;
         split_literal_bounded(caller, &mut elements, &input, &separator, cap)?;
     } else {
-        let regex = as_struct(caller, abi_arg(params, 1)?, "String#split(regex)")?;
+        let regex = state(caller, abi_arg(params, 1)?, "String#split(regex)")?;
         let input = input::read(caller, abi_arg(params, 0)?)?;
         fuel::charge(&mut *caller, fuel::REGEX, input.len() as u64)?;
         let regex = with_regex(caller, &regex, |compiled| compiled.regex.clone())?;

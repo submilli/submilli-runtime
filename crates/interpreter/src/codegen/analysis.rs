@@ -427,6 +427,12 @@ impl CodegenAnalysis {
                     ))?;
                     self.visit_type(&Type::prelude_class("Set", vec![Type::Unknown]))?;
                 }
+                if test
+                    .non_shape_carriers
+                    .contains(&crate::InterfaceCarrier::RegExp)
+                {
+                    self.visit_type(&Type::prelude_class("RegExp", Vec::new()))?;
+                }
             }
             crate::FieldNarrowingTest::NonNull
             | crate::FieldNarrowingTest::Substituted

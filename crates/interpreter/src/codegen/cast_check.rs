@@ -1654,7 +1654,9 @@ fn emit_non_shape_interface_test(
                     validator_state,
                 )?;
             }
-            InterfaceCarrier::RegExp => emit_ref_test(emitter, value_local, intr.regex),
+            InterfaceCarrier::RegExp => {
+                emit_builtin_instance_test(emitter, ctx, value_local, "RegExp")?;
+            }
             InterfaceCarrier::RegExpMatch => {
                 emit_regexp_array_test(emitter, ctx, value_local, test, validator_state)?;
                 emit_ref_test(emitter, value_local, intr.regex_match_box);
@@ -1894,7 +1896,7 @@ pub(crate) fn has_collection_carrier(test: &crate::InterfaceNarrowingTest) -> bo
 }
 
 /// Whether the value is an instance of the prelude class `class` (`Map`,
-/// `Set`) or a subclass: the nominal `instanceof` walk.
+/// `Set`, `RegExp`) or a subclass: the nominal `instanceof` walk.
 fn emit_builtin_instance_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,

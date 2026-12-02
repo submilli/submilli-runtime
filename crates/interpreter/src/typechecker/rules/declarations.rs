@@ -891,12 +891,12 @@ mod tests {
         let (prelude, host, _) = crate::runtime::prelude::cached_runtime_package_declarations();
         let dependencies: Vec<_> = prelude.iter().chain(host).chain(&stdlib).collect();
         let declarations = TypeDeclarations::for_script(&ta, &dependencies);
-        let regexp = Type::prelude_interface("RegExp", Vec::new());
+        let exec = Type::prelude_interface("RegExpExecArray", Vec::new());
         assert_eq!(
-            declarations.member(&regexp, "source"),
+            declarations.member(&exec, "input"),
             Member::Found(Type::String)
         );
-        assert_eq!(declarations.member(&regexp, "absent"), Member::Missing);
+        assert_eq!(declarations.member(&exec, "absent"), Member::Missing);
     }
 
     #[test]

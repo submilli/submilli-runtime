@@ -67,7 +67,6 @@ pub(crate) struct HostVtables {
     pub uint8_array: Global,
     pub bigint: Global,
     pub closure: Global,
-    pub regex: Global,
     /// The identity vtable for host-only backing structs (stdlib `URL`,
     /// `Response`, fs `Stat`, …): `toString` → "[object Object]", `toJson` →
     /// the value's properties, reference-identity equality, hash 0.
@@ -142,7 +141,6 @@ pub fn install_vtable_module(
     let uint8_array_vt = build_uint8array_vtable(store, &intr)?;
     let bigint_vt = build_bigint_vtable(store, &intr)?;
     let closure_vt = build_closure_vtable(store, &intr)?;
-    let regex_vt = build_regex_vtable(store, &intr)?;
     let opaque_vt = build_opaque_vtable(store, &intr)?;
     Ok(HostVtables {
         opaque: define_vtable(linker, store, &intr, "opaque_vtable", opaque_vt)?,
@@ -160,7 +158,6 @@ pub fn install_vtable_module(
         uint8_array: define_vtable(linker, store, &intr, "uint8_array_vtable", uint8_array_vt)?,
         bigint: define_vtable(linker, store, &intr, "bigint_vtable", bigint_vt)?,
         closure: define_vtable(linker, store, &intr, "closure_vtable", closure_vt)?,
-        regex: define_vtable(linker, store, &intr, "regex_vtable", regex_vt)?,
         iterators: install_iterator_vtables(linker, store, &intr)?,
     })
 }
@@ -1628,21 +1625,9 @@ fn build_opaque_vtable(
     Ok([to_string, to_json, equals, hash])
 }
 
-/// `/source/flags` from a `$regex` receiver (source = field 3, flags = field 4).
+/// `/source/flags` of a `RegExp`.
 fn regex_to_string(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime::Result<Val> {
-    let st = as_struct(caller, recv, "RegExp#toString")?;
-    let source = st.field(&mut *caller, 3)?;
-    let flags = st.field(&mut *caller, 4)?;
-    let mut out = vec![u16::from(b'/')];
-    out.extend(read_string_units(
-        caller,
-        &source,
-        "RegExp#toString source",
-    )?);
-    out.push(u16::from(b'/'));
-    out.extend(read_string_units(caller, &flags, "RegExp#toString flags")?);
-    let st = write_submilli_string_struct_units(caller, &out)?;
-    Ok(Val::AnyRef(Some(st.to_anyref())))
+    super::regex::to_source_string(caller, recv)
 }
 
 /// Slot returning the literal `[object Object]`.
@@ -2019,6 +2004,22 @@ pub(crate) fn set_universal_slots(
         },
     );
     identity_universal_slots(store, intr, "[object Set]", to_json.func)
+}
+
+/// `RegExp`'s universal slots: `toString` is `/source/flags`, the JSON is
+/// `{}` as JavaScript's (a regex has no enumerable own property), and
+/// equality is reference identity.
+pub(crate) fn regexp_universal_slots(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+) -> wasmtime::Result<crate::runtime::host_class::UniversalSlots> {
+    let [to_string, to_json, equals, hash] = build_regex_vtable(store, intr)?;
+    Ok(crate::runtime::host_class::UniversalSlots {
+        to_string: to_string.func,
+        to_json: to_json.func,
+        equals: equals.func,
+        hash: hash.func,
+    })
 }
 
 /// Universal slots whose `toString` is `tag`, whose equality is reference

@@ -1993,7 +1993,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "re",
                                 Type::Union(vec![
                                     Type::String,
-                                    Type::prelude_interface("RegExp".to_string(), Vec::new()),
+                                    Type::prelude_class("RegExp", Vec::new()),
                                 ]),
                             )],
                             ret: Type::Union(vec![
@@ -2015,7 +2015,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "re",
                                 Type::Union(vec![
                                     Type::String,
-                                    Type::prelude_interface("RegExp".to_string(), Vec::new()),
+                                    Type::prelude_class("RegExp", Vec::new()),
                                 ]),
                             )],
                             ret: Type::Number,
@@ -2035,7 +2035,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                     "search",
                                     Type::Union(vec![
                                         Type::String,
-                                        Type::prelude_interface("RegExp".to_string(), Vec::new()),
+                                        Type::prelude_class("RegExp", Vec::new()),
                                     ]),
                                 ),
                                 Param::new(
@@ -2060,7 +2060,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                     "search",
                                     Type::Union(vec![
                                         Type::String,
-                                        Type::prelude_interface("RegExp".to_string(), Vec::new()),
+                                        Type::prelude_class("RegExp", Vec::new()),
                                     ]),
                                 ),
                                 Param::new(
@@ -2085,7 +2085,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                     "separator",
                                     Type::Union(vec![
                                         Type::String,
-                                        Type::prelude_interface("RegExp".to_string(), Vec::new()),
+                                        Type::prelude_class("RegExp", Vec::new()),
                                     ]),
                                 ),
                                 Param::with_default(
@@ -2108,7 +2108,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             generics: Default::default(),
                             params: vec![Param::new(
                                 "re",
-                                Type::Union(vec![Type::String, Type::prelude_interface("RegExp".to_string(), Vec::new())]),
+                                Type::Union(vec![Type::String, Type::prelude_class("RegExp", Vec::new())]),
                             )],
                             ret: Type::prelude_interface("Iterator".to_string(), vec![Type::prelude_interface("RegExpExecArray".to_string(), Vec::new())]),
                             predicate: None,

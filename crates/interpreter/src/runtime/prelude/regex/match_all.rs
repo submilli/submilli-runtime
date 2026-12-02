@@ -21,7 +21,7 @@ pub(super) fn create(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasm
         let value = super::construct(caller, &pattern, &Val::AnyRef(Some(flags.to_anyref())))?;
         as_struct(caller, &value, "matchAll regex")?
     } else {
-        as_struct(caller, &pattern, "matchAll regex")?
+        super::state(caller, &pattern, "matchAll regex")?
     };
     if flag_bits(caller, &regex)? & FlagSet::G.bits() as i32 == 0 {
         return Err(crate::runtime::host::type_error(

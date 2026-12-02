@@ -4962,13 +4962,15 @@ function main(): number { return counter + max_iterations; }"#,
             // TextEncoder/TextDecoder: stateless instance methods.
             ("TextEncoder", "encode"),
             ("TextDecoder", "decode"),
-            // RegExp: instance methods, property getters.
+            // RegExp is a class: its slots and getter halves import under
+            // the class's own name.
             ("RegExp", "test"),
             ("RegExp", "exec"),
-            ("RegExp", "source"),
-            ("RegExp", "flags"),
-            ("RegExp", "lastIndex"),
-            ("RegExp", "global"),
+            ("RegExp", "get source"),
+            ("RegExp", "get flags"),
+            ("RegExp", "get lastIndex"),
+            ("RegExp", "set lastIndex"),
+            ("RegExp", "get global"),
             ("RegExpExecArray", "index"),
             ("RegExpExecArray", "input"),
             ("RegExpExecArray", "groups"),

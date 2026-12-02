@@ -1,6 +1,7 @@
-//! A read of `Map#size` or `Set#size` calls the class's vtable slot: no field
-//! of a subclass can shadow a built-in getter, so the read neither scans the
-//! instance's names nor goes through its closure.
+//! A read of `Map#size` or `Set#size`, and a write of `RegExp#lastIndex`,
+//! calls the class's vtable slot: no field of a subclass can shadow a built-in
+//! accessor, so the access neither scans the instance's names nor goes
+//! through its closure.
 
 use submilli_engine::{compile_script, runtime::RuntimeConfig};
 
@@ -31,4 +32,22 @@ if (total !== 40000) throw new Error(`total ${total}`);"#,
         3_000_000,
     )
     .expect("the reads fit the budget");
+}
+
+#[test]
+fn regexp_last_index_writes_cost_a_slot_call() {
+    // About 1.75 million: three accesses an iteration. A write through the
+    // instance's setter closure cost about 1,000, over 20 million in all.
+    run(
+        r#"const re = /a/g;
+let total = 0;
+for (let i = 0; i < 10000; i++) {
+  re.lastIndex = i;
+  re.lastIndex++;
+  total = total + re.lastIndex;
+}
+if (total !== 50005000) throw new Error(`total ${total}`);"#,
+        3_000_000,
+    )
+    .expect("the writes fit the budget");
 }

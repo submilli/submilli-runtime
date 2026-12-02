@@ -1,5 +1,7 @@
 import session from "submilli:session";
 
+class Words extends RegExp {}
+
 interface Kept {
   step: number;
 }
@@ -41,4 +43,17 @@ function main(): void {
   }
   assert(collection, "a Map is rejected");
   assert((session.get("triage/kept") as Kept).step === 1, "the previous entry survives a Map");
+
+  // And for a RegExp, a subclass's instance included: a class whose state
+  // has no JSON form.
+  for (const re of [/a/g, new Words("b")]) {
+    let regex = false;
+    try {
+      session.set("triage/kept", { pattern: re });
+    } catch (e: Error) {
+      regex = true;
+    }
+    assert(regex, "a RegExp is rejected");
+  }
+  assert((session.get("triage/kept") as Kept).step === 1, "the previous entry survives a RegExp");
 }

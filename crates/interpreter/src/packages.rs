@@ -3887,7 +3887,7 @@ mod tests {
                 for name in methods
                     .keys()
                     .map(String::as_str)
-                    .chain(accessors.iter().map(|accessor| accessor.name()))
+                    .chain(accessors.iter().map(crate::AccessorSig::name))
                 {
                     assert!(
                         !is_internal_slot_name(name),
@@ -3897,7 +3897,14 @@ mod tests {
             }
         }
         slots.sort();
-        assert_eq!(slots, ["Map.[[MapData]]", "Set.[[SetData]]"]);
+        assert_eq!(
+            slots,
+            [
+                "Map.[[MapData]]",
+                "RegExp.[[RegExpMatcher]]",
+                "Set.[[SetData]]"
+            ]
+        );
     }
 
     #[test]

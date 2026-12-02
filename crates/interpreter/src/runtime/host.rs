@@ -92,6 +92,7 @@ fn install_prelude(
     let string_vtable = vtables.string.get(&mut *store);
     let map_class = super::prelude::map::install_class(linker, store, &intr, string_vtable)?;
     let set_class = super::prelude::set::install_class(linker, store, &intr, string_vtable)?;
+    let regexp_class = super::prelude::regex::install_class(linker, store, &intr, string_vtable)?;
     let member_functions = super::prelude::member::functions(linker, store);
     let member_constants = super::prelude::member::constants(linker, store);
     store.data_mut().host_abi = Some(HostAbi {
@@ -110,6 +111,7 @@ fn install_prelude(
         set_backing_type,
         map_class,
         set_class,
+        regexp_class,
         string_vtable: vtables.string,
         array_vtable: vtables.array,
         object_vtable: vtables.object,
@@ -118,7 +120,6 @@ fn install_prelude(
         uint8_array_vtable: vtables.uint8_array,
         bigint_vtable: vtables.bigint,
         closure_vtable: vtables.closure,
-        regex_vtable: vtables.regex,
         opaque_vtable: vtables.opaque,
         iterator_vtables: vtables.iterators,
         temporal,
@@ -822,6 +823,7 @@ pub struct HostAbi {
     /// in the `[[MapData]]` / `[[SetData]]` internal slot.
     pub(crate) map_class: super::host_class::HostClass,
     pub(crate) set_class: super::host_class::HostClass,
+    pub(crate) regexp_class: super::host_class::HostClass,
     // The host-owned vtable globals, kept as direct handles so host fns read
     // them straight from the store instead of via the prelude's re-exports.
     pub(crate) string_vtable: Global,
@@ -832,7 +834,6 @@ pub struct HostAbi {
     pub(crate) uint8_array_vtable: Global,
     pub(crate) bigint_vtable: Global,
     pub(crate) closure_vtable: Global,
-    pub(crate) regex_vtable: Global,
     /// Identity vtable for host-only backing structs (stdlib `URL`, `Response`,
     /// fs `Stat`, …) — opaque `toString`/`toJson`, reference equality.
     pub(crate) opaque_vtable: Global,
@@ -982,12 +983,6 @@ pub(crate) fn host_closure_vtable(
     ctx: &mut impl AsContextMut<Data = StoreData>,
 ) -> wasmtime::Result<Val> {
     host_vtable(ctx, |abi| abi.closure_vtable)
-}
-
-pub(crate) fn host_regex_vtable(
-    ctx: &mut impl AsContextMut<Data = StoreData>,
-) -> wasmtime::Result<Val> {
-    host_vtable(ctx, |abi| abi.regex_vtable)
 }
 
 pub(crate) fn host_opaque_vtable(

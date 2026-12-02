@@ -31,8 +31,9 @@ use crate::runtime::intrinsic_types::IntrinsicTypes;
 /// (`[[MapData]]`, `[[SetData]]`), first in the payload.
 pub(crate) const STATE_SLOT: u32 = 0;
 
-/// One vtable slot of a host class: a method, or `get <property>` for a
-/// getter. A class lists its slots in vtable order, sorted by
+/// One vtable slot of a host class: a method, or `get <property>` /
+/// `set <property>` for an accessor half. A class lists its slots in vtable
+/// order, sorted by
 /// `(name, accessor)` as `imported_classes` sorts a class's own slots, and
 /// registers each slot's body under `<class>#<name>` with [`slot_types`]'s
 /// type.
@@ -42,7 +43,8 @@ pub(crate) struct SlotDecl {
     pub(crate) arity: usize,
     /// The slot takes the trailing `$types` environment.
     pub(crate) generic: bool,
-    /// The slot returns `boolean`, an `i32`; every other result is erased.
+    /// The slot returns `boolean`, an `i32`; every other result is erased,
+    /// a getter's included.
     pub(crate) returns_boolean: bool,
 }
 
@@ -70,8 +72,8 @@ impl SlotDecl {
         }
     }
 
-    fn getter(&self) -> bool {
-        self.name.starts_with("get ")
+    fn accessor(&self) -> bool {
+        self.name.starts_with("get ") || self.name.starts_with("set ")
     }
 }
 
@@ -538,7 +540,7 @@ fn make_field_names(
         .iter()
         .map(|name| (*name, PRESENT, INTERNAL))
         .chain(slots.iter().map(|slot| {
-            let marker = if slot.decl.getter() {
+            let marker = if slot.decl.accessor() {
                 ACCESSOR_MARKER
             } else {
                 METHOD_MARKER
@@ -643,7 +645,8 @@ fn box_result(caller: &mut Caller<'_, StoreData>, value: Val) -> wasmtime::Resul
 }
 
 /// Assert that a host class's slots are its declaration's methods and
-/// accessor halves, with their arity, generics and `boolean` results.
+/// accessor halves, with their arity, generics and `boolean` results. An
+/// accessor half's result is always erased.
 #[cfg(test)]
 pub(crate) fn assert_slots_follow(class: &crate::TypeKind, slots: &[SlotDecl]) {
     let crate::TypeKind::Class {
@@ -662,13 +665,19 @@ pub(crate) fn assert_slots_follow(class: &crate::TypeKind, slots: &[SlotDecl]) {
                 sig.ret == crate::Type::Boolean,
             )
         })
-        .chain(accessors.iter().map(|accessor| {
-            (
-                crate::codegen::classes::accessor_getter_name(accessor.name()),
+        .chain(accessors.iter().map(|accessor| match accessor {
+            crate::AccessorSig::Getter { name, .. } => (
+                crate::codegen::classes::accessor_getter_name(name),
                 0,
                 false,
                 false,
-            )
+            ),
+            crate::AccessorSig::Setter { name, .. } => (
+                crate::codegen::classes::accessor_setter_name(name),
+                1,
+                false,
+                false,
+            ),
         }))
         .collect();
     declared.sort();
