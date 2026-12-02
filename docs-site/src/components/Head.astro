@@ -1,4 +1,5 @@
 ---
+import filmGrantHead from "../lib/film-grant-head.js?raw";
 import DefaultHead from '@astrojs/starlight/components/Head.astro';
 import bodyFont from '@fontsource-variable/nunito/files/nunito-latin-wght-normal.woff2?url';
 import { DOCS_INDEX, DOCS_ORIGIN, markdownPath } from '../lib/agent-docs';
@@ -9,6 +10,7 @@ const { entry } = Astro.locals.starlightRoute;
 const slug = entry.id === 'index' ? '' : entry.id;
 ---
 
+<script is:inline set:html={filmGrantHead} />
 <DefaultHead />
 {/* Body text uses this face, so fetch it with the stylesheet instead of after it. */}
 <link rel="preload" href={bodyFont} as="font" type="font/woff2" crossorigin />
