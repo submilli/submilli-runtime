@@ -1134,7 +1134,10 @@ fn build_commands_report_unresolved_http_hosts() {
                 assert!(diagnostics.contains("src/lib.ts:4:"), "{diagnostics}");
                 assert!(diagnostics.contains("no host capability filter was derived"));
                 assert!(diagnostics.contains("call the HTTP function directly"));
-                assert!(diagnostics.contains("include `/` after the host in the constant prefix"));
+                assert!(
+                    diagnostics
+                        .contains("include `/` or `?` after the host in the constant prefix")
+                );
                 assert!(diagnostics.contains("`\"https://api.example.com/\" + path`"));
             }
             let capabilities = fs::read_to_string(project.join("capabilities.yaml"))
