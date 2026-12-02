@@ -1043,6 +1043,18 @@ pub fn default_data_root() -> PathBuf {
     std::env::temp_dir().join("submilli")
 }
 
+/// The variable that names the user's home directory: `USERPROFILE` on
+/// Windows, `HOME` elsewhere.
+pub const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+/// The user's home directory, from [`HOME_VARIABLE`]. `None` when it is unset
+/// or empty.
+pub fn user_home() -> Option<PathBuf> {
+    std::env::var_os(HOME_VARIABLE)
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn default_package_store_dir() -> PathBuf {
     default_data_root().join("packages")
 }

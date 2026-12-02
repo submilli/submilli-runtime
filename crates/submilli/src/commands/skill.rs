@@ -13,6 +13,7 @@ mod remote;
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use submilli_build::user_home;
 
 const RECEIPT: &str = ".submilli-skill.json";
 const VERSION_FILE: &str = "VERSION";
@@ -423,12 +424,6 @@ fn managed_installs() -> Vec<PathBuf> {
         }
     }
     installs
-}
-
-fn user_home() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
 }
 
 fn check_ancestors(root: &Path, path: &Path) -> anyhow::Result<()> {

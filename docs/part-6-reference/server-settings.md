@@ -1,13 +1,13 @@
 ---
 title: "Server settings"
-description: "Every submilli-server setting with its config-file key, flag, and SUBMILLI_* variable, the precedence between them, and the tokens, directories, secret store, volumes, outbound network block, limits, telemetry, health, logs, audit trail, and shutdown they control."
+description: "Every submilli-server setting with its config-file key, flag, and SUBMILLI_* variable, the precedence between them, and the tokens, directories, secret store, volumes, outbound network block, limits, telemetry, usage count, health, logs, audit trail, and shutdown they control."
 slug: reference/server-settings
 sidebar:
   order: 9
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "6bc69ac6a37999bd574eb377b092a83794f5c388a080a3e6ac42a0408541e232"
+  contentHash: "1d7f93471a841f82e39fdff2d2681f5e8aa95d3d6e997e58c6545607b6f5ae2f"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -78,6 +78,7 @@ flat names listed. A dash means the form doesn't exist.
 | — | — | `SUBMILLI_DENY_WARNINGS` | `1` or unset | unset | Refuse every Package install that has a code warning, whatever the caller asks. |
 | `telemetry` | — | `SUBMILLI_TELEMETRY` | boolean | `false` | Report to the Submilli maintainers. See [`telemetry`](#telemetry). |
 | `telemetry_include_source` | — | `SUBMILLI_TELEMETRY_INCLUDE_SOURCE` | boolean | `false` | Attach failed programs' source to reports. |
+| `usage` | — | `SUBMILLI_USAGE` | boolean | `true` | Send the anonymous daily usage count. See [`usage`](#usage). |
 | `logging.file` | `--log-file` | `SUBMILLI_LOG_FILE` | path | standard output | Append server logs to a file. See [Logs](#logs). |
 | `logging.audit.enabled` | — | — | boolean | `true` | Write audit records. See [Audit trail](#audit-trail). |
 | `logging.audit.file` | — | — | path | the log's output | Append audit records to a file of their own. |
@@ -100,8 +101,8 @@ When sources disagree, the most specific wins:
 Some settings add up instead. The `network` grants and `mcp_allowed_hosts`
 combine across every source, and `allow_unauthenticated` is on when any
 source turns it on. For `telemetry`, `false` in the file wins over the
-variable. `SUBMILLI_HOME` moves the base of every default path
-(`~/.submilli` when unset).
+variable. For `usage`, any source that turns it off wins. `SUBMILLI_HOME`
+moves the base of every default path (`~/.submilli` when unset).
 
 ## Value formats
 
@@ -332,6 +333,35 @@ Off by default. When on, the server reports to the Submilli maintainers:
 | Crashes; usage counters (sessions opened, programs run by outcome, Package and built-in lookups, Blueprint changes, calls denied because their approval couldn't be asked, by approver and why); for each failed program, its error `kind` and the first line of its message | `telemetry` is on |
 | The failed program's source and its full error, including the backtrace or the diagnostics that quote its lines | `telemetry` and `telemetry_include_source` are both on |
 | Client IP addresses, request headers, the hosts of programs' outbound calls | Never |
+
+`telemetry` doesn't control the anonymous usage count. [`usage`](#usage)
+does.
+
+## `usage`
+
+On by default. Once it is listening, a release build of the server sends
+an anonymous usage count, which PostHog stores as at most one event per
+UTC day it runs. The count names the clients whose requests it accepted, by
+short name, such as `submilli` for the Python SDK. The server keeps a
+random install id, its latest day's event, and the client names it hasn't
+sent yet, in `$SUBMILLI_HOME/server/usage.json`
+([State files](/docs/reference/usage-data#state-files) lists it for each
+system). The first time, it prints one line about the count to standard
+error. When the count is on but the server can't read that file or save it,
+the server logs one warning when it starts and sends nothing.
+
+`usage: false` turns the count off:
+
+```yaml title="server.yaml (fragment)"
+usage: false
+```
+
+`SUBMILLI_USAGE`, `DO_NOT_TRACK`, and CI variables turn it off too, and no
+source turns it back on over another. While the count is off, the server
+writes no `usage.json`, prints nothing about it, and sends nothing.
+`submilli usage off` turns off only the CLI's count.
+[Usage data](/docs/reference/usage-data) lists each field the server
+sends, when, and the values of each variable that turns it off.
 
 ## Health and status
 

@@ -80,6 +80,11 @@ AUTH_ARGS=(
     -e SUBMILLI_CONFIG=/etc/submilli/config/server.yaml
     -e SUBMILLI_SERVER_TOKEN
 )
+# Submilli's own test runs stay out of the usage count. A container sees none
+# of the runner's CI variables, so each server is told directly.
+NO_USAGE=(-e SUBMILLI_USAGE=0)
+printf 'services:\n  submilli:\n    environment:\n      SUBMILLI_USAGE: "0"\n' \
+    >"${WORKDIR}/compose.no-usage.yaml"
 
 # admin_curl sends the server token; user_curl sends the `user` token, which
 # only the `docker run` containers know (compose.yaml declares none).
@@ -141,7 +146,7 @@ step "3. Boots with no state mounts, and checks every caller"
 # mount-dependent and that the state directories under SUBMILLI_HOME are created
 # lazily by a process running as uid 65532.
 bare_port=$(free_port)
-bare=$(docker run -d -p "127.0.0.1:${bare_port}:8128" "${AUTH_ARGS[@]}" "$IMAGE")
+bare=$(docker run -d -p "127.0.0.1:${bare_port}:8128" "${AUTH_ARGS[@]}" "${NO_USAGE[@]}" "$IMAGE")
 CONTAINERS+=("$bare")
 wait_for_health "$bare_port" || die "container never answered /healthz"
 status=$(admin_curl -sf "http://127.0.0.1:${bare_port}/v1/status")
@@ -183,7 +188,7 @@ step "4. SUBMILLI_* reaches the server and the probe through the image"
 # than failing loudly.
 alt_port=$(free_port)
 envc=$(docker run -d -p "127.0.0.1:${alt_port}:9443" \
-    -e SUBMILLI_BIND=0.0.0.0 -e SUBMILLI_PORT=9443 "${AUTH_ARGS[@]}" "$IMAGE")
+    -e SUBMILLI_BIND=0.0.0.0 -e SUBMILLI_PORT=9443 "${AUTH_ARGS[@]}" "${NO_USAGE[@]}" "$IMAGE")
 CONTAINERS+=("$envc")
 wait_for_health "$alt_port" || die "container did not honour SUBMILLI_PORT"
 bound=$(admin_curl -sf "http://127.0.0.1:${alt_port}/v1/status" | json_field bind_addr)
@@ -209,7 +214,8 @@ VOLUMES+=("$bp_vol")
 docker volume create "$bp_vol" >/dev/null
 bp_port=$(free_port)
 bpc=$(docker run -d -p "127.0.0.1:${bp_port}:8128" -v "${bp_vol}:/var/lib/submilli" \
-    -e SUBMILLI_DATABASE_PATH=/var/lib/submilli/relocated/submilli.db "${AUTH_ARGS[@]}" "$IMAGE")
+    -e SUBMILLI_DATABASE_PATH=/var/lib/submilli/relocated/submilli.db "${AUTH_ARGS[@]}" \
+    "${NO_USAGE[@]}" "$IMAGE")
 CONTAINERS+=("$bpc")
 wait_for_health "$bp_port" || die "container with SUBMILLI_DATABASE_PATH never answered"
 put_blueprint "$bp_port" >/dev/null
@@ -236,7 +242,8 @@ step "6. The documented compose story works end to end"
 # silently smoke-tests the *previous* image while the candidate ships unverified
 # — and the job passes either way, which is what makes that the dangerous one.
 export SUBMILLI_IMAGE="$IMAGE"
-docker compose -p "$PROJECT" -f "${REPO_ROOT}/compose.yaml" up -d >/dev/null 2>&1
+docker compose -p "$PROJECT" -f "${REPO_ROOT}/compose.yaml" -f "${WORKDIR}/compose.no-usage.yaml" \
+    up -d >/dev/null 2>&1
 wait_for_health 8128 || die "compose stack never answered /healthz"
 ok "compose stack is serving"
 

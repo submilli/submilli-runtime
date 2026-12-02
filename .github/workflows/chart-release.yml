@@ -90,7 +90,10 @@ jobs:
         env:
           CHART_VERSION: ${{ needs.chart.outputs.version }}
         run: |
+          # SUBMILLI_USAGE keeps this pod out of the usage count: it sees none
+          # of the runner's CI variables.
           helm install submilli oci://ghcr.io/submilli/charts/submilli \
-            --version "$CHART_VERSION" --wait --timeout 6m
+            --version "$CHART_VERSION" --wait --timeout 6m \
+            --set-json 'extraEnv=[{"name":"SUBMILLI_USAGE","value":"0"}]'
           # Successful API hooks are deleted before Helm can collect their logs.
           helm test submilli --timeout 5m

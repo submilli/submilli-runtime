@@ -159,7 +159,8 @@ fn isolated(home: &Path, args: &[&str], token: Option<&str>) -> Command {
         .env_clear()
         .env("SUBMILLI_HOME", home)
         .env("HOME", home)
-        .env("SUBMILLI_TELEMETRY", "0");
+        .env("SUBMILLI_TELEMETRY", "0")
+        .env("SUBMILLI_USAGE", "0");
     if let Some(token) = token {
         command.env("GH_TOKEN", token);
     }

@@ -19,6 +19,7 @@ fn server(home: &Path) -> Command {
         .env_clear()
         .env("SUBMILLI_HOME", home)
         .env("SUBMILLI_TELEMETRY", "0")
+        .env("SUBMILLI_USAGE", "0")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     command

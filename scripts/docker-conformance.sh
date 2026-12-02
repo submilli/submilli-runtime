@@ -133,6 +133,9 @@ docker volume create "$VOLUME" >/dev/null
 SUBMILLI_SERVER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 export SUBMILLI_SERVER_TOKEN
 AUTH_ARGS=(-e SUBMILLI_SERVER_TOKEN)
+# Submilli's own test runs stay out of the usage count. A container sees none
+# of the runner's CI variables, so each server is told directly.
+NO_USAGE=(-e SUBMILLI_USAGE=0)
 
 PORT=$(free_port)
 MAIN=$(docker run -d --read-only \
@@ -144,7 +147,7 @@ MAIN=$(docker run -d --read-only \
     -e SUBMILLI_BIND=0.0.0.0 -e SUBMILLI_PORT=8128 \
     -e SUBMILLI_MCP_ALLOWED_HOSTS=submilli.internal \
     -e SUBMILLI_SHUTDOWN_GRACE=3 \
-    "${AUTH_ARGS[@]}" \
+    "${AUTH_ARGS[@]}" "${NO_USAGE[@]}" \
     "$IMAGE")
 CONTAINERS+=("$MAIN")
 wait_for_health "$PORT" || die "the conformance container never answered /healthz"
@@ -258,7 +261,7 @@ guarded=$(docker run -d --read-only \
     -v "${VOLUME}:/var/lib/submilli" \
     --tmpfs /tmp:mode=1777 \
     -e SUBMILLI_BIND=0.0.0.0 -e SUBMILLI_PORT=8128 \
-    "${AUTH_ARGS[@]}" \
+    "${AUTH_ARGS[@]}" "${NO_USAGE[@]}" \
     "$IMAGE")
 CONTAINERS+=("$guarded")
 wait_for_health "$guard_port" || die "the allowlist-free container never answered"
