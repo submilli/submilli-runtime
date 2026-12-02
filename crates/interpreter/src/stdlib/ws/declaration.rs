@@ -104,12 +104,7 @@ fn ws_doc(text: &str) -> Option<crate::DocComment> {
 }
 
 fn headers_inner_type() -> Type {
-    Type::InterfaceRef {
-        mangled: crate::mangle::prelude("Map"),
-        package: crate::Package::prelude(),
-        name: "Map".to_string(),
-        args: vec![Type::String, Type::String],
-    }
+    Type::prelude_class("Map", vec![Type::String, Type::String])
 }
 
 fn headers_type() -> Type {

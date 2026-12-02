@@ -948,7 +948,7 @@ pub(crate) fn string_entries(
 }
 
 /// Read a `Map<string, string>` with strict pre-copy entry and byte bounds.
-/// Verifies `$MapBacking` directly (`TypeError` on non-Map), reserves at most
+/// Requires a `Map` instance (`TypeError` otherwise), reserves at most
 /// `size` (never `order_len`, preventing tombstone-inflated allocation), charges
 /// `fuel::ELEM` per visited ledger slot, and checks raw UTF-16 code-unit lengths
 /// before copying any string out of Wasm GC memory.
@@ -963,22 +963,10 @@ pub(crate) fn bounded_string_entries(
         fatal_host_error, range_error, read_string_arg, string_code_unit_len, type_error,
     };
 
-    let map_ty = caller
-        .data()
-        .host_abi
-        .as_ref()
-        .ok_or_else(|| fatal_host_error("host_abi unset (prelude not instantiated)"))?
-        .map_backing_type
-        .clone();
-    let Val::AnyRef(Some(any)) = map else {
-        return Err(type_error(format!("{context}: expected a Map")));
-    };
-    let Some(b) = any.as_struct(&mut *caller)? else {
-        return Err(type_error(format!("{context}: expected a Map")));
-    };
-    if !b.matches_ty(&*caller, &map_ty)? {
+    if !is_map(caller, map)? {
         return Err(type_error(format!("{context}: expected a Map")));
     }
+    let b = backing(caller, map)?;
 
     let size_i32 = field_i32(caller, &b, F_SIZE)?;
     let size = usize::try_from(size_i32)
