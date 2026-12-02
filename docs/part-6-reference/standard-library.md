@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "a7cc8eff8b1785c6184bc0b0cfee6d06446340e7f5e0d40846dd2a95b8ac5a6b"
+  contentHash: "c6a7c69529b07116b455125eac71bb921d538dd1c93f66126033e64473a59283"
   confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
@@ -22,6 +22,7 @@ and `Temporal`, are on [Built-ins](/docs/reference/built-ins).
 | --- | --- | --- |
 | `submilli:fs` | The program's filesystem: read, write, list, stat, move, copy, remove | `fs.*` |
 | `submilli:http` | HTTP requests, and downloads into the filesystem | `http.<verb>`, `http.request`, `http.download` |
+| `submilli:ws` | Single-shot WebSocket RPC exchanges | `ws.exchange` |
 | `submilli:llm` | Model calls: `text`, `texts`, `call`, `batch`, `models` | `llm.call`; `fs.read` for files |
 | `submilli:embedding` | Text embeddings: `embed`, `models` | `embedding.embed` |
 | `submilli:session` | Key-value state that lasts for the session | `session.*` |
@@ -75,6 +76,20 @@ With `--blueprint`, they list only those the Blueprint lets it use.
   (500 MB by default; narrowable per call via `maxBytes`).
 - On a server, hosts that resolve to private addresses are refused unless the
   server allows them ([Server settings](/docs/reference/server-settings)).
+
+## WebSocket exchanges
+
+- WSS, unless the Blueprint sets `allow_insecure_http: true`. Hosts covered by
+  `auth_proxy` always require `wss://`, and `auth_proxy` rules never inject
+  credentials into WebSocket handshakes.
+- Handshake `3xx` responses fail and are never followed as redirects.
+- An exchange connects, sends 0 to 16 frames, waits for the first inbound data
+  frame (or the first JSON object matching `options.matchJson`), sends a normal
+  close frame, and returns that reply. It defaults to a 15-second deadline (up
+  to 60 seconds) and 1 MiB of cumulative inbound payload (up to 4 MiB).
+- On a server, hosts that resolve to private addresses are refused under the
+  same [outbound network policy](/docs/reference/server-settings#network) as
+  `submilli:http`.
 
 ## Workspace tools
 
@@ -541,7 +556,7 @@ A repository under the VFS root.
 
 | Member | Capability | Description |
 | --- | --- | --- |
-| `static clone(url: string, path: string, options?: { branch?: string; depth?: number; full?: boolean; singleBranch?: boolean }): Repository` | `git.clone { path, remote: $url, remoteName: "origin", branch: string }` | Shallow single-branch clone of an HTTPS repository (default depth 50, singleBranch true) into an empty VFS directory, following remote HEAD unless branch is specified. Pass { depth } to change depth, { singleBranch: false } to fetch all remote branches, or { full: true } for full history of all branches (branch implies singleBranch true). |
+| `static clone(url: string, path: string, options?: { branch?: string; depth?: number; full?: boolean; singleBranch?: boolean }): Repository` | `git.clone { path, remote: $url, remoteName: "origin", branch: string }` | Shallow single-branch clone of an HTTPS repository (default depth 50, singleBranch true) into an empty VFS directory, following remote HEAD unless branch is specified. |
 | `static init(path: string, options?: { branch?: string }): Repository` | `git.init { path }` | Initialize a repository, default branch main. |
 | `static open(path: string): Repository` | `git.open { path }` | Open an ordinary repository under the VFS root. |
 | `constructor(path: string)` |  |  |
@@ -912,5 +927,62 @@ Immutable Blueprint/session configuration for packages.
 | Function | Capability | Description |
 | --- | --- | --- |
 | `get(name: string): string \| undefined` | `variables.get { name }` | Read immutable Blueprint/session configuration. |
+
+## `submilli:ws`
+
+Single-shot durable WebSocket RPC exchanges.
+
+| Function | Capability | Description |
+| --- | --- | --- |
+| `exchange(url: string, messages: string \| Uint8Array \| Message[], options?: ExchangeOptions): ExchangeResult` | `ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol, message_count: number, payload_bytes: number, timeout_ms: number }` | Perform one atomic WebSocket RPC exchange: connect, send `messages` in order, wait for the first (or `matchJson`-matching) reply frame, close cleanly, and return it. |
+
+### `ExchangeOptions`
+
+Options for one atomic WebSocket RPC exchange.
+
+| Member | Description |
+| --- | --- |
+| `headers?: Headers` | Extra HTTP/1.1 upgrade handshake headers. |
+| `matchJson?: { [key: string]: MatchValue }` | Declarative matcher for skipping unsolicited frames (such as CDP or JSON-RPC events). |
+| `maxBytes?: number` | Maximum cumulative inbound payload bytes across all frames (including skipped frames). |
+| `maxFrames?: number` | Maximum inbound data frames inspected before failing when `matchJson` is set. |
+| `subprotocols?: string[]` | WebSocket subprotocols (`Sec-WebSocket-Protocol`), in preference order. |
+| `timeoutMs?: number` | End-to-end deadline in milliseconds (DNS + TCP + TLS + handshake + send + recv + close). |
+
+### `ExchangeResult`
+
+Result of one atomic WebSocket RPC exchange.
+
+| Member | Description |
+| --- | --- |
+| `readonly bytes?: Uint8Array` | Raw payload bytes when `kind === "binary"`. |
+| `readonly kind: "binary" \| "text"` | Matched reply frame kind. |
+| `readonly skippedFrames: number` | Count of unsolicited inbound data frames skipped before the matched reply arrived. |
+| `readonly subprotocol?: string` | Negotiated `Sec-WebSocket-Protocol` value when `options.subprotocols` was supplied and accepted by the peer. |
+| `readonly text?: string` | UTF-8 text payload when `kind === "text"`. |
+
+### `Headers`
+
+Handshake header bag (`Map<string, string>`), matching `submilli:http`.
+
+```typescript
+type Headers = Map<string, string>;
+```
+
+### `MatchValue`
+
+Scalar JSON value accepted by `matchJson` property comparisons.
+
+```typescript
+type MatchValue = number | string | boolean | null;
+```
+
+### `Message`
+
+A single outbound WebSocket data frame: UTF-8 text or raw binary bytes.
+
+```typescript
+type Message = string | Uint8Array;
+```
 
 <!-- /generated:stdlib -->

@@ -30,22 +30,29 @@ back to that configured context when the browser closes and defaults to false.
 Without a configured context, the browser starts fresh and `persistContext` is ignored.
 Call methods on that object:
 
-- `goto(url)` opens a URL directly.
-- `act(instruction)` sends a natural-language instruction to the model, which
-  identifies the target on the current page and performs one browser action.
+- `goto(url, options?)` opens a URL directly (pass `{ frameId }` to target a specific tab).
+- `openTab(url, options?)` opens a new browser tab at `url` and returns `{ frameId }`
+  (matching `liveView().pages[i].id`). It checks only the submitted URL (not redirects)
+  and returns as soon as the target is created without waiting for page load; follow
+  with `goto(url, { frameId })` when load completion is needed. When `background` is
+  `false` or omitted, opening a tab changes active-tab focus, so pass `{ frameId }`
+  explicitly on subsequent calls once multiple tabs are open.
+- `closeTab(frameId, timeoutMs?)` closes a tab by its `frameId` and returns whether it closed.
+- `act(instruction, options?)` sends a natural-language instruction to the model, which
+  identifies the target on the current page (or `options.frameId`) and performs one browser action.
   For example, `session.act("click the Sign in button")`. The instruction is
   ordinary text, not JavaScript or a CSS selector. Split multi-step tasks into
   separate calls. Check the returned `success` flag: a failed action can return
   `success: false` without throwing.
-- `extract(instruction, schema?)` sends a natural-language description of the
+- `extract(instruction, schema?, options?)` sends a natural-language description of the
   data to read, such as "extract each product's name and price". The model reads
-  the current page and returns the extracted value in `result.data`; it does
+  the current page (or `options.frameId`) and returns the extracted value in `result.data`; it does
   not click or navigate. The optional schema is JSON Schema text describing
   the result's structure, not another instruction. Pass `JSON.stringify(schema)`.
   With a schema, the instruction can be omitted.
-- `observe(instruction?)` takes natural language too, such as "find the checkout
+- `observe(instruction?, options?)` takes natural language too, such as "find the checkout
   button", but only returns possible actions. It does not perform them. Pass an
-  action from `observe` to `replay` to run that selector with no model call.
+  action from `observe` to `replay(action, options?)` to run that selector with no model call.
 - `end()` closes the browser.
 
 Nothing here polls.
@@ -163,6 +170,26 @@ function main(): string {
     session.act("click the More information link");
     const schema = JSON.stringify({ type: "object", properties: { heading: { type: "string" } } });
     const page = session.extract("extract the heading", schema);
+    const encoded = JSON.stringify(page.data);
+    return encoded === undefined ? "" : encoded;
+}
+```
+
+### Work with multiple tabs
+
+Use `openTab` to open another tab alongside the current page and pass its
+`frameId` to `goto`, `act`, `observe`, `extract`, `replay`, or `closeTab`:
+
+```ts
+import { StagehandSession } from "@submilli/browserbase-stagehand";
+
+function main(): string {
+    const session = StagehandSession.current();
+    const tab = session.openTab("https://example.com", { background: true });
+    session.goto("https://example.com", { frameId: tab.frameId });
+    const schema = JSON.stringify({ type: "object", properties: { heading: { type: "string" } } });
+    const page = session.extract("extract the heading", schema, { frameId: tab.frameId });
+    session.closeTab(tab.frameId);
     const encoded = JSON.stringify(page.data);
     return encoded === undefined ? "" : encoded;
 }

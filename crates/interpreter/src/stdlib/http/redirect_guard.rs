@@ -18,7 +18,7 @@ use crate::stdlib::shared::{audit_denial_at, authorize_capability};
 use crate::stdlib::url::host_without_trailing_dots;
 
 /// Host and path of `url` for capability context / metrics.
-pub(super) fn host_and_path(url: &Url) -> (String, String) {
+pub(crate) fn host_and_path(url: &Url) -> (String, String) {
     let host = host_without_trailing_dots(url);
     (host.to_string(), url.path().to_string())
 }

@@ -947,6 +947,103 @@ pub(crate) fn string_entries(
     Ok(out)
 }
 
+/// Read a `Map<string, string>` with strict pre-copy entry and byte bounds.
+/// Verifies `$MapBacking` directly (`TypeError` on non-Map), reserves at most
+/// `size` (never `order_len`, preventing tombstone-inflated allocation), charges
+/// `fuel::ELEM` per visited ledger slot, and checks raw UTF-16 code-unit lengths
+/// before copying any string out of Wasm GC memory.
+pub(crate) fn bounded_string_entries(
+    caller: &mut Caller<'_, StoreData>,
+    map: &Val,
+    max_entries: usize,
+    max_total_bytes: usize,
+    context: &str,
+) -> wasmtime::Result<Vec<(String, String)>> {
+    use crate::runtime::host::{
+        fatal_host_error, range_error, read_string_arg, string_code_unit_len, type_error,
+    };
+
+    let map_ty = caller
+        .data()
+        .host_abi
+        .as_ref()
+        .ok_or_else(|| fatal_host_error("host_abi unset (prelude not instantiated)"))?
+        .map_backing_type
+        .clone();
+    let Val::AnyRef(Some(any)) = map else {
+        return Err(type_error(format!("{context}: expected a Map")));
+    };
+    let Some(b) = any.as_struct(&mut *caller)? else {
+        return Err(type_error(format!("{context}: expected a Map")));
+    };
+    if !b.matches_ty(&*caller, &map_ty)? {
+        return Err(type_error(format!("{context}: expected a Map")));
+    }
+
+    let size_i32 = field_i32(caller, &b, F_SIZE)?;
+    let size = usize::try_from(size_i32)
+        .map_err(|_| fatal_host_error(format!("{context}: negative Map size")))?;
+    if size > max_entries {
+        return Err(range_error(format!(
+            "{context}: at most {max_entries} entries allowed (got {size})"
+        )));
+    }
+
+    let keys = field_array(caller, &b, F_KEYS)?;
+    let values = field_array(caller, &b, F_VALUES)?;
+    let order = field_array(caller, &b, F_ORDER)?;
+    let order_len = field_i32(caller, &b, F_ORDER_LEN)?;
+    let slots = u32::try_from(order_len)
+        .map_err(|_| fatal_host_error(format!("{context}: negative Map order length")))?;
+    let intr = intrinsic_types(&mut *caller)?;
+
+    let mut out = Vec::new();
+    out.try_reserve_exact(size).map_err(fatal_host_error)?;
+    let mut total_bytes: usize = 0;
+
+    for o in 0..slots {
+        fuel::charge(&mut *caller, fuel::ELEM, 1)?;
+        let Val::I32(idx) = order.get(&mut *caller, o)? else {
+            continue;
+        };
+        if idx < 0 {
+            continue;
+        }
+        if out.len() >= max_entries {
+            return Err(range_error(format!(
+                "{context}: at most {max_entries} entries allowed"
+            )));
+        }
+        let key = keys.get(&mut *caller, idx as u32)?;
+        let key = decode_key(caller, key)?;
+        let value = values.get(&mut *caller, idx as u32)?;
+        if !is_a(caller, &key, &intr.string)? || !is_a(caller, &value, &intr.string)? {
+            return Err(type_error(format!(
+                "{context}: keys and values must be strings"
+            )));
+        }
+        let remaining = max_total_bytes.saturating_sub(total_bytes);
+        let key_units = string_code_unit_len(caller, &key, context)?;
+        let val_units = string_code_unit_len(caller, &value, context)?;
+        if key_units.saturating_add(val_units) > remaining {
+            return Err(range_error(format!(
+                "{context}: total entry bytes exceed limit of {max_total_bytes}"
+            )));
+        }
+        let k = read_string_arg(caller, &key, context)?;
+        let v = read_string_arg(caller, &value, context)?;
+        let entry_bytes = k.len().saturating_add(v.len());
+        if total_bytes.saturating_add(entry_bytes) > max_total_bytes {
+            return Err(range_error(format!(
+                "{context}: total entry bytes exceed limit of {max_total_bytes}"
+            )));
+        }
+        total_bytes = total_bytes.saturating_add(entry_bytes);
+        out.push((k, v));
+    }
+    Ok(out)
+}
+
 /// A `Map`'s live (key, value) entries in insertion order, keys decoded. Each
 /// slot of the insertion-order ledger, deleted ones included, costs `ELEM`.
 pub(crate) fn live_entries(

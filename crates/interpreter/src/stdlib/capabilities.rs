@@ -655,7 +655,30 @@ const CORE_CATALOG: &[CapabilityGroup] = &[
         module: "submilli:variables",
         capabilities: VARIABLES,
     },
+    CapabilityGroup {
+        module: "submilli:ws",
+        capabilities: WS,
+    },
 ];
+
+const WS: &[Capability] = &[Capability {
+    name: "ws.exchange",
+    main_denial: None,
+    summary: "Perform one atomic WebSocket RPC exchange (connect, send frames, receive reply, close)",
+    filter_fields: &[
+        field("host", "string", "Destination host, without port"),
+        field("path", "string", "URL path component"),
+        field("protocol", "string", "WebSocket scheme: \"wss\" or \"ws\""),
+        field("message_count", "number", "Outbound messages sent"),
+        field(
+            "payload_bytes",
+            "number",
+            "Total outbound payload size in bytes",
+        ),
+        field("timeout_ms", "number", "Exchange timeout in milliseconds"),
+    ],
+    example_filter: "host == \"connect.example.com\" and protocol == \"wss\"",
+}];
 
 const AGENT: FilterField = field(
     "agent",

@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "1d7f93471a841f82e39fdff2d2681f5e8aa95d3d6e997e58c6545607b6f5ae2f"
+  contentHash: "d3917d105cea7711f506e3279ffa7497db517e824d2c9dfc166737287a32ed96"
   confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
@@ -267,9 +267,9 @@ volume](/docs/server/mount-a-shared-volume) shows a volume in use.
 ## `network`
 
 The server blocks every outbound connection a program causes, through
-`submilli:http`, Git, model providers, and MCP servers, from reaching an
-internal address, whatever the Blueprint allows. It checks the addresses a
-name resolves to, so a public name pointing inside is blocked too.
+`submilli:http`, `submilli:ws`, Git, model providers, and MCP servers, from
+reaching an internal address, whatever the Blueprint allows. It checks the
+addresses a name resolves to, so a public name pointing inside is blocked too.
 
 | Addresses | Blocked unless |
 | --- | --- |

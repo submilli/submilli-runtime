@@ -23,17 +23,17 @@ pub fn derive_call_site_capability(
     actual_args: &[ExprId],
 ) -> Result<DerivedCapability, crate::compiler_error::CompileError> {
     let mut warnings = Vec::new();
-    let mut unresolved_http_host_span = None;
+    let mut unresolved_url_host_span = None;
     let filters = derive_filters(
         tag,
         callee_params,
         caller_ast,
         actual_args,
         &mut warnings,
-        &mut unresolved_http_host_span,
+        &mut unresolved_url_host_span,
     );
-    if let Some(span) = unresolved_http_host_span {
-        warnings.push(unresolved_http_url_warning(span, &tag.capability));
+    if let Some(span) = unresolved_url_host_span {
+        warnings.push(unresolved_url_host_warning(span, &tag.capability));
     }
     let filters = filters.map_err(|fatal| {
         crate::compiler_error::CompileError::from(fatal).with_prior_diagnostics(&warnings)
@@ -59,7 +59,7 @@ fn derive_filters(
     caller_ast: &TypedAst,
     actual_args: &[ExprId],
     warnings: &mut Vec<Diagnostic>,
-    unresolved_http_host_span: &mut Option<Span>,
+    unresolved_url_host_span: &mut Option<Span>,
 ) -> Result<Vec<(String, String)>, crate::compiler_error::CompilerFailure> {
     let mut filters = Vec::new();
     for binding in &tag.bindings {
@@ -140,10 +140,8 @@ fn derive_filters(
                         Some(actual_span),
                         warnings,
                     )),
-                    None if is_http_url_binding(tag, param, path) => {
-                        if matches!(path.as_slice(), [component] if component == "host") {
-                            *unresolved_http_host_span = Some(actual_span);
-                        }
+                    None if is_url_host_binding(tag, param, path) => {
+                        *unresolved_url_host_span = Some(actual_span);
                     }
                     // Dynamic arguments leave the requirement broad; they do not
                     // demonstrate an error in the caller.
@@ -248,13 +246,18 @@ fn field_normalization(capability: &str, field: &str) -> FieldNormalization {
         .map_or(FieldNormalization::Verbatim, |f| f.normalization)
 }
 
-fn is_http_url_binding(tag: &DocCapability, param: &str, path: &[String]) -> bool {
-    tag.capability.starts_with("http.")
+fn is_url_host_binding(tag: &DocCapability, param: &str, path: &[String]) -> bool {
+    (tag.capability.starts_with("http.") || tag.capability.starts_with("ws."))
         && param == "url"
-        && matches!(path, [component] if matches!(component.as_str(), "host" | "path"))
+        && matches!(path, [component] if component == "host")
 }
 
-fn unresolved_http_url_warning(span: Span, capability: &str) -> Diagnostic {
+fn unresolved_url_host_warning(span: Span, capability: &str) -> Diagnostic {
+    let (kind, example) = if capability.starts_with("ws.") {
+        ("WebSocket", "wss://connect.example.com/")
+    } else {
+        ("HTTP", "https://api.example.com/")
+    };
     Diagnostic {
         severity: Severity::Warning,
         span,
@@ -263,13 +266,15 @@ fn unresolved_http_url_warning(span: Span, capability: &str) -> Diagnostic {
              no host capability filter was derived"
         ),
         help: vec![
-            "call the HTTP function directly with a URL literal or a concatenation of \
-             string literals and top-level string constants"
-                .to_string(),
-            "when appending a dynamic path, include `/` after the host in the constant prefix, \
-             e.g. `\"https://api.example.com/\" + path` where `path` has no leading slash; \
-             this makes the host boundary statically known"
-                .to_string(),
+            format!(
+                "call the {kind} function directly with a URL literal or a concatenation of \
+                 string literals and top-level string constants"
+            ),
+            format!(
+                "when appending a dynamic path or query, include `/` or `?` after the host in the constant prefix, \
+                 e.g. `\"{example}\" + path` where `path` has no leading slash; \
+                 this makes the host boundary statically known"
+            ),
         ],
         notes: vec![],
     }
@@ -387,19 +392,22 @@ fn literal_from_expr_path(
     if path.is_empty() {
         return literal_from_expr(ast, expr_id);
     }
-    // `$url.host` / `$url.path`: a single `host`/`path` segment on a value that
-    // resolves to a string URL is filled by parsing the URL, not by walking an
-    // object field — this is how the http capabilities bind `host`/`path` from
-    // their `url` argument. Guarded on the base resolving to a string literal,
-    // so an object field literally named `host`/`path` still resolves below.
+    // `$url.host` / `$url.path` / `$url.protocol`: a single URL component segment
+    // on a value that resolves to a string URL is filled by parsing the URL, not
+    // by walking an object field — this is how the `http` and `ws` capabilities
+    // bind `host`/`path`/`protocol` from their `url` argument. Guarded on the
+    // base resolving to a string literal or URL prefix, so an object field
+    // literally named `host`/`path`/`protocol` still resolves below.
     if let [segment] = path
-        && matches!(segment.as_str(), "host" | "path")
+        && matches!(segment.as_str(), "host" | "path" | "protocol")
     {
         if let Some(url) = resolve_string_literal(ast, expr_id)? {
             return Ok(url_component(&url, segment).map(StaticValue::String));
         }
-        if segment == "host" {
-            return url_host_from_constant_prefix(ast, expr_id);
+        if matches!(segment.as_str(), "host" | "protocol")
+            && let Some(value) = url_prefix_component(ast, expr_id, segment)?
+        {
+            return Ok(Some(value));
         }
     }
     let mut current = expr_id;
@@ -422,20 +430,21 @@ fn literal_from_expr_path(
     literal_from_expr(ast, current)
 }
 
-fn url_host_from_constant_prefix(
+fn url_prefix_component(
     ast: &TypedAst,
     expr_id: ExprId,
+    component: &str,
 ) -> Result<Option<StaticValue>, crate::compiler_error::CompilerFailure> {
     let prefix = constant_string_prefix(ast, expr_id)?;
     let authority_start = match prefix.find("://") {
         Some(value) => value,
         None => return Ok(None),
     } + 3;
-    let path_start = match prefix[authority_start..].find('/') {
+    let authority_end = match prefix[authority_start..].find(['/', '?', '#']) {
         Some(value) => value,
         None => return Ok(None),
     } + authority_start;
-    Ok(url_component(&prefix[..=path_start], "host").map(StaticValue::String))
+    Ok(url_component(&prefix[..=authority_end], component).map(StaticValue::String))
 }
 
 fn constant_string_prefix(
@@ -582,6 +591,7 @@ fn url_component(url: &str, component: &str) -> Option<String> {
             crate::stdlib::url::host_without_trailing_dots(&parsed).to_string()
         }
         "path" => parsed.path().to_string(),
+        "protocol" => parsed.scheme().to_string(),
         _ => return None,
     };
     Some(value)
@@ -933,6 +943,68 @@ mod tests {
     }
 
     #[test]
+    fn ws_url_prefix_derives_host_and_dynamic_url_emits_wss_warning() {
+        let (ta, tag, params, args) = first_doc_capability(
+            "/** @capability ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol } */\n\
+             function callee(url: string): void { }\n\
+             const CDP_US_WEST: string = \"wss://connect.browserbase.com/\";\n\
+             function main(query: string): void { callee(CDP_US_WEST + query); }\n",
+        );
+        let derived = derive_call_site_capability(&tag, &params, &ta, &args).unwrap();
+        assert_eq!(
+            derived.filter.as_deref(),
+            Some("host == \"connect.browserbase.com\" and protocol == \"wss\"")
+        );
+        assert!(derived.warnings.is_empty(), "{:?}", derived.warnings);
+
+        let (ta_lit, tag_lit, params_lit, args_lit) = first_doc_capability(
+            "/** @capability ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol } */\n\
+             function callee(url: string): void { }\n\
+             function main(): void { callee(\"wss://CONNECT.browserbase.com./cdp\"); }\n",
+        );
+        let derived_lit =
+            derive_call_site_capability(&tag_lit, &params_lit, &ta_lit, &args_lit).unwrap();
+        assert_eq!(
+            derived_lit.filter.as_deref(),
+            Some(
+                "host == \"connect.browserbase.com\" and path == \"/cdp\" and protocol == \"wss\""
+            )
+        );
+        assert!(
+            derived_lit.warnings.is_empty(),
+            "{:?}",
+            derived_lit.warnings
+        );
+
+        let (ta2, tag2, params2, args2) = first_doc_capability(
+            "/** @capability ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol } */\n\
+             function callee(url: string): void { }\n\
+             function endpoint(): string { return \"wss://connect.browserbase.com/\"; }\n\
+             function main(): void { callee(endpoint()); }\n",
+        );
+        let derived2 = derive_call_site_capability(&tag2, &params2, &ta2, &args2).unwrap();
+        assert_eq!(derived2.filter, None);
+        assert_eq!(derived2.warnings.len(), 1);
+        assert!(
+            derived2.warnings[0]
+                .message
+                .contains("cannot statically resolve the host in the URL passed to `ws.exchange`"),
+            "{:?}",
+            derived2.warnings[0].message
+        );
+        assert!(
+            derived2.warnings[0].help[0].contains("call the WebSocket function directly"),
+            "{:?}",
+            derived2.warnings[0].help
+        );
+        assert!(
+            derived2.warnings[0].help[1].contains("wss://"),
+            "{:?}",
+            derived2.warnings[0].help
+        );
+    }
+
+    #[test]
     fn repository_url_and_path_derive_the_values_the_runtime_checks() {
         let (ta, tag, params, args) = first_doc_capability(
             "/** @capability git.clone { path, remote: $url, remoteName: \"origin\" } */\n\
@@ -1045,5 +1117,31 @@ mod tests {
         let derived = derive_call_site_capability(&tag, &params, &ta, &args).unwrap();
         assert_eq!(derived.filter, None);
         assert_eq!(derived.warnings.len(), 1);
+    }
+
+    #[test]
+    fn url_prefix_terminated_by_query_derives_host_and_protocol() {
+        let (ta, tag, params, args) = first_doc_capability(
+            "/** @capability ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol } */\n\
+             function callee(url: string): void { }\n\
+             function main(key: string): void { callee(\"wss://connect.example.com?apiKey=\" + key); }\n",
+        );
+        let derived = derive_call_site_capability(&tag, &params, &ta, &args).unwrap();
+        assert_eq!(
+            derived.filter.as_deref(),
+            Some("host == \"connect.example.com\" and protocol == \"wss\"")
+        );
+        assert!(derived.warnings.is_empty(), "{:?}", derived.warnings);
+
+        // A space before `?` is not trailing in the full URL, so derivation must reject the authority too.
+        let (ta_bad, tag_bad, params_bad, args_bad) = first_doc_capability(
+            "/** @capability ws.exchange { host: $url.host, path: $url.path, protocol: $url.protocol } */\n\
+             function callee(url: string): void { }\n\
+             function main(key: string): void { callee(\"wss://connect.example.com ?apiKey=\" + key); }\n",
+        );
+        let derived_bad =
+            derive_call_site_capability(&tag_bad, &params_bad, &ta_bad, &args_bad).unwrap();
+        assert_eq!(derived_bad.filter, None);
+        assert_eq!(derived_bad.warnings.len(), 1);
     }
 }

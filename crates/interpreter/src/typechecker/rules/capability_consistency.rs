@@ -137,11 +137,11 @@ pub(super) fn binding_target(
     BindingTarget::Found(current)
 }
 
-/// `$url.host` and `$url.path` name a component of the URL a string holds, not
-/// a field. The `http` capabilities bind this way, and a call site's filter
-/// comes from parsing the URL.
+/// `$url.host`, `$url.path`, and `$url.protocol` name a component of the URL a
+/// string holds, not a field. The `http` and `ws` capabilities bind this way,
+/// and a call site's filter comes from parsing the URL.
 fn names_url_component(ty: &Type, path: &[String]) -> bool {
-    matches!(path, [component] if matches!(component.as_str(), "host" | "path"))
+    matches!(path, [component] if matches!(component.as_str(), "host" | "path" | "protocol"))
         && matches!(ty.peel(), Type::String | Type::StringLiteral(_))
 }
 

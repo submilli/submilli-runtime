@@ -285,30 +285,246 @@ fn with_masked_userinfo(mut url: url::Url) -> Option<String> {
     Some(format!("{head}{MASKED}@{tail}"))
 }
 
+const MAX_PERCENT_DECODE_PASSES: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueryParamMask {
+    Keep,
+    ValueOnly,
+    WholePair,
+}
+
 /// A query with the values of credential-named parameters masked. Parameters separate at
 /// `&` and at `;`, and each keeps its own separator.
 fn mask_query(query: &str) -> String {
     query
-        .split_inclusive(['&', ';'])
-        .map(|segment| {
-            let (pair, separator) = match segment.char_indices().last() {
-                Some((at, '&' | ';')) => segment.split_at(at),
-                _ => (segment, ""),
-            };
-            let name = pair.split_once('=').map_or(pair, |(name, _)| name);
-            if is_sensitive_param(name) {
-                format!("{name}={MASKED}{separator}")
-            } else {
-                segment.to_owned()
+        .split_inclusive('&')
+        .map(|amp_segment| {
+            let (amp_pair, amp_sep) = amp_segment
+                .strip_suffix('&')
+                .map_or((amp_segment, ""), |pair| (pair, "&"));
+            let mut out = String::new();
+            let mut rest = amp_pair;
+            loop {
+                if let Some((name, value)) = rest.split_once('=')
+                    && !name.contains([';', ':', '%'])
+                {
+                    if decodes_to_url_userinfo(value) {
+                        match classify_query_key(name) {
+                            QueryParamMask::WholePair => out.push_str(MASKED),
+                            QueryParamMask::Keep | QueryParamMask::ValueOnly => {
+                                out.push_str(name);
+                                out.push('=');
+                                out.push_str(MASKED);
+                            }
+                        }
+                        break;
+                    }
+                } else if decodes_to_url_userinfo(rest) {
+                    out.push_str(MASKED);
+                    break;
+                }
+                if let Some((head, tail)) = rest.split_once(';') {
+                    out.push_str(&mask_query_segment(head));
+                    out.push(';');
+                    rest = tail;
+                } else {
+                    out.push_str(&mask_query_segment(rest));
+                    break;
+                }
             }
+            out.push_str(amp_sep);
+            out
         })
         .collect()
 }
 
-/// Whether a query parameter's value is a credential, by the rule for header names.
-fn is_sensitive_param(raw_name: &str) -> bool {
-    let name = percent_encoding::percent_decode_str(raw_name).decode_utf8_lossy();
-    is_sensitive_header(&name)
+fn mask_query_segment(pair: &str) -> String {
+    if decodes_to_url_userinfo(pair) {
+        return MASKED.to_owned();
+    }
+    if let Some((name, value)) = pair.split_once('=') {
+        match classify_query_key(name) {
+            QueryParamMask::WholePair => MASKED.to_owned(),
+            QueryParamMask::ValueOnly => format!("{name}={MASKED}"),
+            QueryParamMask::Keep if value_embeds_credential(value) => format!("{name}={MASKED}"),
+            QueryParamMask::Keep => pair.to_owned(),
+        }
+    } else {
+        match classify_query_key(pair) {
+            QueryParamMask::Keep => pair.to_owned(),
+            QueryParamMask::ValueOnly | QueryParamMask::WholePair => MASKED.to_owned(),
+        }
+    }
+}
+
+/// Iteratively percent-decode `raw_key` up to [`MAX_PERCENT_DECODE_PASSES`] passes
+/// until fixed point. Masks the whole pair if any decoded pass contains `'='`,
+/// `'&'`, `';'`, `'?'`, `'#'`, or URL userinfo, or fails to stabilize, so echoing
+/// `{name}=` never leaks an embedded credential.
+fn classify_query_key(raw_key: &str) -> QueryParamMask {
+    let mut current = raw_key.to_owned();
+    let mut sensitive = false;
+    let mut mask_whole = false;
+    for _ in 0..=MAX_PERCENT_DECODE_PASSES {
+        if current.contains(['=', '&', ';', '?', '#']) {
+            mask_whole = true;
+        }
+        if contains_embedded_url_userinfo(&current) {
+            return QueryParamMask::WholePair;
+        }
+        if current
+            .split(['?', '&', ';', '#'])
+            .map(|sub| sub.split_once('=').map_or(sub, |(k, _)| k))
+            .any(is_sensitive_header)
+        {
+            sensitive = true;
+        }
+        let decoded = percent_encoding::percent_decode_str(&current)
+            .decode_utf8_lossy()
+            .into_owned();
+        if decoded == current {
+            return match (sensitive, mask_whole) {
+                (false, _) => QueryParamMask::Keep,
+                (true, false) => QueryParamMask::ValueOnly,
+                (true, true) => QueryParamMask::WholePair,
+            };
+        }
+        current = decoded;
+    }
+    QueryParamMask::WholePair
+}
+
+/// Inspect a parameter's value across up to [`MAX_PERCENT_DECODE_PASSES`]
+/// percent-decode passes for nested `key=value` credential parameters (such as
+/// `?a=1%26apiKey%3Dsecret` or callback URLs carrying `?token=...`), embedded
+/// URL userinfo, or deeper encoding that does not stabilize.
+fn value_embeds_credential(raw_value: &str) -> bool {
+    let mut current = raw_value.to_owned();
+    for _ in 0..=MAX_PERCENT_DECODE_PASSES {
+        if contains_embedded_url_userinfo(&current) {
+            return true;
+        }
+        if current
+            .split(['?', '&', ';', '#'])
+            .filter_map(|sub| sub.split_once('='))
+            .any(|(k, _)| is_sensitive_header(k))
+        {
+            return true;
+        }
+        let decoded = percent_encoding::percent_decode_str(&current)
+            .decode_utf8_lossy()
+            .into_owned();
+        if decoded == current {
+            return false;
+        }
+        current = decoded;
+    }
+    true
+}
+
+fn decodes_to_url_userinfo(raw: &str) -> bool {
+    if !raw.contains('%') && !raw.contains('@') {
+        return false;
+    }
+    let first_segment_has_percent = raw.split(';').next().is_some_and(|head| head.contains('%'));
+    let mut current = raw.to_owned();
+    for _ in 0..=MAX_PERCENT_DECODE_PASSES {
+        if token_has_url_userinfo(&current) {
+            return true;
+        }
+        let decoded = percent_encoding::percent_decode_str(&current)
+            .decode_utf8_lossy()
+            .into_owned();
+        if decoded == current {
+            return false;
+        }
+        current = decoded;
+    }
+    // Fail closed when the leading segment itself does not stabilize within 4 decode passes.
+    first_segment_has_percent
+}
+
+fn contains_embedded_url_userinfo(text: &str) -> bool {
+    if !text.contains('@') || !text.contains(':') {
+        return false;
+    }
+    if token_has_url_userinfo(text) {
+        return true;
+    }
+    for chunk in text.split(['?', '&', '#']) {
+        if !chunk.contains('@') || !chunk.contains(':') {
+            continue;
+        }
+        if subsegment_has_url_userinfo(chunk) {
+            return true;
+        }
+        if chunk.contains(';') {
+            let mut tail = chunk;
+            while let Some((_, next)) = tail.split_once(';') {
+                if subsegment_has_url_userinfo(next) {
+                    return true;
+                }
+                tail = next;
+            }
+            if chunk.split(';').any(subsegment_has_url_userinfo) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn subsegment_has_url_userinfo(sub: &str) -> bool {
+    if token_has_url_userinfo(sub) {
+        return true;
+    }
+    sub.split_once('=')
+        .is_some_and(|(k, v)| token_has_url_userinfo(k) || token_has_url_userinfo(v))
+}
+
+fn token_has_url_userinfo(token: &str) -> bool {
+    if !token.contains('@') || !token.contains(':') {
+        return false;
+    }
+    if let Ok(parsed) = url::Url::parse(token) {
+        return !parsed.username().is_empty() || parsed.password().is_some();
+    }
+    // Fail closed on unparsable `scheme://...@...` and WHATWG special-scheme URLs
+    // (such as `https:user:abc/def@host/` or `https:\\user:pw@exa mple.test/`)
+    // after normalizing WHATWG-ignored whitespace/C0 controls, matching top-level `mask_url`.
+    let normalized = normalize_whatwg_scheme_input(token);
+    url_scheme_prefix(&normalized)
+        .is_some_and(|scheme| normalized.contains("://") || is_special_scheme(scheme))
+}
+
+fn normalize_whatwg_scheme_input(token: &str) -> String {
+    token
+        .trim_matches(|c: char| (c as u32) <= 0x20)
+        .chars()
+        .filter(|&c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
+fn url_scheme_prefix(token: &str) -> Option<&str> {
+    let (scheme, _) = token.split_once(':')?;
+    let mut bytes = scheme.bytes();
+    if bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        Some(scheme)
+    } else {
+        None
+    }
+}
+
+fn is_special_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("http")
+        || scheme.eq_ignore_ascii_case("https")
+        || scheme.eq_ignore_ascii_case("ws")
+        || scheme.eq_ignore_ascii_case("wss")
+        || scheme.eq_ignore_ascii_case("ftp")
+        || scheme.eq_ignore_ascii_case("file")
 }
 
 const UNPARSABLE_URL: &str = "[unparsable url]";
@@ -564,6 +780,7 @@ mod tests {
         "git.fetch",
         "git.push",
         "git.commit",
+        "ws.exchange",
     ];
     /// The request is the decision's context; the response is kept for whole reads and
     /// session reads.
@@ -706,6 +923,7 @@ mod tests {
             "src/stdlib/variables.rs",
             Some(crate::stdlib::variables::MODULE_NAME),
         ),
+        ("src/stdlib/ws/mod.rs", Some(crate::stdlib::ws::MODULE_NAME)),
         (
             "src/stdlib/security.rs",
             Some(crate::stdlib::security::MODULE_NAME),
@@ -819,6 +1037,158 @@ mod tests {
         );
         let only_user = mask_url("https://tok@api.test/");
         assert_eq!(only_user, "https://[masked]@api.test/");
+        let encoded_eq_before_later_eq =
+            mask_url("wss://connect.browserbase.com/?apiKey%3Dsecret%26sessionId=s1");
+        assert_eq!(
+            encoded_eq_before_later_eq,
+            "wss://connect.browserbase.com/?[masked]"
+        );
+        assert!(!encoded_eq_before_later_eq.contains("secret"));
+        let double_encoded_eq =
+            mask_url("wss://connect.browserbase.com/?apiKey%253Dbb_live_secret%2526sessionId=s1");
+        assert_eq!(double_encoded_eq, "wss://connect.browserbase.com/?[masked]");
+        assert!(!double_encoded_eq.contains("bb_live_secret"));
+        let double_encoded_name = mask_url("wss://connect.browserbase.com/?api%254Bey=bb_secret");
+        assert_eq!(
+            double_encoded_name,
+            "wss://connect.browserbase.com/?api%254Bey=[masked]"
+        );
+        assert!(!double_encoded_name.contains("bb_secret"));
+        let deeply_nested_name =
+            mask_url("wss://connect.browserbase.com/?%252525252561piKey=bb_deep_secret");
+        assert_eq!(
+            deeply_nested_name,
+            "wss://connect.browserbase.com/?[masked]"
+        );
+        assert!(!deeply_nested_name.contains("bb_deep_secret"));
+        // Exact-match `cookie` with percent-encoded `=` and credentials nested inside values.
+        assert_eq!(
+            mask_url("wss://connect.browserbase.com/?cookie%3Dsid_secret"),
+            "wss://connect.browserbase.com/?[masked]"
+        );
+        assert_eq!(
+            mask_url(
+                "wss://connect.browserbase.com/?a=1%26apiKey%3Dbb_nested_secret&q=reset+password&sort=key"
+            ),
+            "wss://connect.browserbase.com/?a=[masked]&q=reset+password&sort=key"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=https%3A%2F%2Fapp.test%2F%3Fcookie%3Dsid_123"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=https%3A%2F%2Fuser%3Asecret%40app.test%2F"),
+            "https://api.test/cb?next=[masked]"
+        );
+        // Compound, double-nested, slashless WHATWG, malformed-port, and key/valueless URL userinfo.
+        assert_eq!(
+            mask_url(
+                "https://api.test/cb?state=1%26next%3Dhttps%3A%2F%2Fuser%3Asecret%40app.test%2F"
+            ),
+            "https://api.test/cb?state=[masked]"
+        );
+        assert_eq!(
+            mask_url(
+                "https://api.test/cb?redirect=https%3A%2F%2Fapp.test%2Flogin%3Fnext%3Dhttps%253A%252F%252Fuser%253Asecret%2540internal.test%252F"
+            ),
+            "https://api.test/cb?redirect=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=https%3A%2F%2Fuser%3Aabc%2Fdef%40host%2F"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=https%3Auser%3Asecret%40app.test%2F"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?https%3A%2F%2Fuser%3Asecret%40app.test%2F"),
+            "https://api.test/cb?[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?https://user:p4ss@app.test/"),
+            "https://api.test/cb?[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?https%3A%2F%2Fuser%3Asecret%40app.test%2F=1"),
+            "https://api.test/cb?[masked]"
+        );
+        assert_eq!(
+            mask_url(
+                "https://api.test/cb?email=alice%40example.com&profile=https%3A%2F%2Fexample.com%2F%40alice&mailto=mailto%3Aalice%40example.com"
+            ),
+            "https://api.test/cb?email=alice%40example.com&profile=https%3A%2F%2Fexample.com%2F%40alice&mailto=mailto%3Aalice%40example.com"
+        );
+        // Userinfo containing `=` or `;` and malformed slashless/backslash special-scheme URLs.
+        assert_eq!(
+            mask_url("https://api.test/cb?https://user:c2VjcmV0==@app.test/"),
+            "https://api.test/cb?[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?https%3A%2F%2Fuser%3Ac2VjcmV0==%40app.test%2F"),
+            "https://api.test/cb?[masked]"
+        );
+        assert_eq!(
+            mask_url(
+                "https://api.test/cb?state=1%26https%3Auser%3AbG9uZ19zZWNyZXQ%3D%40app.test%2F"
+            ),
+            "https://api.test/cb?state=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=https://user:sec;ret@app.test/"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?state=1%26next%3Dhttps%3Auser%3Asec%3Bret%40app.test%2F"),
+            "https://api.test/cb?state=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=https%3Auser%3Aabc%2Fdef%40host%2F"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=https%3A%5C%5Cuser%3Asecret%40exa%20mple.test%2F"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url(
+                "https://api.test/cb?url=https://example.com&email=alice@example.com&time=12:30@room4"
+            ),
+            "https://api.test/cb?url=https://example.com&email=alice@example.com&time=12:30@room4"
+        );
+        // WHATWG leading space/tab/newline, `;`-preceded URL userinfo, and 5+ layer `;` fail-closed.
+        assert_eq!(
+            mask_url("https://api.test/cb?next=%20https%3A%2F%2Fuser%3Asecret%40app.test%2F"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=ht%09tps%3A%2F%2Fuser%3Asecret%40app.test%2F"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?next=%20https%3Auser%3Aabc%2Fdef%40host%2F"),
+            "https://api.test/cb?next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?foo=1;next=https://user:sec;ret@app.test/"),
+            "https://api.test/cb?foo=1;next=[masked]"
+        );
+        assert_eq!(
+            mask_url("https://api.test/cb?foo=1;https://user:sec;ret@app.test/"),
+            "https://api.test/cb?foo=1;[masked]"
+        );
+        assert_eq!(
+            mask_url(
+                "https://api.test/cb?state=a%3D1%3Bnext%3Dhttps%3A%2F%2Fuser%3Asec%3Bret%40app.test%2F"
+            ),
+            "https://api.test/cb?state=[masked]"
+        );
+        assert_eq!(
+            mask_url(
+                "https://api.test/cb?next=https%25252525253A%25252525252F%25252525252Fuser%25252525253Asec;ret@app.test/"
+            ),
+            "https://api.test/cb?next=[masked]"
+        );
     }
 
     #[test]

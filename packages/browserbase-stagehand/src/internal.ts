@@ -58,8 +58,8 @@ export interface LivePage {
 }
 
 /**
- * Live view links for a running session. The CDP `wsUrl` is omitted: this
- * package cannot drive a browser, and that socket is a connection secret.
+ * Live view links for a running session. The CDP `wsUrl` is omitted: that
+ * socket embeds a connection secret and is never exposed to callers.
  */
 export interface LiveView {
     /** Fullscreen live view URL. */
@@ -149,6 +149,19 @@ export function fetchHost(url: string): string {
 export function resourceId(value: string, name: string): string {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
         throw invalidArgument(name + " must be 1–128 characters of letters, digits, underscores, or hyphens");
+    }
+    return value;
+}
+
+/**
+ * Accept a Stagehand frame or CDP target id (`liveView().pages[i].id` / `OpenedTab.frameId`).
+ * @param value Frame or target id to validate.
+ * @param name Argument name used in the error.
+ * @returns The same id when it matches `[A-Za-z0-9_.:-]{1,128}`.
+ */
+export function frameIdValue(value: string, name: string = "frameId"): string {
+    if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(value)) {
+        throw invalidArgument(name + " must be 1–128 characters of letters, digits, underscores, dots, colons, or hyphens");
     }
     return value;
 }
@@ -300,13 +313,13 @@ function encodeParams(params: Map<string, string>): string {
 
 function rejectApiKey(value: string): void {
     let current = stripUrlIgnored(value);
-    for (let pass = 0; pass < 4; pass++) {
+    for (let pass = 0; pass <= 4; pass++) {
         if (embedsSecretParam(current)) throw invalidResponse();
         const decoded = stripUrlIgnored(decodePercentTolerant(current));
         if (decoded === current) return;
         current = decoded;
     }
-    if (embedsSecretParam(current)) throw invalidResponse();
+    throw invalidResponse();
 }
 
 function embedsSecretParam(value: string): boolean {

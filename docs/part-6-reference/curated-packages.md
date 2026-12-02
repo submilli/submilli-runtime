@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "fbe79d8f25e6396d5bba67bf42cd4273317f9bc180e5ddfe2fb6693c614a4985"
+  contentHash: "a6e378c9e2145b0ddd07ef9c82a9fca421caacdf49180a5ac43ef4b39122106d"
   confirmedAt: "2026-10-05T13:07:41.890Z"
 ---
 
@@ -25,7 +25,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | --- | --- | --- | --- |
 | [`@submilli/attio`](#submilliattio) | Attio CRM objects and attributes, typed record queries, people and company upserts by email and domain, record writes, status (deal stage) changes, and notes. | `ATTIO_API_KEY` | `api.attio.com` |
 | [`@submilli/brave-search`](#submillibrave-search) | Web search, one page of results at a time, and extracted passages grouped by source URL. | `BRAVE_SEARCH_API_KEY` | `api.search.brave.com` |
-| [`@submilli/browserbase-stagehand`](#submillibrowserbase-stagehand) | Hosted Stagehand `act`, `extract`, and `observe` on a cloud browser. | `BROWSERBASE_API_KEY` | `api.browserbase.com`, `api.stagehand.browserbase.com`, `api.use1.stagehand.browserbase.com`, `api.euc1.stagehand.browserbase.com`, `api.apse1.stagehand.browserbase.com` |
+| [`@submilli/browserbase-stagehand`](#submillibrowserbase-stagehand) | Hosted Stagehand `act`, `extract`, `observe`, and multi-tab `openTab` and `closeTab` on a cloud browser. | `BROWSERBASE_API_KEY` | `api.browserbase.com`, `api.stagehand.browserbase.com`, `api.use1.stagehand.browserbase.com`, `api.euc1.stagehand.browserbase.com`, `api.apse1.stagehand.browserbase.com`, `connect.browserbase.com`, `connect.use1.browserbase.com`, `connect.euc1.browserbase.com`, `connect.apse1.browserbase.com` |
 | [`@submilli/cloudflare-clef`](#submillicloudflare-clef) | Semantic judgments by Cloudflare's Clef model on Workers AI: the same choice, yes/no, and rubric-scored questions as `@submilli/typesafe`. | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | `api.cloudflare.com` |
 | [`@submilli/exa`](#submilliexa) | Web search with highlights, and extraction of known URLs with a status for each URL. | `EXA_API_KEY` | `api.exa.ai` |
 | [`@submilli/firecrawl`](#submillifirecrawl) | Firecrawl v2 web search, page scraping, site URL discovery, and explicit Batch Scrape and Crawl jobs. | `FIRECRAWL_API_KEY` | `api.firecrawl.dev` |
@@ -57,6 +57,7 @@ Each entry below has the same rows, taken from the Package's
 | Credential | The value the secret must hold |
 | Without the secret | What a call does when `secrets.get` returns `undefined` for the secret |
 | HTTP | Each host the Package requires, with the `http.<verb>` capabilities for it. `download` is `http.download`. A path is the `path ==` term of a requirement's filter. |
+| WebSocket | Each host the Package requires for `ws.exchange`, with its scheme, when the Package uses WebSockets |
 | Filesystem | The `fs.*` capabilities the Package requires, all without a filter |
 | Readme | The Package's readme on GitHub, with its setup and development notes |
 
@@ -115,7 +116,7 @@ submilli blueprint capability add brave.com/search
 
 ## @submilli/browserbase-stagehand
 
-Hosted Stagehand `act`, `extract`, and `observe` on a cloud browser.
+Hosted Stagehand `act`, `extract`, `observe`, and multi-tab `openTab` and `closeTab` on a cloud browser.
 
 | | |
 | --- | --- |
@@ -123,6 +124,7 @@ Hosted Stagehand `act`, `extract`, and `observe` on a cloud browser.
 | Credential | A Browserbase API key. The key identifies the project; do not set a project id |
 | Without the secret | Throws `BrowserbaseError` with code `missing_credentials` |
 | HTTP | `api.browserbase.com`: GET; `api.stagehand.browserbase.com`, `api.use1.stagehand.browserbase.com`, `api.euc1.stagehand.browserbase.com`, `api.apse1.stagehand.browserbase.com`: POST |
+| WebSocket | `connect.browserbase.com`, `connect.use1.browserbase.com`, `connect.euc1.browserbase.com`, `connect.apse1.browserbase.com`: `wss://` |
 | Filesystem | None |
 | Readme | [`packages/browserbase-stagehand/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/browserbase-stagehand/readme.md) |
 
@@ -136,14 +138,16 @@ submilli blueprint capability add browserbase.com/navigate
 submilli blueprint capability add browserbase.com/liveView
 ```
 
-`browserbase.com/stagehand.start` covers `open` and `current`. Act, extract,
-observe, and end need `browserbase.com/stagehand`. `session.goto` needs
-`browserbase.com/navigate`, which carries the submitted host, path, and
-protocol, not the query and not redirects. `session.liveView` needs
-`browserbase.com/liveView`. The browser id is not a grant field.
-Proxies, Verified, and CAPTCHA solving default off. `StagehandSession.open`
-registers cleanup. `StagehandSession.current` stores the id in the runtime
-session under `stagehand`. Drive it with `session.goto` and `session.act`.
+`browserbase.com/stagehand.start` covers `open` and `current`. Act, replay,
+extract, observe, `closeTab`, and `end` need `browserbase.com/stagehand`.
+`session.goto` and `session.openTab` need `browserbase.com/navigate`, which
+carries the submitted host, path, and protocol, not the query and not
+redirects. `session.liveView` needs `browserbase.com/liveView`. The browser id
+is not a grant field. Proxies, Verified, and CAPTCHA solving default off.
+`StagehandSession.open` registers cleanup. `StagehandSession.current` stores
+the id in the runtime session under `stagehand`. Drive it with `session.goto`,
+`session.openTab`, and `session.act`, passing `{ frameId }` to target a
+specific tab.
 
 ## @submilli/cloudflare-clef
 

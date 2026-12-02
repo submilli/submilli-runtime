@@ -29,7 +29,12 @@ icu_collator = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time"] }
 reqwest = { workspace = true }
-futures = { workspace = true }
+futures = { workspace = true, features = ["std"] }
+http = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
+webpki-roots = { workspace = true }
 uuid = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
@@ -78,7 +83,6 @@ cap-primitives = { workspace = true }
 
 [dev-dependencies]
 submilli-front-end = { workspace = true, features = ["test-support"] }
-tokio-rustls = "0.26"
 insta = { workspace = true }
 httpmock = { workspace = true }
 flate2 = { workspace = true }

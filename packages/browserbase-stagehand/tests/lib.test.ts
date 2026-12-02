@@ -3,24 +3,33 @@ import { BrowserbaseError } from "@submilli/browserbase-stagehand";
 import {
     browserbaseHttpError,
     fetchHost,
+    frameIdValue,
     pageTarget,
     normalizeLiveViewJson,
     normalizeSessionJson,
 } from "../src/internal";
 import {
+    assertNoCredentialEcho,
     buildActBody,
+    buildCloseTargetRequest,
+    buildCreateTargetRequest,
     buildExtractBody,
     buildGotoBody,
     buildObserveBody,
     buildReplayBody,
     buildStartBody,
+    checkedWsTimeout,
     copyAction,
+    mapWsHandshakeError,
     normalizeActJson,
+    normalizeCloseTargetJson,
+    normalizeCreateTargetJson,
     normalizeEndJson,
     normalizeNavigateJson,
     normalizeExtractJson,
     normalizeObserveJson,
     normalizeStartJson,
+    resolveReplayArgs,
     stagehandStart,
 } from "../src/stagehand";
 
@@ -125,4 +134,108 @@ function main(): void {
     assert(quota.message.includes("quota"), "quota message");
     const limited = browserbaseHttpError(429, "30");
     assert(limited.code === "rate_limited" && limited.retryAfter === "30", "retry after is preserved");
+
+    label("rejectApiKey fails closed on deeply nested percent encoding");
+    expectCode("invalid_response", () => {
+        normalizeLiveViewJson('{"debuggerUrl":"https://www.browserbase.com/devtools?q=%25252525253D","debuggerFullscreenUrl":"https://www.browserbase.com/devtools","pages":[]}');
+    });
+
+    label("frameId validation and pass-through on Stagehand bodies");
+    assert(frameIdValue("TARGET_01.a:b-c") === "TARGET_01.a:b-c", "valid frameId accepted");
+    assert(frameIdValue("a".repeat(128)) === "a".repeat(128), "128-char frameId accepted");
+    expectCode("invalid_argument", () => { frameIdValue(""); });
+    expectCode("invalid_argument", () => { frameIdValue("bad/id"); });
+    expectCode("invalid_argument", () => { frameIdValue("bad id"); });
+    expectCode("invalid_argument", () => { frameIdValue("a".repeat(129)); });
+
+    const gotoWithFrame = buildGotoBody("https://example.com", "domcontentloaded", undefined, "TAB_2");
+    assert(gotoWithFrame.includes('"frameId":"TAB_2"'), "goto emits frameId");
+    assert(!gotoBody.includes("frameId"), "goto omits frameId when absent");
+    const actWithFrame = buildActBody("click Continue", undefined, undefined, "TAB_2");
+    assert(actWithFrame.includes('"frameId":"TAB_2"'), "act emits frameId");
+    assert(!actBody.includes("frameId"), "act omits frameId when absent");
+    const replayWithFrame = buildReplayBody({ selector: "#login", description: "Sign in", method: "click", arguments: [], backendNodeId: null }, undefined, "TAB_2");
+    assert(replayWithFrame.includes('"frameId":"TAB_2"'), "replay emits frameId");
+    assert(!replay.includes("frameId"), "replay omits frameId when absent");
+    const observeWithFrame = buildObserveBody("find button", undefined, undefined, undefined, "TAB_2");
+    assert(observeWithFrame.includes('"frameId":"TAB_2"'), "observe emits frameId");
+    assert(!observed.includes("frameId"), "observe omits frameId when absent");
+    const extractWithFrame = buildExtractBody("extract title", '{"type":"object"}', undefined, undefined, false, undefined, "TAB_2");
+    assert(extractWithFrame.includes('"frameId":"TAB_2"'), "extract emits frameId");
+    assert(!extracted.includes("frameId"), "extract omits frameId when absent");
+    expectCode("invalid_argument", () => { buildGotoBody("https://example.com", "domcontentloaded", undefined, "../bad"); });
+
+    label("CDP Target.createTarget and Target.closeTarget builders and normalizers");
+    assert(checkedWsTimeout(1) === 1, "min ws timeout");
+    assert(checkedWsTimeout(15000) === 15000, "valid ws timeout");
+    assert(checkedWsTimeout(60000) === 60000, "max ws timeout");
+    expectCode("invalid_argument", () => { checkedWsTimeout(0); });
+    expectCode("invalid_argument", () => { checkedWsTimeout(-1); });
+    expectCode("invalid_argument", () => { checkedWsTimeout(60001); });
+    expectCode("invalid_argument", () => { checkedWsTimeout(1.5); });
+    expectCode("invalid_argument", () => { checkedWsTimeout(NaN); });
+    expectCode("invalid_argument", () => { checkedWsTimeout(Infinity); });
+
+    const createReq = buildCreateTargetRequest("https://example.com/tab", true);
+    assert(createReq === '{"id":1,"method":"Target.createTarget","params":{"url":"https://example.com/tab","background":true}}', "createTarget payload");
+    const closeReq = buildCloseTargetRequest("TAB_2");
+    assert(closeReq === '{"id":1,"method":"Target.closeTarget","params":{"targetId":"TAB_2"}}', "closeTarget payload");
+    expectCode("invalid_argument", () => { buildCloseTargetRequest("bad?id"); });
+
+    assert(normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"result":{"targetId":"TARGET_42"}}', skippedFrames: 2 }) === "TARGET_42", "createTarget normalizes targetId");
+    assert(normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":null,"result":{"targetId":"TARGET_43"}}', skippedFrames: 0 }) === "TARGET_43", "null error with valid result succeeds");
+    assertNoCredentialEcho("TARGET_42", "  bb_live_secret  ");
+    expectCode("invalid_response", () => { assertNoCredentialEcho("prefix_bb_live_secret_suffix", "  bb_live_secret  "); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "binary", skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: "null", skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: "[]", skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"result":null}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"result":[]}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":"boom"}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":[]}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":{"code":null}}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":2,"result":{"targetId":"TARGET_42"}}', skippedFrames: 0 }); });
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"result":{"targetId":"../escape"}}', skippedFrames: 0 }); });
+
+    let cdpMessage = "";
+    try {
+        normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":{"code":-32602,"message":"secret_url_must_not_echo"}}', skippedFrames: 0 });
+    } catch (cause) {
+        if (cause instanceof BrowserbaseError && cause.code === "cdp_error") cdpMessage = cause.message;
+    }
+    assert(cdpMessage.includes("-32602") && !cdpMessage.includes("secret_url_must_not_echo"), "CDP error scrubs message and includes numeric code");
+    expectCode("invalid_response", () => { normalizeCreateTargetJson({ kind: "text", text: '{"id":1,"error":{"code":"bad"}}', skippedFrames: 0 }); });
+
+    assert(normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"result":{"success":true}}', skippedFrames: 0 }) === true, "closeTarget boolean true");
+    assert(normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"result":{"success":false}}', skippedFrames: 0 }) === false, "closeTarget boolean false");
+    assert(normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"result":{}}', skippedFrames: 0 }) === true, "closeTarget empty object treated as true");
+    expectCode("invalid_response", () => { normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"result":{"success":"yes"}}', skippedFrames: 0 }); });
+    expectCode("cdp_error", () => { normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"error":{"code":-32000,"message":"No target"}}', skippedFrames: 0 }); });
+
+    label("replay options overload and WebSocket HTTP handshake status mapping");
+    const rBag = resolveReplayArgs({ frameId: "TAB_2", timeoutMs: 5000 }, undefined);
+    assert(rBag.frameId === "TAB_2" && rBag.timeoutMs === 5000, "replay options bag");
+    const rBagFrameOnly = resolveReplayArgs({ frameId: "TAB_2" }, undefined);
+    assert(rBagFrameOnly.frameId === "TAB_2" && rBagFrameOnly.timeoutMs === undefined, "replay options frameId only");
+    const rPositional = resolveReplayArgs(3000, "TAB_2");
+    assert(rPositional.frameId === "TAB_2" && rPositional.timeoutMs === 3000, "replay positional args");
+    expectCode("invalid_argument", () => { resolveReplayArgs({ timeoutMs: 1000 }, "TAB_2"); });
+
+    const expectHttpStatus = (code: string, status: number, msg: string): void => {
+        const mapped = mapWsHandshakeError(new Error(msg));
+        assert(
+            mapped instanceof BrowserbaseError && mapped.code === code && mapped.status === status,
+            "expected " + code + " with status " + status.toString(),
+        );
+    };
+    expectHttpStatus("unauthorized", 401, "WebSocket handshake rejected with HTTP 401");
+    expectHttpStatus("quota_exceeded", 402, "WebSocket handshake rejected with HTTP 402");
+    expectHttpStatus("forbidden", 403, "WebSocket handshake rejected with HTTP 403");
+    expectHttpStatus("not_found", 404, "WebSocket handshake rejected with HTTP 404");
+    expectHttpStatus("rate_limited", 429, "WebSocket handshake rejected with HTTP 429");
+    const passthrough = mapWsHandshakeError(new Error("WebSocket exchange timed out"));
+    assert(
+        !(passthrough instanceof BrowserbaseError) && passthrough.message === "WebSocket exchange timed out",
+        "non-HTTP WebSocket errors return unchanged",
+    );
 }

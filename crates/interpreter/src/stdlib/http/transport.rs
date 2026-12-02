@@ -264,6 +264,13 @@ pub trait HttpClient: Send + Sync {
         false
     }
 
+    /// Network egress policy governing this client, if known. `submilli:ws`
+    /// inherits this policy when no explicit [`WsClient`](crate::stdlib::ws::WsClient)
+    /// is configured, failing closed to [`NetworkPolicy::deny_private`] when `None`.
+    fn network_policy(&self) -> Option<Arc<crate::stdlib::http::policy::NetworkPolicy>> {
+        None
+    }
+
     async fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError>;
 
     /// Sends `req` to exactly its URL, never following a redirect, even on
@@ -597,7 +604,7 @@ fn parse_method(method: &str) -> Result<reqwest::Method, HttpError> {
 
 /// One timeout shared by every hop of a request, so the request timeout covers
 /// the whole redirect chain.
-enum Deadline {
+pub(crate) enum Deadline {
     /// No per-request timeout (`timeout_ms == 0`).
     Unbounded,
     /// Finite deadline computed from `Instant::now() + timeout`.
@@ -607,7 +614,7 @@ enum Deadline {
 }
 
 impl Deadline {
-    fn new(timeout_ms: u64) -> Self {
+    pub(crate) fn new(timeout_ms: u64) -> Self {
         if timeout_ms == 0 {
             return Self::Unbounded;
         }
@@ -615,6 +622,19 @@ impl Deadline {
         match Instant::now().checked_add(timeout) {
             Some(at) => Self::At(at),
             None => Self::Duration(timeout),
+        }
+    }
+
+    /// Remaining time before this deadline expires, or `None` if a finite
+    /// deadline has already elapsed. Unbounded deadlines return `Some(Duration::MAX)`.
+    pub(crate) fn remaining_duration(&self) -> Option<Duration> {
+        match *self {
+            Self::Unbounded => Some(Duration::MAX),
+            Self::Duration(timeout) => Some(timeout),
+            Self::At(at) => {
+                let remaining = at.saturating_duration_since(Instant::now());
+                (!remaining.is_zero()).then_some(remaining)
+            }
         }
     }
 
@@ -635,6 +655,10 @@ impl Deadline {
 
 #[async_trait::async_trait]
 impl HttpClient for ReqwestHttpClient {
+    fn network_policy(&self) -> Option<Arc<crate::stdlib::http::policy::NetworkPolicy>> {
+        Some(Arc::clone(&self.policy))
+    }
+
     async fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
         let resp = self.follow_redirects(req).await?;
         read_response(resp, req.max_response_size).await
@@ -1037,6 +1061,11 @@ pub trait AuthProxy: Send + Sync {
         req: HttpRequest,
         caller: &str,
     ) -> Result<HttpRequest, AuthProxyError>;
+
+    /// Transport policy enforced by this proxy (cleartext opt-in and auth-proxy host
+    /// list). Consulted by `submilli:ws` without performing credential injection;
+    /// `None` leaves `submilli:ws` fail-closed (`wss://` only).
+    fn transport_policy(&self) -> Option<Arc<HttpTransportPolicy>>;
 }
 
 #[derive(Debug)]
@@ -1074,6 +1103,10 @@ impl AuthProxy for NoopAuthProxy {
         _caller: &str,
     ) -> Result<HttpRequest, AuthProxyError> {
         Ok(req)
+    }
+
+    fn transport_policy(&self) -> Option<Arc<HttpTransportPolicy>> {
+        None
     }
 }
 
