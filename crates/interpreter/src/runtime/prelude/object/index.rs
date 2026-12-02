@@ -75,6 +75,10 @@ fn probe_slot(
         return Ok(None);
     };
     let accessor = matches!(mode, ProbeMode::Accessor);
+    // `build` inserts own-data slots before method/protocol slots, so without
+    // dynamic appends (`index[1] == 0`) no own-data slot can follow a matching
+    // prototype slot in the probe chain.
+    let shape_grew = read_slot(caller, &index, 1)? != 0;
     fuel::charge(&mut *caller, fuel::SCAN, key.len() as u64)?;
     let hash = key_hash(fnv_hash_units(key), accessor);
     let mask = mask(caller, &index)?;
@@ -121,6 +125,9 @@ fn probe_slot(
                 if matches!(mode, ProbeMode::DataOrPrototype)
                     && (is_method_slot(caller, &name)? || is_protocol_slot(caller, &name)?)
                 {
+                    if !shape_grew {
+                        return Ok(Some((slot, true)));
+                    }
                     if fallback_prototype.is_none() {
                         fallback_prototype = Some(slot);
                     }
@@ -184,10 +191,16 @@ pub(super) fn build(
     let ty = crate::runtime::prelude::map::raw_index_array_type(caller.engine())?;
     let pre = ArrayRefPre::new(&mut *caller, ty);
     let index = ArrayRef::new(&mut *caller, &pre, &Val::I32(0), capacity + 2)?;
-    for position in 0..count {
-        let name = names.get(&mut *caller, position)?;
-        let bucket = empty_bucket(caller, &index, &name)?;
-        index.set(&mut *caller, bucket, Val::I32((position + 1) as i32))?;
+    for insert_prototype in [false, true] {
+        for position in 0..count {
+            let name = names.get(&mut *caller, position)?;
+            let is_proto = is_method_slot(caller, &name)? || is_protocol_slot(caller, &name)?;
+            if is_proto != insert_prototype {
+                continue;
+            }
+            let bucket = empty_bucket(caller, &index, &name)?;
+            index.set(&mut *caller, bucket, Val::I32((position + 1) as i32))?;
+        }
     }
     index.set(&mut *caller, 0, Val::I32(count as i32))?;
     Ok(index)

@@ -190,17 +190,17 @@ fn emit_field_name_scan_pass(
     emitter.instruction(Instruction::LocalGet(names_local));
     emitter.instruction(Instruction::LocalGet(i_local));
     emitter.instruction(Instruction::ArrayGet(field_names_type_idx));
+    emit_slot_filter(emitter, ctx, filter)?;
+    emitter.emit_if(BlockType::Empty);
+    emitter.instruction(Instruction::LocalGet(names_local));
+    emitter.instruction(Instruction::LocalGet(i_local));
+    emitter.instruction(Instruction::ArrayGet(field_names_type_idx));
     emitter.instruction(Instruction::LocalGet(name_local));
     if let Some(string_eq_idx) = string_eq_idx {
         emitter.instruction(Instruction::Call(string_eq_idx));
     } else {
         emitter.instruction(Instruction::RefEq);
     }
-    emitter.emit_if(BlockType::Empty);
-    emitter.instruction(Instruction::LocalGet(names_local));
-    emitter.instruction(Instruction::LocalGet(i_local));
-    emitter.instruction(Instruction::ArrayGet(field_names_type_idx));
-    emit_slot_filter(emitter, ctx, filter)?;
     emitter.emit_if(BlockType::Empty);
     emitter.instruction(Instruction::LocalGet(i_local));
     emitter.instruction(Instruction::Return);
