@@ -37,8 +37,8 @@ pub const MODULE_NAME: &str = "submilli:ws";
 
 pub use declaration::package_declaration;
 pub use transport::{
-    MatchScalar, TungsteniteWsClient, WsClient, WsError, WsFrame, WsFrameKind, WsOutcome,
-    WsProgress, WsRequest,
+    MAX_WS_RESPONSE_SIZE, MatchScalar, TungsteniteWsClient, WsClient, WsError, WsFrame,
+    WsFrameKind, WsOutcome, WsProgress, WsRequest,
 };
 
 const MAX_URL_BYTES: usize = 8 * 1024;
@@ -143,10 +143,8 @@ async fn perform_exchange(
         )
     });
 
-    // Deterministic pre-effect IO fuel across both live and replay runs.
     let outbound_bytes =
         outbound_io_bytes(&url, &options.headers, &options.subprotocols, &messages);
-    fuel::charge(&mut *caller, fuel::IO, outbound_bytes)?;
 
     let request = WsRequest {
         url,
@@ -162,6 +160,9 @@ async fn perform_exchange(
 
     let outcome = effects::execute(caller, "ws.exchange", request, move |caller, _, mut req| {
         Box::pin(async move {
+            // Charge outbound IO fuel inside the effect closure before the live exchange so
+            // replay does not re-deduct native network IO fuel.
+            fuel::charge(&mut *caller, fuel::IO, outbound_bytes)?;
             req.transport_policy = caller.data().auth_proxy.transport_policy();
             let client: Arc<dyn WsClient> = if let Some(client) = &caller.data().ws_client {
                 Arc::clone(client)
@@ -277,6 +278,11 @@ fn read_options(
             "ws.exchange: response size cap must be at least 1 byte",
         ));
     }
+    if max_bytes_ceiling > MAX_WS_RESPONSE_SIZE {
+        return Err(fatal_host_error(format!(
+            "ws.exchange: response size cap must not exceed {MAX_WS_RESPONSE_SIZE} bytes"
+        )));
+    }
     let max_timeout_ceiling = caller.data().ws_max_timeout_ms;
     if max_timeout_ceiling == 0 {
         return Err(fatal_host_error(
@@ -294,12 +300,8 @@ fn read_options(
     if crate::runtime::prelude::undefined::is_undefined(caller, val)? {
         return Ok(options);
     }
+    object::ensure_plain_data_object(caller, val, "ws.exchange (options)")?;
     let intr = intrinsic_types(&mut *caller)?;
-    if !is_a(caller, val, &intr.object_shape)? {
-        return Err(type_error(
-            "ws.exchange: options must be an object or undefined",
-        ));
-    }
 
     if let Some(v) = present_field(caller, val, "headers")? {
         options.headers = map::bounded_string_entries(
@@ -402,41 +404,31 @@ fn read_match_json(
         ));
     }
     let mut map = BTreeMap::new();
-    let mut json_obj = serde_json::Map::with_capacity(entries.len());
     for (key, scalar) in entries {
-        let (match_val, json_val) = match scalar {
-            PlainScalar::String(s) => {
-                (MatchScalar::String(s.clone()), serde_json::Value::String(s))
-            }
-            PlainScalar::Number(n) => {
-                let num = serde_json::Number::from_f64(n).ok_or_else(|| {
-                    type_error("ws.exchange (matchJson): numeric values must be finite")
-                })?;
-                (MatchScalar::Number(n), serde_json::Value::Number(num))
-            }
-            PlainScalar::Bool(b) => (MatchScalar::Bool(b), serde_json::Value::Bool(b)),
-            PlainScalar::Null => (MatchScalar::Null, serde_json::Value::Null),
+        let match_val = match scalar {
+            PlainScalar::String(s) => MatchScalar::String(s),
+            PlainScalar::Number(n) => MatchScalar::Number(n),
+            PlainScalar::Bool(b) => MatchScalar::Bool(b),
+            PlainScalar::Null => MatchScalar::Null,
         };
-        json_obj.insert(key.clone(), json_val);
         map.insert(key, match_val);
-    }
-    let serialized =
-        serde_json::to_vec(&serde_json::Value::Object(json_obj)).map_err(fatal_host_error)?;
-    if serialized.len() > MAX_MATCH_JSON_BYTES {
-        return Err(range_error(format!(
-            "ws.exchange: matchJson exceeds maximum serialized size of {MAX_MATCH_JSON_BYTES} bytes"
-        )));
     }
     Ok(map)
 }
 
+// 2^64: every finite non-negative integer f64 strictly below this converts losslessly to u64.
+const U64_UPPER_BOUND: f64 = 18_446_744_073_709_551_616.0;
+
 fn bounded_u64(value: f64, min: u64, max: u64, name: &str) -> wasmtime::Result<u64> {
-    if !value.is_finite() || value.fract() != 0.0 || value < min as f64 || value > max as f64 {
-        return Err(range_error(format!(
-            "ws.exchange: {name} must be a finite integer between {min} and {max}"
-        )));
+    if value.is_finite() && (0.0..U64_UPPER_BOUND).contains(&value) && value.fract() == 0.0 {
+        let int = value as u64;
+        if int >= min && int <= max {
+            return Ok(int);
+        }
     }
-    Ok((value as u64).clamp(min, max))
+    Err(range_error(format!(
+        "ws.exchange: {name} must be a finite integer between {min} and {max}"
+    )))
 }
 
 fn outbound_io_bytes(

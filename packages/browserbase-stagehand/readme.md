@@ -40,7 +40,7 @@ secrets:
       required: true
 ```
 
-`add-package` grants the package its derived HTTP and secret permissions. Caller
+`add-package` grants the package its derived HTTP, WebSocket, and secret permissions. Caller
 operation grants remain separate. Leave any model provider key unset. Stagehand
 inference uses Model Gateway on the Browserbase key. A placeholder provider key
 is not accepted by this package. The free plan includes a limited allowance of

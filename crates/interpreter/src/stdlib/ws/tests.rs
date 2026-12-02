@@ -16,9 +16,9 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message};
 use url::Url;
 
 use super::transport::{
-    MatchScalar, TungsteniteWsClient, WsClient, WsError, WsFrame, WsFrameKind, WsOutcome,
-    WsProgress, WsRequest, matches_json_object, validate_headers, validate_subprotocols,
-    validate_ws_url,
+    MAX_WS_RESPONSE_SIZE, MatchScalar, TungsteniteWsClient, WsClient, WsError, WsFrame,
+    WsFrameKind, WsOutcome, WsProgress, WsRequest, matches_json_object, validate_headers,
+    validate_subprotocols, validate_ws_url,
 };
 use crate::runtime::call_log::{BodyCopy, mask_url};
 use crate::runtime::decision::{
@@ -307,6 +307,8 @@ fn header_and_subprotocol_validation_enforces_rfc_and_duplicates() {
         "Sec-WebSocket-Accept",
         "Sec-WebSocket-Extensions",
         "Sec-WebSocket-Protocol",
+        "Sec-WebSocket-Draft",
+        "sec-websocket-custom",
         "Content-Length",
         "Transfer-Encoding",
         "TE",
@@ -1106,13 +1108,15 @@ async fn localhost_ws_subprotocol_negotiation_max_frames_and_single_frame_too_la
         max_frames: 4,
         transport_policy: Some(allow_ws),
     };
-    let err5 = client
-        .exchange(&req5, &WsProgress::default())
-        .await
-        .unwrap_err();
+    let progress5 = WsProgress::default();
+    let err5 = client.exchange(&req5, &progress5).await.unwrap_err();
     assert!(
         matches!(err5, WsError::TooLarge { limit: 64 }),
         "single-frame MessageTooLong: {err5:?}"
+    );
+    assert!(
+        progress5.inbound_bytes() > 0,
+        "MessageTooLong must still record inbound wire bytes"
     );
 
     server.await.unwrap();
@@ -1184,6 +1188,39 @@ async fn zero_ceilings_fail_fatally_and_transport_rejects_zero_bounds() {
         err_bytes.contains("response size cap must be at least 1 byte"),
         "expected fatal response cap error, got: {err_bytes}"
     );
+
+    for over_cap in [MAX_WS_RESPONSE_SIZE + 1, u64::MAX] {
+        let err_over = run_script(src, |data| {
+            data.ws_max_response_size = over_cap;
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            err_over.contains("response size cap must not exceed"),
+            "expected fatal uncaught error for ws_max_response_size={over_cap}, got: {err_over}"
+        );
+
+        let client = TungsteniteWsClient::new(Arc::new(NetworkPolicy::deny_private()));
+        let req = WsRequest {
+            url: "wss://connect.example.com/".into(),
+            headers: vec![],
+            subprotocols: vec![],
+            messages: vec![],
+            match_json: None,
+            timeout_ms: 1_000,
+            max_bytes: over_cap,
+            max_frames: 4,
+            transport_policy: None,
+        };
+        let client_err = client
+            .exchange(&req, &WsProgress::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(client_err, WsError::RangeError(_)),
+            "expected RangeError for max_bytes={over_cap}, got: {client_err:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1201,6 +1238,16 @@ async fn guest_validation_checks_options_bounds_and_match_json_rejections() {
 
         class GetterObj {
             get a(): number { return 1; }
+        }
+
+        class OptsWithGetter {
+            get timeoutMs(): number { return 500; }
+        }
+
+        class OptsWithPrivate {
+            maxFrames: number = 4;
+            private readonly timeoutMs: string = "not-a-number";
+            read(): string { return this.timeoutMs; }
         }
 
         function expectErr(expectedName: string, fn: () => void, label: string): void {
@@ -1258,6 +1305,14 @@ async fn guest_validation_checks_options_bounds_and_match_json_rejections() {
             expectErr("TypeError", () => { exchange(url, "a", { matchJson: { u: undefined as unknown as MatchValue } }); }, "matchJson undefined");
             expectErr("TypeError", () => { exchange(url, "a", { matchJson: { nested: {} as unknown as MatchValue } }); }, "matchJson nested");
             expectErr("TypeError", () => { exchange(url, "a", { matchJson: new GetterObj() as unknown as Record<string, MatchValue> }); }, "matchJson accessor");
+            expectErr("TypeError", () => { exchange(url, "a", { matchJson: { tag: "\uD800" } }); }, "matchJson lone surrogate value");
+            const badKeyObj: Record<string, MatchValue> = {};
+            badKeyObj["\uD800"] = 1;
+            expectErr("TypeError", () => { exchange(url, "a", { matchJson: badKeyObj }); }, "matchJson lone surrogate key");
+
+            // ExchangeOptions must be a plain data object (rejects class instances with getters or private fields)
+            expectErr("TypeError", () => { exchange(url, "a", new OptsWithGetter()); }, "options class getter");
+            expectErr("TypeError", () => { exchange(url, "a", new OptsWithPrivate()); }, "options class private");
 
             return "all_validated";
         }
@@ -1553,6 +1608,18 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
         }
         // Keep the peer open while the client flushes Pongs and rejects ping #65.
         while let Some(Ok(_)) = ws.next().await {}
+
+        // Case 6: Zero-payload continuation-frame flood ([0x01, 0x00] + [0x00, 0x00] * 70_000)
+        let (tcp, _) = listener.accept().await.unwrap();
+        let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let mut raw_stream = ws.into_inner();
+        let mut flood = Vec::with_capacity(2 + 70_000 * 2);
+        flood.extend_from_slice(&[0x01, 0x00]);
+        for _ in 0..70_000 {
+            flood.extend_from_slice(&[0x00, 0x00]);
+        }
+        let _ = raw_stream.write_all(&flood).await;
+        let _ = raw_stream.flush().await;
     });
 
     let client = TungsteniteWsClient::new(Arc::new(NetworkPolicy::allow_all()));
@@ -1581,11 +1648,15 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
     let ok1 = client.exchange(&req1, &progress1).await.unwrap();
     assert_eq!(ok1.skipped_frames, 2);
     assert_eq!(ok1.payload, br#"{"id":1,"ok":true}"#);
-    // 5 binary + 15 non-JSON text + 18 matching JSON = 38 inbound; only text (15 + 18 = 33) inspected as JSON.
-    assert_eq!(progress1.inbound_bytes(), 38);
+    // Wire bytes include HTTP 101 handshake + frame headers + 38 payload bytes; only text (15 + 18 = 33) inspected as JSON.
+    assert!(
+        progress1.inbound_bytes() >= 38,
+        "expected wire bytes >= 38, got {}",
+        progress1.inbound_bytes()
+    );
     assert_eq!(progress1.json_inspected_bytes(), 33);
 
-    // Case 2: invalid UTF-8 text frame -> scrubbed WsError::Protocol
+    // Case 2: invalid UTF-8 text frame -> scrubbed WsError::Protocol + inbound wire bytes recorded
     let req2 = WsRequest {
         url: base_url.clone(),
         headers: vec![],
@@ -1597,15 +1668,17 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
         max_frames: 4,
         transport_policy: Some(Arc::clone(&allow_ws)),
     };
-    let err2 = client
-        .exchange(&req2, &WsProgress::default())
-        .await
-        .unwrap_err();
+    let progress2 = WsProgress::default();
+    let err2 = client.exchange(&req2, &progress2).await.unwrap_err();
     assert!(
         matches!(err2, WsError::Protocol(_)),
         "invalid utf8: {err2:?}"
     );
     assert!(!err2.to_string().contains("127.0.0.1"));
+    assert!(
+        progress2.inbound_bytes() > 0,
+        "invalid UTF-8 frame must still record inbound wire bytes"
+    );
 
     // Case 3: duplicate Sec-WebSocket-Protocol
     let req3 = WsRequest {
@@ -1640,7 +1713,7 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
 
     // Case 5: > 64 Ping flood -> WsError::Protocol
     let req5 = WsRequest {
-        url: base_url,
+        url: base_url.clone(),
         headers: vec![],
         subprotocols: vec![],
         messages: vec![WsFrame::Text("go".into())],
@@ -1648,7 +1721,7 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
         timeout_ms: 2_000,
         max_bytes: 4096,
         max_frames: 4,
-        transport_policy: Some(allow_ws),
+        transport_policy: Some(Arc::clone(&allow_ws)),
     };
     let err5 = client
         .exchange(&req5, &WsProgress::default())
@@ -1658,6 +1731,178 @@ async fn localhost_ws_skips_binary_and_non_json_handles_utf8_proto_errors_and_pi
         matches!(err5, WsError::Protocol(_)),
         "ping flood must be rejected: {err5:?}"
     );
+
+    // Case 6: Zero-payload continuation-frame flood -> aborted by wire framing limit with fuel bytes recorded
+    let req6 = WsRequest {
+        url: base_url,
+        headers: vec![],
+        subprotocols: vec![],
+        messages: vec![],
+        match_json: None,
+        timeout_ms: 5_000,
+        max_bytes: 64,
+        max_frames: 4,
+        transport_policy: Some(allow_ws),
+    };
+    let progress6 = WsProgress::default();
+    let err6 = client.exchange(&req6, &progress6).await.unwrap_err();
+    assert!(
+        matches!(&err6, WsError::Protocol(msg) if msg.contains("wire framing limit")),
+        "zero-byte continuation flood must hit wire framing limit, got: {err6:?}"
+    );
+    assert!(
+        progress6.inbound_bytes() > 128 * 1024,
+        "expected wire flood bytes recorded, got {}",
+        progress6.inbound_bytes()
+    );
+
+    server.await.unwrap();
+}
+
+#[cfg_attr(skip_http_tests, ignore = "HTTP tests disabled")]
+#[tokio::test]
+async fn localhost_ws_handles_max_u64_frame_header_and_multi_frame_or_fragmented_too_large() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        // Case 1: 10-byte RFC 6455 binary frame header claiming 2^63 bytes ([0x82, 0x7F, 0x80, 0..0])
+        let (tcp, _) = listener.accept().await.unwrap();
+        let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let mut raw_stream = ws.into_inner();
+        let _ = raw_stream
+            .write_all(&[0x82, 0x7F, 0x80, 0, 0, 0, 0, 0, 0, 0])
+            .await;
+        let _ = raw_stream.flush().await;
+
+        // Case 2: 10-byte RFC 6455 binary frame header claiming u64::MAX bytes
+        let (tcp, _) = listener.accept().await.unwrap();
+        let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let mut raw_stream = ws.into_inner();
+        let _ = raw_stream
+            .write_all(&[0x82, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+            .await;
+        let _ = raw_stream.flush().await;
+
+        // Case 3: Two 200 KiB frames under `matchJson` with `maxBytes = 256 KiB`
+        // (400 KiB > 256 KiB + 128 KiB wire overhead allowance; must still report TooLarge, not wire framing limit)
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let pad = "a".repeat(200 * 1024);
+        ws.send(Message::Text(Utf8Bytes::from(format!(
+            r#"{{"id":2,"pad":"{pad}"}}"#
+        ))))
+        .await
+        .unwrap();
+        let _ = ws
+            .send(Message::Text(Utf8Bytes::from(format!(
+                r#"{{"id":1,"pad":"{pad}"}}"#
+            ))))
+            .await;
+
+        // Case 4: Fragmented 400 KiB binary message (two 200 KiB RFC 6455 fragments) with `maxBytes = 256 KiB`
+        let (tcp, _) = listener.accept().await.unwrap();
+        let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let mut raw_stream = ws.into_inner();
+        let frag_len: u64 = 200 * 1024;
+        let payload = vec![b'x'; frag_len as usize];
+        // Fragment 1: FIN=0, opcode=2 (binary), 64-bit length = 204_800
+        let mut frag1 = Vec::with_capacity(10 + payload.len());
+        frag1.extend_from_slice(&[0x02, 0x7F]);
+        frag1.extend_from_slice(&frag_len.to_be_bytes());
+        frag1.extend_from_slice(&payload);
+        // Fragment 2: FIN=1, opcode=0 (continuation), 64-bit length = 204_800
+        let mut frag2 = Vec::with_capacity(10 + payload.len());
+        frag2.extend_from_slice(&[0x80, 0x7F]);
+        frag2.extend_from_slice(&frag_len.to_be_bytes());
+        frag2.extend_from_slice(&payload);
+        let _ = raw_stream.write_all(&frag1).await;
+        let _ = raw_stream.write_all(&frag2).await;
+        let _ = raw_stream.flush().await;
+    });
+
+    let client = TungsteniteWsClient::new(Arc::new(NetworkPolicy::allow_all()));
+    let allow_ws = Arc::new(HttpTransportPolicy {
+        allow_insecure_http: true,
+        auth_proxy_hosts: vec![],
+        same_origin_redirects: false,
+    });
+    let base_url = format!("ws://127.0.0.1:{}/", addr.port());
+
+    // Cases 1 & 2: 2^63 and u64::MAX 10-byte headers against MAX_WS_RESPONSE_SIZE never panic BytesMut::reserve
+    for label in ["2^63", "u64::MAX"] {
+        let req = WsRequest {
+            url: base_url.clone(),
+            headers: vec![],
+            subprotocols: vec![],
+            messages: vec![],
+            match_json: None,
+            timeout_ms: 2_000,
+            max_bytes: MAX_WS_RESPONSE_SIZE,
+            max_frames: 4,
+            transport_policy: Some(Arc::clone(&allow_ws)),
+        };
+        let progress = WsProgress::default();
+        let err = client.exchange(&req, &progress).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                WsError::TooLarge {
+                    limit: MAX_WS_RESPONSE_SIZE
+                }
+            ),
+            "{label} frame header must return TooLarge without panicking, got: {err:?}"
+        );
+        assert!(progress.inbound_bytes() > 0);
+    }
+
+    // Case 3: Cumulative multi-frame overflow > maxBytes + 128 KiB still maps to WsError::TooLarge (RangeError)
+    let limit = 256 * 1024;
+    let mut matcher = BTreeMap::new();
+    matcher.insert("id".into(), MatchScalar::Number(1.0));
+    let req_multi = WsRequest {
+        url: base_url.clone(),
+        headers: vec![],
+        subprotocols: vec![],
+        messages: vec![],
+        match_json: Some(matcher),
+        timeout_ms: 5_000,
+        max_bytes: limit,
+        max_frames: 8,
+        transport_policy: Some(Arc::clone(&allow_ws)),
+    };
+    let progress_multi = WsProgress::default();
+    let err_multi = client
+        .exchange(&req_multi, &progress_multi)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err_multi, WsError::TooLarge { limit: l } if l == limit),
+        "multi-frame maxBytes overflow must return TooLarge, got: {err_multi:?}"
+    );
+    assert!(progress_multi.inbound_bytes() >= 400 * 1024);
+
+    // Case 4: Fragmented single-message overflow > maxBytes + 128 KiB still maps to WsError::TooLarge (RangeError)
+    let req_frag = WsRequest {
+        url: base_url,
+        headers: vec![],
+        subprotocols: vec![],
+        messages: vec![],
+        match_json: None,
+        timeout_ms: 5_000,
+        max_bytes: limit,
+        max_frames: 4,
+        transport_policy: Some(allow_ws),
+    };
+    let progress_frag = WsProgress::default();
+    let err_frag = client
+        .exchange(&req_frag, &progress_frag)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err_frag, WsError::TooLarge { limit: l } if l == limit),
+        "fragmented message maxBytes overflow must return TooLarge, got: {err_frag:?}"
+    );
+    assert!(progress_frag.inbound_bytes() >= 400 * 1024);
 
     server.await.unwrap();
 }

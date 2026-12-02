@@ -23,6 +23,7 @@ import {
     ObservedAction,
     OpenTabOptions,
     OpenedTab,
+    ReplayOptions,
     STAGEHAND_AP_SOUTHEAST,
     STAGEHAND_EU_CENTRAL,
     STAGEHAND_US_EAST,
@@ -39,6 +40,7 @@ import {
     buildStartBody,
     checkedWsTimeout,
     copyAction,
+    mapWsHandshakeError,
     normalizeActJson,
     normalizeCloseTargetJson,
     normalizeCreateTargetJson,
@@ -47,6 +49,7 @@ import {
     normalizeExtractJson,
     normalizeObserveJson,
     normalizeStartJson,
+    resolveReplayArgs,
     scopeSelector,
     stagehandStart,
 } from "./stagehand";
@@ -97,6 +100,7 @@ export {
     WaitUntil,
     ObservedAction,
     ActOptions,
+    ReplayOptions,
     ActResult,
     ObserveOptions,
     ExtractOptions,
@@ -294,9 +298,7 @@ export class StagehandSession {
      * @capability browserbase.com/navigate { host: string, path: string, protocol: string }
      */
     openTab(url: string, options: OpenTabOptions = {}): OpenedTab {
-        const { background, timeoutMs } = options;
         const target = pageTarget(url);
-        const rpcTimeout = checkedWsTimeout(timeoutMs ?? 15000);
         check("browserbase.com/navigate", {
             host: target.host,
             path: target.path,
@@ -304,6 +306,8 @@ export class StagehandSession {
         });
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = requireStagehandRegion(this.region);
+        const { background, timeoutMs } = options;
+        const rpcTimeout = checkedWsTimeout(timeoutMs ?? 15000);
         const payload = buildCreateTargetRequest(url, background ?? false);
         const key = apiKey();
         const reply = stagehandCdpExchange(regionName, key, sessionId, payload, rpcTimeout);
@@ -320,11 +324,11 @@ export class StagehandSession {
      * @capability browserbase.com/stagehand {}
      */
     closeTab(frameId: string, timeoutMs?: number): boolean {
-        const id = frameIdValue(frameId);
-        const rpcTimeout = checkedWsTimeout(timeoutMs ?? 15000);
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = requireStagehandRegion(this.region);
+        const id = frameIdValue(frameId);
+        const rpcTimeout = checkedWsTimeout(timeoutMs ?? 15000);
         const payload = buildCloseTargetRequest(id);
         const key = apiKey();
         const reply = stagehandCdpExchange(regionName, key, sessionId, payload, rpcTimeout);
@@ -365,15 +369,16 @@ export class StagehandSession {
     /**
      * Replay one action returned by `observe`. This does not call the model.
      * @param action Action previously returned by `observe`.
-     * @param timeoutMs Optional timeout in milliseconds, 1–120000.
-     * @param frameId Optional target tab or frame id.
+     * @param options Optional `{ timeoutMs, frameId }` bag (or legacy numeric `timeoutMs`, 1–120000).
+     * @param frameId Optional target tab or frame id when `options` is numeric or omitted.
      * @returns What Stagehand did.
      * @capability browserbase.com/stagehand {}
      */
-    replay(action: ObservedAction, timeoutMs?: number, frameId?: string): ActResult {
+    replay(action: ObservedAction, options?: ReplayOptions | number, frameId?: string): ActResult {
         check("browserbase.com/stagehand", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const regionName = this.region;
+        const resolved = resolveReplayArgs(options, frameId);
         const selector = action.selector;
         const description = action.description;
         const method = action.method;
@@ -382,7 +387,7 @@ export class StagehandSession {
         const copiedArgs: string[] = [];
         for (const argument of args) copiedArgs.push(argument);
         const owned = copyAction({ selector: selector, description: description, method: method, arguments: copiedArgs, backendNodeId: backendNodeId });
-        const body = buildReplayBody(owned, timeoutMs, frameId);
+        const body = buildReplayBody(owned, resolved.timeoutMs, resolved.frameId);
         return normalizeActJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/act", body)));
     }
 
@@ -505,25 +510,29 @@ function requireStagehandRegion(region: string): string {
 }
 
 function stagehandPost(region: string, suffix: string, body: string | null): Response {
+    const validRegion = requireStagehandRegion(region);
     const headers = authHeaders();
     // Hosted Stagehand REST defaults to v2.5.9 without `x-sdk-version`, which ignores
     // `frameId` on `/navigate` and rejects v3 `/act` payloads.
     headers.set("x-sdk-version", "3.0.0");
-    if (region === "us-west-2") return post(STAGEHAND_US_WEST + suffix, body, headers);
-    if (region === "us-east-1") return post(STAGEHAND_US_EAST + suffix, body, headers);
-    if (region === "eu-central-1") return post(STAGEHAND_EU_CENTRAL + suffix, body, headers);
-    if (region === "ap-southeast-1") return post(STAGEHAND_AP_SOUTHEAST + suffix, body, headers);
-    throw new BrowserbaseError("invalid_argument", "region must be us-west-2, us-east-1, eu-central-1, or ap-southeast-1");
+    if (validRegion === "us-west-2") return post(STAGEHAND_US_WEST + suffix, body, headers);
+    if (validRegion === "us-east-1") return post(STAGEHAND_US_EAST + suffix, body, headers);
+    if (validRegion === "eu-central-1") return post(STAGEHAND_EU_CENTRAL + suffix, body, headers);
+    return post(STAGEHAND_AP_SOUTHEAST + suffix, body, headers);
 }
 
 function stagehandCdpExchange(region: string, key: string, sessionId: string, payload: string, timeoutMs: number): ExchangeResult {
+    const validRegion = requireStagehandRegion(region);
     const query = "?apiKey=" + encodeComponent(key) + "&sessionId=" + encodeComponent(sessionId);
     const options = { matchJson: { id: 1 }, timeoutMs: timeoutMs };
-    if (region === "us-west-2") return exchange(CDP_US_WEST + query, payload, options);
-    if (region === "us-east-1") return exchange(CDP_US_EAST + query, payload, options);
-    if (region === "eu-central-1") return exchange(CDP_EU_CENTRAL + query, payload, options);
-    if (region === "ap-southeast-1") return exchange(CDP_AP_SOUTHEAST + query, payload, options);
-    throw new BrowserbaseError("invalid_argument", "region must be us-west-2, us-east-1, eu-central-1, or ap-southeast-1");
+    try {
+        if (validRegion === "us-west-2") return exchange(CDP_US_WEST + query, payload, options);
+        if (validRegion === "us-east-1") return exchange(CDP_US_EAST + query, payload, options);
+        if (validRegion === "eu-central-1") return exchange(CDP_EU_CENTRAL + query, payload, options);
+        return exchange(CDP_AP_SOUTHEAST + query, payload, options);
+    } catch (cause) {
+        throw mapWsHandshakeError(cause);
+    }
 }
 
 function endStagehandRemote(sessionId: string, region: string): void {

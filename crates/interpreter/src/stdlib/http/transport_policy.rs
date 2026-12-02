@@ -95,7 +95,7 @@ impl std::fmt::Display for TransportPolicyError {
                 "HTTPS required: auth_proxy rule for host '{host}' requires its own allow_insecure_http: true",
             ),
             Self::BlueprintRequiresWss => f.write_str(
-                "WSS required: blueprint allow_insecure_http is false; use wss:// or explicitly enable allow_insecure_http in the blueprint",
+                "WSS required: cleartext ws:// is disabled unless allow_insecure_http is enabled",
             ),
             Self::AuthProxyHostRequiresWss(host) => write!(
                 f,

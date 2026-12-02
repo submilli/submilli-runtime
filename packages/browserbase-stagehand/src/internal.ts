@@ -313,15 +313,13 @@ function encodeParams(params: Map<string, string>): string {
 
 function rejectApiKey(value: string): void {
     let current = stripUrlIgnored(value);
-    for (let pass = 0; pass < 4; pass++) {
+    for (let pass = 0; pass <= 4; pass++) {
         if (embedsSecretParam(current)) throw invalidResponse();
         const decoded = stripUrlIgnored(decodePercentTolerant(current));
         if (decoded === current) return;
         current = decoded;
     }
-    if (embedsSecretParam(current) || stripUrlIgnored(decodePercentTolerant(current)) !== current) {
-        throw invalidResponse();
-    }
+    throw invalidResponse();
 }
 
 function embedsSecretParam(value: string): boolean {

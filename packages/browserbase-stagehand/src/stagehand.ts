@@ -4,7 +4,7 @@
 // projectId is never sent.
 
 import { ExchangeResult } from "submilli:ws";
-import { BrowserbaseError, NamedVariable, Viewport, copyVariables, frameIdValue, resourceId } from "./internal";
+import { BrowserbaseError, NamedVariable, Viewport, browserbaseHttpError, copyVariables, frameIdValue, resourceId } from "./internal";
 
 /**
  * Stagehand API prefixes. Each includes `/v1/` so a call to `prefix + suffix`
@@ -30,6 +30,7 @@ export const CDP_AP_SOUTHEAST = "wss://connect.apse1.browserbase.com/";
 export const DEFAULT_MODEL = "google/gemini-2.5-flash";
 
 const WAIT_UNTIL = ["load", "domcontentloaded", "networkidle"];
+const WS_HANDSHAKE_PREFIX = "WebSocket handshake rejected with HTTP ";
 
 /** Controls for starting a Stagehand browser. Paid flags default off. */
 export interface StagehandOptions {
@@ -118,6 +119,14 @@ export interface ObservedAction {
 export interface ActOptions {
     /** Placeholders substituted as `%name%`. Values are sent to Stagehand and are not logged here. */
     variables?: NamedVariable[];
+    /** Action timeout in milliseconds, 1–120000. */
+    timeoutMs?: number;
+    /** Target tab or frame id (from `openTab` or `liveView().pages[i].id`). */
+    frameId?: string;
+}
+
+/** Optional controls for `replay`. */
+export interface ReplayOptions {
     /** Action timeout in milliseconds, 1–120000. */
     timeoutMs?: number;
     /** Target tab or frame id (from `openTab` or `liveView().pages[i].id`). */
@@ -487,32 +496,43 @@ export function normalizeCloseTargetJson(reply: ExchangeResult): boolean {
     throw invalidResponse();
 }
 
-function cdpResultObject(reply: ExchangeResult, method: string): Record<string, unknown> {
-    if (reply.kind !== "text" || reply.text === undefined) throw invalidResponse();
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(reply.text);
-    } catch (cause) {
-        throw invalidResponse();
+/**
+ * Resolve `replay` overload arguments (`options?: ReplayOptions | number, frameId?: string`).
+ * @param options Options bag or legacy positional `timeoutMs`.
+ * @param frameId Legacy positional `frameId` when `options` is numeric or omitted.
+ * @returns Normalized `{ timeoutMs, frameId }`.
+ */
+export function resolveReplayArgs(
+    options: ReplayOptions | number | undefined,
+    frameId: string | undefined = undefined,
+): { timeoutMs: number | undefined; frameId: string | undefined } {
+    if (typeof options === "number") {
+        return { timeoutMs: options, frameId: frameId };
     }
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw invalidResponse();
+    if (options === undefined) {
+        return { timeoutMs: undefined, frameId: frameId };
     }
-    const envelope = parsed as Record<string, unknown>;
-    if (envelope.id !== 1) throw invalidResponse();
-    const error = envelope.error;
-    if (error !== undefined && error !== null) {
-        if (typeof error !== "object" || Array.isArray(error)) throw invalidResponse();
-        const errObj = error as Record<string, unknown>;
-        const code = errObj.code;
-        if (typeof code !== "number" || !Number.isFinite(code)) throw invalidResponse();
-        throw new BrowserbaseError("cdp_error", "Browserbase CDP " + method + " failed (code " + code.toString() + ")");
+    if (frameId !== undefined) {
+        throw invalidArgument("pass frameId inside options, not as both options and a third argument");
     }
-    const result = envelope.result;
-    if (result === null || result === undefined || typeof result !== "object" || Array.isArray(result)) {
-        throw invalidResponse();
+    return { timeoutMs: options.timeoutMs, frameId: options.frameId };
+}
+
+/**
+ * Convert an HTTP upgrade rejection from `submilli:ws` into a `BrowserbaseError`
+ * matching the HTTP endpoints' status mapping, or return `cause` unchanged.
+ * @param cause Caught error from `ws.exchange`.
+ * @returns Mapped `BrowserbaseError` for HTTP status rejections, or `cause` unchanged.
+ */
+export function mapWsHandshakeError(cause: Error): Error {
+    if (cause.message.startsWith(WS_HANDSHAKE_PREFIX)) {
+        const tail = cause.message.slice(WS_HANDSHAKE_PREFIX.length);
+        if (/^[1-5][0-9]{2}$/.test(tail)) {
+            const status = parseInt(tail, 10);
+            return browserbaseHttpError(status, null);
+        }
     }
-    return result as Record<string, unknown>;
+    return cause;
 }
 
 /**
@@ -597,6 +617,34 @@ export function scopeSelector(selector: string | undefined): string | undefined 
         throw invalidArgument("selector must be 1–500 characters with no surrounding whitespace");
     }
     return selector;
+}
+
+function cdpResultObject(reply: ExchangeResult, method: string): Record<string, unknown> {
+    if (reply.kind !== "text" || reply.text === undefined) throw invalidResponse();
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(reply.text);
+    } catch (cause) {
+        throw invalidResponse();
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw invalidResponse();
+    }
+    const envelope = parsed as Record<string, unknown>;
+    if (envelope.id !== 1) throw invalidResponse();
+    const error = envelope.error;
+    if (error !== undefined && error !== null) {
+        if (typeof error !== "object" || Array.isArray(error)) throw invalidResponse();
+        const errObj = error as Record<string, unknown>;
+        const code = errObj.code;
+        if (typeof code !== "number" || !Number.isFinite(code)) throw invalidResponse();
+        throw new BrowserbaseError("cdp_error", "Browserbase CDP " + method + " failed (code " + code.toString() + ")");
+    }
+    const result = envelope.result;
+    if (result === null || result === undefined || typeof result !== "object" || Array.isArray(result)) {
+        throw invalidResponse();
+    }
+    return result as Record<string, unknown>;
 }
 
 function schemaObject(schema: string): string {

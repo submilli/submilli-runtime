@@ -5,14 +5,16 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::{SinkExt as _, StreamExt as _};
 use http::header::{HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
@@ -28,8 +30,24 @@ use crate::stdlib::http::transport::Deadline;
 use crate::stdlib::http::{HttpTransportPolicy, NetworkPolicy, TransportPolicyError};
 use crate::stdlib::url::host_without_trailing_dots;
 
+/// Hard upper bound on cumulative inbound payload bytes (`max_bytes` / `ws_max_response_size`)
+/// for one `ws.exchange`. Fits well within `effects::MAX_OUTCOME_BYTES` (64 MiB) and
+/// 32-bit `isize::MAX`, bounding `tungstenite`'s per-frame `BytesMut::reserve` from a
+/// 10-byte RFC 6455 frame header so adversarial 64-bit lengths never panic or preallocate GiBs.
+pub const MAX_WS_RESPONSE_SIZE: u64 = 16 * 1024 * 1024;
+/// Maximum byte length of one RFC 9110 subprotocol token.
+pub(crate) const MAX_SUBPROTOCOL_BYTES: usize = 256;
+
 /// Maximum ping + pong control frames tolerated in one exchange before aborting.
 const MAX_CONTROL_FRAMES: u32 = 64;
+/// Maximum wire bytes allowed beyond the in-flight payload window (`2..=3 * req.max_bytes`)
+/// for the HTTP 101 upgrade response (capped at 64 KiB by `tungstenite`), RFC 6455
+/// frame headers, control frames, and one read-buffer chunk, bounding zero-payload
+/// continuation-frame floods without masking `WsError::TooLarge`.
+const WIRE_OVERHEAD_ALLOWANCE: u64 = 128 * 1024;
+/// Socket read chunk size passed to `tungstenite`, keeping each synchronous
+/// frame-decode batch small while saving per-exchange buffer memory.
+const WS_READ_BUFFER_BYTES: usize = 16 * 1024;
 /// Upper bound on sending the graceful close frame after a reply has matched.
 const CLOSE_FLUSH_CAP: Duration = Duration::from_millis(250);
 /// Per-address TCP connect slice when trying multiple resolved addresses so a
@@ -37,16 +55,11 @@ const CLOSE_FLUSH_CAP: Duration = Duration::from_millis(250);
 const PER_ADDR_CONNECT_CAP: Duration = Duration::from_secs(5);
 
 /// Headers managed by the WebSocket handshake or HTTP/1.1 framing that caller
-/// code must not override.
+/// code must not override (in addition to the entire `sec-websocket-*` prefix).
 const RESERVED_HEADERS: &[&str] = &[
     "host",
     "upgrade",
     "connection",
-    "sec-websocket-key",
-    "sec-websocket-version",
-    "sec-websocket-accept",
-    "sec-websocket-extensions",
-    "sec-websocket-protocol",
     "content-length",
     "transfer-encoding",
     "te",
@@ -109,50 +122,6 @@ impl MatchScalar {
             _ => false,
         }
     }
-}
-
-fn numbers_equal(expected: f64, actual: &serde_json::Number) -> bool {
-    if !expected.is_finite() {
-        return false;
-    }
-    // Preserve exact integer comparison when `actual` is an integer whose magnitude
-    // exceeds f64's 2^53 exact integer range.
-    if let Some(i) = actual.as_i64() {
-        if expected.fract() != 0.0 {
-            return false;
-        }
-        // `expected` is finite and integral; compare exact integer values when in i64 range.
-        if (-9_007_199_254_740_992.0..=9_007_199_254_740_992.0).contains(&expected) {
-            return (expected as i64) == i;
-        }
-        // Beyond 2^53, check exactness: convert `i` to f64 and verify round-trip back to `i`.
-        let as_f64 = i as f64;
-        return as_f64 == expected && (as_f64 as i128) == i128::from(i);
-    }
-    if let Some(u) = actual.as_u64() {
-        if expected < 0.0 || expected.fract() != 0.0 {
-            return false;
-        }
-        if expected <= 9_007_199_254_740_992.0 {
-            return (expected as u64) == u;
-        }
-        let as_f64 = u as f64;
-        return as_f64 == expected && (as_f64 as u128) == u128::from(u);
-    }
-    actual.as_f64().is_some_and(|f| f == expected)
-}
-
-pub(crate) fn matches_json_object(
-    matcher: &BTreeMap<String, MatchScalar>,
-    value: &serde_json::Value,
-) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
-    };
-    matcher.iter().all(|(key, expected)| {
-        obj.get(key)
-            .is_some_and(|actual| expected.matches_json(actual))
-    })
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -291,15 +260,15 @@ impl std::error::Error for WsError {}
 ///    as [`WsError::EgressDenied`] so the host records an `egress_guard` audit event.
 /// 3. **No redirects:** Refuse HTTP `3xx` upgrade responses (returning
 ///    [`WsError::HandshakeStatus`]) rather than following `Location`.
-/// 4. **Strict bounds:** Reject `req.timeout_ms == 0` or `req.max_bytes == 0` with
-///    [`WsError::RangeError`], bound the entire exchange (DNS, TCP, TLS, handshake,
-///    sends, reads, and close) by `req.timeout_ms`, enforce cumulative inbound bytes
-///    `<= req.max_bytes`, and inspect at most `req.max_frames` inbound data frames
-///    when `req.match_json` is set.
-/// 5. **Fuel accounting:** Record every inbound data frame byte via
-///    [`WsProgress::record_inbound`] and every UTF-8 text frame inspected against
-///    `req.match_json` via [`WsProgress::record_json_inspected`] on **both** `Ok`
-///    and `Err` paths so post-effect fuel settlement charges all work performed.
+/// 4. **Strict bounds:** Reject `req.timeout_ms == 0`, `req.max_bytes == 0`, or
+///    `req.max_bytes > MAX_WS_RESPONSE_SIZE` with [`WsError::RangeError`], bound the
+///    entire exchange (DNS, TCP, TLS, handshake, sends, reads, and close) by
+///    `req.timeout_ms`, enforce cumulative inbound bytes `<= req.max_bytes`, and
+///    inspect at most `req.max_frames` inbound data frames when `req.match_json` is set.
+/// 5. **Fuel accounting:** Record inbound bytes read via [`WsProgress::record_inbound`]
+///    and every UTF-8 text frame inspected against `req.match_json` via
+///    [`WsProgress::record_json_inspected`] on **both** `Ok` and `Err` paths so
+///    post-effect fuel settlement charges all work performed.
 /// 6. **Error scrubbing & fatality:** Never echo URLs, query strings, headers, or
 ///    peer close reasons into [`WsError`] messages. Return [`WsError::Internal`]
 ///    only for fatal host/configuration errors (never for catchable network/peer
@@ -310,6 +279,204 @@ pub trait WsClient: Send + Sync {
     /// receive the first (or `req.match_json`-matching) reply frame, best-effort
     /// close, and update `progress` with inbound/JSON-inspected byte counts.
     async fn exchange(&self, req: &WsRequest, progress: &WsProgress) -> Result<WsOutcome, WsError>;
+}
+
+/// Default [`WsClient`] backed by `tokio-tungstenite` + `tokio-rustls`, enforcing
+/// [`NetworkPolicy`] DNS pinning and [`HttpTransportPolicy`] scheme checks.
+pub struct TungsteniteWsClient {
+    policy: Arc<NetworkPolicy>,
+    custom_tls_config: Option<Arc<rustls::ClientConfig>>,
+    #[cfg(test)]
+    allow_insecure_ws_for_test: bool,
+}
+
+impl TungsteniteWsClient {
+    pub fn new(policy: Arc<NetworkPolicy>) -> Self {
+        Self {
+            policy,
+            custom_tls_config: None,
+            #[cfg(test)]
+            allow_insecure_ws_for_test: false,
+        }
+    }
+
+    /// Override the TLS client configuration (for example, to trust custom root CAs).
+    #[must_use]
+    pub fn with_tls_config(mut self, config: Arc<rustls::ClientConfig>) -> Self {
+        self.custom_tls_config = Some(config);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allow_insecure_ws(mut self) -> Self {
+        self.allow_insecure_ws_for_test = true;
+        self
+    }
+}
+
+#[async_trait::async_trait]
+impl WsClient for TungsteniteWsClient {
+    async fn exchange(&self, req: &WsRequest, progress: &WsProgress) -> Result<WsOutcome, WsError> {
+        if req.timeout_ms == 0 {
+            return Err(WsError::RangeError(
+                "ws.exchange: timeoutMs must be at least 1 ms".into(),
+            ));
+        }
+        if req.max_bytes == 0 {
+            return Err(WsError::RangeError(
+                "ws.exchange: maxBytes must be at least 1 byte".into(),
+            ));
+        }
+        if req.max_bytes > MAX_WS_RESPONSE_SIZE {
+            return Err(WsError::RangeError(format!(
+                "ws.exchange: maxBytes must not exceed {MAX_WS_RESPONSE_SIZE} bytes"
+            )));
+        }
+        let url = validate_ws_url(&req.url)?;
+        self.check_scheme_policy(&url, req.transport_policy.as_deref())?;
+        validate_headers(&req.headers)?;
+        validate_subprotocols(&req.subprotocols)?;
+
+        let deadline = Deadline::new(req.timeout_ms);
+        let addrs = self.resolve_addrs(&url, &deadline).await?;
+        let tcp = self.connect_tcp(&addrs, &deadline).await?;
+        let client_req = build_client_request(&url, &req.headers, &req.subprotocols)?;
+
+        if url.scheme() == "wss" {
+            let tls_config = self.tls_config()?;
+            let server_name = server_name_for(&url)?;
+            let connector = TlsConnector::from(tls_config);
+            let tls_stream = with_deadline(&deadline, connector.connect(server_name, tcp))
+                .await?
+                .map_err(|_| WsError::Network("WebSocket TLS handshake failed".into()))?;
+            run_ws_session(tls_stream, client_req, req, &deadline, progress).await
+        } else {
+            run_ws_session(tcp, client_req, req, &deadline, progress).await
+        }
+    }
+}
+
+impl TungsteniteWsClient {
+    fn tls_config(&self) -> Result<Arc<rustls::ClientConfig>, WsError> {
+        if let Some(config) = &self.custom_tls_config {
+            return Ok(Arc::clone(config));
+        }
+        default_tls_config()
+    }
+
+    fn check_scheme_policy(
+        &self,
+        url: &Url,
+        transport_policy: Option<&HttpTransportPolicy>,
+    ) -> Result<(), WsError> {
+        if let Some(policy) = transport_policy {
+            return policy.check_ws_destination(url).map_err(WsError::Policy);
+        }
+        if url.scheme() == "wss" {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if self.allow_insecure_ws_for_test {
+            return Ok(());
+        }
+        Err(WsError::Policy(TransportPolicyError::BlueprintRequiresWss))
+    }
+
+    async fn resolve_addrs(
+        &self,
+        url: &Url,
+        deadline: &Deadline,
+    ) -> Result<Vec<SocketAddr>, WsError> {
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| WsError::TypeError("ws.exchange: URL has no port".into()))?;
+        self.policy
+            .check_literal_host(url.as_str())
+            .map_err(WsError::EgressDenied)?;
+        match url.host() {
+            Some(Host::Ipv4(ip)) => Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)]),
+            Some(Host::Ipv6(ip)) => Ok(vec![SocketAddr::new(IpAddr::V6(ip), port)]),
+            Some(Host::Domain(domain)) => {
+                let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
+                let resolved =
+                    tokio::time::timeout(remaining, self.policy.resolve_permitted(domain))
+                        .await
+                        .map_err(|_| WsError::Timeout)?
+                        .map_err(|failure| match failure {
+                            ResolveFailure::Blocked(msg) => WsError::EgressDenied(msg),
+                            ResolveFailure::Lookup(_) => {
+                                WsError::Network("DNS resolution failed".into())
+                            }
+                        })?;
+                let addrs: Vec<SocketAddr> = resolved
+                    .into_iter()
+                    .map(|addr| SocketAddr::new(addr.ip(), port))
+                    .collect();
+                Ok(interleave_address_families(addrs))
+            }
+            None => Err(WsError::TypeError(
+                "ws.exchange: url must include a host".into(),
+            )),
+        }
+    }
+
+    async fn connect_tcp(
+        &self,
+        addrs: &[SocketAddr],
+        deadline: &Deadline,
+    ) -> Result<TcpStream, WsError> {
+        if addrs.is_empty() {
+            return Err(WsError::Network("no addresses available to connect".into()));
+        }
+        let multi = addrs.len() > 1;
+        let mut saw_timeout = false;
+        for &addr in addrs {
+            let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
+            let slice = if multi {
+                remaining.min(PER_ADDR_CONNECT_CAP)
+            } else {
+                remaining
+            };
+            match tokio::time::timeout(slice, TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => {
+                    let _ = stream.set_nodelay(true);
+                    return Ok(stream);
+                }
+                Ok(Err(_)) => continue,
+                Err(_) => {
+                    saw_timeout = true;
+                    if deadline.remaining_duration().is_none() {
+                        return Err(WsError::Timeout);
+                    }
+                }
+            }
+        }
+        if saw_timeout {
+            Err(WsError::Timeout)
+        } else {
+            Err(WsError::Network("TCP connection failed".into()))
+        }
+    }
+}
+
+static DEFAULT_TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+
+fn default_tls_config() -> Result<Arc<rustls::ClientConfig>, WsError> {
+    DEFAULT_TLS_CONFIG
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .map_err(|error| error.to_string())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            Ok(Arc::new(config))
+        })
+        .clone()
+        .map_err(WsError::Internal)
 }
 
 /// Strictly validate a raw WebSocket URL before parsing and canonicalize it.
@@ -414,7 +581,7 @@ pub(crate) fn validate_headers(headers: &[(String, String)]) -> Result<(), WsErr
         let header_name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| WsError::TypeError("ws.exchange: invalid handshake header name".into()))?;
         let lower = header_name.as_str();
-        if RESERVED_HEADERS.contains(&lower) {
+        if RESERVED_HEADERS.contains(&lower) || lower.starts_with("sec-websocket-") {
             return Err(WsError::TypeError(format!(
                 "ws.exchange: header '{lower}' is reserved for the WebSocket handshake"
             )));
@@ -432,9 +599,6 @@ pub(crate) fn validate_headers(headers: &[(String, String)]) -> Result<(), WsErr
     }
     Ok(())
 }
-
-/// Maximum byte length of one RFC 9110 subprotocol token.
-pub(crate) const MAX_SUBPROTOCOL_BYTES: usize = 256;
 
 /// Validate subprotocols: unique non-empty RFC 9110 `tchar` tokens, <= [`MAX_SUBPROTOCOL_BYTES`] bytes each.
 pub(crate) fn validate_subprotocols(subprotocols: &[String]) -> Result<(), WsError> {
@@ -481,159 +645,173 @@ fn is_tchar(byte: u8) -> bool {
         )
 }
 
-static DEFAULT_TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+pub(crate) fn matches_json_object(
+    matcher: &BTreeMap<String, MatchScalar>,
+    value: &serde_json::Value,
+) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    matcher.iter().all(|(key, expected)| {
+        obj.get(key)
+            .is_some_and(|actual| expected.matches_json(actual))
+    })
+}
 
-fn default_tls_config() -> Result<Arc<rustls::ClientConfig>, WsError> {
-    DEFAULT_TLS_CONFIG
-        .get_or_init(|| {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .map_err(|error| error.to_string())?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-            Ok(Arc::new(config))
+fn numbers_equal(expected: f64, actual: &serde_json::Number) -> bool {
+    if !expected.is_finite() {
+        return false;
+    }
+    // Preserve exact integer comparison when `actual` is an integer whose magnitude
+    // exceeds f64's 2^53 exact integer range.
+    if let Some(i) = actual.as_i64() {
+        if expected.fract() != 0.0 {
+            return false;
+        }
+        // `expected` is finite and integral; compare exact integer values when in i64 range.
+        if (-9_007_199_254_740_992.0..=9_007_199_254_740_992.0).contains(&expected) {
+            return (expected as i64) == i;
+        }
+        // Beyond 2^53, check exactness: convert `i` to f64 and verify round-trip back to `i`.
+        let as_f64 = i as f64;
+        return as_f64 == expected && (as_f64 as i128) == i128::from(i);
+    }
+    if let Some(u) = actual.as_u64() {
+        if expected < 0.0 || expected.fract() != 0.0 {
+            return false;
+        }
+        if expected <= 9_007_199_254_740_992.0 {
+            return (expected as u64) == u;
+        }
+        let as_f64 = u as f64;
+        return as_f64 == expected && (as_f64 as u128) == u128::from(u);
+    }
+    actual.as_f64().is_some_and(|f| f == expected)
+}
+
+async fn run_ws_session<S>(
+    stream: S,
+    client_req: http::Request<()>,
+    req: &WsRequest,
+    deadline: &Deadline,
+    progress: &WsProgress,
+) -> Result<WsOutcome, WsError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let exceeded_wire_ceiling = AtomicBool::new(false);
+    // Legitimate payload read before `IncompleteMessage` or `receive_reply` can
+    // return `WsError::TooLarge` spans up to `req.max_bytes` across previously
+    // skipped `matchJson` frames plus up to `2 * req.max_bytes` while `tungstenite`
+    // reads the frame that tips a fragmented message or exchange over `req.max_bytes`.
+    let payload_window = if req.match_json.is_some() { 3 } else { 2 };
+    let wire_ceiling = req
+        .max_bytes
+        .saturating_mul(payload_window)
+        .saturating_add(WIRE_OVERHEAD_ALLOWANCE);
+    let stream = BoundedWireStream {
+        inner: stream,
+        progress,
+        wire_read: 0,
+        wire_ceiling,
+        exceeded_ceiling: &exceeded_wire_ceiling,
+    };
+
+    let max_bytes_usize = usize::try_from(req.max_bytes).map_err(|_| {
+        WsError::RangeError(format!(
+            "ws.exchange: maxBytes must not exceed {MAX_WS_RESPONSE_SIZE} bytes"
+        ))
+    })?;
+    let config = WebSocketConfig::default()
+        .read_buffer_size(WS_READ_BUFFER_BYTES)
+        .max_message_size(Some(max_bytes_usize))
+        .max_frame_size(Some(max_bytes_usize))
+        .accept_unmasked_frames(false);
+
+    let outcome = async {
+        let (mut ws, response) = with_deadline(
+            deadline,
+            tokio_tungstenite::client_async_with_config(client_req, stream, Some(config)),
+        )
+        .await?
+        .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
+
+        let subprotocol = validate_handshake_response(&response, &req.subprotocols)?;
+        send_messages(&mut ws, &req.messages, deadline, req.max_bytes).await?;
+        let (kind, payload, skipped_frames) =
+            receive_reply(&mut ws, req, deadline, progress).await?;
+        send_graceful_close(&mut ws, deadline).await;
+
+        Ok(WsOutcome {
+            kind,
+            payload,
+            subprotocol,
+            skipped_frames,
         })
-        .clone()
-        .map_err(WsError::Internal)
+    }
+    .await;
+
+    if exceeded_wire_ceiling.load(Ordering::Relaxed) && outcome.is_err() {
+        return Err(WsError::Protocol(
+            "WebSocket peer exceeded wire framing limit".into(),
+        ));
+    }
+    outcome
 }
 
-/// Default [`WsClient`] backed by `tokio-tungstenite` + `tokio-rustls`, enforcing
-/// [`NetworkPolicy`] DNS pinning and [`HttpTransportPolicy`] scheme checks.
-pub struct TungsteniteWsClient {
-    policy: Arc<NetworkPolicy>,
-    #[cfg(test)]
-    allow_insecure_ws_for_test: bool,
-    #[cfg(test)]
-    custom_tls_config: Option<Arc<rustls::ClientConfig>>,
+/// Counts every inbound wire byte into [`WsProgress`] and aborts once cumulative
+/// wire bytes exceed `wire_ceiling` (`2..=3 * req.max_bytes + WIRE_OVERHEAD_ALLOWANCE`),
+/// closing zero-payload continuation-frame floods while settling `fuel::IO` on
+/// malformed or oversize frames without masking `WsError::TooLarge`.
+struct BoundedWireStream<'a, S> {
+    inner: S,
+    progress: &'a WsProgress,
+    wire_read: u64,
+    wire_ceiling: u64,
+    exceeded_ceiling: &'a AtomicBool,
 }
 
-impl TungsteniteWsClient {
-    pub fn new(policy: Arc<NetworkPolicy>) -> Self {
-        Self {
-            policy,
-            #[cfg(test)]
-            allow_insecure_ws_for_test: false,
-            #[cfg(test)]
-            custom_tls_config: None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn allow_insecure_ws(mut self) -> Self {
-        self.allow_insecure_ws_for_test = true;
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_tls_config(mut self, config: Arc<rustls::ClientConfig>) -> Self {
-        self.custom_tls_config = Some(config);
-        self
-    }
-
-    fn tls_config(&self) -> Result<Arc<rustls::ClientConfig>, WsError> {
-        #[cfg(test)]
-        if let Some(config) = &self.custom_tls_config {
-            return Ok(Arc::clone(config));
-        }
-        default_tls_config()
-    }
-
-    fn check_scheme_policy(
-        &self,
-        url: &Url,
-        transport_policy: Option<&HttpTransportPolicy>,
-    ) -> Result<(), WsError> {
-        if let Some(policy) = transport_policy {
-            return policy.check_ws_destination(url).map_err(WsError::Policy);
-        }
-        if url.scheme() == "wss" {
-            return Ok(());
-        }
-        #[cfg(test)]
-        if self.allow_insecure_ws_for_test {
-            return Ok(());
-        }
-        Err(WsError::Policy(TransportPolicyError::BlueprintRequiresWss))
-    }
-
-    async fn resolve_addrs(
-        &self,
-        url: &Url,
-        deadline: &Deadline,
-    ) -> Result<Vec<SocketAddr>, WsError> {
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| WsError::TypeError("ws.exchange: URL has no port".into()))?;
-        self.policy
-            .check_literal_host(url.as_str())
-            .map_err(WsError::EgressDenied)?;
-        match url.host() {
-            Some(Host::Ipv4(ip)) => Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)]),
-            Some(Host::Ipv6(ip)) => Ok(vec![SocketAddr::new(IpAddr::V6(ip), port)]),
-            Some(Host::Domain(domain)) => {
-                let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-                let resolved =
-                    tokio::time::timeout(remaining, self.policy.resolve_permitted(domain))
-                        .await
-                        .map_err(|_| WsError::Timeout)?
-                        .map_err(|failure| match failure {
-                            ResolveFailure::Blocked(msg) => WsError::EgressDenied(msg),
-                            ResolveFailure::Lookup(_) => {
-                                WsError::Network("DNS resolution failed".into())
-                            }
-                        })?;
-                let addrs: Vec<SocketAddr> = resolved
-                    .into_iter()
-                    .map(|addr| SocketAddr::new(addr.ip(), port))
-                    .collect();
-                Ok(interleave_address_families(addrs))
-            }
-            None => Err(WsError::TypeError(
-                "ws.exchange: url must include a host".into(),
-            )),
-        }
-    }
-
-    async fn connect_tcp(
-        &self,
-        addrs: &[SocketAddr],
-        deadline: &Deadline,
-    ) -> Result<TcpStream, WsError> {
-        if addrs.is_empty() {
-            return Err(WsError::Network("no addresses available to connect".into()));
-        }
-        let multi = addrs.len() > 1;
-        let mut saw_timeout = false;
-        for &addr in addrs {
-            let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-            let slice = if multi {
-                remaining.min(PER_ADDR_CONNECT_CAP)
-            } else {
-                remaining
-            };
-            match tokio::time::timeout(slice, TcpStream::connect(addr)).await {
-                Ok(Ok(stream)) => {
-                    let _ = stream.set_nodelay(true);
-                    return Ok(stream);
-                }
-                Ok(Err(_)) => continue,
-                Err(_) => {
-                    saw_timeout = true;
-                    if deadline.remaining_duration().is_none() {
-                        return Err(WsError::Timeout);
-                    }
+impl<S: AsyncRead + Unpin> AsyncRead for BoundedWireStream<'_, S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &poll {
+            let delta = buf.filled().len().saturating_sub(before) as u64;
+            if delta > 0 {
+                self.progress.record_inbound(delta);
+                self.wire_read = self.wire_read.saturating_add(delta);
+                if self.wire_read > self.wire_ceiling {
+                    self.exceeded_ceiling.store(true, Ordering::Relaxed);
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "WebSocket wire byte limit exceeded",
+                    )));
                 }
             }
         }
-        if saw_timeout {
-            Err(WsError::Timeout)
-        } else {
-            Err(WsError::Network("TCP connection failed".into()))
-        }
+        poll
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for BoundedWireStream<'_, S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -681,26 +859,6 @@ fn server_name_for(url: &Url) -> Result<ServerName<'static>, WsError> {
     }
 }
 
-fn normalized_host_header(url: &Url) -> Result<HeaderValue, WsError> {
-    let host_part = match url.host() {
-        Some(Host::Ipv6(ip)) => format!("[{ip}]"),
-        Some(Host::Ipv4(ip)) => ip.to_string(),
-        Some(Host::Domain(_)) => host_without_trailing_dots(url).to_string(),
-        None => {
-            return Err(WsError::TypeError(
-                "ws.exchange: url must include a host".into(),
-            ));
-        }
-    };
-    let default_port = if url.scheme() == "wss" { 443 } else { 80 };
-    let header_text = match url.port() {
-        Some(port) if port != default_port => format!("{host_part}:{port}"),
-        _ => host_part,
-    };
-    HeaderValue::from_str(&header_text)
-        .map_err(|_| WsError::TypeError("ws.exchange: invalid Host header".into()))
-}
-
 fn build_client_request(
     url: &Url,
     headers: &[(String, String)],
@@ -731,6 +889,26 @@ fn build_client_request(
             .insert(http::header::SEC_WEBSOCKET_PROTOCOL, header_value);
     }
     Ok(client_req)
+}
+
+fn normalized_host_header(url: &Url) -> Result<HeaderValue, WsError> {
+    let host_part = match url.host() {
+        Some(Host::Ipv6(ip)) => format!("[{ip}]"),
+        Some(Host::Ipv4(ip)) => ip.to_string(),
+        Some(Host::Domain(_)) => host_without_trailing_dots(url).to_string(),
+        None => {
+            return Err(WsError::TypeError(
+                "ws.exchange: url must include a host".into(),
+            ));
+        }
+    };
+    let default_port = if url.scheme() == "wss" { 443 } else { 80 };
+    let header_text = match url.port() {
+        Some(port) if port != default_port => format!("{host_part}:{port}"),
+        _ => host_part,
+    };
+    HeaderValue::from_str(&header_text)
+        .map_err(|_| WsError::TypeError("ws.exchange: invalid Host header".into()))
 }
 
 /// Validate RFC 6455 §4.1 server upgrade headers (`Sec-WebSocket-Extensions` and
@@ -781,46 +959,6 @@ fn validate_handshake_response(
         ));
     }
     Ok(Some(negotiated.to_string()))
-}
-
-fn map_tungstenite_error(error: tungstenite::Error, max_bytes: u64) -> WsError {
-    match error {
-        tungstenite::Error::Http(response) => WsError::HandshakeStatus(response.status().as_u16()),
-        tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. }) => {
-            WsError::TooLarge { limit: max_bytes }
-        }
-        tungstenite::Error::Capacity(CapacityError::TooManyHeaders) => {
-            WsError::Protocol("WebSocket handshake returned too many headers".into())
-        }
-        tungstenite::Error::AttackAttempt => {
-            WsError::Protocol("WebSocket handshake response exceeded safety bounds".into())
-        }
-        tungstenite::Error::Protocol(_) => WsError::Protocol("WebSocket protocol error".into()),
-        tungstenite::Error::Utf8(_) => {
-            WsError::Protocol("WebSocket text frame was not valid UTF-8".into())
-        }
-        tungstenite::Error::Url(_) | tungstenite::Error::HttpFormat(_) => {
-            WsError::TypeError("ws.exchange: invalid WebSocket request".into())
-        }
-        tungstenite::Error::AlreadyClosed | tungstenite::Error::ConnectionClosed => {
-            WsError::ClosedBeforeReply { code: None }
-        }
-        tungstenite::Error::Io(_) => WsError::Network("WebSocket I/O error".into()),
-        tungstenite::Error::Tls(_) => WsError::Network("WebSocket TLS error".into()),
-        tungstenite::Error::WriteBufferFull(_) => {
-            WsError::Network("WebSocket write buffer full".into())
-        }
-    }
-}
-
-async fn with_deadline<F, T>(deadline: &Deadline, fut: F) -> Result<T, WsError>
-where
-    F: std::future::Future<Output = T>,
-{
-    let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
-    tokio::time::timeout(remaining, fut)
-        .await
-        .map_err(|_| WsError::Timeout)
 }
 
 async fn send_messages<S>(
@@ -896,7 +1034,6 @@ where
             Message::Frame(_) => {}
             Message::Text(text) => {
                 let len = text.len() as u64;
-                progress.record_inbound(len);
                 total_inbound = total_inbound.saturating_add(len);
                 if total_inbound > req.max_bytes {
                     return Err(WsError::TooLarge {
@@ -929,7 +1066,6 @@ where
             }
             Message::Binary(bytes) => {
                 let len = bytes.len() as u64;
-                progress.record_inbound(len);
                 total_inbound = total_inbound.saturating_add(len);
                 if total_inbound > req.max_bytes {
                     return Err(WsError::TooLarge {
@@ -966,75 +1102,42 @@ where
     }
 }
 
-async fn run_ws_session<S>(
-    stream: S,
-    client_req: http::Request<()>,
-    req: &WsRequest,
-    deadline: &Deadline,
-    progress: &WsProgress,
-) -> Result<WsOutcome, WsError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let max_bytes_usize = usize::try_from(req.max_bytes).unwrap_or(usize::MAX);
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(max_bytes_usize))
-        .max_frame_size(Some(max_bytes_usize))
-        .accept_unmasked_frames(false);
-
-    let (mut ws, response) = with_deadline(
-        deadline,
-        tokio_tungstenite::client_async_with_config(client_req, stream, Some(config)),
-    )
-    .await?
-    .map_err(|err| map_tungstenite_error(err, req.max_bytes))?;
-
-    let subprotocol = validate_handshake_response(&response, &req.subprotocols)?;
-    send_messages(&mut ws, &req.messages, deadline, req.max_bytes).await?;
-    let (kind, payload, skipped_frames) = receive_reply(&mut ws, req, deadline, progress).await?;
-    send_graceful_close(&mut ws, deadline).await;
-
-    Ok(WsOutcome {
-        kind,
-        payload,
-        subprotocol,
-        skipped_frames,
-    })
-}
-
-#[async_trait::async_trait]
-impl WsClient for TungsteniteWsClient {
-    async fn exchange(&self, req: &WsRequest, progress: &WsProgress) -> Result<WsOutcome, WsError> {
-        if req.timeout_ms == 0 {
-            return Err(WsError::RangeError(
-                "ws.exchange: timeoutMs must be at least 1 ms".into(),
-            ));
+fn map_tungstenite_error(error: tungstenite::Error, max_bytes: u64) -> WsError {
+    match error {
+        tungstenite::Error::Http(response) => WsError::HandshakeStatus(response.status().as_u16()),
+        tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. }) => {
+            WsError::TooLarge { limit: max_bytes }
         }
-        if req.max_bytes == 0 {
-            return Err(WsError::RangeError(
-                "ws.exchange: maxBytes must be at least 1 byte".into(),
-            ));
+        tungstenite::Error::Capacity(CapacityError::TooManyHeaders) => {
+            WsError::Protocol("WebSocket handshake returned too many headers".into())
         }
-        let url = validate_ws_url(&req.url)?;
-        self.check_scheme_policy(&url, req.transport_policy.as_deref())?;
-        validate_headers(&req.headers)?;
-        validate_subprotocols(&req.subprotocols)?;
-
-        let deadline = Deadline::new(req.timeout_ms);
-        let addrs = self.resolve_addrs(&url, &deadline).await?;
-        let tcp = self.connect_tcp(&addrs, &deadline).await?;
-        let client_req = build_client_request(&url, &req.headers, &req.subprotocols)?;
-
-        if url.scheme() == "wss" {
-            let tls_config = self.tls_config()?;
-            let server_name = server_name_for(&url)?;
-            let connector = TlsConnector::from(tls_config);
-            let tls_stream = with_deadline(&deadline, connector.connect(server_name, tcp))
-                .await?
-                .map_err(|_| WsError::Network("WebSocket TLS handshake failed".into()))?;
-            run_ws_session(tls_stream, client_req, req, &deadline, progress).await
-        } else {
-            run_ws_session(tcp, client_req, req, &deadline, progress).await
+        tungstenite::Error::AttackAttempt => {
+            WsError::Protocol("WebSocket handshake response exceeded safety bounds".into())
+        }
+        tungstenite::Error::Protocol(_) => WsError::Protocol("WebSocket protocol error".into()),
+        tungstenite::Error::Utf8(_) => {
+            WsError::Protocol("WebSocket text frame was not valid UTF-8".into())
+        }
+        tungstenite::Error::Url(_) | tungstenite::Error::HttpFormat(_) => {
+            WsError::TypeError("ws.exchange: invalid WebSocket request".into())
+        }
+        tungstenite::Error::AlreadyClosed | tungstenite::Error::ConnectionClosed => {
+            WsError::ClosedBeforeReply { code: None }
+        }
+        tungstenite::Error::Io(_) => WsError::Network("WebSocket I/O error".into()),
+        tungstenite::Error::Tls(_) => WsError::Network("WebSocket TLS error".into()),
+        tungstenite::Error::WriteBufferFull(_) => {
+            WsError::Network("WebSocket write buffer full".into())
         }
     }
+}
+
+async fn with_deadline<F, T>(deadline: &Deadline, fut: F) -> Result<T, WsError>
+where
+    F: std::future::Future<Output = T>,
+{
+    let remaining = deadline.remaining_duration().ok_or(WsError::Timeout)?;
+    tokio::time::timeout(remaining, fut)
+        .await
+        .map_err(|_| WsError::Timeout)
 }

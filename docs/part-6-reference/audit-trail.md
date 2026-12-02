@@ -10,7 +10,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "6dcf34c0055e61aa8e18d5690d4ff825fa304f871cb56440ca73528f06e48293"
+  contentHash: "ddf0e73bedcb7c374e303f45a3638504dba5a7c6e18351c24ffbb15c59df56b1"
   confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
@@ -82,7 +82,8 @@ and only when their value is text, a number, or a boolean: `host`, `path`, `url_
 `vfs_path`, `from`, `to`, `method`, `tool`, `tool_name`, `name`,
 `secret`, `model`, `key`, `prefix`, `body_size`, `timeout_ms`,
 `max_bytes`, `overwrite`, `decompress`, `prompt_count`, `op`, `length`,
-`recursive`, `remote`, `remoteName`, `branch`, and `transport`.
+`recursive`, `remote`, `remoteName`, `branch`, `transport`, `protocol`,
+`message_count`, and `payload_bytes`.
 
 This refused `pied-piper.example/credits.apply` call came from a Package run with
 `check("pied-piper.example/credits.apply", { customerId: "pied_piper", amount: 42,

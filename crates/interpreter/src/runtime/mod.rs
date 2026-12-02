@@ -338,6 +338,7 @@ pub const DEFAULT_HTTP_MAX_DOWNLOAD_SIZE: u64 = 500 * 1024 * 1024;
 
 pub const DEFAULT_WS_MAX_RESPONSE_SIZE: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_WS_MAX_TIMEOUT_MS: u64 = 60_000;
+pub use crate::stdlib::ws::MAX_WS_RESPONSE_SIZE;
 
 #[derive(Clone, Copy)]
 pub struct LinkedPackageModule<'a> {
@@ -355,6 +356,8 @@ impl StoreData {
         let mut data = Self::with_vfs_and_cap(run_id, vfs, config.max_store_bytes);
         data.http_max_response_size = config.http_max_response_size;
         data.http_max_download_size = config.http_max_download_size;
+        data.ws_max_response_size = config.ws_max_response_size;
+        data.ws_max_timeout_ms = config.ws_max_timeout_ms;
         data
     }
 
@@ -579,6 +582,8 @@ pub struct RuntimeConfig {
     pub max_store_bytes: u64,
     pub http_max_response_size: u64,
     pub http_max_download_size: u64,
+    pub ws_max_response_size: u64,
+    pub ws_max_timeout_ms: u64,
     pub timeout: Option<Duration>,
     pub async_yield_fuel: Option<u64>,
 }
@@ -599,6 +604,8 @@ impl Default for RuntimeConfig {
             max_store_bytes: DEFAULT_MAX_STORE_BYTES,
             http_max_response_size: DEFAULT_HTTP_MAX_RESPONSE_SIZE,
             http_max_download_size: DEFAULT_HTTP_MAX_DOWNLOAD_SIZE,
+            ws_max_response_size: DEFAULT_WS_MAX_RESPONSE_SIZE,
+            ws_max_timeout_ms: DEFAULT_WS_MAX_TIMEOUT_MS,
             timeout: None,
             // 10K fuel ≈ ~10K wasm instructions. At the default fuel budget a
             // CPU-bound full-budget call yields thousands of times before

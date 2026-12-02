@@ -29,6 +29,7 @@ function main(): string {
     }
     deniedAt("browserbase.com/navigate", "main", () => { new StagehandSession("sess_1").goto("https://example.com/secret"); });
     deniedAt("browserbase.com/navigate", "main", () => { new StagehandSession("sess_1").openTab("https://example.com/secret"); });
+    deniedAt("browserbase.com/navigate", "main", () => { new StagehandSession("sess_1").openTab("https://evil.test/", { timeoutMs: 0 }); });
     deniedAt("browserbase.com/stagehand.start", "main", () => { StagehandSession.open({ proxies: true }); });
     deniedAt("browserbase.com/stagehand.start", "main", () => { StagehandSession.current({ proxies: true }); });
     reachesCredentialBoundary(() => { StagehandSession.open(); });

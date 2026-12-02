@@ -20,6 +20,7 @@ import {
     buildStartBody,
     checkedWsTimeout,
     copyAction,
+    mapWsHandshakeError,
     normalizeActJson,
     normalizeCloseTargetJson,
     normalizeCreateTargetJson,
@@ -28,6 +29,7 @@ import {
     normalizeExtractJson,
     normalizeObserveJson,
     normalizeStartJson,
+    resolveReplayArgs,
     stagehandStart,
 } from "../src/stagehand";
 
@@ -209,4 +211,31 @@ function main(): void {
     assert(normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"result":{}}', skippedFrames: 0 }) === true, "closeTarget empty object treated as true");
     expectCode("invalid_response", () => { normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"result":{"success":"yes"}}', skippedFrames: 0 }); });
     expectCode("cdp_error", () => { normalizeCloseTargetJson({ kind: "text", text: '{"id":1,"error":{"code":-32000,"message":"No target"}}', skippedFrames: 0 }); });
+
+    label("replay options overload and WebSocket HTTP handshake status mapping");
+    const rBag = resolveReplayArgs({ frameId: "TAB_2", timeoutMs: 5000 }, undefined);
+    assert(rBag.frameId === "TAB_2" && rBag.timeoutMs === 5000, "replay options bag");
+    const rBagFrameOnly = resolveReplayArgs({ frameId: "TAB_2" }, undefined);
+    assert(rBagFrameOnly.frameId === "TAB_2" && rBagFrameOnly.timeoutMs === undefined, "replay options frameId only");
+    const rPositional = resolveReplayArgs(3000, "TAB_2");
+    assert(rPositional.frameId === "TAB_2" && rPositional.timeoutMs === 3000, "replay positional args");
+    expectCode("invalid_argument", () => { resolveReplayArgs({ timeoutMs: 1000 }, "TAB_2"); });
+
+    const expectHttpStatus = (code: string, status: number, msg: string): void => {
+        const mapped = mapWsHandshakeError(new Error(msg));
+        assert(
+            mapped instanceof BrowserbaseError && mapped.code === code && mapped.status === status,
+            "expected " + code + " with status " + status.toString(),
+        );
+    };
+    expectHttpStatus("unauthorized", 401, "WebSocket handshake rejected with HTTP 401");
+    expectHttpStatus("quota_exceeded", 402, "WebSocket handshake rejected with HTTP 402");
+    expectHttpStatus("forbidden", 403, "WebSocket handshake rejected with HTTP 403");
+    expectHttpStatus("not_found", 404, "WebSocket handshake rejected with HTTP 404");
+    expectHttpStatus("rate_limited", 429, "WebSocket handshake rejected with HTTP 429");
+    const passthrough = mapWsHandshakeError(new Error("WebSocket exchange timed out"));
+    assert(
+        !(passthrough instanceof BrowserbaseError) && passthrough.message === "WebSocket exchange timed out",
+        "non-HTTP WebSocket errors return unchanged",
+    );
 }

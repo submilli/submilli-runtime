@@ -52,7 +52,7 @@ Call methods on that object:
   With a schema, the instruction can be omitted.
 - `observe(instruction?, options?)` takes natural language too, such as "find the checkout
   button", but only returns possible actions. It does not perform them. Pass an
-  action from `observe` to `replay(action, timeoutMs?, frameId?)` to run that selector with no model call.
+  action from `observe` to `replay(action, options?)` to run that selector with no model call.
 - `end()` closes the browser.
 
 Nothing here polls.

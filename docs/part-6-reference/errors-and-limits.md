@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "e3754ea839b706fa759e11abfb7aad5abc803cd782a8af4183cd5d374fad4e7e"
+  contentHash: "26d66dac6e70b5fa66c34f8010014ff32fb370e2db5a16d469c44877aa11e76a"
   confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
@@ -153,6 +153,20 @@ streams to a file, so its default and `maxBytes` ceiling sit at
 Blueprint can narrow it per call with a `max_bytes` filter on `http.download`
 or `fs.write`.
 
+### `submilli:ws`
+
+| Limit | Value | When passed |
+| --- | --- | --- |
+| URL length | 8,192 bytes | `RangeError` |
+| Outbound frames in one `ws.exchange` | 0 to 16 frames, up to 1,048,576 payload bytes | `RangeError` |
+| Handshake headers | Up to 64 headers and 65,536 bytes | `RangeError` |
+| Subprotocols | Up to 16 unique RFC 9110 tokens, 1 to 256 bytes each | `RangeError` or `TypeError` |
+| `matchJson` entries | 1 to 16 scalar properties, up to 4,096 bytes | `RangeError` or `TypeError` |
+| Cumulative inbound payload (`maxBytes`) | 1,048,576 bytes by default, up to 4,194,304 bytes | `RangeError` |
+| Inbound data frames inspected under `matchJson` (`maxFrames`) | 64 by default, up to 1,024 | `Error` |
+| Control frames (`Ping` and `Pong`) | 64 | `Error` |
+| An exchange (`timeoutMs`) | 15 seconds by default, up to 60 seconds | `TimeoutError` |
+
 ### `submilli:git`
 
 `submilli:git` works on a repository in place, so the repository's size
@@ -244,6 +258,7 @@ refused, and the session keeps what it held.
 | --- | --- |
 | An HTTP request | 30 seconds |
 | `http.download` | 60 seconds, or its `timeout` option |
+| `ws.exchange` | 15 seconds, or its `timeoutMs` option (up to 60 seconds) |
 | An MCP tool call | 60 seconds |
 | A Git operation | No fixed per-call timeout (stops on caller cancellation) |
 | A model call | 10 minutes |
@@ -261,7 +276,7 @@ The standard library throws these classes. Each extends `Error` and has
 | `MissingValueError` | A read finds no value and nothing checks it: an index out of range, a key a record doesn't have, a regex group that didn't take part, or `JSON.stringify` of a value with no JSON text | ``index 5 is out of range for `parts` (length 1); use `parts[5] ?? …` or `parts.at(5)` `` |
 | `TypeError` | An argument has the wrong form, or a service the call needs isn't present | ``http GET: the URL path "/a/../b" has the dot segment ".."; a URL parser removes a `.` segment, and a `..` segment with the segment before it, so build the path without them`` |
 | `SyntaxError` | JSON or a regular expression doesn't parse | `JSON.parse: EOF while parsing an object at line 1 column 1` |
-| `TimeoutError` | The harness did not answer an [application tool](/docs/reference/http-api#application-tools) call within the Blueprint's `tool_call_timeout` | `@tools.approve: the application did not answer in time` |
+| `TimeoutError` | A `ws.exchange` call exceeded its `timeoutMs` deadline, or the harness did not answer an [application tool](/docs/reference/http-api#application-tools) call within the Blueprint's `tool_call_timeout` | `@tools.approve: the application did not answer in time` |
 | `Error` | Any other failure: network errors, the outbound network block, an MCP tool error, a timed-out call, a program's own `throw new Error(…)` | `http GET: network error: error sending request: blocked by network policy: localhost resolves only to private/loopback IP space; allow-list it on the server with --allow-ip / --allow-localhost / --allow-private` |
 
 ### `PermissionDeniedError`
