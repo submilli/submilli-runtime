@@ -3851,6 +3851,55 @@ mod tests {
         assert!(!docs.contains("[[MapData]]"), "{docs}");
     }
 
+    /// SUB-2592: a built-in class's field named `[[Name]]` is a `private`
+    /// internal slot, the form `package_declaration::is_internal_slot` names,
+    /// so no front end shows it as part of the TypeScript surface.
+    #[test]
+    fn every_built_in_internal_slot_follows_the_contract_rule() {
+        use crate::package_declaration::{is_internal_slot, is_internal_slot_name};
+        let mut slots = Vec::new();
+        let packages = every_package()
+            .package_declarations()
+            .into_iter()
+            .chain([prelude_package_declaration()]);
+        for module in packages {
+            for symbol in module.types.values() {
+                let TypeKind::Class {
+                    fields,
+                    accessors,
+                    methods,
+                    ..
+                } = &symbol.kind
+                else {
+                    continue;
+                };
+                let owner = symbol.mangled_name.as_str();
+                assert!(crate::mangle::is_builtin_name(owner), "{owner}");
+                for (name, field) in fields {
+                    if name.starts_with("[[") || name.ends_with("]]") {
+                        assert!(
+                            is_internal_slot(owner, name, field),
+                            "{owner}.{name}: a slot-like field must be a private `[[Name]]`"
+                        );
+                        slots.push(format!("{}.{name}", symbol.name));
+                    }
+                }
+                for name in methods
+                    .keys()
+                    .map(String::as_str)
+                    .chain(accessors.iter().map(|accessor| accessor.name()))
+                {
+                    assert!(
+                        !is_internal_slot_name(name),
+                        "{owner}.{name}: a slot is a field"
+                    );
+                }
+            }
+        }
+        slots.sort();
+        assert_eq!(slots, ["Map.[[MapData]]", "Set.[[SetData]]"]);
+    }
+
     #[test]
     fn builtin_docs_folds_constructor_into_array() {
         let docs = builtin_docs("Array").expect("Array built-in");

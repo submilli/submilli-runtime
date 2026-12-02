@@ -1164,6 +1164,8 @@ pub enum TypeKind {
     /// A `class` declaration. Nominal (`Type::ClassRef` keys on the symbol's mangled name).
     /// Single inheritance via `extends`; `implements` is structural conformance only.
     /// Privacy is enforced at the access site (module-scoped), not by stripping here.
+    /// A built-in class's `private` field named `[[Name]]` is an internal slot,
+    /// never part of its TypeScript surface ([`is_internal_slot`]).
     /// Methods are always vtable-dispatched (overrides slot into the inherited index),
     /// so there is no per-class `dispatch` — unlike `Interface`, where the prelude opts
     /// into direct/static dispatch.
@@ -1483,13 +1485,29 @@ pub struct PropertySig {
 }
 
 /// Whether a field of the class `owner` (its mangled name) is a built-in
-/// class's internal slot (`[[MapData]]`): a prelude class's private field
-/// named as the specification names internal slots. No property lookup finds
-/// it and no rendering shows it.
+/// class's internal slot (`[[MapData]]`).
+///
+/// The rule, part of the [`TypeKind::Class`] contract: a `private` field named
+/// `[[Name]]` of a class Submilli declares (the prelude or a `submilli:`
+/// module, [`crate::mangle::is_builtin`]) is an internal slot, as the
+/// specification names them. An internal slot is never part of the class's
+/// TypeScript surface: no front end shows it (a `.d.ts` rendering leaves it
+/// out, so the class stays structural), and no script reads, writes or
+/// enumerates it.
+///
+/// The name alone does not make a slot: a script's or package's class may
+/// declare `private "[[x]]" = 1`, an ordinary private field TypeScript sees.
+/// A real `private` member of a built-in class, named as an identifier, also
+/// stays one.
 pub fn is_internal_slot(owner: &str, name: &str, field: &FieldSig) -> bool {
-    crate::mangle::is_prelude_name(owner)
+    crate::mangle::is_builtin_name(owner)
         && field.visibility == crate::Visibility::Private
-        && name.starts_with("[[")
+        && is_internal_slot_name(name)
+}
+
+/// Whether `name` has an internal slot's form, `[[Name]]`.
+pub fn is_internal_slot_name(name: &str) -> bool {
+    name.len() > 4 && name.starts_with("[[") && name.ends_with("]]")
 }
 
 /// A class instance field. Unlike [`PropertySig`], a field may be mutable and carries
@@ -1847,5 +1865,39 @@ mod field_sig_tests {
             serde_json::from_str::<FieldSig>(&abstract_json).unwrap(),
             abstract_field
         );
+    }
+
+    /// SUB-2592: the internal-slot rule keys on the owner, the privacy and the
+    /// `[[Name]]` form together.
+    #[test]
+    fn internal_slot_rule_needs_a_built_in_owner_a_private_field_and_the_slot_form() {
+        use crate::Visibility;
+        let private = FieldSig {
+            ty: Type::Number,
+            visibility: Visibility::Private,
+            readonly: false,
+            optional: false,
+            method: false,
+            over_prototype: false,
+            abstract_property: false,
+            doc: None,
+        };
+        let public = FieldSig {
+            visibility: Visibility::Public,
+            ..private.clone()
+        };
+        let slot =
+            |owner: &str, name: &str, field: &FieldSig| super::is_internal_slot(owner, name, field);
+        let prelude = crate::mangle::prelude("Map");
+        let module = crate::mangle::package_symbol("submilli:temporal", "PlainDate");
+        let script = crate::mangle::package_symbol("main", "Cache");
+        assert!(slot(prelude.as_str(), "[[MapData]]", &private));
+        assert!(slot(module.as_str(), "[[ISODate]]", &private));
+        assert!(!slot(script.as_str(), "[[MapData]]", &private));
+        assert!(!slot(prelude.as_str(), "[[MapData]]", &public));
+        assert!(!slot(prelude.as_str(), "secret", &private));
+        assert!(!slot(prelude.as_str(), "[[", &private));
+        assert!(!slot(prelude.as_str(), "[[]]", &private));
+        assert!(!slot(prelude.as_str(), "[[open", &private));
     }
 }
