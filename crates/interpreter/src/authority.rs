@@ -1691,33 +1691,61 @@ impl<'a> Builder<'a> {
             })
     }
 
-    fn held_callable(&self, mut id: ExprId) -> Result<Option<usize>, CompilerFailure> {
+    /// `id` with the wrappers that pass a value through unchanged peeled off:
+    /// casts, assertions, narrowing and sequences.
+    fn peel_value_wrappers(&self, mut id: ExprId) -> Result<ExprId, CompilerFailure> {
         for _ in 0..self.ta.exprs_len() {
             let expression = self
                 .ta
                 .try_expr(id)
                 .map_err(crate::typechecker::arena_failure)?;
             match &expression.kind {
-                TypedExprKind::Closure { .. } => {
-                    return Ok(self.closure_nodes.get(&id).copied());
-                }
-                TypedExprKind::FunctionRef { mangled, .. } => {
-                    return Ok(self.named.get(mangled).copied());
-                }
-                TypedExprKind::GlobalRef { mangled, .. } => {
-                    return Ok(self.closure_globals.get(mangled).copied());
-                }
                 TypedExprKind::Cast { value, .. }
                 | TypedExprKind::NonNullAssert { value }
                 | TypedExprKind::Narrowed { inner: value, .. }
                 | TypedExprKind::EffectThen { result: value, .. }
                 | TypedExprKind::Sequence { result: value, .. } => id = *value,
-                _ => return Ok(None),
+                _ => return Ok(id),
             }
         }
         Err(crate::typechecker::invariant_failure(
-            "closure value wrappers form a cycle",
+            "value wrappers form a cycle",
         ))
+    }
+
+    fn held_callable(&self, id: ExprId) -> Result<Option<usize>, CompilerFailure> {
+        let id = self.peel_value_wrappers(id)?;
+        let expression = self
+            .ta
+            .try_expr(id)
+            .map_err(crate::typechecker::arena_failure)?;
+        Ok(match &expression.kind {
+            TypedExprKind::Closure { .. } => self.closure_nodes.get(&id).copied(),
+            TypedExprKind::FunctionRef { mangled, .. } => self.named.get(mangled).copied(),
+            // `new` through a class value runs the class's constructor.
+            TypedExprKind::ClassValue { class } => self
+                .named
+                .get(&crate::mangle::extend(class, "constructor"))
+                .copied(),
+            TypedExprKind::GlobalRef { mangled, .. } => self.closure_globals.get(mangled).copied(),
+            _ => None,
+        })
+    }
+
+    /// The class `id` reads as a value (`ClassValue`).
+    fn held_class(&self, id: ExprId) -> Result<Option<MangledName>, CompilerFailure> {
+        let id = self.peel_value_wrappers(id)?;
+        Ok(
+            match &self
+                .ta
+                .try_expr(id)
+                .map_err(crate::typechecker::arena_failure)?
+                .kind
+            {
+                TypedExprKind::ClassValue { class } => Some(class.clone()),
+                _ => None,
+            },
+        )
     }
 
     fn constructor_is_public(&self, class: &MangledName) -> bool {
@@ -2110,6 +2138,19 @@ impl CallVisitor<'_, '_> {
                 if !self.builder.is_static_value_binding(receiver)? =>
             {
                 self.call_signature_call(receiver, span)
+            }
+            // `new` through a class read as a value runs its constructor:
+            // a host or package one, too, with its capability effects.
+            crate::Member::ConstructSignature(_)
+                if let Some(class) = self.builder.held_class(receiver)? =>
+            {
+                self.direct_call(&crate::mangle::extend(&class, "constructor"), args, span)
+            }
+            crate::Member::ConstructSignature(_)
+                if !self.builder.is_static_value_binding(receiver)?
+                    && let Some(target) = self.closure_target(receiver)? =>
+            {
+                self.builder.add_edge(self.caller, target, span)
             }
             crate::Member::ConstructSignature(_)
                 if *iface == crate::mangle::prelude("Object")

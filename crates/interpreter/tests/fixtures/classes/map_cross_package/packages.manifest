@@ -1,0 +1,5 @@
+# A package's `Map` subclass and a plain `Map` cross the package boundary: the
+# root script tests both with `instanceof`, and they keep their identity.
+# name         dir    deps         root
+@test/coll     coll   -
+main           app    @test/coll   root

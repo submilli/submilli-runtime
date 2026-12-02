@@ -391,6 +391,7 @@ pub(super) fn collect_from_expr(
         | TypedExprKind::LocalNarrowRef { .. }
         | TypedExprKind::GlobalRef { .. }
         | TypedExprKind::FunctionRef { .. }
+        | TypedExprKind::ClassValue { .. }
         | TypedExprKind::NumberEnumMember { .. }
         | TypedExprKind::StringEnumMember { .. } => {}
         TypedExprKind::Binary { lhs, rhs, .. } => {

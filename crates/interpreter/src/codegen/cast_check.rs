@@ -585,6 +585,48 @@ fn emit_structural_test_inner(
             interface_stack,
             validator_state,
         )?,
+        // A built-in collection's type arguments are its entries' types, which
+        // the check validates as an array's elements are; with none to check
+        // it tests the class alone.
+        Type::ClassRef { mangled, args, .. }
+            if is_builtin_collection(mangled) && args.iter().all(|arg| *arg == Type::Unknown) =>
+        {
+            let intrinsics = ctx
+                .symbols
+                .intrinsic_type_indices()
+                .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+            let (class, state) = if *mangled == crate::mangle::prelude("Map") {
+                ("Map", intrinsics.map)
+            } else {
+                ("Set", intrinsics.set)
+            };
+            emit_builtin_state_test(emitter, ctx, value_local, class, state)?;
+        }
+        Type::ClassRef { mangled, args, .. }
+            if *mangled == crate::mangle::prelude("Map") && args.len() == 2 =>
+        {
+            emit_map_carrier_test(
+                emitter,
+                ctx,
+                value_local,
+                &args[0],
+                &args[1],
+                interface_stack,
+                validator_state,
+            )?;
+        }
+        Type::ClassRef { mangled, args, .. }
+            if *mangled == crate::mangle::prelude("Set") && args.len() == 1 =>
+        {
+            emit_set_carrier_test(
+                emitter,
+                ctx,
+                value_local,
+                &args[0],
+                interface_stack,
+                validator_state,
+            )?;
+        }
         // Nominal, not structural: same-shape sibling classes canonicalize to one
         // WasmGC type, so membership is the vtable-parent walk `instanceof` uses.
         // Unreachable from `as` (class targets are rejected at typecheck); reached
@@ -1397,6 +1439,25 @@ fn emit_interface_test_inner(
         return Ok(());
     }
 
+    // A `Map` or `Set` is a class instance, so it has the `$ObjectShape`
+    // header, but where the target admits a collection it is judged by its
+    // entries alone: its methods alone would satisfy an `Iterable<T>`.
+    let collection_carriers = has_collection_carrier(test);
+    if collection_carriers {
+        emit_builtin_instance_test(emitter, ctx, value_local, "Map")?;
+        emit_builtin_instance_test(emitter, ctx, value_local, "Set")?;
+        emitter.instruction(Instruction::I32Or);
+        emitter.emit_if(BlockType::Result(ValType::I32));
+        emit_non_shape_interface_test(
+            emitter,
+            ctx,
+            value_local,
+            test,
+            interface_stack,
+            validator_state,
+        )?;
+        emitter.emit_else();
+    }
     let shape_idx = ctx
         .symbols
         .object_shape_type_idx()
@@ -1500,6 +1561,9 @@ fn emit_interface_test_inner(
         validator_state,
     )?;
     emitter.emit_end();
+    if collection_carriers {
+        emitter.emit_end();
+    }
 
     if test.nullable || test.undefined {
         emitter.emit_end();
@@ -1563,7 +1627,9 @@ fn emit_non_shape_interface_test(
             InterfaceCarrier::String => emit_ref_test(emitter, value_local, string_idx(ctx)?),
             InterfaceCarrier::BigInt => emit_ref_test(emitter, value_local, intr.bigint),
             InterfaceCarrier::Uint8Array => emit_ref_test(emitter, value_local, intr.uint8_array),
-            InterfaceCarrier::MapAny => emit_ref_test(emitter, value_local, intr.map),
+            InterfaceCarrier::MapAny => {
+                emit_builtin_instance_test(emitter, ctx, value_local, "Map")?;
+            }
             InterfaceCarrier::Map(key, value) => {
                 emit_map_carrier_test(
                     emitter,
@@ -1575,7 +1641,9 @@ fn emit_non_shape_interface_test(
                     validator_state,
                 )?;
             }
-            InterfaceCarrier::SetAny => emit_ref_test(emitter, value_local, intr.set),
+            InterfaceCarrier::SetAny => {
+                emit_builtin_instance_test(emitter, ctx, value_local, "Set")?;
+            }
             InterfaceCarrier::Set(element) => {
                 emit_set_carrier_test(
                     emitter,
@@ -1784,6 +1852,112 @@ fn emit_regexp_whole_match_test(
     Ok(())
 }
 
+/// Whether `class` is a built-in collection (`classes::BUILTIN_COLLECTIONS`).
+fn is_builtin_collection(class: &crate::MangledName) -> bool {
+    crate::codegen::classes::BUILTIN_COLLECTIONS
+        .iter()
+        .any(|name| *class == crate::mangle::prelude(name))
+}
+
+/// `ty` with a built-in collection's type arguments erased to `unknown`: the
+/// check of a value whose entries its static type already fixes, such as the
+/// collection a `Map#set` returns, which tests the class without walking every
+/// entry.
+pub(crate) fn erase_builtin_collection_args(ty: &Type) -> Option<Type> {
+    match ty.lowered() {
+        Type::ClassRef {
+            mangled,
+            package,
+            name,
+            args,
+        } if is_builtin_collection(mangled) => Some(Type::ClassRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: vec![Type::Unknown; args.len()],
+        }),
+        _ => None,
+    }
+}
+
+/// Whether the test admits a `Map` or a `Set` carrier.
+pub(crate) fn has_collection_carrier(test: &crate::InterfaceNarrowingTest) -> bool {
+    test.non_shape_carriers.iter().any(|carrier| {
+        matches!(
+            carrier,
+            crate::InterfaceCarrier::Map(..)
+                | crate::InterfaceCarrier::MapAny
+                | crate::InterfaceCarrier::Set(_)
+                | crate::InterfaceCarrier::SetAny
+        )
+    })
+}
+
+/// Whether the value is an instance of the prelude class `class` (`Map`,
+/// `Set`) or a subclass: the nominal `instanceof` walk.
+fn emit_builtin_instance_test(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+    class: &str,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let vtable = ctx
+        .symbols
+        .class_vtable_global_idx(&crate::mangle::prelude(class))
+        .ok_or_else(|| {
+            crate::codegen::internal_failure(format!(
+                "the `{class}` class is imported for its test"
+            ))
+        })?;
+    emitter.instruction(Instruction::LocalGet(value_local));
+    crate::codegen::function_emitter::cast::emit_nominal_instance_test(emitter, ctx, vtable)
+}
+
+/// The value's internal slot (`[[MapData]]`, `[[SetData]]`): payload slot 0.
+/// Run only on an instance of the class.
+fn emit_builtin_state(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let intr = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+    emitter.instruction(Instruction::LocalGet(value_local));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
+        intr.object_shape,
+    )));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: intr.object_shape,
+        field_index: 2,
+    });
+    emitter.instruction(Instruction::I32Const(
+        crate::runtime::host_class::STATE_SLOT as i32,
+    ));
+    emitter.instruction(Instruction::ArrayGet(intr.object_fields));
+    Ok(())
+}
+
+/// Whether the value is an instance of `class` whose internal slot holds its
+/// state (`state_type`): the constructor ran.
+fn emit_builtin_state_test(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+    class: &str,
+    state_type: u32,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_builtin_instance_test(emitter, ctx, value_local, class)?;
+    emitter.emit_if(BlockType::Result(ValType::I32));
+    emit_builtin_state(emitter, ctx, value_local)?;
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(state_type)));
+    emitter.emit_else();
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.emit_end();
+    Ok(())
+}
+
 fn emit_set_carrier_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -1796,7 +1970,7 @@ fn emit_set_carrier_test(
         .symbols
         .intrinsic_type_indices()
         .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-    emit_ref_test(emitter, value_local, intr.set);
+    emit_builtin_state_test(emitter, ctx, value_local, "Set", intr.set)?;
     emitter.emit_if(BlockType::Result(ValType::I32));
     let backing = emitter.add_anonymous_local(ValType::Ref(RefType {
         nullable: false,
@@ -1810,7 +1984,7 @@ fn emit_set_carrier_test(
         nullable: false,
         heap_type: HeapType::Concrete(intr.raw_index_array),
     }))?;
-    emitter.instruction(Instruction::LocalGet(value_local));
+    emit_builtin_state(emitter, ctx, value_local)?;
     emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(intr.set)));
     emitter.instruction(Instruction::LocalTee(backing));
     emitter.instruction(Instruction::StructGet {
@@ -1856,7 +2030,7 @@ fn emit_map_carrier_test(
         .symbols
         .intrinsic_type_indices()
         .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-    emit_ref_test(emitter, value_local, intr.map);
+    emit_builtin_state_test(emitter, ctx, value_local, "Map", intr.map)?;
     emitter.emit_if(BlockType::Result(ValType::I32));
     let backing = emitter.add_anonymous_local(ValType::Ref(RefType {
         nullable: false,
@@ -1874,7 +2048,7 @@ fn emit_map_carrier_test(
         nullable: false,
         heap_type: HeapType::Concrete(intr.raw_index_array),
     }))?;
-    emitter.instruction(Instruction::LocalGet(value_local));
+    emit_builtin_state(emitter, ctx, value_local)?;
     emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(intr.map)));
     emitter.instruction(Instruction::LocalTee(backing));
     emitter.instruction(Instruction::StructGet {

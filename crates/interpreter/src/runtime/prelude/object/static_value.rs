@@ -39,6 +39,97 @@ pub(super) fn static_value(caller: &mut Caller<'_, StoreData>, tag: &Val) -> was
     Ok(value)
 }
 
+/// What a static value's vtable records about its binding, besides its text.
+enum StaticBinding {
+    /// A constructor with a native interface (`Number`), through which its
+    /// members dispatch.
+    Interface(String),
+    /// A class read as a value, which `new` constructs.
+    Class(String),
+}
+
+impl StaticBinding {
+    /// The vtable records a binding as one string: a class's mangled name
+    /// after this prefix, which no interface's mangled name starts with.
+    const CLASS_PREFIX: &str = "class:";
+
+    fn encode(&self) -> String {
+        match self {
+            Self::Interface(interface) => interface.clone(),
+            Self::Class(class) => format!("{}{class}", Self::CLASS_PREFIX),
+        }
+    }
+
+    fn decode(text: String) -> Self {
+        match text.strip_prefix(Self::CLASS_PREFIX) {
+            Some(class) => Self::Class(class.to_owned()),
+            None => Self::Interface(text),
+        }
+    }
+}
+
+/// The value a class read as a value is (`ClassValue`): a constructor that
+/// behaves as JavaScript's does. It is a closure whose call throws a
+/// `TypeError` (a class can't be called without `new`), whose `String` is
+/// `function C() { [native code] }`, and whose environment holds `construct`,
+/// the closure through which `new` constructs the class. One value is kept per
+/// class, so every read is the same value.
+pub(super) fn class_value(
+    caller: &mut Caller<'_, StoreData>,
+    class: &Val,
+    construct: &Val,
+) -> wasmtime::Result<Val> {
+    let units = read_string_units(caller, class, "class value name")?;
+    let class = String::from_utf16_lossy(&units);
+    let binding = StaticBinding::Class(class.clone()).encode();
+    // Cached under its binding, which no other static value's key is.
+    let key: Vec<u16> = binding.encode_utf16().collect();
+    if let Some(global) = caller.data().static_values.get(&key).copied() {
+        return Ok(global.get(&mut *caller));
+    }
+    crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::SCAN, units.len() as u64)?;
+    let local = class
+        .rsplit_once('#')
+        .map_or(class.as_str(), |(_, local)| local);
+    let text = format!("function {local}() {{ [native code] }}");
+    let message = format!("Class constructor {local} cannot be invoked without 'new'");
+    let intr = intrinsic_types(&mut *caller)?;
+    let closure_vtable = host_closure_vtable(caller)?;
+    let vtable = build_static_value_vtable(caller, &intr, &closure_vtable, text, Some(binding))?;
+    let value = build_throwing_closure(caller, &intr, *construct, vtable, message)?;
+    let ty = GlobalType::new(
+        ValType::Ref(wasmtime::RefType::new(true, wasmtime::HeapType::Any)),
+        Mutability::Const,
+    );
+    let global = Global::new(&mut *caller, ty, value)?;
+    caller.data_mut().static_values.insert(key, global);
+    Ok(value)
+}
+
+/// The closure through which `new` constructs the class, if `value` is a
+/// class value.
+pub(in crate::runtime::prelude) fn class_value_constructor(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<Option<Val>> {
+    // A class value is a closure: a static vtable on anything else is
+    // another kind of value's.
+    if !super::super::value::is_callable(caller, value)? {
+        return Ok(None);
+    }
+    let Val::AnyRef(Some(reference)) = value else {
+        return Ok(None);
+    };
+    let Some(object) = reference.as_struct(&mut *caller)? else {
+        return Ok(None);
+    };
+    let Some(StaticBinding::Class(_)) = static_binding(caller, &object)? else {
+        return Ok(None);
+    };
+    // The construct closure is the class value's environment.
+    Ok(Some(object.field(&mut *caller, 2)?))
+}
+
 fn build_static_value_object(
     caller: &mut Caller<'_, StoreData>,
     tag: Val,
@@ -65,7 +156,13 @@ fn build_static_value_object(
             format!("function {local}() {{ [native code] }}")
         };
         let closure_vtable = host_closure_vtable(caller)?;
-        let vtable = build_static_value_vtable(caller, &intr, &closure_vtable, text, interface)?;
+        let vtable = build_static_value_vtable(
+            caller,
+            &intr,
+            &closure_vtable,
+            text,
+            interface.map(|interface| StaticBinding::Interface(interface.to_string()).encode()),
+        )?;
         if let Some((key, function)) =
             interface.and_then(|interface| call_signature_function(caller, interface))
         {
@@ -216,14 +313,15 @@ fn build_namespace_object(
     Ok(Val::AnyRef(Some(object.to_anyref())))
 }
 
-/// Preserve the binding's string form and retain a constructor's native
-/// interface for member dispatch through structural views.
+/// Preserve the binding's string form and record its encoded
+/// [`StaticBinding`]: a constructor's native interface for member dispatch
+/// through structural views, or the class a class value constructs.
 fn build_static_value_vtable(
     caller: &mut Caller<'_, StoreData>,
     intr: &IntrinsicTypes,
     base: &Val,
     text: String,
-    interface: Option<&crate::MangledName>,
+    binding: Option<String>,
 ) -> wasmtime::Result<Val> {
     let Val::AnyRef(Some(base)) = base else {
         return Err(wasmtime::Error::msg("static value base vtable is null"));
@@ -251,11 +349,11 @@ fn build_static_value_vtable(
         base.field(&mut *caller, 2)?,
         base.field(&mut *caller, 3)?,
     ];
-    let ty = if let Some(interface) = interface {
+    let ty = if let Some(binding) = binding {
         // Slot 4 is reserved for a closure adapter's original function.
         slots.push(Val::null_any_ref());
         slots.push(Val::AnyRef(Some(
-            write_submilli_string_struct(caller, interface.as_str())?.to_anyref(),
+            write_submilli_string_struct(caller, &binding)?.to_anyref(),
         )));
         static_vtable_type(caller, intr)?
     } else {
@@ -301,10 +399,22 @@ fn static_vtable_type(
     Ok(ty)
 }
 
+/// The native interface of a constructor's static value (`Number`'s).
 pub(in crate::runtime::prelude) fn static_interface(
     caller: &mut Caller<'_, StoreData>,
     object: &wasmtime::Rooted<StructRef>,
 ) -> wasmtime::Result<Option<String>> {
+    Ok(match static_binding(caller, object)? {
+        Some(StaticBinding::Interface(interface)) => Some(interface),
+        _ => None,
+    })
+}
+
+/// The [`StaticBinding`] a static value's vtable records.
+fn static_binding(
+    caller: &mut Caller<'_, StoreData>,
+    object: &wasmtime::Rooted<StructRef>,
+) -> wasmtime::Result<Option<StaticBinding>> {
     let Some(ty) = caller.data().static_value_vtable_type.clone() else {
         return Ok(None);
     };
@@ -317,6 +427,7 @@ pub(in crate::runtime::prelude) fn static_interface(
     if !vtable.matches_ty(&*caller, &ty)? {
         return Ok(None);
     }
-    let interface = vtable.field(&mut *caller, 5)?;
-    crate::runtime::host::read_string_arg(caller, &interface, "static interface").map(Some)
+    let binding = vtable.field(&mut *caller, 5)?;
+    let text = crate::runtime::host::read_string_arg(caller, &binding, "static binding")?;
+    Ok(Some(StaticBinding::decode(text)))
 }

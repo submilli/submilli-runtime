@@ -34,8 +34,8 @@ use crate::runtime::prelude::collection::{is_a, object_field, unbox_bool};
 use crate::runtime::prelude::map;
 use crate::runtime::prelude::vtable::dispatch_vtable_slot;
 use crate::stdlib::abi::{
-    self, HostView, backing_receiver, backing_struct, f64_field, i32_field, install_field_getters,
-    nullable_object_field, string_field,
+    self, HostView, backing_receiver, backing_struct, f64_field, i32_field,
+    install_field_getters_returning, nullable_object_field, string_field,
 };
 use crate::stdlib::dot_segments::refuse_dot_segments;
 use crate::stdlib::fs::backend_error;
@@ -1036,7 +1036,18 @@ fn install_response_members(
         false,
         HeapType::ConcreteStruct(intr.string.clone()),
     ));
-    install_field_getters(linker, engine, &receiver, &RESPONSE_VIEW)?;
+    // `headers` holds a `Map`: the getter returns the class's instance type.
+    let headers = ValType::Ref(RefType::new(
+        false,
+        crate::runtime::prelude::map::instance_type(engine, intr)?.into(),
+    ));
+    install_field_getters_returning(
+        linker,
+        engine,
+        &receiver,
+        &RESPONSE_VIEW,
+        &[("headers", headers)],
+    )?;
 
     let response_key = crate::mangle::package_symbol(MODULE_NAME, "Response");
     register_host_fn(

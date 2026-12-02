@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "a457ca0f1932f9599e5365192df1c55dd8953cfde3c2359a1e9ec9145a4428c8"
+  contentHash: "fb7b8523f929710f5bf74cfe6a0830b5c7d2e6608769c3375a8d74d783741200"
   confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
@@ -63,13 +63,13 @@ submilli builtins Map
 
 ```text
 /**
- * A hash-backed key-value collection. Keys are compared by structural equality through each key's `equals` method; lookup buckets via `hash`. Iteration follows insertion order.
+ * A hash-backed key-value collection. Keys are compared by structural equality through each key's `equals` method; lookup buckets via `hash`. Iteration follows insertion order. Construct one with `new Map<K, V>()`, optionally from `[K, V]` entries: `new Map([["a", 1]])`.
  */
-interface Map<K, V> {
+class Map<K, V> {
   /**
-   * The number of entries currently in the map.
+   * Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. The callback receives the element and its index.
    */
-  readonly size: number;
+  static groupBy<K, T>(items: readonly T[] | Iterable<T> | Iterator<T>, keySelector: (arg0: T, arg1: number) => K): Map<K, T[]>;
 …
 ```
 

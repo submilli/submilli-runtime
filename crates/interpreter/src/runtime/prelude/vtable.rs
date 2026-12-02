@@ -754,12 +754,7 @@ fn build_object_vtable(
                     *abi_result(results, 0)? = value;
                     return Ok(());
                 }
-                let tag = match collection_backing_kind(&mut *caller, abi_arg(params, 0)?)? {
-                    Some(CollectionBacking::Map) => "[object Map]",
-                    Some(CollectionBacking::Set) => "[object Set]",
-                    None => "[object Object]",
-                };
-                let st = write_submilli_string_struct(&mut *caller, tag)?;
+                let st = write_submilli_string_struct(&mut *caller, "[object Object]")?;
                 *abi_result(results, 0)? = Val::AnyRef(Some(st.to_anyref()));
                 Ok(())
             })
@@ -900,23 +895,6 @@ async fn object_to_json_fields(
     raw_string: &ArrayType,
     string_ty: &StructType,
 ) -> wasmtime::Result<Val> {
-    // `$MapBacking` / `$SetBacking` carry the object vtable but not the
-    // `$ObjectShape` field arrays this body reads.
-    match collection_backing_kind(caller, recv)? {
-        Some(CollectionBacking::Map) => {
-            let output = serialization::map(caller, recv).await?;
-            let vtable = host_string_vtable(caller)?;
-            return build_string(caller, raw_string, string_ty, vtable, output.units());
-        }
-        Some(CollectionBacking::Set) => {
-            let err = crate::runtime::host::type_error(
-                "a `Set` has no JSON representation — convert it first: \
-                 `JSON.stringify(Array.from(x))` serializes the elements, or build an array",
-            );
-            return Err(crate::runtime::host::throw_host_error(caller, err));
-        }
-        None => {}
-    }
     if let Some(value) = object_override(caller, recv, "toJson").await? {
         return Ok(value);
     }
@@ -951,6 +929,7 @@ fn json_property_slots(
         let name = names.get(&mut *caller, slot)?;
         let getter = super::object::is_accessor_slot(caller, &name)?;
         if (getter && super::object::field_is_private(caller, &name)?)
+            || super::object::field_is_internal(caller, &name)?
             || super::object::is_method_slot(caller, &name)?
             || super::object::is_protocol_slot(caller, &name)?
         {
@@ -1057,13 +1036,6 @@ async fn object_equals(
     if Rooted::ref_eq(&caller, a, b)? {
         return Ok(true);
     }
-    // A `Map`/`Set` compares by reference, the way JS does: the structural
-    // walk below would read its bucket arrays as an `$ObjectShape` payload.
-    // The `ref.eq` above already answered the same-collection case.
-    if is_collection_backing(caller, recv)? || is_collection_backing(caller, other)? {
-        return Ok(false);
-    }
-
     let intr = intrinsic_types(&mut *caller)?;
     if !super::collection::is_a(caller, other, &intr.object_shape)? {
         return Ok(false);
@@ -1116,9 +1088,6 @@ async fn object_equals(
 async fn object_hash(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime::Result<u32> {
     if super::undefined::is_undefined(caller, recv)? {
         return Ok(UNDEFINED_HASH);
-    }
-    if is_collection_backing(caller, recv)? {
-        return identity_hash(caller, recv);
     }
     let count = super::object::field_count(caller, recv)?;
     fuel::charge(&mut *caller, fuel::ELEM, u64::from(count))?;
@@ -2003,49 +1972,82 @@ fn hex_nibble(nibble: u16) -> u16 {
 // shared marshalling helpers
 // ---------------------------------------------------------------------------
 
-/// Which collection backing `val` is, if it is one. They are `$Object`
-/// subtypes sharing the object vtable, so the universal slots reach them but
-/// their field layout is not `$ObjectShape`'s.
-#[derive(Clone, Copy)]
-enum CollectionBacking {
-    Map,
-    Set,
+/// `Map`'s universal slots: `toString` gives `[object Map]`, equality is
+/// reference identity (with a hash that follows it), and JSON writes the
+/// object of its entries (SUB-665). A subclass without its own inherits them.
+pub(crate) fn map_universal_slots(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+) -> crate::runtime::host_class::UniversalSlots {
+    let raw_string = intr.raw_string.clone();
+    let string_ty = intr.string.clone();
+    let to_json = host_vtable_func(
+        &mut *store,
+        intr.to_json_fn.clone(),
+        move |caller, params, results| {
+            let raw_string = raw_string.clone();
+            let string_ty = string_ty.clone();
+            Box::new(async move {
+                let output = serialization::map(caller, abi_arg(params, 0)?).await?;
+                let vtable = host_string_vtable(caller)?;
+                *abi_result(results, 0)? =
+                    build_string(caller, &raw_string, &string_ty, vtable, output.units())?;
+                Ok(())
+            })
+        },
+    );
+    identity_universal_slots(store, intr, "[object Map]", to_json.func)
 }
 
-impl std::fmt::Display for CollectionBacking {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            CollectionBacking::Map => "Map",
-            CollectionBacking::Set => "Set",
-        })
-    }
+/// `Set`'s universal slots: as [`map_universal_slots`], but JSON has no form
+/// for a `Set` (SUB-665).
+pub(crate) fn set_universal_slots(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+) -> crate::runtime::host_class::UniversalSlots {
+    let to_json = host_vtable_func(
+        &mut *store,
+        intr.to_json_fn.clone(),
+        move |caller, _params, _results| {
+            Box::new(async move {
+                let err = crate::runtime::host::type_error(
+                    "a `Set` has no JSON representation — convert it first: \
+                     `JSON.stringify(Array.from(x))` serializes the elements, or build an array",
+                );
+                Err(crate::runtime::host::throw_host_error(caller, err))
+            })
+        },
+    );
+    identity_universal_slots(store, intr, "[object Set]", to_json.func)
 }
 
-fn collection_backing_kind(
-    caller: &mut Caller<'_, StoreData>,
-    val: &Val,
-) -> wasmtime::Result<Option<CollectionBacking>> {
-    let (map, set) = {
-        let abi = caller
-            .data()
-            .host_abi
-            .as_ref()
-            .ok_or_else(|| wasmtime::Error::msg("host ABI not installed"))?;
-        (abi.map_backing_type.clone(), abi.set_backing_type.clone())
-    };
-    if super::collection::is_a(caller, val, &map)? {
-        return Ok(Some(CollectionBacking::Map));
+/// Universal slots whose `toString` is `tag`, whose equality is reference
+/// identity and whose JSON is `to_json`.
+fn identity_universal_slots(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+    tag: &'static str,
+    to_json: wasmtime::Func,
+) -> crate::runtime::host_class::UniversalSlots {
+    let to_string = host_vtable_func(
+        &mut *store,
+        intr.to_string_fn.clone(),
+        move |caller, _params, results| {
+            Box::new(async move {
+                let st = write_submilli_string_struct(&mut *caller, tag)?;
+                *abi_result(results, 0)? = Val::AnyRef(Some(st.to_anyref()));
+                Ok(())
+            })
+        },
+    );
+    let equals = ref_identity_equals_slot(store, intr);
+    let hash = identity_hash_slot(store, intr);
+    crate::runtime::host_class::UniversalSlots {
+        to_string: to_string.func,
+        to_json,
+        equals: equals.func,
+        hash: hash.func,
     }
-    if super::collection::is_a(caller, val, &set)? {
-        return Ok(Some(CollectionBacking::Set));
-    }
-    Ok(None)
-}
-
-/// [`collection_backing_kind`] as the yes/no question the `equals` and `hash`
-/// slots actually ask.
-fn is_collection_backing(caller: &mut Caller<'_, StoreData>, val: &Val) -> wasmtime::Result<bool> {
-    Ok(collection_backing_kind(caller, val)?.is_some())
 }
 
 pub(super) fn as_struct(

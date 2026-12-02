@@ -103,8 +103,6 @@ pub(crate) fn dynamic_member_interface(iface: &MangledName) -> bool {
             "Array",
             "Uint8Array",
             "Object",
-            "Map",
-            "Set",
             "RegExp",
         ]
         .iter()
@@ -123,7 +121,8 @@ pub(crate) fn deletable_match_metadata(iface: &MangledName, name: &str) -> bool 
 /// Whether a method on `iface` called on `recv_ty` dispatches through the live
 /// member helpers: a union of primitives, a wrapper-interface receiver, or
 /// `Iterable#iterator` (whose live receiver may be an array, string,
-/// `Uint8Array`, `Set`, `Map`, or user iterable behind a union, intersection,
+/// `Uint8Array`, a class instance such as a `Set` or `Map`, or a user iterable
+/// behind a union, intersection,
 /// type variable, or mapped/conditional type).
 pub(crate) fn method_dispatches_live(recv_ty: &Type, iface: &MangledName) -> bool {
     crate::typechecker::infer::narrowing::strip_nullish(recv_ty)

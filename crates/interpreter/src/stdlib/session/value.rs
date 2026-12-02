@@ -84,8 +84,6 @@ struct Shapes {
     regex: StructType,
     regex_match: StructType,
     regex_match_box: StructType,
-    map_backing: StructType,
-    set_backing: StructType,
     array: StructType,
     object_shape: StructType,
     /// Host-only backing structs (`URL`, `Response`, fs `Stat`, …) share one
@@ -97,17 +95,11 @@ struct Shapes {
 impl Shapes {
     fn recover(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Self> {
         let intr = intrinsic_types(&mut *caller)?;
-        let (map_backing, set_backing) = {
-            let abi = host_abi(caller)?;
-            (abi.map_backing_type.clone(), abi.set_backing_type.clone())
-        };
         Ok(Self {
             closure: intr.closure.clone(),
             regex: intr.regex.clone(),
             regex_match: intr.regex_match.clone(),
             regex_match_box: intr.regex_match_box.clone(),
-            map_backing,
-            set_backing,
             array: intr.array.clone(),
             object_shape: intr.object_shape.clone(),
             opaque_vtable: host_opaque_vtable(caller)?,
@@ -125,12 +117,16 @@ impl Shapes {
             (&self.regex, "a RegExp"),
             (&self.regex_match, "a RegExp match"),
             (&self.regex_match_box, "a RegExp match"),
-            (&self.map_backing, "a Map"),
-            (&self.set_backing, "a Set"),
         ] {
             if is_a(caller, value, ty)? {
                 return Ok(Some(what));
             }
+        }
+        if crate::runtime::prelude::map::is_map(caller, value)? {
+            return Ok(Some("a Map"));
+        }
+        if crate::runtime::prelude::set::is_set(caller, value)? {
+            return Ok(Some("a Set"));
         }
         let Val::AnyRef(Some(any)) = value else {
             return Ok(None);

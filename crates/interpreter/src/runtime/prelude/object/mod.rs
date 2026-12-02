@@ -15,7 +15,7 @@ mod group_by;
 pub(crate) use group_by::map_group_by;
 mod index;
 mod protocol;
-mod static_value;
+pub(super) mod static_value;
 pub(super) use static_value::static_interface;
 
 use wasmtime::{
@@ -425,6 +425,7 @@ fn enumerate(
             let name = names.get(&mut *caller, i)?;
             let value = values.get(&mut *caller, i)?;
             if !field_is_present(caller, &name, &value)?
+                || field_is_internal(caller, &name)?
                 || is_accessor_slot(caller, &name)?
                 || is_method_slot(caller, &name)?
                 || is_protocol_slot(caller, &name)?
@@ -609,17 +610,38 @@ fn name_has_marker(
     Ok(matches!(name.field(&mut *caller, 3)?, Val::I32(flag) if flag == marker))
 }
 
-/// Visibility is carried only by compiler-created marked names. Host-created
-/// names predate that metadata and describe public data properties.
+/// A private member or an internal slot (`Privacy::Private`, `Internal`).
 pub(crate) fn field_is_private(
     caller: &mut Caller<'_, StoreData>,
     name: &Val,
 ) -> wasmtime::Result<bool> {
+    Ok(matches!(
+        name_privacy(caller, name)?,
+        crate::codegen::field_names::PRIVATE | crate::codegen::field_names::INTERNAL
+    ))
+}
+
+/// A built-in class's internal slot (`[[MapData]]`), which no property lookup
+/// by name finds.
+pub(crate) fn field_is_internal(
+    caller: &mut Caller<'_, StoreData>,
+    name: &Val,
+) -> wasmtime::Result<bool> {
+    Ok(name_privacy(caller, name)? == crate::codegen::field_names::INTERNAL)
+}
+
+/// A field name's privacy flag (`codegen::field_names::Privacy`). Only marked
+/// names carry one; an unmarked name, as most host-created names are, is a
+/// public data property.
+fn name_privacy(caller: &mut Caller<'_, StoreData>, name: &Val) -> wasmtime::Result<i32> {
     let name = as_struct(caller, name, "field name")?;
     if name.ty(&*caller)?.fields().count() < 5 {
-        return Ok(false);
+        return Ok(crate::codegen::field_names::PUBLIC);
     }
-    Ok(matches!(name.field(&mut *caller, 4)?, Val::I32(1)))
+    Ok(match name.field(&mut *caller, 4)? {
+        Val::I32(privacy) => privacy,
+        _ => crate::codegen::field_names::PUBLIC,
+    })
 }
 
 /// Copy present own fields while preserving UTF-16 names and boxed values.
@@ -690,7 +712,10 @@ fn spread(
             }
             let name = names.get(&mut *caller, index)?;
             let value = values.get(&mut *caller, index)?;
-            if !field_is_present(caller, &name, &value)? || is_accessor_slot(caller, &name)? {
+            if !field_is_present(caller, &name, &value)?
+                || is_accessor_slot(caller, &name)?
+                || field_is_internal(caller, &name)?
+            {
                 continue;
             }
             let units = read_string_units(caller, &name, FIELD_NAME)?;
@@ -1010,6 +1035,39 @@ pub(crate) fn object_from_fields(
         insert_field(caller, &object, name, value)?;
     }
     Ok(object)
+}
+
+/// Refuse a new own property named for a method of a `Map` or `Set` (a
+/// subclass's included): a call on the instance runs the method through its
+/// vtable, which an own property can't shadow, so the write would leave the
+/// instance with two methods of one name.
+pub(super) fn refuse_collection_method_shadow(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    key: &[u16],
+) -> wasmtime::Result<()> {
+    let class = if super::map::is_map(caller, object)? {
+        "Map"
+    } else if super::set::is_set(caller, object)? {
+        "Set"
+    } else {
+        return Ok(());
+    };
+    let receiver = as_struct(caller, object, "property receiver")?;
+    let Some(slot) = index::lookup(caller, &receiver, key, false, false)? else {
+        return Ok(());
+    };
+    let name = field_array(caller, &receiver, 1)?.get(&mut *caller, slot)?;
+    if !is_method_slot(caller, &name)? {
+        return Ok(());
+    }
+    let method = String::from_utf16_lossy(key);
+    Err(crate::runtime::host::throw_host_error(
+        caller,
+        type_error(format!(
+            "Cannot assign to the method '{method}' of a {class}"
+        )),
+    ))
 }
 
 fn insert_field(
@@ -1525,6 +1583,8 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         ctor_key("#insertField"),
         ft(vec![obj.clone(), string, obj.clone()], vec![]),
         |caller, params, _| {
+            let key = read_string_units(caller, abi_arg(params, 1)?, FIELD_NAME)?;
+            refuse_collection_method_shadow(caller, abi_arg(params, 0)?, &key)?;
             insert_field(
                 caller,
                 abi_arg(params, 0)?,
@@ -1595,6 +1655,26 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn(
         linker,
         MODULE_NAME,
+        ctor_key("#classValue"),
+        ft(
+            vec![
+                ValType::Ref(RefType::new(
+                    false,
+                    HeapType::ConcreteStruct(intr.string.clone()),
+                )),
+                obj.clone(),
+            ],
+            vec![obj.clone()],
+        ),
+        |caller, params, results| {
+            *abi_result(results, 0)? =
+                static_value::class_value(caller, abi_arg(params, 0)?, abi_arg(params, 1)?)?;
+            Ok(())
+        },
+    )?;
+    register_host_fn(
+        linker,
+        MODULE_NAME,
         ctor_key("#staticValue"),
         ft(
             vec![ValType::Ref(RefType::new(
@@ -1648,6 +1728,18 @@ pub fn declare(defs: &mut PackageDeclaration) {
         "#staticValue",
         ctor_key("#staticValue"),
         vec![Param::new("tag", Type::String)],
+        Type::Unknown,
+    );
+    // Compiler-only helper: the value a class read as a value (`ClassValue`)
+    // is, given the class's mangled name and a closure that constructs it.
+    declare_method(
+        defs,
+        "#classValue",
+        ctor_key("#classValue"),
+        vec![
+            Param::new("class", Type::String),
+            Param::new("construct", Type::Unknown),
+        ],
         Type::Unknown,
     );
     declare_method(

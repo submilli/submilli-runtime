@@ -135,6 +135,9 @@ pub struct SymbolTable {
     /// The sole exception tag's index, recorded at import emission.
     error_tag_idx: Option<u32>,
     adapter_func_idx: BTreeMap<MangledName, u32>,
+    /// The signature of the adapter through which `new` constructs a class
+    /// read as a value, by class.
+    class_value_signatures: BTreeMap<MangledName, crate::Type>,
     adapter_closure_global_idx: BTreeMap<MangledName, u32>,
     /// The closure caches typed `anyref` because the function's package exports
     /// them, so its consumers share one closure; see `function_adapters`.
@@ -849,6 +852,14 @@ impl SymbolTable {
 
     pub fn set_error_tag_idx(&mut self, idx: u32) {
         self.error_tag_idx = Some(idx);
+    }
+
+    pub fn record_class_value_signature(&mut self, class: MangledName, signature: crate::Type) {
+        self.class_value_signatures.insert(class, signature);
+    }
+
+    pub fn class_value_signature(&self, class: &MangledName) -> Option<&crate::Type> {
+        self.class_value_signatures.get(class)
     }
 
     pub fn record_adapter_func_idx(&mut self, mangled: MangledName, idx: u32) {

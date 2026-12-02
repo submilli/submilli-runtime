@@ -29,17 +29,9 @@ pub(super) async fn open_iterator(
         super::super::iterator::make_string_iterator(caller, *source)?
     } else if is_a(caller, source, &intr.array)? {
         super::super::array::values(caller, source)?
-    } else if is_a(
-        caller,
-        source,
-        &super::super::map::map_backing_struct(caller.engine(), &intr)?,
-    )? {
+    } else if super::super::map::is_exact_map(caller, source)? {
         super::super::map::entries(caller, source)?
-    } else if is_a(
-        caller,
-        source,
-        &super::super::set::set_backing_struct(caller.engine(), &intr)?,
-    )? {
+    } else if super::super::set::is_exact_set(caller, source)? {
         super::super::set::values(caller, source)?
     } else {
         let method = property(caller, source, "iterator").await?;

@@ -336,6 +336,7 @@ pub(super) async fn set_property(
             return Ok(());
         }
     }
+    super::refuse_collection_method_shadow(caller, object, &key)?;
     super::insert_field(caller, object, name, value)
 }
 

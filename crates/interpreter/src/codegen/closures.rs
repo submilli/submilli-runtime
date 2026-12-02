@@ -253,12 +253,15 @@ pub fn class_member_sigs(
     // A generic class method in a dependency can reach a consumer behind an
     // interface or erased value without the consumer naming its overriding
     // subclass; register its closure shape so generic rebinding (`closure_coercions`
-    // and `generic_binding`) recognizes its runtime arity.
+    // and `generic_binding`) recognizes its runtime arity. A prelude class's
+    // closures are the host's, which bind no type arguments; a local subclass
+    // of one registers its inherited shapes above.
     for declaration in dependencies {
         for symbol in declaration
             .runtime_types
             .values()
             .chain(declaration.types.values())
+            .filter(|symbol| !crate::mangle::is_prelude_symbol(&symbol.mangled_name))
         {
             if let TypeKind::Class { methods, .. } = &symbol.kind {
                 for sig in methods.values().filter(|sig| !sig.generics.is_empty()) {

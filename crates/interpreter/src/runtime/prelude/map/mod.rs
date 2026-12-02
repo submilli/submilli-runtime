@@ -1,11 +1,16 @@
-//! The submilli `Map<K, V>` — the Rust port of the prelude's hand-written Wasm
-//! hashtable (`codegen/prelude/map.rs`).
+//! The submilli `Map<K, V>`: a prelude class whose methods the host implements.
+//!
+//! A `Map` is an ordinary class instance (see [`crate::runtime::host_class`]).
+//! Its state lives in the internal slot `[[MapData]]`, a private field at
+//! payload slot 0, as JavaScript keeps it in an internal slot: the backing
+//! struct `$MapBacking { vtable, keys, values, size, order, order_len, hashes,
+//! order_positions }`. A subclass's instance carries the same slot, which
+//! `super(…)` fills, so every method body reads the state from slot 0.
 //!
 //! The host owns the map end-to-end: it builds the backing struct, drives the
 //! open-addressing probe sequence, the insertion-order ledger, tombstones, and
-//! resize. Storage stays in the GC heap (`$MapBacking { vtable, keys, values,
-//! size, order, order_len, hashes, order_positions, identity }`); host fns read and write it through the struct ABI
-//! rather than holding a Rust `HashMap`.
+//! resize. Storage stays in the GC heap; host fns read and write it through the
+//! struct ABI rather than holding a Rust `HashMap`.
 //!
 //! Keys hash and compare through the object vtable — slot 3 (`hash`) and slot 2
 //! (`equals`) via [`dispatch_vtable_slot`] — so `get`/`set`/`has`/`delete` are
@@ -22,8 +27,8 @@
 use crate::runtime::host::{abi_arg, abi_result};
 mod install;
 
-pub(crate) use install::declare_types;
-pub use install::{declare, install};
+pub use install::install;
+pub(crate) use install::{declare_types, install_class, instance_type};
 
 use wasmtime::{
     ArrayRef, ArrayRefPre, ArrayType, Caller, FieldType, Finality, Global, GlobalType, HeapType,
@@ -35,6 +40,7 @@ use crate::runtime::StoreData;
 use crate::runtime::fuel;
 use crate::runtime::gc_singleton::{singleton_array, singleton_struct};
 use crate::runtime::host::{host_map_tombstone, host_object_vtable, write_submilli_array_struct};
+use crate::runtime::host_class::HostClass;
 use crate::runtime::intrinsic_types::{IntrinsicTypes, intrinsic_types};
 use crate::runtime::prelude::closure::{self, Closure};
 use crate::runtime::prelude::collection::{
@@ -72,7 +78,7 @@ pub(crate) fn raw_index_array_type(engine: &wasmtime::Engine) -> wasmtime::Resul
 }
 
 /// `$MapBacking` — a non-final `$Object` subtype
-/// `{ vtable, keys, values, size, order, order_len, hashes, order_positions, identity }`, mirroring
+/// `{ vtable, keys, values, size, order, order_len, hashes, order_positions }`, mirroring
 /// `declare_intrinsic_types` in codegen. Built as a singleton so it
 /// canonicalizes to the same engine type the guest's `ref.cast` targets.
 /// [`map_backing_matches_codegen`] pins the agreement.
@@ -123,7 +129,6 @@ pub(crate) fn map_backing_struct(
                 mutv,
                 StorageType::ValType(ValType::Ref(RefType::new(false, raw_index.into()))),
             ),
-            FieldType::new(mutv, StorageType::ValType(ValType::I64)),
         ],
     )
 }
@@ -156,13 +161,51 @@ const F_ORDER_LEN: usize = 5;
 const F_HASHES: usize = 6;
 const F_ORDER_POSITIONS: usize = 7;
 
-/// The map's `$MapBacking` receiver, cast from the erased `(ref $Object)`.
+use crate::runtime::host_class::STATE_SLOT;
+
+/// The `Map` class of this store.
+pub(crate) fn class(caller: &Caller<'_, StoreData>) -> wasmtime::Result<HostClass> {
+    caller
+        .data()
+        .host_abi
+        .as_ref()
+        .map(|abi| abi.map_class.clone())
+        .ok_or_else(|| crate::runtime::host::fatal_host_error("Map: prelude is not installed"))
+}
+
+/// Whether `value` is a `Map`: an instance of the class or of a subclass.
+pub(crate) fn is_map(caller: &mut Caller<'_, StoreData>, value: &Val) -> wasmtime::Result<bool> {
+    class(caller)?.is_instance(caller, value)
+}
+
+/// Whether `value` is a `Map` built by the class itself, whose overridable
+/// methods are therefore the host's own.
+pub(crate) fn is_exact_map(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<bool> {
+    class(caller)?.is_exact(caller, value)
+}
+
+/// The map's state, read from the `[[MapData]]` slot of the receiver.
 fn backing(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime::Result<Rooted<StructRef>> {
-    let Val::AnyRef(Some(any)) = recv else {
-        return Err(wasmtime::Error::msg("Map method: receiver is null"));
-    };
-    any.as_struct(&mut *caller)?
-        .ok_or_else(|| wasmtime::Error::msg("Map method: receiver is not a $MapBacking"))
+    let instance = crate::runtime::prelude::iterator::as_struct(caller, recv, "Map receiver")?;
+    let state = crate::runtime::host_class::payload_slot(caller, &instance, STATE_SLOT)?;
+    let backing_type = caller
+        .data()
+        .host_abi
+        .as_ref()
+        .map(|abi| abi.map_backing_type.clone())
+        .ok_or_else(|| crate::runtime::host::fatal_host_error("Map: prelude is not installed"))?;
+    if let Val::AnyRef(Some(any)) = state
+        && let Some(state) = any.as_struct(&mut *caller)?
+        && state.matches_ty(&mut *caller, &backing_type)?
+    {
+        return Ok(state);
+    }
+    Err(crate::runtime::host::type_error(
+        "a `Map` method was called on a `Map` whose constructor has not run",
+    ))
 }
 
 /// Read a `$rawArray`/`$rawIndexArray` field of the backing.
@@ -450,14 +493,16 @@ pub(super) async fn delete(
     Ok(true)
 }
 
-/// `Map#clear(self) -> void`. Swaps in fresh empty backing arrays.
-/// `Map#size` — the entry count as a `number`; reads the backing's `size` field.
+/// `Map#get size`: the entry count, boxed as a getter slot returns it.
 pub(super) fn size(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime::Result<Val> {
     let b = backing(caller, recv)?;
     let n = field_i32(caller, &b, F_SIZE)?;
-    Ok(Val::F64((n as f64).to_bits()))
+    Ok(Val::AnyRef(Some(
+        crate::runtime::host::write_boxed_number_struct(caller, f64::from(n))?.to_anyref(),
+    )))
 }
 
+/// `Map#clear(self) -> void`. Swaps in fresh empty backing arrays.
 pub(super) fn clear(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtime::Result<()> {
     let b = backing(caller, recv)?;
     let old_keys = field_array(caller, &b, F_KEYS)?;
@@ -695,27 +740,54 @@ pub(super) fn entries(caller: &mut Caller<'_, StoreData>, recv: &Val) -> wasmtim
 // Constructor (`new Map(init)`)
 // ---------------------------------------------------------------------------
 
-/// `new Map(init?)`, the `MapConstructor` construct signature. Builds an empty map, then populates it
-/// from the initializer (mirroring the Wasm `collect_into`): `null` → empty; an
-/// `$Array` of `[k, v]` tuples → read directly; a `$Map` → its `entries()`
-/// cursor; any other value → drive the iterator protocol (an `iterator()` method
-/// if present, else the value itself), reading each `{ done, value }` result.
+/// `new Map(init?)`: a fresh instance, filled from the initializer.
 pub(super) async fn construct(
     caller: &mut Caller<'_, StoreData>,
     init: &Val,
 ) -> wasmtime::Result<Val> {
     let coll = build_empty(caller)?;
+    fill(caller, &coll, init, false).await?;
+    Ok(coll)
+}
+
+/// `super(init?)` of a subclass: attach fresh state to the instance its
+/// constructor made, then fill it. As in JavaScript, the entries go through
+/// the instance's own `set`, which the subclass may override.
+pub(super) async fn construct_into(
+    caller: &mut Caller<'_, StoreData>,
+    this: &Val,
+    init: &Val,
+) -> wasmtime::Result<()> {
+    let state = new_state(caller)?;
+    let instance = crate::runtime::prelude::iterator::as_struct(caller, this, "Map receiver")?;
+    crate::runtime::host_class::set_payload_slot(caller, &instance, STATE_SLOT, state)?;
+    let through_set = !is_exact_map(caller, this)?;
+    fill(caller, this, init, through_set).await
+}
+
+/// Add the initializer's entries (mirroring the Wasm `collect_into`): `null`
+/// or `undefined` → none; an `$Array` of `[k, v]` tuples → read directly; a
+/// `Map` built by the class → its `entries()` cursor; any other value → drive
+/// the iterator protocol (an `iterator()` method if present, else the value
+/// itself), reading each `{ done, value }` result. `through_set` adds through
+/// the receiver's `set` vtable slot rather than the host's own.
+async fn fill(
+    caller: &mut Caller<'_, StoreData>,
+    coll: &Val,
+    init: &Val,
+    through_set: bool,
+) -> wasmtime::Result<()> {
     if super::undefined::is_nullish(caller, init)? {
-        return Ok(coll);
+        return Ok(());
     }
 
     let intr = intrinsic_types(&mut *caller)?;
     if is_a(caller, init, &intr.array)? {
         for entry in read_array_vals(caller, init)? {
             let (k, v) = read_pair(caller, &entry)?;
-            set(caller, &coll, &k, &v).await?;
+            add(caller, coll, k, v, through_set).await?;
         }
-        return Ok(coll);
+        return Ok(());
     }
 
     // The iterator, each object its `next()` returns, and a value a getter
@@ -724,7 +796,7 @@ pub(super) async fn construct(
     let kept_result = KeptValue::new(caller)?;
     let kept_value = KeptValue::new(caller)?;
 
-    let it = if is_a(caller, init, &map_backing_struct(caller.engine(), &intr)?)? {
+    let it = if is_exact_map(caller, init)? {
         entries(caller, init)?
     } else if let Some(iter_method) = object_field(caller, init, "iterator")? {
         let c = closure::read(caller, &iter_method, "Map ctor iterable")?;
@@ -744,9 +816,24 @@ pub(super) async fn construct(
             break;
         };
         let (k, v) = read_pair(caller, &value)?;
-        set(caller, &coll, &k, &v).await?;
+        add(caller, coll, k, v, through_set).await?;
     }
-    Ok(coll)
+    Ok(())
+}
+
+async fn add(
+    caller: &mut Caller<'_, StoreData>,
+    coll: &Val,
+    key: Val,
+    value: Val,
+    through_set: bool,
+) -> wasmtime::Result<()> {
+    if through_set {
+        dispatch_vtable_slot(caller, coll, install::SET_VTABLE_FIELD, &[key, value]).await?;
+    } else {
+        set(caller, coll, &key, &value).await?;
+    }
+    Ok(())
 }
 
 /// Build a `Map<string, string>` from host-supplied pairs, insertion order
@@ -861,7 +948,7 @@ pub(crate) fn string_entries(
 }
 
 /// Read a `Map<string, string>` with strict pre-copy entry and byte bounds.
-/// Verifies `$MapBacking` directly (`TypeError` on non-Map), reserves at most
+/// Requires a `Map` instance (`TypeError` otherwise), reserves at most
 /// `size` (never `order_len`, preventing tombstone-inflated allocation), charges
 /// `fuel::ELEM` per visited ledger slot, and checks raw UTF-16 code-unit lengths
 /// before copying any string out of Wasm GC memory.
@@ -876,22 +963,10 @@ pub(crate) fn bounded_string_entries(
         fatal_host_error, range_error, read_string_arg, string_code_unit_len, type_error,
     };
 
-    let map_ty = caller
-        .data()
-        .host_abi
-        .as_ref()
-        .ok_or_else(|| fatal_host_error("host_abi unset (prelude not instantiated)"))?
-        .map_backing_type
-        .clone();
-    let Val::AnyRef(Some(any)) = map else {
-        return Err(type_error(format!("{context}: expected a Map")));
-    };
-    let Some(b) = any.as_struct(&mut *caller)? else {
-        return Err(type_error(format!("{context}: expected a Map")));
-    };
-    if !b.matches_ty(&*caller, &map_ty)? {
+    if !is_map(caller, map)? {
         return Err(type_error(format!("{context}: expected a Map")));
     }
+    let b = backing(caller, map)?;
 
     let size_i32 = field_i32(caller, &b, F_SIZE)?;
     let size = usize::try_from(size_i32)
@@ -988,8 +1063,15 @@ pub(crate) fn live_entries(
     Ok(out)
 }
 
-/// A fresh empty `$MapBacking` carrying the host object vtable.
+/// A fresh empty `Map` instance.
 pub(crate) fn build_empty(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
+    let state = new_state(caller)?;
+    let instance = class(caller)?.new_instance(caller, &[state])?;
+    Ok(Val::AnyRef(Some(instance.to_anyref())))
+}
+
+/// A fresh empty `$MapBacking` carrying the host object vtable.
+fn new_state(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
     let intr = intrinsic_types(&mut *caller)?;
     let ty = map_backing_struct(caller.engine(), &intr)?;
     let vtable = host_object_vtable(caller)?;
@@ -1011,7 +1093,6 @@ pub(crate) fn build_empty(caller: &mut Caller<'_, StoreData>) -> wasmtime::Resul
             Val::I32(0),
             Val::AnyRef(Some(hashes.to_anyref())),
             Val::AnyRef(Some(positions.to_anyref())),
-            Val::I64(0),
         ],
     )?;
     Ok(Val::AnyRef(Some(st.to_anyref())))

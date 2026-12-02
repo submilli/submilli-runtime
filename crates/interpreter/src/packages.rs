@@ -1891,14 +1891,14 @@ fn utility_declaration(
     match body {
         Type::Readonly(inner) if identity == &crate::mangle::prelude(name) => {
             match inner.as_ref() {
-                Type::InterfaceRef { mangled, .. }
+                Type::ClassRef { mangled, .. }
                     if name == "ReadonlyMap" && mangled == &crate::mangle::prelude("Map") =>
                 {
                     Some(
                         "type ReadonlyMap<K, V> = Omit<Map<K, V>, \"set\" | \"delete\" | \"clear\" | \"forEach\"> & { forEach(callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void): void };",
                     )
                 }
-                Type::InterfaceRef { mangled, .. }
+                Type::ClassRef { mangled, .. }
                     if name == "ReadonlySet" && mangled == &crate::mangle::prelude("Set") =>
                 {
                     Some(
@@ -2180,7 +2180,7 @@ fn render_ts_type(
                     ts_type(&field.ty)
                 );
             }
-            render_class_accessors(out, fields, accessors, &inner, ts_type);
+            render_class_accessors(out, fields, accessors, &inner, DocAudience::Author, ts_type);
             // A private constructor still renders, so a TypeScript consumer can't
             // call an implicit public one, but as `protected`: a subclass in the
             // class's own module is legal here, and tsc rejects `extends` of a
@@ -2236,6 +2236,7 @@ fn render_class_accessors(
     fields: &std::collections::BTreeMap<String, crate::FieldSig>,
     accessors: &[crate::AccessorSig],
     inner: &str,
+    audience: DocAudience,
     fmt_ty: impl Fn(&Type) -> String,
 ) {
     use crate::AccessorSig;
@@ -2255,6 +2256,10 @@ fn render_class_accessors(
         let Some(modifier) = exported_member_modifier(visibility) else {
             continue;
         };
+        // The property's documentation is its field's.
+        if let Some(field) = fields.get(name) {
+            push_doc_for(out, &field.doc, inner, audience);
+        }
         let name = member_name(name);
         match (get, set) {
             (Some(r), Some(p)) if visibility.is_public() && r == &p.ty => {
@@ -2874,7 +2879,14 @@ fn render_type_for(
                 let fname = member_name(fname);
                 let _ = writeln!(out, "{inner}{modifier}{ro}{fname}{opt}: {};", field.ty);
             }
-            render_class_accessors(out, fields, accessors, &inner, ToString::to_string);
+            render_class_accessors(
+                out,
+                fields,
+                accessors,
+                &inner,
+                audience,
+                ToString::to_string,
+            );
             if let Some(modifier) = exported_member_modifier(*constructor_visibility) {
                 let _ = writeln!(
                     out,
@@ -3826,8 +3838,17 @@ mod tests {
     fn builtin_docs_print_a_call_signature_without_a_name() {
         let docs = builtin_docs("Number").expect("Number built-in");
         assert!(docs.contains("  (value?: "), "{docs}");
+        let docs = builtin_docs("RegExp").expect("RegExp built-in");
+        assert!(docs.contains("  new ("), "{docs}");
+    }
+
+    #[test]
+    fn builtin_docs_print_a_built_in_class_without_its_internal_slot() {
         let docs = builtin_docs("Map").expect("Map built-in");
-        assert!(docs.contains("  new <K, V>("), "{docs}");
+        assert!(docs.contains("class Map<K, V> {"), "{docs}");
+        assert!(docs.contains("  constructor(entries?: "), "{docs}");
+        assert!(docs.contains("  static groupBy<K, T>("), "{docs}");
+        assert!(!docs.contains("[[MapData]]"), "{docs}");
     }
 
     #[test]
@@ -5244,7 +5265,7 @@ mod tests {
         let Type::Readonly(inner) = ty else {
             panic!("readonly collection");
         };
-        let Type::InterfaceRef { args, .. } = inner.as_mut() else {
+        let Type::ClassRef { args, .. } = inner.as_mut() else {
             panic!("Map reference");
         };
         *args = vec![Type::String, Type::TypeVar("T".into())];

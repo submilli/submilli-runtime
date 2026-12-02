@@ -191,6 +191,16 @@ fn emit_field_name_scan_pass(
     emitter.instruction(Instruction::LocalGet(i_local));
     emitter.instruction(Instruction::ArrayGet(field_names_type_idx));
     emit_slot_filter(emitter, ctx, filter)?;
+    // A built-in class's internal slot is no property. It is present data,
+    // so only that filter could match it.
+    if matches!(filter, SlotFilter::PresentOwnData) {
+        emitter.instruction(Instruction::LocalGet(names_local));
+        emitter.instruction(Instruction::LocalGet(i_local));
+        emitter.instruction(Instruction::ArrayGet(field_names_type_idx));
+        super::field_names::emit_name_is_internal(emitter, ctx)?;
+        emitter.instruction(Instruction::I32Eqz);
+        emitter.instruction(Instruction::I32And);
+    }
     emitter.emit_if(BlockType::Empty);
     emitter.instruction(Instruction::LocalGet(names_local));
     emitter.instruction(Instruction::LocalGet(i_local));

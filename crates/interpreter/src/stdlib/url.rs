@@ -20,7 +20,8 @@ use crate::runtime::host::{
 use crate::runtime::intrinsic_types::build_intrinsic_types;
 use crate::runtime::prelude::map;
 use crate::stdlib::abi::{
-    self, HostView, backing_struct, install_field_getters, nullable_object_field, string_field,
+    self, HostView, backing_struct, install_field_getters_returning, nullable_object_field,
+    string_field,
 };
 use crate::stdlib::dot_segments::refuse_dot_segments_in_path;
 use crate::{
@@ -49,12 +50,7 @@ pub fn package_declaration() -> PackageDeclaration {
             declaration_span: Span::at(crate::FileId::URL),
             kind: TypeKind::Alias {
                 generics: Default::default(),
-                ty: Type::InterfaceRef {
-                    mangled: crate::mangle::prelude("Map"),
-                    package: crate::Package::prelude(),
-                    name: "Map".to_string(),
-                    args: vec![Type::String, Type::String],
-                },
+                ty: Type::prelude_class("Map", vec![Type::String, Type::String]),
                 doc: url_doc(
                     "/** Query-string parameter map. `Map<string, string>` with the URL-shaped role baked into the name — same semantics, more readable diagnostics. */",
                 ),
@@ -257,12 +253,7 @@ fn query_type() -> Type {
         package: crate::Package(MODULE_NAME.to_string()),
         name: "Query".to_string(),
         args: Vec::new(),
-        ty: Box::new(Type::InterfaceRef {
-            mangled: crate::mangle::prelude("Map"),
-            package: crate::Package::prelude(),
-            name: "Map".to_string(),
-            args: vec![Type::String, Type::String],
-        }),
+        ty: Box::new(Type::prelude_class("Map", vec![Type::String, Type::String])),
     }
 }
 
@@ -391,6 +382,12 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         true,
         HeapType::ConcreteStruct(intr.object.clone()),
     ));
+    // A `Query` is a `Map`: a host function takes or returns the class's
+    // instance type, as the guest lowers it (so does the `query` getter).
+    let query = ValType::Ref(RefType::new(
+        false,
+        map::instance_type(&engine, &intr)?.into(),
+    ));
 
     let string_to_string = FuncType::new(&engine, [string.clone()], [string.clone()]);
     register_host_fn(
@@ -434,7 +431,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         linker,
         MODULE_NAME,
         crate::mangle::package_symbol(MODULE_NAME, "encodeQuery"),
-        FuncType::new(&engine, [nullable_object.clone()], [string.clone()]),
+        FuncType::new(&engine, [query.clone()], [string.clone()]),
         |caller, params, results| {
             let pairs = map::string_entries(caller, abi_arg(params, 0)?)?;
             fuel::charge(&mut *caller, fuel::SCAN, pairs_len(&pairs))?;
@@ -448,7 +445,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         linker,
         MODULE_NAME,
         crate::mangle::package_symbol(MODULE_NAME, "decodeQuery"),
-        FuncType::new(&engine, [string.clone()], [nullable_object.clone()]),
+        FuncType::new(&engine, [string.clone()], [query.clone()]),
         |caller, params, results| {
             Box::pin(async move {
                 let s = read_string_arg(&mut *caller, abi_arg(params, 0)?, "url.decodeQuery")?;
@@ -502,7 +499,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 string.clone(),          // host
                 nullable_object.clone(), // port: number | undefined
                 string.clone(),          // path
-                nullable_object.clone(), // query
+                query.clone(),           // query
                 nullable_object,         // fragment: string | undefined
             ],
             [string],
@@ -540,7 +537,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         },
     )?;
 
-    install_field_getters(linker, &engine, &object, &URL_VIEW)
+    install_field_getters_returning(linker, &engine, &object, &URL_VIEW, &[("query", query)])
 }
 
 const URL_VIEW: HostView = HostView {

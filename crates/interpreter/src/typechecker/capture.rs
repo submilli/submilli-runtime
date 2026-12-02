@@ -927,6 +927,7 @@ impl State<'_> {
             | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
+            | TypedExprKind::ClassValue { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
         };
@@ -1582,7 +1583,9 @@ mod tests {
                 name: binding.name.clone(),
                 boxed: false,
             }),
-            TypedExprKind::GlobalRef { .. } | TypedExprKind::FunctionRef { .. } => {}
+            TypedExprKind::GlobalRef { .. }
+            | TypedExprKind::FunctionRef { .. }
+            | TypedExprKind::ClassValue { .. } => {}
             TypedExprKind::Number(_)
             | TypedExprKind::BigInt(_)
             | TypedExprKind::String(_)

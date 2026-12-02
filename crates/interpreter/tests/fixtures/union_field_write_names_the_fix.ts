@@ -13,7 +13,7 @@
 // expect-error: narrow to one member first — `if (x instanceof A) { x.f-- }`
 // expect-error: field `only` does not exist on all members of `A | B` (missing on `B`)
 // expect-error: `m` is a method on `A`; methods are fixed at their declaration
-// expect-error: cannot assign to `size` through `Map<string, number> | A`: a union receiver has no single field layout to write
+// expect-error: cannot assign to `size` through `A | Map<string, number>`: a union receiver has no single field layout to write
 // expect-error: narrow to one member first — `if (hosted instanceof A) { hosted.size = … }`
 // expect-error: `ro` is readonly on every member; no narrowing makes it writable
 

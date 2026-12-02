@@ -23,7 +23,18 @@ pub struct FieldName {
     /// Its name is shared by every instance, so its flag is never written
     /// (only a 0 flag is marked present).
     pub is_method: bool,
-    pub is_private: bool,
+    pub privacy: Privacy,
+}
+
+/// A marked name's privacy flag (its `i32` field).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Privacy {
+    Public = PUBLIC as isize,
+    /// A TypeScript private member.
+    Private = PRIVATE as isize,
+    /// A built-in class's internal slot (`[[MapData]]`): private, and a slot
+    /// no property lookup by name finds.
+    Internal = INTERNAL as isize,
 }
 
 // The presence flags of marked names that are not own data properties. Flags
@@ -45,6 +56,12 @@ pub const PROTOCOL_MARKER: i32 = -3;
 /// Unused capacity slot past an object's logical field count after dynamic
 /// growth. Matches no property lookup.
 pub const SPARE_SLOT_MARKER: i32 = -4;
+
+// The values of a marked name's privacy flag ([`Privacy`]), which the runtime
+// reads too.
+pub const PUBLIC: i32 = 0;
+pub const PRIVATE: i32 = 1;
+pub const INTERNAL: i32 = 2;
 
 pub fn declare_optional_name_type(
     types: &mut wasm_encoder::TypeSection,
@@ -102,7 +119,7 @@ pub fn collect(shapes: &[Type]) -> Vec<Vec<FieldName>> {
                         optional: field.optional,
                         is_accessor: false,
                         is_method: false,
-                        is_private: false,
+                        privacy: Privacy::Public,
                     })
                     .collect(),
             );
@@ -163,7 +180,8 @@ fn build_init_expr(
             array_size: wasm_u32(code_units.len())?,
         });
         instrs.push(Instruction::I64Const(0));
-        let marked = name.optional || name.is_accessor || name.is_method || name.is_private;
+        let marked =
+            name.optional || name.is_accessor || name.is_method || name.privacy != Privacy::Public;
         if marked {
             instrs.push(Instruction::I32Const(if name.is_accessor {
                 ACCESSOR_MARKER
@@ -174,7 +192,7 @@ fn build_init_expr(
             } else {
                 1
             }));
-            instrs.push(Instruction::I32Const(i32::from(name.is_private)));
+            instrs.push(Instruction::I32Const(name.privacy as i32));
         }
         instrs.push(Instruction::StructNew(if marked {
             optional_name_type
@@ -221,7 +239,7 @@ pub(crate) fn emit_instance_names(
             }
             emitter.instruction(Instruction::I64Const(0));
             emitter.instruction(Instruction::I32Const(i32::from(present(&name.name))));
-            emitter.instruction(Instruction::I32Const(i32::from(name.is_private)));
+            emitter.instruction(Instruction::I32Const(name.privacy as i32));
             emitter.instruction(Instruction::StructNew(optional_name_type));
         } else {
             emitter.instruction(Instruction::GlobalGet(global));
@@ -245,6 +263,28 @@ pub(crate) fn emit_name_flag(
     emitter: &mut super::function_emitter::FunctionEmitter,
     ctx: &super::CodegenCtx,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_marked_name_field(emitter, ctx, 3, 1)
+}
+
+/// Push whether the name on the stack is a built-in class's internal slot.
+pub(crate) fn emit_name_is_internal(
+    emitter: &mut super::function_emitter::FunctionEmitter,
+    ctx: &super::CodegenCtx,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_marked_name_field(emitter, ctx, 4, PUBLIC)?;
+    emitter.instruction(Instruction::I32Const(INTERNAL));
+    emitter.instruction(Instruction::I32Eq);
+    Ok(())
+}
+
+/// Push the `i32` field `field_index` of the name on the stack if it is a
+/// marked name, else `unmarked`.
+fn emit_marked_name_field(
+    emitter: &mut super::function_emitter::FunctionEmitter,
+    ctx: &super::CodegenCtx,
+    field_index: u32,
+    unmarked: i32,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let name = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::String)?)?;
     let marked = ctx.symbols.optional_field_name_type()?;
     emitter.instruction(Instruction::LocalTee(name));
@@ -254,10 +294,10 @@ pub(crate) fn emit_name_flag(
     emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(marked)));
     emitter.instruction(Instruction::StructGet {
         struct_type_index: marked,
-        field_index: 3,
+        field_index,
     });
     emitter.emit_else();
-    emitter.instruction(Instruction::I32Const(1));
+    emitter.instruction(Instruction::I32Const(unmarked));
     emitter.emit_end();
     Ok(())
 }
@@ -418,7 +458,7 @@ mod tests {
                 optional: false,
                 is_accessor: false,
                 is_method: false,
-                is_private: false,
+                privacy: Privacy::Public,
             }]
         );
     }
@@ -451,7 +491,7 @@ mod tests {
                 optional: false,
                 is_accessor: false,
                 is_method: false,
-                is_private: false,
+                privacy: Privacy::Public,
             }]
         );
         assert_eq!(
@@ -461,7 +501,7 @@ mod tests {
                 optional: false,
                 is_accessor: false,
                 is_method: false,
-                is_private: false,
+                privacy: Privacy::Public,
             }]
         );
     }

@@ -21,6 +21,7 @@ pub mod fs;
 pub mod fuel;
 pub mod gc_singleton;
 pub mod host;
+pub(crate) mod host_class;
 pub mod intrinsic_types;
 pub mod json;
 pub(crate) mod json_text;

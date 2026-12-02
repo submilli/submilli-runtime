@@ -1,29 +1,56 @@
-//! ABI wiring for the Rust `Map` / `MapConstructor` methods: registers each
-//! method under its dispatch key and declares the value symbols codegen routes
-//! through. The operations live in the parent module.
-//!
-//! `Map#size` is intentionally **not** ported — its Wasm getter is a pure
-//! `struct.get` of the backing's size field and works unchanged on host-built
-//! `$MapBacking` instances, so it stays on the Wasm path.
+//! ABI wiring for the `Map` class: the class declaration, the host fns behind
+//! its vtable slots, constructor and static, and the store-bound class itself
+//! (vtable, field names, closures; see [`crate::runtime::host_class`]). The
+//! operations live in the parent module.
 
 use crate::runtime::host::{abi_arg, abi_result};
-use wasmtime::{FuncType, HeapType, Linker, RefType, ValType};
+use wasmtime::{FuncType, HeapType, Linker, RefType, Store, Val, ValType};
 
 use crate::runtime::StoreData;
 use crate::runtime::host::{register_host_fn, register_host_fn_async};
-use crate::runtime::intrinsic_types::build_intrinsic_types;
-use crate::runtime::prelude::{MODULE_NAME, closure, declare_method};
-use crate::{MangledName, PackageDeclaration, Param, Type};
+use crate::runtime::host_class::{self, HostClass, HostClassSpec, SlotDecl};
+use crate::runtime::intrinsic_types::{IntrinsicTypes, build_intrinsic_types};
+use crate::runtime::prelude::{MODULE_NAME, closure};
+use crate::{MangledName, Type};
 use std::collections::BTreeMap;
 
-/// The dispatch key codegen looks up for `Map#<method>`.
-fn method_key(method: &str) -> MangledName {
-    crate::mangle::extend(&crate::mangle::prelude("Map"), method)
+/// The internal slot holding the map's state: JavaScript's `[[MapData]]`.
+/// Not an identifier, so no subclass field can collide with it.
+const MAP_DATA: &str = "[[MapData]]";
+
+/// The vtable slots, in vtable order.
+const SLOTS: [SlotDecl; 11] = [
+    SlotDecl::new("clear", 0),
+    SlotDecl::new("delete", 1).returns_boolean(),
+    SlotDecl::new("entries", 0),
+    SlotDecl::new("forEach", 1),
+    SlotDecl::new("get", 1),
+    SlotDecl::new("get size", 0),
+    SlotDecl::new("has", 1).returns_boolean(),
+    SlotDecl::new("iterator", 0),
+    SlotDecl::new("keys", 0),
+    SlotDecl::new("set", 2),
+    SlotDecl::new("values", 0),
+];
+
+/// `set`'s vtable field: the subclass constructor adds entries through it.
+pub(super) const SET_VTABLE_FIELD: usize = match host_class::vtable_field(&SLOTS, "set") {
+    Some(field) => field,
+    // Evaluated at build time: a missing slot fails the build.
+    None => panic!("`Map` declares a `set` slot"),
+};
+
+/// The dispatch key of `Map#<member>`.
+fn key(member: &str) -> MangledName {
+    crate::mangle::extend(&crate::mangle::prelude("Map"), member)
 }
 
-/// The dispatch key for a `MapConstructor` static (`new`).
-fn ctor_key(method: &str) -> MangledName {
-    crate::mangle::extend(&crate::mangle::prelude("MapConstructor"), method)
+/// The `$Map` instance type, as the guest reconstructs it.
+pub(crate) fn instance_type(
+    engine: &wasmtime::Engine,
+    intr: &IntrinsicTypes,
+) -> wasmtime::Result<wasmtime::StructType> {
+    host_class::instance_type(engine, intr, &SLOTS)
 }
 
 pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
@@ -33,14 +60,18 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         true,
         HeapType::ConcreteStruct(intr.object.clone()),
     ));
-    let boolean = ValType::I32;
-    let ft = |params: Vec<ValType>, results: Vec<ValType>| FuncType::new(&engine, params, results);
+    let this = ValType::Ref(RefType::new(
+        false,
+        HeapType::ConcreteStruct(intr.object.clone()),
+    ));
+    let map = ValType::Ref(RefType::new(false, instance_type(&engine, &intr)?.into()));
+    let ty = |name: &str| host_class::slot_type(&engine, &intr, &SLOTS, name);
 
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        method_key("get"),
-        ft(vec![obj.clone(), obj.clone()], vec![obj.clone()]),
+        key("get"),
+        ty("get")?,
         |caller, params, results| {
             Box::pin(async move {
                 *abi_result(results, 0)? =
@@ -52,11 +83,8 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        method_key("set"),
-        ft(
-            vec![obj.clone(), obj.clone(), obj.clone()],
-            vec![obj.clone()],
-        ),
+        key("set"),
+        ty("set")?,
         |caller, params, results| {
             Box::pin(async move {
                 *abi_result(results, 0)? = super::set(
@@ -73,12 +101,12 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        method_key("has"),
-        ft(vec![obj.clone(), obj.clone()], vec![boolean.clone()]),
+        key("has"),
+        ty("has")?,
         |caller, params, results| {
             Box::pin(async move {
                 let r = super::has(caller, abi_arg(params, 0)?, abi_arg(params, 1)?).await?;
-                *abi_result(results, 0)? = wasmtime::Val::I32(i32::from(r));
+                *abi_result(results, 0)? = Val::I32(i32::from(r));
                 Ok(())
             })
         },
@@ -86,12 +114,12 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        method_key("delete"),
-        ft(vec![obj.clone(), obj.clone()], vec![boolean.clone()]),
+        key("delete"),
+        ty("delete")?,
         |caller, params, results| {
             Box::pin(async move {
                 let r = super::delete(caller, abi_arg(params, 0)?, abi_arg(params, 1)?).await?;
-                *abi_result(results, 0)? = wasmtime::Val::I32(i32::from(r));
+                *abi_result(results, 0)? = Val::I32(i32::from(r));
                 Ok(())
             })
         },
@@ -99,18 +127,19 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn(
         linker,
         MODULE_NAME,
-        method_key("clear"),
-        ft(vec![obj.clone()], vec![]),
-        |caller, params, _results| {
+        key("clear"),
+        ty("clear")?,
+        |caller, params, results| {
             super::clear(caller, abi_arg(params, 0)?)?;
+            *abi_result(results, 0)? = crate::runtime::prelude::undefined::value(caller)?;
             Ok(())
         },
     )?;
     register_host_fn(
         linker,
         MODULE_NAME,
-        method_key("size"),
-        ft(vec![obj.clone()], vec![ValType::F64]),
+        key("get size"),
+        ty("get size")?,
         |caller, params, results| {
             *abi_result(results, 0)? = super::size(caller, abi_arg(params, 0)?)?;
             Ok(())
@@ -119,23 +148,23 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        method_key("forEach"),
-        // The callback crosses erased, as `Array`'s do.
-        ft(vec![obj.clone(), obj.clone()], vec![]),
-        |caller, params, _results| {
+        key("forEach"),
+        ty("forEach")?,
+        |caller, params, results| {
             Box::pin(async move {
                 let f =
                     closure::read_callback(caller, abi_arg(params, 1)?, "Map#forEach callback")?;
-                super::for_each(caller, abi_arg(params, 0)?, &f).await
+                super::for_each(caller, abi_arg(params, 0)?, &f).await?;
+                *abi_result(results, 0)? = crate::runtime::prelude::undefined::value(caller)?;
+                Ok(())
             })
         },
     )?;
-    let iter_ret = obj.clone();
     register_host_fn(
         linker,
         MODULE_NAME,
-        method_key("keys"),
-        ft(vec![obj.clone()], vec![iter_ret.clone()]),
+        key("keys"),
+        ty("keys")?,
         |caller, params, results| {
             *abi_result(results, 0)? = super::keys(caller, abi_arg(params, 0)?)?;
             Ok(())
@@ -144,8 +173,8 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     register_host_fn(
         linker,
         MODULE_NAME,
-        method_key("values"),
-        ft(vec![obj.clone()], vec![iter_ret.clone()]),
+        key("values"),
+        ty("values")?,
         |caller, params, results| {
             *abi_result(results, 0)? = super::values(caller, abi_arg(params, 0)?)?;
             Ok(())
@@ -155,21 +184,21 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         register_host_fn(
             linker,
             MODULE_NAME,
-            method_key(name),
-            ft(vec![obj.clone()], vec![iter_ret.clone()]),
+            key(name),
+            ty(name)?,
             |caller, params, results| {
                 *abi_result(results, 0)? = super::entries(caller, abi_arg(params, 0)?)?;
                 Ok(())
             },
         )?;
     }
-    // `new Map(init?)`, the `MapConstructor` construct signature — Static dispatch (the constructor receiver is
-    // dropped at the call site), so the host fn sees only the `entries` arg.
+    // `new Map(entries?)`. A host constructor gets its declared default at the
+    // call, so `entries` is `undefined` when omitted.
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        crate::mangle::construct_signature(&crate::mangle::prelude("MapConstructor")),
-        ft(vec![obj.clone()], vec![obj.clone()]),
+        key("constructor"),
+        FuncType::new(&engine, [obj.clone()], [map.clone()]),
         |caller, params, results| {
             Box::pin(async move {
                 *abi_result(results, 0)? = super::construct(caller, abi_arg(params, 0)?).await?;
@@ -177,11 +206,29 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
             })
         },
     )?;
+    // `super(entries?)` of a subclass, on the instance its constructor made.
     register_host_fn_async(
         linker,
         MODULE_NAME,
-        ctor_key("groupBy"),
-        ft(vec![obj.clone(), obj.clone()], vec![obj.clone()]),
+        key("constructor_init"),
+        FuncType::new(&engine, [this.clone(), obj.clone()], []),
+        |caller, params, _results| {
+            Box::pin(async move {
+                super::construct_into(caller, abi_arg(params, 0)?, abi_arg(params, 1)?).await
+            })
+        },
+    )?;
+    let (_, key_selector) =
+        crate::runtime::prelude::iterator::value_closure_type(&engine, &intr, 2)?;
+    register_host_fn_async(
+        linker,
+        MODULE_NAME,
+        crate::mangle::static_member(&crate::mangle::prelude("Map"), "groupBy"),
+        FuncType::new(
+            &engine,
+            [obj, ValType::Ref(RefType::new(false, key_selector.into()))],
+            [map],
+        ),
         |caller, params, results| {
             Box::pin(async move {
                 *abi_result(results, 0)? = crate::runtime::prelude::object::map_group_by(
@@ -197,86 +244,34 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     Ok(())
 }
 
-pub fn declare(defs: &mut PackageDeclaration) {
-    let k = || Type::TypeVar("K".to_string());
-    let v = || Type::TypeVar("V".to_string());
-    let map_ty = || Type::prelude_interface("Map".to_string(), vec![k(), v()]);
-    let entry = || Type::Tuple(vec![k(), v()].into());
-    let iter = |t: Type| Type::prelude_interface("Iterator".to_string(), vec![t]);
-    let map = || Param::new("map", map_ty());
-    let key = || Param::new("key", k());
-    let m = |defs: &mut PackageDeclaration, name: &str, params: Vec<Param>, ret: Type| {
-        declare_method(defs, name, method_key(name), params, ret);
-    };
-
-    m(defs, "size", vec![map()], Type::Number);
-    m(
-        defs,
-        "get",
-        vec![map(), key()],
-        Type::Union(vec![v(), Type::Undefined]),
-    );
-    m(
-        defs,
-        "set",
-        vec![map(), key(), Param::new("value", v())],
-        map_ty(),
-    );
-    m(defs, "has", vec![map(), key()], Type::Boolean);
-    m(defs, "delete", vec![map(), key()], Type::Boolean);
-    m(defs, "clear", vec![map()], Type::Void);
-
-    // The callback's slot is erased (see `install`); its type for checking calls
-    // is in `declare_types`.
-    let callback = Type::Unknown;
-    m(
-        defs,
-        "forEach",
-        vec![map(), Param::new("callback", callback)],
-        Type::Void,
-    );
-    m(defs, "keys", vec![map()], iter(k()));
-    m(defs, "values", vec![map()], iter(v()));
-    m(defs, "entries", vec![map()], iter(entry()));
-    m(defs, "iterator", vec![map()], iter(entry()));
-
-    // Static: no receiver param — the constructor receiver is dropped at the call
-    // site, so the host fn sees only `entries`.
-    declare_method(
-        defs,
-        "Map",
-        crate::mangle::construct_signature(&crate::mangle::prelude("MapConstructor")),
-        vec![Param::new(
-            "entries",
-            Type::union(vec![
-                Type::Readonly(Box::new(Type::Array(Box::new(Type::Readonly(Box::new(
-                    entry(),
-                )))))),
-                Type::prelude_interface("Iterable".to_string(), vec![entry()]),
-                Type::prelude_interface("Iterator".to_string(), vec![entry()]),
-                Type::Null,
-                Type::Undefined,
-            ]),
-        )],
-        map_ty(),
-    );
-    declare_method(
-        defs,
-        "groupBy",
-        ctor_key("groupBy"),
-        vec![
-            Param::new("items", Type::Unknown),
-            Param::new("keySelector", Type::Unknown),
-        ],
-        Type::prelude_interface("Map".to_string(), vec![Type::Unknown, Type::Unknown]),
-    );
+/// Build the class against this store's slot funcs and define its vtable
+/// global. Runs after [`install`] registered the funcs on `linker`.
+pub(crate) fn install_class(
+    linker: &mut Linker<StoreData>,
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+    string_vtable: Val,
+) -> wasmtime::Result<HostClass> {
+    let universal = crate::runtime::prelude::vtable::map_universal_slots(store, intr);
+    HostClass::install(
+        linker,
+        store,
+        intr,
+        string_vtable,
+        HostClassSpec {
+            key: &crate::mangle::prelude("Map"),
+            internal_slots: &[MAP_DATA],
+            slots: &SLOTS,
+            universal,
+        },
+    )
 }
 
 /// `Map.groupBy`'s parameters, as tsc's lib declares them.
-fn group_by_params() -> Vec<Param> {
+fn group_by_params() -> Vec<crate::Param> {
     let element = Type::TypeVar("T".into());
     vec![
-        Param::new(
+        crate::Param::new(
             "items",
             Type::union(vec![
                 Type::Readonly(Box::new(Type::Array(Box::new(element.clone())))),
@@ -284,7 +279,7 @@ fn group_by_params() -> Vec<Param> {
                 Type::prelude_interface("Iterator", vec![element.clone()]),
             ]),
         ),
-        Param::new(
+        crate::Param::new(
             "keySelector",
             Type::Function {
                 generics: Default::default(),
@@ -298,15 +293,31 @@ fn group_by_params() -> Vec<Param> {
     ]
 }
 
-/// The type/interface surface this module implements — its slice of the
-/// prelude declaration (see `declaration::prelude_package_declaration`).
+fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
+    crate::MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: Default::default(),
+        params,
+        ret,
+        predicate: None,
+        doc: crate::runtime::prelude::declaration::doc(doc),
+    }
+}
+
+/// The type surface this module implements: its slice of the prelude
+/// declaration (see `declaration::prelude_package_declaration`).
 #[allow(clippy::too_many_lines)]
 pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     use crate::runtime::prelude::declaration::doc;
-    use crate::{
-        Dispatch, MethodSig, Param, PropertySig, Span, Type, TypeKind, TypeSymbol, ValueKind,
-        ValueSymbol,
-    };
+    use crate::{FieldSig, Param, Span, TypeKind, TypeSymbol, Visibility};
+    let k = || Type::TypeVar("K".to_string());
+    let v = || Type::TypeVar("V".to_string());
+    let map = || Type::prelude_class("Map", vec![k(), v()]);
+    let entry = || Type::Tuple(vec![k(), v()].into());
+    let iterator = |t: Type| Type::prelude_interface("Iterator", vec![t]);
+    let key_param = || Param::new("key", k());
+
     // `ReadonlyMap` is `Map` seen through `readonly`: the typechecker rejects
     // the mutating methods, and the value is the same `Map` at runtime.
     defs.types.insert(
@@ -317,292 +328,203 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Alias {
                 generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "V".to_string()]),
-                ty: Type::Readonly(Box::new(Type::prelude_interface(
-                    "Map".to_string(),
-                    vec![Type::TypeVar("K".to_string()), Type::TypeVar("V".to_string())],
-                ))),
+                ty: Type::Readonly(Box::new(map())),
                 doc: doc("/** A `Map` that can only be read: `get`, `has`, `size`, `forEach` and iteration, but not `set`, `delete` or `clear`. Every `Map<K, V>` is a `ReadonlyMap<K, V>`. */"),
             },
         },
     );
+    let methods = BTreeMap::from([
+        (
+            "get".to_string(),
+            method(
+                vec![key_param()],
+                Type::Union(vec![v(), Type::Undefined]),
+                "/**\n * Returns the value associated with `key`, or `undefined` if the key is not present.\n * @param key The key to look up.\n */",
+            ),
+        ),
+        (
+            "set".to_string(),
+            method(
+                vec![key_param(), Param::new("value", v())],
+                map(),
+                "/**\n * Associates `value` with `key`, overwriting any prior value.\n * @returns The same map (for chaining).\n */",
+            ),
+        ),
+        (
+            "has".to_string(),
+            method(
+                vec![key_param()],
+                Type::Boolean,
+                "/**\n * Returns `true` when `key` is present.\n * @param key The key to test for.\n */",
+            ),
+        ),
+        (
+            "delete".to_string(),
+            method(
+                vec![key_param()],
+                Type::Boolean,
+                "/**\n * Removes `key` from the map. Returns `true` when something was actually removed.\n * @param key The key to remove.\n */",
+            ),
+        ),
+        (
+            "keys".to_string(),
+            method(
+                Vec::new(),
+                iterator(k()),
+                "/** Returns a lazy `Iterator<K>` over the keys in insertion order. It walks the map live: keys added later are visited, keys deleted first are skipped. */",
+            ),
+        ),
+        (
+            "values".to_string(),
+            method(
+                Vec::new(),
+                iterator(v()),
+                "/** Returns a lazy `Iterator<V>` over the values in insertion order. It walks the map live: entries added later are visited, entries deleted first are skipped. */",
+            ),
+        ),
+        (
+            "entries".to_string(),
+            method(
+                Vec::new(),
+                iterator(entry()),
+                "/** Returns a lazy `Iterator<[K, V]>` over the entries — the same cursor `for-of` uses. */",
+            ),
+        ),
+        (
+            "forEach".to_string(),
+            method(
+                vec![Param::new(
+                    "callback",
+                    Type::Function {
+                        generics: Default::default(),
+                        optional: 0,
+                        params: vec![v(), k(), map()],
+                        ret: Box::new(Type::Void),
+                        predicate: None,
+                        has_rest: false,
+                    },
+                )],
+                Type::Void,
+                "/**\n * Calls `callback(value, key, map)` once for each entry in insertion order, including entries the callback adds.\n * @param callback Function called once per entry — value first, key second, matching JS.\n */",
+            ),
+        ),
+        (
+            // A live cursor over `[K, V]` pairs; this is what makes
+            // `Map<K, V>` structurally satisfy `Iterable<[K, V]>`.
+            "iterator".to_string(),
+            method(
+                Vec::new(),
+                iterator(entry()),
+                "/** Returns a fresh `Iterator<[K, V]>` over the entries in insertion order. It walks the map live: entries added later are visited, entries deleted first are skipped. */",
+            ),
+        ),
+        (
+            "clear".to_string(),
+            method(Vec::new(), Type::Void, "/** Removes every entry. */"),
+        ),
+    ]);
+    let entries_param = Param::with_default(
+        "entries",
+        Type::union(vec![
+            Type::Readonly(Box::new(Type::Array(Box::new(Type::Readonly(Box::new(
+                entry(),
+            )))))),
+            Type::prelude_interface("Iterable", vec![entry()]),
+            Type::prelude_interface("Iterator", vec![entry()]),
+            Type::Null,
+            Type::Undefined,
+        ]),
+        crate::DefaultValue::Undefined,
+    );
+    let group_by = crate::MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "T".to_string()]),
+        params: group_by_params(),
+        ret: Type::prelude_class(
+            "Map",
+            vec![
+                Type::TypeVar("K".to_string()),
+                Type::Array(Box::new(Type::TypeVar("T".to_string()))),
+            ],
+        ),
+        predicate: None,
+        doc: doc(
+            "/** Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. The callback receives the element and its index. */",
+        ),
+    };
     defs.types.insert(
         "Map".to_string(),
         TypeSymbol {
             name: "Map".to_string(),
             mangled_name: crate::mangle::prelude("Map"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
-                generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "V".to_string()]),
-                methods: BTreeMap::from([
+            kind: TypeKind::Class {
+                generics: crate::GenericParameters::unconstrained(vec![
+                    "K".to_string(),
+                    "V".to_string(),
+                ]),
+                fields: BTreeMap::from([
                     (
-                        "get".to_string(),
-                        MethodSig { overloads: Vec::new(),
+                        MAP_DATA.to_string(),
+                        FieldSig {
+                            ty: Type::Unknown,
+                            visibility: Visibility::Private,
+                            readonly: true,
                             optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new("key", Type::TypeVar("K".to_string()))],
-                            ret: Type::Union(vec![
-                                Type::TypeVar("V".to_string()),
-                                Type::Undefined,
-                            ]),
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Returns the value associated with `key`, or `undefined` if the key is not present.\n * @param key The key to look up.\n */",
-                            ),
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            doc: None,
                         },
                     ),
                     (
-                        "set".to_string(),
-                        MethodSig { overloads: Vec::new(),
+                        "size".to_string(),
+                        FieldSig {
+                            ty: Type::Number,
+                            visibility: Visibility::Public,
+                            readonly: true,
                             optional: false,
-                            generics: Default::default(),
-                            params: vec![
-                                Param::new("key", Type::TypeVar("K".to_string())),
-                                Param::new("value", Type::TypeVar("V".to_string())),
-                            ],
-                            ret: Type::prelude_interface("Map".to_string(), vec![
-                                    Type::TypeVar("K".to_string()),
-                                    Type::TypeVar("V".to_string()),
-                                ]),
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Associates `value` with `key`, overwriting any prior value.\n * @returns The same map (for chaining).\n */",
-                            ),
-                        },
-                    ),
-                    (
-                        "has".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new("key", Type::TypeVar("K".to_string()))],
-                            ret: Type::Boolean,
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Returns `true` when `key` is present.\n * @param key The key to test for.\n */",
-                            ),
-                        },
-                    ),
-                    (
-                        "delete".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new("key", Type::TypeVar("K".to_string()))],
-                            ret: Type::Boolean,
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Removes `key` from the map. Returns `true` when something was actually removed.\n * @param key The key to remove.\n */",
-                            ),
-                        },
-                    ),
-                    (
-                        "keys".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: Vec::new(),
-                            ret: Type::prelude_interface("Iterator".to_string(), vec![Type::TypeVar("K".to_string())]),
-                            predicate: None,
-                            doc: doc(
-                                "/** Returns a lazy `Iterator<K>` over the keys in insertion order. It walks the map live: keys added later are visited, keys deleted first are skipped. */",
-                            ),
-                        },
-                    ),
-                    (
-                        "values".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: Vec::new(),
-                            ret: Type::prelude_interface("Iterator".to_string(), vec![Type::TypeVar("V".to_string())]),
-                            predicate: None,
-                            doc: doc(
-                                "/** Returns a lazy `Iterator<V>` over the values in insertion order. It walks the map live: entries added later are visited, entries deleted first are skipped. */",
-                            ),
-                        },
-                    ),
-                    (
-                        "entries".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: Vec::new(),
-                            ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Tuple(vec![
-                                Type::TypeVar("K".to_string()),
-                                Type::TypeVar("V".to_string()),
-                            ].into())]),
-                            predicate: None,
-                            doc: doc(
-                                "/** Returns a lazy `Iterator<[K, V]>` over the entries — the same cursor `for-of` uses. */",
-                            ),
-                        },
-                    ),
-                    (
-                        "forEach".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new(
-                                "callback",
-                                Type::Function { generics: Default::default(),
-                                    optional: 0,
-                                    params: vec![
-                                        Type::TypeVar("V".to_string()),
-                                        Type::TypeVar("K".to_string()),
-                                        Type::prelude_interface(
-                                            "Map".to_string(),
-                                            vec![
-                                                Type::TypeVar("K".to_string()),
-                                                Type::TypeVar("V".to_string()),
-                                            ],
-                                        ),
-                                    ],
-                                    ret: Box::new(Type::Void),
-                                    predicate: None,
-                                    has_rest: false,
-                                },
-                            )],
-                            ret: Type::Void,
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Calls `callback(value, key, map)` once for each entry in insertion order, including entries the callback adds.\n * @param callback Function called once per entry — value first, key second, matching JS.\n */",
-                            ),
-                        },
-                    ),
-                    (
-                        // A live cursor over `[K, V]` pairs; this is what
-                        // makes `Map<K, V>` structurally satisfy
-                        // `Iterable<[K, V]>`.
-                        "iterator".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: Vec::new(),
-                            ret: Type::prelude_interface("Iterator".to_string(), vec![Type::Tuple(vec![
-                                    Type::TypeVar("K".to_string()),
-                                    Type::TypeVar("V".to_string()),
-                                ].into())]),
-                            predicate: None,
-                            doc: doc(
-                                "/** Returns a fresh `Iterator<[K, V]>` over the entries in insertion order. It walks the map live: entries added later are visited, entries deleted first are skipped. */",
-                            ),
-                        },
-                    ),
-                    (
-                        "clear".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: Vec::new(),
-                            ret: Type::Void,
-                            predicate: None,
-                            doc: doc("/** Removes every entry. */"),
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            doc: doc("/** The number of entries currently in the map. */"),
                         },
                     ),
                 ]),
-                properties: BTreeMap::from([(
-                    "size".to_string(),
-                    PropertySig {
-                        ty: Type::Number,
-                        readonly: true,
-                        intrinsic: false,
-                        optional: false,
-                        doc: doc("/** The number of entries currently in the map. */"),
-                    },
-                )]),
-                call: None,
-                construct: None,
-                dispatch: Dispatch::Direct,
+                narrowing_checks: BTreeMap::new(),
+                methods,
+                method_visibility: BTreeMap::new(),
+                accessors: vec![crate::AccessorSig::Getter {
+                    name: "size".to_string(),
+                    ret_ty: Type::Number,
+                }],
+                constructor: vec![entries_param],
+                constructor_visibility: Visibility::Public,
+                statics: BTreeMap::from([("groupBy".to_string(), group_by)]),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                extends: None,
+                implements: Vec::new(),
                 doc: doc(
-                    "/** A hash-backed key-value collection. Keys are compared by structural equality through each key's `equals` method; lookup buckets via `hash`. Iteration follows insertion order. */",
+                    "/** A hash-backed key-value collection. Keys are compared by structural equality through each key's `equals` method; lookup buckets via `hash`. Iteration follows insertion order. Construct one with `new Map<K, V>()`, optionally from `[K, V]` entries: `new Map([[\"a\", 1]])`. */",
                 ),
             },
         },
     );
+}
 
-    defs.types.insert(
-        "MapConstructor".to_string(),
-        TypeSymbol {
-            name: "MapConstructor".to_string(),
-            mangled_name: crate::mangle::prelude("MapConstructor"),
-            declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: TypeKind::Interface { extends: Vec::new(), index: None, more_indexes: Vec::new(),
-                generics: Default::default(),
-                methods: BTreeMap::from([(
-                    "groupBy".to_string(),
-                    MethodSig { overloads: Vec::new(),
-                        optional: false,
-                        generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "T".to_string()]),
-                        params: group_by_params(),
-                        ret: Type::prelude_interface("Map".to_string(), vec![
-                            Type::TypeVar("K".to_string()),
-                            Type::Array(Box::new(Type::TypeVar("T".to_string()))),
-                        ]),
-                        predicate: None,
-                        doc: doc(
-                            "/** Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. The callback receives the element and its index. */",
-                        ),
-                    },
-                )]),
-                properties: BTreeMap::new(),
-                call: None,
-                construct: Some(MethodSig { overloads: Vec::new(),
-                        optional: false,
-                        generics: crate::GenericParameters::unconstrained(vec!["K".to_string(), "V".to_string()]),
-                        params: vec![Param::with_default(
-                            "entries",
-                            Type::union(vec![
-                                Type::Readonly(Box::new(Type::Array(Box::new(Type::Readonly(
-                                    Box::new(Type::Tuple(vec![
-                                        Type::TypeVar("K".to_string()),
-                                        Type::TypeVar("V".to_string()),
-                                    ].into())),
-                                ))))),
-                                Type::prelude_interface(
-                                    "Iterable".to_string(),
-                                    vec![Type::Tuple(vec![
-                                        Type::TypeVar("K".to_string()),
-                                        Type::TypeVar("V".to_string()),
-                                    ].into())],
-                                ),
-                                Type::prelude_interface(
-                                    "Iterator".to_string(),
-                                    vec![Type::Tuple(vec![
-                                        Type::TypeVar("K".to_string()),
-                                        Type::TypeVar("V".to_string()),
-                                    ].into())],
-                                ),
-                                Type::Null,
-                                Type::Undefined,
-                            ]),
-                            crate::DefaultValue::Undefined,
-                        )],
-                        ret: Type::prelude_interface("Map".to_string(), vec![
-                                Type::TypeVar("K".to_string()),
-                                Type::TypeVar("V".to_string()),
-                            ]),
-                        predicate: None,
-                        doc: doc(
-                            "/** Construct a `Map<K, V>`, optionally from an iterable of `[K, V]` entries: `new Map([[\"a\", 1]])`. */",
-                        ),
-                    }),
-                dispatch: Dispatch::Static,
-                doc: doc(
-                    "/** Constructor object for `Map`. Accessed via the global `Map` binding — call `new Map<K, V>()`. */",
-                ),
-            },
-        },
-    );
-    defs.values.insert(
-        "Map".to_string(),
-        ValueSymbol {
-            name: "Map".to_string(),
-            mangled_name: crate::mangle::prelude("Map"),
-            declaration_span: Span::at(crate::FileId::PRELUDE),
-            kind: ValueKind::Const {
-                ty: Type::prelude_interface("MapConstructor".to_string(), Vec::new()),
-                doc: doc("/** The `Map` constructor — call `new Map<K, V>()`. */"),
-            },
-        },
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The host's slot table follows the declaration the guest lays out the
+    /// vtable from: every method and getter, sorted by name, each with its
+    /// arity, and a `boolean` result where the method returns one.
+    #[test]
+    fn slots_follow_the_declaration() {
+        let mut defs = crate::PackageDeclaration::with_package(MODULE_NAME);
+        declare_types(&mut defs);
+        crate::runtime::host_class::assert_slots_follow(&defs.types["Map"].kind, &SLOTS);
+    }
 }

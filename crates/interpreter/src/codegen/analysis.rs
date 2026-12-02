@@ -24,6 +24,23 @@ pub struct CodegenAnalysis {
     pub extra_field_names: Vec<String>,
     adapter_seen: BTreeSet<crate::MangledName>,
     static_value_bindings: BTreeSet<crate::MangledName>,
+    /// Each class's constructor parameter types, local and imported: a class
+    /// read as a value (`ClassValue`) constructs through an adapter of its
+    /// constructor, typed by them.
+    class_constructors: std::collections::BTreeMap<crate::MangledName, ClassConstructor>,
+}
+
+/// What a class read as a value constructs with.
+#[derive(Clone)]
+struct ClassConstructor {
+    name: String,
+    /// The constructor's parameter types.
+    params: Vec<Type>,
+    /// Its defaults and rest parameter, which a dynamic call applies
+    /// (`call_arguments`).
+    argument_metadata: Option<String>,
+    extends: Option<crate::ClassExtends>,
+    type_parameters: Vec<String>,
 }
 
 impl CodegenAnalysis {
@@ -41,6 +58,7 @@ impl CodegenAnalysis {
             extra_field_names: Vec::new(),
             adapter_seen: BTreeSet::new(),
             static_value_bindings: collect_static_value_bindings(dependencies),
+            class_constructors: collect_class_constructors(ta, dependencies)?,
         };
 
         // Generated serializers also cover dependency shapes discovered later,
@@ -399,6 +417,16 @@ impl CodegenAnalysis {
                         self.visit_type(ty)?;
                     }
                 }
+                // The test walks a value's class chain to the `Map` and `Set`
+                // vtables (`cast_check::has_collection_carrier`), so both
+                // classes are imported.
+                if cast_check::has_collection_carrier(test) {
+                    self.visit_type(&Type::prelude_class(
+                        "Map",
+                        vec![Type::Unknown, Type::Unknown],
+                    ))?;
+                    self.visit_type(&Type::prelude_class("Set", vec![Type::Unknown]))?;
+                }
             }
             crate::FieldNarrowingTest::NonNull
             | crate::FieldNarrowingTest::Substituted
@@ -480,6 +508,130 @@ impl CodegenAnalysis {
             }
             _ => {}
         }
+    }
+
+    /// A class read as a value (`ClassValue`): the module imports the class
+    /// and the value helper, and builds an adapter of the class's constructor
+    /// through which `new` constructs it.
+    fn note_class_value(
+        &mut self,
+        class: &crate::MangledName,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        self.dependency_usage.note_type(class.clone());
+        self.dependency_usage.note_member(crate::mangle::extend(
+            &crate::mangle::prelude("ObjectConstructor"),
+            "#classValue",
+        ));
+        let constructor = crate::mangle::extend(class, "constructor");
+        if !self.adapter_seen.insert(constructor.clone()) {
+            return Ok(());
+        }
+        let own = self.declared_class(class)?;
+        let context_rows = self.class_value_context_rows(class, &own)?;
+        // The rows are guard context closures, and each fixed argument is a
+        // descriptor, whose test reads the type's names, classes and carriers.
+        if !context_rows.is_empty() {
+            self.mentioned_closure_sigs
+                .push(crate::codegen::field_guards::signature());
+        }
+        for arg in context_rows.iter().flat_map(|row| &row.args) {
+            if let crate::codegen::field_guards::ContextArgument::Fixed(ty) = arg {
+                self.note_narrowing_test(&crate::FieldNarrowingTest::Shape(ty.clone()))?;
+            }
+        }
+        let signature = class_value_constructor_type(class, &own);
+        crate::codegen::closures::walk_type(&signature, &mut self.mentioned_closure_sigs)?;
+        self.adapter_metas.push(AdapterMeta {
+            name: own.name,
+            mangled: constructor,
+            signature,
+            constructs: Some(crate::codegen::function_adapters::ClassConstruct {
+                class: class.clone(),
+                argument_metadata: own.argument_metadata,
+                context_rows,
+            }),
+        });
+        Ok(())
+    }
+
+    /// The context row each generic declaration of `class`'s chain binds when
+    /// `new` constructs it through a value, which carries no type arguments:
+    /// each argument its `extends` clauses fix, and a poisoned descriptor for
+    /// each the class's own type parameters name (the SUB-2137 rule).
+    fn class_value_context_rows(
+        &self,
+        class: &crate::MangledName,
+        own: &ClassConstructor,
+    ) -> Result<Vec<crate::codegen::field_guards::ContextRow>, crate::compiler_error::CompilerFailure>
+    {
+        use crate::codegen::field_guards::{ContextArgument, ContextRow};
+        let mut rows = Vec::new();
+        let mut declaration = class.clone();
+        let mut declared = own.clone();
+        // The declaration's type arguments in parameter order: the class's
+        // own stay type variables.
+        let mut arguments: Vec<Type> = own
+            .type_parameters
+            .iter()
+            .map(|name| Type::TypeVar(name.clone()))
+            .collect();
+        for _ in 0..=self.class_constructors.len() {
+            if !declared.type_parameters.is_empty() {
+                let args = arguments
+                    .iter()
+                    .map(|arg| {
+                        if crate::type_size::free_type_vars(arg).is_empty() {
+                            ContextArgument::Fixed(arg.clone())
+                        } else {
+                            ContextArgument::Poisoned
+                        }
+                    })
+                    .collect();
+                rows.push(ContextRow {
+                    class: declaration.clone(),
+                    args,
+                });
+            }
+            let Some(extends) = declared.extends.clone() else {
+                return Ok(rows);
+            };
+            let parent = self.declared_class(&extends.parent)?;
+            if extends.args.len() != parent.type_parameters.len() {
+                return Err(crate::codegen::internal_failure(format!(
+                    "`{declaration}` binds every type parameter of `{}`",
+                    extends.parent
+                )));
+            }
+            let bound: std::collections::BTreeMap<&str, &Type> = declared
+                .type_parameters
+                .iter()
+                .map(String::as_str)
+                .zip(&arguments)
+                .collect();
+            arguments = extends
+                .args
+                .iter()
+                .map(|arg| {
+                    crate::type_size::substitute_type_vars(arg, &|name| {
+                        bound.get(name).map(|ty| (*ty).clone())
+                    })
+                })
+                .collect();
+            declaration = extends.parent;
+            declared = parent;
+        }
+        Err(crate::codegen::internal_failure("a class chain is cyclic"))
+    }
+
+    fn declared_class(
+        &self,
+        class: &crate::MangledName,
+    ) -> Result<ClassConstructor, crate::compiler_error::CompilerFailure> {
+        self.class_constructors.get(class).cloned().ok_or_else(|| {
+            crate::codegen::internal_failure(format!(
+                "the class `{class}` read as a value is declared"
+            ))
+        })
     }
 
     /// Every type the module mentions funnels through here. `dependency_usage`
@@ -911,6 +1063,7 @@ impl CodegenAnalysis {
             | TypedExprKind::LocalNarrowRef { .. }
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
+            | TypedExprKind::ClassValue { .. }
             | TypedExprKind::SuperGet { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
@@ -1123,9 +1276,11 @@ impl CodegenAnalysis {
                         name: name.name.clone(),
                         mangled: mangled.clone(),
                         signature: expr.ty.clone(),
+                        constructs: None,
                     });
                 }
             }
+            TypedExprKind::ClassValue { class } => self.note_class_value(class)?,
             TypedExprKind::NumberEnumMember { enum_mangled, .. } => {
                 self.dependency_usage.note_type(enum_mangled.clone());
             }
@@ -1981,4 +2136,94 @@ fn may_dispatch_shape_method(ty: &Type) -> bool {
 /// its body is resolved only at emission, so it counts here.
 fn may_be_bigint(ty: &Type) -> bool {
     ty.is_bigint() || matches!(ty.peel(), Type::AliasRef { .. })
+}
+
+/// What each class, the module's own and its dependencies', constructs with.
+fn collect_class_constructors(
+    ta: &TypedAst,
+    dependencies: &[&crate::PackageDeclaration],
+) -> Result<
+    std::collections::BTreeMap<crate::MangledName, ClassConstructor>,
+    crate::compiler_error::CompilerFailure,
+> {
+    let mut out = std::collections::BTreeMap::new();
+    for decl in &ta.types {
+        if let crate::TypedTypeDecl::Class(class) = decl {
+            let params = class.effective_ctor_params();
+            out.insert(
+                class.mangled_name.clone(),
+                ClassConstructor {
+                    name: class.name.name.clone(),
+                    params: params.iter().map(|param| param.ty.clone()).collect(),
+                    argument_metadata: crate::codegen::call_arguments::typed_metadata(
+                        params, None, None,
+                    )?,
+                    extends: class.extends.clone(),
+                    type_parameters: class.generics.names.clone(),
+                },
+            );
+        }
+    }
+    // A package's classes include those it doesn't export, which an exported
+    // class may extend.
+    for dependency in dependencies {
+        for symbol in dependency
+            .runtime_types
+            .values()
+            .chain(dependency.types.values())
+        {
+            let crate::TypeKind::Class {
+                constructor,
+                extends,
+                generics,
+                ..
+            } = &symbol.kind
+            else {
+                continue;
+            };
+            if out.contains_key(&symbol.mangled_name) {
+                continue;
+            }
+            out.insert(
+                symbol.mangled_name.clone(),
+                ClassConstructor {
+                    name: symbol.name.clone(),
+                    params: constructor.iter().map(|param| param.ty.clone()).collect(),
+                    argument_metadata: crate::codegen::call_arguments::param_metadata(
+                        constructor,
+                        None,
+                        None,
+                    )?,
+                    extends: extends.clone(),
+                    type_parameters: generics.names.clone(),
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The function type of the adapter through which a class read as a value
+/// constructs: its constructor's parameters, returning the class.
+fn class_value_constructor_type(
+    class: &crate::MangledName,
+    constructor: &ClassConstructor,
+) -> Type {
+    let package = class
+        .as_str()
+        .rsplit_once('#')
+        .map_or("", |(package, _)| package);
+    Type::Function {
+        generics: Default::default(),
+        params: constructor.params.clone(),
+        optional: 0,
+        ret: Box::new(Type::class_ref(
+            crate::Package(package.to_string()),
+            &constructor.name,
+            class.clone(),
+            Vec::new(),
+        )),
+        predicate: None,
+        has_rest: false,
+    }
 }

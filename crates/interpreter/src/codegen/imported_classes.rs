@@ -38,6 +38,8 @@ use crate::{MangledName, Param, TypeKind, TypedAst, TypedTypeDecl};
 /// inherited prefix.
 pub struct ImportedClassLayout {
     pub private_members: BTreeSet<String>,
+    /// The built-in classes' internal slots among its fields (`[[MapData]]`).
+    pub internal_slots: BTreeSet<String>,
     /// Full data-field names (inherited prefix then own), object-payload order.
     pub fields: Vec<String>,
     pub optional_fields: std::collections::BTreeSet<String>,
@@ -83,6 +85,7 @@ struct ClassInfo<'a> {
     compiled_class: bool,
     runtime_generics: &'a BTreeSet<MangledName>,
     name: &'a str,
+    mangled: &'a MangledName,
     extends: Option<MangledName>,
     fields: &'a BTreeMap<String, crate::FieldSig>,
     narrowing_checks: &'a BTreeMap<String, crate::FieldNarrowingCheck>,
@@ -345,6 +348,7 @@ fn collect_class_info<'a>(
                         package: defs.package_name.as_str(),
                         compiled_class: defs.runtime_types.contains_key(sym.mangled_name.as_str()),
                         name: sym.name.as_str(),
+                        mangled: &sym.mangled_name,
                         // Layout and vtables depend on the parent's name;
                         // concrete arguments travel in the instance context.
                         extends: extends.as_ref().map(|e| e.parent.clone()),
@@ -943,9 +947,15 @@ fn reconstruct_one(
     let mut private_members = parent_layout
         .map(|layout| layout.private_members.clone())
         .unwrap_or_default();
+    let mut internal_slots = parent_layout
+        .map(|layout| layout.internal_slots.clone())
+        .unwrap_or_default();
     for (name, field) in class.fields {
         if !field.abstract_property && field.visibility == crate::Visibility::Private {
             private_members.insert(name.clone());
+        }
+        if crate::package_declaration::is_internal_slot(class.mangled.as_str(), name, field) {
+            internal_slots.insert(name.clone());
         }
     }
     for accessor in class.accessors {
@@ -960,6 +970,7 @@ fn reconstruct_one(
     }
     Ok(ImportedClassLayout {
         private_members,
+        internal_slots,
         fields,
         optional_fields,
         over_prototype_fields,

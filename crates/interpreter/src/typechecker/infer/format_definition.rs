@@ -531,7 +531,10 @@ fn write_class_fields<'a>(
         };
         let fields = if is_static { static_fields } else { fields };
         for (name, field) in fields {
-            if !first_member(out, seen, name)? {
+            let owner = link.sym.mangled_name.as_str();
+            if crate::package_declaration::is_internal_slot(owner, name, field)
+                || !first_member(out, seen, name)?
+            {
                 continue;
             }
             out.format(format_args!(
@@ -1247,5 +1250,21 @@ mod tests {
         assert!(out.contains("static readonly MAX: number;"), "{out}");
         assert!(out.contains("static count: number;"), "{out}");
         assert!(out.contains("private static seed: number;"), "{out}");
+    }
+
+    #[test]
+    fn class_dump_leaves_out_an_internal_slot() {
+        let (prelude, _, _) = crate::runtime::prelude::cached_runtime_package_declarations();
+        let map = prelude[0].types["Map"].clone();
+        let mut registry = TypeRegistry::new();
+        registry.insert_owned(map);
+        let out = format_definition(
+            &Type::prelude_class("Map", vec![Type::String, Type::Number]),
+            &empty_ns(),
+            &registry,
+        );
+        assert!(out.starts_with("class Map<"), "{out}");
+        assert!(out.contains("get(key: string)"), "{out}");
+        assert!(!out.contains("[[MapData]]"), "{out}");
     }
 }

@@ -127,11 +127,34 @@ pub(super) fn guarded_constructor(
             .has_instance_guards)
 }
 
-/// Build the constructor's hidden argument before its initializer can read fields.
+/// What a construct through a class value binds one type parameter of a
+/// generic declaration of the class's chain to.
+#[derive(Clone, Debug)]
+pub enum ContextArgument {
+    /// The type an `extends` clause fixes.
+    Fixed(Type),
+    /// A type the class's own type parameters name, which a value doesn't
+    /// supply: a poisoned descriptor (`generic_binding`), against which a test
+    /// throws.
+    Poisoned,
+}
+
+/// The context row of one generic declaration (the class or an ancestor).
+#[derive(Clone, Debug)]
+pub struct ContextRow {
+    pub class: crate::MangledName,
+    pub args: Vec<ContextArgument>,
+}
+
+/// Build the constructor's hidden argument before its initializer can read
+/// fields. A construct that knows no type arguments, `new` through a class
+/// read as a value, names its `context_rows` (`analysis` derives them from
+/// the `extends` clauses).
 pub(super) fn constructor_argument(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     class: &Type,
+    context_rows: &[ContextRow],
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let Type::ClassRef { mangled, .. } = class.lowered() else {
         return Err(crate::codegen::internal_failure(
@@ -161,10 +184,12 @@ pub(super) fn constructor_argument(
         std::collections::BTreeMap::new();
     if let Some(contexts) = ctx.ta.runtime_class_contexts.get(class) {
         for context in contexts {
-            row_contexts
-                .entry(&context.declaration)
-                .or_default()
-                .context_args = Some(context.args.as_slice());
+            row_contexts.entry(&context.declaration).or_default().args =
+                Some(RowArgs::Recorded(&context.args));
+        }
+    } else {
+        for row in context_rows {
+            row_contexts.entry(&row.class).or_default().args = Some(RowArgs::Value(&row.args));
         }
     }
     if guards.is_empty() && row_contexts.is_empty() {
@@ -209,11 +234,8 @@ pub(super) fn constructor_argument(
                 .recorded_class_guard_layout(declaration)?
                 .inheritance_depth;
             let offset = guard_offset(row, width, named_len, payload_count)?;
-            let env_len = context_env_len(
-                ctx.symbols,
-                declaration,
-                entry.context_args.map_or(0, <[_]>::len),
-            )?;
+            let env_len =
+                context_env_len(ctx.symbols, declaration, entry.args.map_or(0, RowArgs::len))?;
             let env = emitter.add_anonymous_local(ValType::Ref(RefType {
                 nullable: false,
                 heap_type: HeapType::Concrete(types.object_fields),
@@ -221,15 +243,28 @@ pub(super) fn constructor_argument(
             emitter.instruction(Instruction::I32Const(env_len as i32));
             emitter.instruction(Instruction::ArrayNewDefault(types.object_fields));
             emitter.instruction(Instruction::LocalSet(env));
-            if let Some(args) = entry.context_args {
-                for (index, arg) in args.iter().enumerate() {
-                    emitter.instruction(Instruction::LocalGet(env));
-                    emitter.instruction(Instruction::I32Const(
-                        crate::codegen::wasm_u32(index)? as i32
-                    ));
-                    super::runtime_descriptors::emit(emitter, ctx, arg)?;
-                    emitter.instruction(Instruction::ArraySet(types.object_fields));
+            // Each type argument's descriptor, `None` for a poisoned one.
+            let descriptors: Vec<Option<&Type>> = match entry.args {
+                Some(RowArgs::Recorded(args)) => args.iter().map(Some).collect(),
+                Some(RowArgs::Value(args)) => args
+                    .iter()
+                    .map(|arg| match arg {
+                        ContextArgument::Fixed(ty) => Some(ty),
+                        ContextArgument::Poisoned => None,
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            for (index, descriptor) in descriptors.into_iter().enumerate() {
+                emitter.instruction(Instruction::LocalGet(env));
+                emitter.instruction(Instruction::I32Const(
+                    crate::codegen::wasm_u32(index)? as i32
+                ));
+                match descriptor {
+                    Some(ty) => super::runtime_descriptors::emit(emitter, ctx, ty)?,
+                    None => super::generic_binding::emit_poisoned_descriptor(emitter, ctx)?,
                 }
+                emitter.instruction(Instruction::ArraySet(types.object_fields));
             }
             for (abstract_slot, field, function) in entry.abstract_guards {
                 let (name_slot, guard_slot) =
@@ -292,9 +327,26 @@ impl GuardClosureTypes {
     }
 }
 
+/// A context row's type arguments: those the typechecker recorded for the
+/// construct, or those a construct through a class value binds.
+#[derive(Clone, Copy)]
+enum RowArgs<'a> {
+    Recorded(&'a [Type]),
+    Value(&'a [ContextArgument]),
+}
+
+impl RowArgs<'_> {
+    fn len(self) -> usize {
+        match self {
+            Self::Recorded(args) => args.len(),
+            Self::Value(args) => args.len(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct RowContextEntry<'a> {
-    context_args: Option<&'a [Type]>,
+    args: Option<RowArgs<'a>>,
     abstract_guards: Vec<(u32, &'a str, u32)>,
 }
 
@@ -830,7 +882,7 @@ mod tests {
             .unwrap();
         with_context(&TypedAst::new(), &symbols, |ctx| {
             let mut emitter = FunctionEmitter::new(ctx, &[]).unwrap();
-            assert_internal(constructor_argument(&mut emitter, ctx, &class).unwrap_err());
+            assert_internal(constructor_argument(&mut emitter, ctx, &class, &[]).unwrap_err());
             assert_internal(emit_slot(&mut emitter, ctx, 0, u32::MAX, 0).unwrap_err());
             assert_internal(emit_slot(&mut emitter, ctx, 0, 1, u32::MAX).unwrap_err());
         });

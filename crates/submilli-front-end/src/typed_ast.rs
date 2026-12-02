@@ -73,6 +73,36 @@ pub enum TypedExprKind {
         mangled: MangledName,
         name: Ident,
     },
+    /// A class read as a value: `const M: unknown = Map`, `[Error, Map]`, a
+    /// class passed where a constructor is expected. `class` is the class
+    /// symbol's mangled name (any class: the script's, a package's or the
+    /// prelude's).
+    ///
+    /// The expression's type is the front end's: `unknown`, or an interface
+    /// type whose construct signature is the class's. The value behaves as
+    /// JavaScript's constructor function: `typeof` is `"function"`, `String`
+    /// gives `function C() { [native code] }`, JSON leaves it out, a call
+    /// throws a `TypeError`, and every read is the same value. `new v(…)`
+    /// through it is a `MethodCall` of `Member::ConstructSignature` (with
+    /// `iface` the interface, or `prelude#Object` for a dynamic construct),
+    /// which constructs the class.
+    ///
+    /// The value constructs without type arguments. Unless the front end
+    /// records `runtime_class_contexts` for the class type without arguments
+    /// (`ClassRef C []`), which then take precedence, codegen binds the
+    /// generic declarations of the class's chain itself: each type argument an
+    /// `extends` clause fixes, and a poisoned descriptor for each one the
+    /// class's own type parameters name.
+    ///
+    /// The front end records the class's instance field guards in
+    /// `runtime_field_guards` under `ClassRef C []`, with the
+    /// `runtime_type_tests` their targets need, as it does for `new C()`. A
+    /// guard target that names one of the class's own type parameters tests it
+    /// as `unknown`: the value exposes only the class's `unknown`
+    /// instantiation.
+    ClassValue {
+        class: MangledName,
+    },
     /// Evaluate `effect`, discard its value, then yield `result`.
     ///
     /// The `void` operator lowers to this with an undefined result. It also
