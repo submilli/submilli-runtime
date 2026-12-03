@@ -1,3 +1,4 @@
+use super::super::class::register_fn;
 use crate::runtime::host::{abi_arg, abi_result};
 use jiff::{RoundMode, TimestampRound};
 use wasmtime::{Caller, FuncType, HeapType, Linker, RefType, Val, ValType};
@@ -9,9 +10,9 @@ use super::super::shared::{
 };
 use super::super::{DirectTypes, shared};
 use crate::runtime::StoreData;
-use crate::runtime::host::{read_string_arg, register_host_fn, write_submilli_string_struct};
+use crate::runtime::host::{read_string_arg, write_submilli_string_struct};
 use crate::runtime::intrinsic_types::IntrinsicTypes;
-use crate::{DefaultValue, PackageDeclaration, Param, Type};
+use crate::{PackageDeclaration, Param, Type};
 
 pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
     install_direct(
@@ -37,7 +38,7 @@ fn install_direct(
         HeapType::ConcreteStruct(intr.bigint.clone()),
     ));
 
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("InstantConstructor", "from"),
@@ -49,7 +50,7 @@ fn install_direct(
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("InstantConstructor", "fromJson"),
@@ -61,7 +62,7 @@ fn install_direct(
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("InstantConstructor", "fromEpochMilliseconds"),
@@ -75,7 +76,7 @@ fn install_direct(
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("InstantConstructor", "fromEpochNanoseconds"),
@@ -94,7 +95,7 @@ fn install_direct(
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("InstantConstructor", "compare"),
@@ -108,7 +109,7 @@ fn install_direct(
     )?;
 
     for method in ["toString", "toJSON"] {
-        register_host_fn(
+        register_fn(
             linker,
             host,
             prelude_key("Instant", method),
@@ -123,7 +124,7 @@ fn install_direct(
         )?;
     }
 
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("Instant", "equals"),
@@ -136,7 +137,7 @@ fn install_direct(
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("Instant", "epochMilliseconds"),
@@ -148,7 +149,7 @@ fn install_direct(
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("Instant", "epochNanoseconds"),
@@ -166,7 +167,7 @@ fn install_direct(
     let intr_for_duration = intr.clone();
     for (method, add) in [("add", true), ("subtract", false)] {
         let intr = intr_for_duration.clone();
-        register_host_fn(
+        register_fn(
             linker,
             host,
             prelude_key("Instant", method),
@@ -192,7 +193,7 @@ fn install_direct(
         HeapType::ConcreteStruct(intr.object.clone()),
     ));
     for (method, until) in [("until", true), ("since", false)] {
-        register_host_fn(
+        register_fn(
             linker,
             host,
             prelude_key("Instant", method),
@@ -224,14 +225,14 @@ fn install_direct(
     }
 
     let round_ty = FuncType::new(engine, [obj.clone(), obj.clone()], obj_result.clone());
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("Instant", "round"),
         round_ty,
         instant_round_direct,
     )?;
-    register_host_fn(
+    register_fn(
         linker,
         host,
         prelude_key("Instant", "toZonedDateTimeISO"),
@@ -309,9 +310,6 @@ fn instant_round_direct(
 
 pub(crate) fn declare(defs: &mut PackageDeclaration) {
     let instant = || shared::temporal_type("Instant");
-    let receiver = || Param::new("receiver", instant());
-    let duration_like = || Param::new("duration", super::super::like::like_type("Duration"));
-    let optional_options = || Type::Union(vec![Type::any_object(), Type::Undefined]);
 
     shared::declare_direct_fn(
         defs,
@@ -343,84 +341,5 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
             Param::new("b", super::super::like::like_type("Instant")),
         ],
         Type::Number,
-    );
-    for method in ["toString", "toJSON"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("Instant", method),
-            vec![receiver()],
-            Type::String,
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "equals",
-        shared::prelude_key("Instant", "equals"),
-        vec![
-            receiver(),
-            Param::new("other", super::super::like::like_type("Instant")),
-        ],
-        Type::Boolean,
-    );
-    for (getter, ret) in [
-        ("epochMilliseconds", Type::Number),
-        ("epochNanoseconds", Type::BigInt),
-    ] {
-        shared::declare_direct_fn(
-            defs,
-            getter,
-            shared::prelude_key("Instant", getter),
-            vec![receiver()],
-            ret,
-        );
-    }
-    for method in ["add", "subtract"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("Instant", method),
-            vec![receiver(), duration_like()],
-            instant(),
-        );
-    }
-    for method in ["until", "since"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("Instant", method),
-            vec![
-                receiver(),
-                Param::new("other", super::super::like::like_type("Instant")),
-                Param::with_default("options", optional_options(), DefaultValue::Undefined),
-            ],
-            shared::temporal_type("Duration"),
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "round",
-        shared::prelude_key("Instant", "round"),
-        vec![
-            receiver(),
-            Param::new(
-                "roundTo",
-                Type::Union(vec![
-                    Type::String,
-                    shared::temporal_type("InstantRoundOptions"),
-                ]),
-            ),
-        ],
-        instant(),
-    );
-    shared::declare_direct_fn(
-        defs,
-        "toZonedDateTimeISO",
-        shared::prelude_key("Instant", "toZonedDateTimeISO"),
-        vec![
-            receiver(),
-            Param::new("tz", super::super::like::like_type("TimeZone")),
-        ],
-        shared::temporal_type("ZonedDateTime"),
     );
 }

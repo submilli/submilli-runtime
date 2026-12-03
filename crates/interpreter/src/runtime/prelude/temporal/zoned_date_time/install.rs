@@ -1,3 +1,4 @@
+use super::super::class::register_fn;
 use crate::runtime::host::{abi_arg, abi_result};
 use jiff::Zoned;
 use num_bigint::BigInt;
@@ -5,9 +6,9 @@ use wasmtime::{FuncType, HeapType, Linker, RefType, Val, ValType};
 
 use super::super::{DirectTypes, shared};
 use crate::runtime::StoreData;
-use crate::runtime::host::{read_string_arg, register_host_fn, write_submilli_string_struct};
+use crate::runtime::host::{read_string_arg, write_submilli_string_struct};
 use crate::runtime::prelude::MODULE_NAME;
-use crate::{DefaultValue, PackageDeclaration, Param, Type};
+use crate::{PackageDeclaration, Param, Type};
 
 type NumericGetter = fn(&Zoned) -> f64;
 
@@ -24,7 +25,7 @@ fn install_construction(
     linker: &mut Linker<StoreData>,
     types: &DirectTypes,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTimeConstructor", "from"),
@@ -41,7 +42,7 @@ fn install_construction(
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTimeConstructor", "fromJson"),
@@ -56,7 +57,7 @@ fn install_construction(
             Ok(())
         },
     )?;
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTimeConstructor", "compare"),
@@ -75,7 +76,7 @@ fn install_construction(
 }
 
 fn install_getters(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "epochMilliseconds"),
@@ -116,7 +117,7 @@ fn install_getters(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
         }),
     ];
     for (name, getter) in numeric {
-        register_host_fn(
+        register_fn(
             linker,
             MODULE_NAME,
             shared::prelude_key("ZonedDateTime", name),
@@ -130,7 +131,7 @@ fn install_getters(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
         )?;
     }
 
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "timeZoneId"),
@@ -156,7 +157,7 @@ fn install_getters(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
         ("offset", super::offset as fn(&Zoned, &str) -> String),
         ("monthCode", super::month_code as fn(&Zoned, &str) -> String),
     ] {
-        register_host_fn(
+        register_fn(
             linker,
             MODULE_NAME,
             shared::prelude_key("ZonedDateTime", name),
@@ -180,7 +181,7 @@ fn install_getters(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
         )?;
     }
 
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "inLeapYear"),
@@ -192,7 +193,7 @@ fn install_getters(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
             Ok(())
         },
     )?;
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "hoursInDay"),
@@ -213,7 +214,7 @@ fn install_getters(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
         false,
         HeapType::ConcreteStruct(types.intr.bigint.clone()),
     ));
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "epochNanoseconds"),
@@ -242,7 +243,7 @@ fn install_arithmetic(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         } else {
             "ZonedDateTime.subtract"
         };
-        register_host_fn(
+        register_fn(
             linker,
             MODULE_NAME,
             shared::prelude_key("ZonedDateTime", method),
@@ -277,7 +278,7 @@ fn install_arithmetic(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         } else {
             "ZonedDateTime.since"
         };
-        register_host_fn(
+        register_fn(
             linker,
             MODULE_NAME,
             shared::prelude_key("ZonedDateTime", method),
@@ -314,7 +315,7 @@ fn install_arithmetic(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
 
 fn install_updates(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
     let string_type = types.intr.string.clone();
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "withTimeZone"),
@@ -340,7 +341,7 @@ fn install_updates(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "with"),
@@ -395,7 +396,7 @@ fn install_updates(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "round"),
@@ -454,7 +455,7 @@ fn install_updates(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "startOfDay"),
@@ -481,7 +482,7 @@ fn install_conversions(
     linker: &mut Linker<StoreData>,
     types: &DirectTypes,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "toInstant"),
@@ -501,7 +502,7 @@ fn install_conversions(
         },
     )?;
     for method in ["toPlainDate", "toPlainTime", "toPlainDateTime"] {
-        register_host_fn(
+        register_fn(
             linker,
             MODULE_NAME,
             shared::prelude_key("ZonedDateTime", method),
@@ -552,7 +553,7 @@ fn install_conversions(
 
 fn install_strings(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
     for method in ["toString", "toJSON"] {
-        register_host_fn(
+        register_fn(
             linker,
             MODULE_NAME,
             shared::prelude_key("ZonedDateTime", method),
@@ -571,7 +572,7 @@ fn install_strings(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
             },
         )?;
     }
-    register_host_fn(
+    register_fn(
         linker,
         MODULE_NAME,
         shared::prelude_key("ZonedDateTime", "equals"),
@@ -597,9 +598,6 @@ fn install_strings(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmt
 
 pub(crate) fn declare(defs: &mut PackageDeclaration) {
     let zoned = || shared::temporal_type("ZonedDateTime");
-    let receiver = || Param::new("receiver", zoned());
-    let duration_like = || Param::new("duration", super::super::like::like_type("Duration"));
-    let optional_options = || Type::Union(vec![Type::any_object(), Type::Undefined]);
 
     shared::declare_direct_fn(
         defs,
@@ -620,157 +618,5 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
             Param::new("b", super::super::like::like_type("ZonedDateTime")),
         ],
         Type::Number,
-    );
-    for method in ["add", "subtract"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("ZonedDateTime", method),
-            vec![receiver(), duration_like()],
-            zoned(),
-        );
-    }
-    for method in ["until", "since"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("ZonedDateTime", method),
-            vec![
-                receiver(),
-                Param::new("other", super::super::like::like_type("ZonedDateTime")),
-                Param::with_default("options", optional_options(), DefaultValue::Undefined),
-            ],
-            shared::temporal_type("Duration"),
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "with",
-        shared::prelude_key("ZonedDateTime", "with"),
-        vec![
-            receiver(),
-            Param::new("fields", shared::temporal_type("ZonedDateTimeFields")),
-        ],
-        zoned(),
-    );
-    shared::declare_direct_fn(
-        defs,
-        "round",
-        shared::prelude_key("ZonedDateTime", "round"),
-        vec![
-            receiver(),
-            Param::new(
-                "roundTo",
-                Type::Union(vec![
-                    Type::String,
-                    shared::temporal_type("ZonedDateTimeRoundOptions"),
-                ]),
-            ),
-        ],
-        zoned(),
-    );
-    shared::declare_direct_fn(
-        defs,
-        "withTimeZone",
-        shared::prelude_key("ZonedDateTime", "withTimeZone"),
-        vec![
-            receiver(),
-            Param::new("timeZone", super::super::like::like_type("TimeZone")),
-        ],
-        zoned(),
-    );
-    shared::declare_direct_fn(
-        defs,
-        "startOfDay",
-        shared::prelude_key("ZonedDateTime", "startOfDay"),
-        vec![receiver()],
-        zoned(),
-    );
-    for (method, result_type) in [
-        ("toInstant", "Instant"),
-        ("toPlainDate", "PlainDate"),
-        ("toPlainTime", "PlainTime"),
-        ("toPlainDateTime", "PlainDateTime"),
-    ] {
-        let ret = shared::temporal_type(result_type);
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("ZonedDateTime", method),
-            vec![receiver()],
-            ret,
-        );
-    }
-    for method in ["toString", "toJSON"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("ZonedDateTime", method),
-            vec![receiver()],
-            Type::String,
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "equals",
-        shared::prelude_key("ZonedDateTime", "equals"),
-        vec![
-            receiver(),
-            Param::new("other", super::super::like::like_type("ZonedDateTime")),
-        ],
-        Type::Boolean,
-    );
-    for field in [
-        "epochMilliseconds",
-        "year",
-        "month",
-        "day",
-        "hour",
-        "minute",
-        "second",
-        "dayOfWeek",
-        "dayOfYear",
-        "weekOfYear",
-        "yearOfWeek",
-        "daysInWeek",
-        "daysInMonth",
-        "daysInYear",
-        "monthsInYear",
-        "millisecond",
-        "microsecond",
-        "nanosecond",
-        "offsetNanoseconds",
-        "hoursInDay",
-    ] {
-        shared::declare_direct_fn(
-            defs,
-            field,
-            shared::prelude_key("ZonedDateTime", field),
-            vec![receiver()],
-            Type::Number,
-        );
-    }
-    for field in ["timeZoneId", "offset", "monthCode"] {
-        shared::declare_direct_fn(
-            defs,
-            field,
-            shared::prelude_key("ZonedDateTime", field),
-            vec![receiver()],
-            Type::String,
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "inLeapYear",
-        shared::prelude_key("ZonedDateTime", "inLeapYear"),
-        vec![receiver()],
-        Type::Boolean,
-    );
-    shared::declare_direct_fn(
-        defs,
-        "epochNanoseconds",
-        shared::prelude_key("ZonedDateTime", "epochNanoseconds"),
-        vec![receiver()],
-        Type::BigInt,
     );
 }

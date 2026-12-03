@@ -5,7 +5,6 @@ use wasmtime::{Caller, StructType, Val};
 
 use super::shared::*;
 use crate::runtime::host::{range_error, read_string_arg, type_error};
-use crate::runtime::prelude::collection::is_a;
 use crate::runtime::{StoreData, fuel};
 
 #[derive(Clone, Copy, Default)]

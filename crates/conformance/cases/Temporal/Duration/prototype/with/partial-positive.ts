@@ -1,5 +1,4 @@
 // test262: test/built-ins/Temporal/Duration/prototype/with/partial-positive.js
-// new Temporal.Duration(...) positional args -> field-bag form.
 
 function checkDuration(
   d: Temporal.Duration,
@@ -27,7 +26,7 @@ function main(): void {
   const durationlike4 = { days: 6, milliseconds: 2 };
   const durationlike5 = { microseconds: 987, nanoseconds: 123 };
 
-  const d1 = new Temporal.Duration({});
+  const d1 = new Temporal.Duration();
   checkDuration(d1.with(durationlike1),
     9, 0, 0, 0, 5, 0, 0, 0, 0, 0, "replace all zeroes with years and hours");
   checkDuration(d1.with(durationlike2),
@@ -39,7 +38,7 @@ function main(): void {
   checkDuration(d1.with(durationlike5),
     0, 0, 0, 0, 0, 0, 0, 0, 987, 123, "replace all zeroes with microseconds and nanoseconds");
 
-  const d2 = new Temporal.Duration({ years: 1, months: 2, weeks: 3, days: 4, hours: 5, minutes: 6, seconds: 7, milliseconds: 8, microseconds: 9, nanoseconds: 10 });
+  const d2 = new Temporal.Duration(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
   checkDuration(d2.with(durationlike1),
     9, 2, 3, 4, 5, 6, 7, 8, 9, 10, "replace all positive with years and hours");
   checkDuration(d2.with(durationlike2),

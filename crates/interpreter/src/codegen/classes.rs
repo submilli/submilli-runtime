@@ -2903,9 +2903,21 @@ pub(crate) const BUILTIN_COLLECTIONS: [&str; 2] = ["Map", "Set"];
 /// The prelude classes the host implements (`runtime::host_class`). Their
 /// state is an internal slot, not data fields, so a script subclass inherits
 /// their universal slots rather than the structural ones, and their getters
-/// (`Map#size`, `RegExp#source`), which nothing can shadow, are read through
-/// the vtable.
-pub(crate) const HOST_CLASSES: [&str; 3] = ["Map", "Set", "RegExp"];
+/// (`Map#size`, `RegExp#source`, `Temporal.PlainDate#year`), which nothing
+/// can shadow, are read through the vtable.
+pub(crate) const HOST_CLASSES: [&str; 11] = [
+    "Map",
+    "Set",
+    "RegExp",
+    "Temporal#Instant",
+    "Temporal#Duration",
+    "Temporal#ZonedDateTime",
+    "Temporal#PlainDate",
+    "Temporal#PlainTime",
+    "Temporal#PlainDateTime",
+    "Temporal#PlainYearMonth",
+    "Temporal#PlainMonthDay",
+];
 
 /// The prelude class among `candidates` that the class with struct
 /// `struct_idx` is or extends.

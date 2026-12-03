@@ -44,7 +44,7 @@ impl Drop for ParameterBytes {
     }
 }
 
-pub(super) fn metadata_type(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<StructType> {
+pub(crate) fn metadata_type(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<StructType> {
     if let Some(ty) = &caller.data().call_metadata_type {
         return Ok(ty.clone());
     }
@@ -105,7 +105,7 @@ pub(super) fn with_metadata(
     Ok(Val::AnyRef(Some(wrapped.to_anyref())))
 }
 
-pub(super) fn metadata(
+pub(crate) fn metadata(
     caller: &mut Caller<'_, StoreData>,
     env: &Val,
 ) -> wasmtime::Result<Option<Arc<CachedParameters>>> {

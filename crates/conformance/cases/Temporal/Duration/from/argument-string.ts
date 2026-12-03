@@ -1,5 +1,4 @@
 // test262: test/built-ins/Temporal/Duration/from/argument-string.js
-// new Temporal.Duration(...) positional args -> field-bag form.
 
 function checkDuration(
   d: Temporal.Duration,

@@ -2095,6 +2095,12 @@ fn may_change(ty: &Type, method: &str) -> bool {
         }
         // Matching moves `lastIndex`, which no check reads.
         Type::ClassRef { mangled, .. } if mangled.as_str() == "submilli:prelude#RegExp" => false,
+        // A Temporal value never changes.
+        Type::ClassRef { mangled, .. }
+            if mangled.as_str().starts_with("submilli:prelude#Temporal#") =>
+        {
+            false
+        }
         Type::InterfaceRef { mangled, .. } => match mangled.as_str() {
             "submilli:prelude#TextEncoder" | "submilli:prelude#TextDecoder" => false,
             name => !name.starts_with("submilli:prelude#Temporal#"),

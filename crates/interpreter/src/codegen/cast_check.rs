@@ -1654,9 +1654,6 @@ fn emit_non_shape_interface_test(
                     validator_state,
                 )?;
             }
-            InterfaceCarrier::RegExp => {
-                emit_builtin_instance_test(emitter, ctx, value_local, "RegExp")?;
-            }
             InterfaceCarrier::RegExpMatch => {
                 emit_regexp_array_test(emitter, ctx, value_local, test, validator_state)?;
                 emit_ref_test(emitter, value_local, intr.regex_match_box);
@@ -1665,29 +1662,19 @@ fn emit_non_shape_interface_test(
             InterfaceCarrier::RegExpMatchArray => {
                 emit_regexp_array_test(emitter, ctx, value_local, test, validator_state)?;
             }
-            InterfaceCarrier::TemporalInstant => {
-                emit_ref_test(emitter, value_local, intr.temporal_instant);
-            }
-            InterfaceCarrier::TemporalDuration => {
-                emit_ref_test(emitter, value_local, intr.temporal_duration);
-            }
-            InterfaceCarrier::TemporalZonedDateTime => {
-                emit_ref_test(emitter, value_local, intr.temporal_zdt);
-            }
-            InterfaceCarrier::TemporalPlainDate => {
-                emit_ref_test(emitter, value_local, intr.temporal_plain_date);
-            }
-            InterfaceCarrier::TemporalPlainTime => {
-                emit_ref_test(emitter, value_local, intr.temporal_plain_time);
-            }
-            InterfaceCarrier::TemporalPlainDateTime => {
-                emit_ref_test(emitter, value_local, intr.temporal_plain_date_time);
-            }
-            InterfaceCarrier::TemporalPlainYearMonth => {
-                emit_ref_test(emitter, value_local, intr.temporal_plain_year_month);
-            }
-            InterfaceCarrier::TemporalPlainMonthDay => {
-                emit_ref_test(emitter, value_local, intr.temporal_plain_month_day);
+            InterfaceCarrier::RegExp
+            | InterfaceCarrier::TemporalInstant
+            | InterfaceCarrier::TemporalDuration
+            | InterfaceCarrier::TemporalZonedDateTime
+            | InterfaceCarrier::TemporalPlainDate
+            | InterfaceCarrier::TemporalPlainTime
+            | InterfaceCarrier::TemporalPlainDateTime
+            | InterfaceCarrier::TemporalPlainYearMonth
+            | InterfaceCarrier::TemporalPlainMonthDay => {
+                let class = carrier_class(carrier).ok_or_else(|| {
+                    crate::codegen::internal_failure("a class carrier names its class")
+                })?;
+                emit_builtin_instance_test(emitter, ctx, value_local, class)?;
             }
             InterfaceCarrier::ObjectShape => {
                 emit_ref_test(emitter, value_local, intr.object_shape);
@@ -1892,6 +1879,25 @@ pub(crate) fn has_collection_carrier(test: &crate::InterfaceNarrowingTest) -> bo
                 | crate::InterfaceCarrier::Set(_)
                 | crate::InterfaceCarrier::SetAny
         )
+    })
+}
+
+/// The prelude class a carrier is the nominal test of, `instanceof` that
+/// class: `RegExp` and the Temporal classes, whose carriers stay in the
+/// contract though a front end tests the classes with `InstanceOf`.
+pub(crate) fn carrier_class(carrier: &crate::InterfaceCarrier) -> Option<&'static str> {
+    use crate::InterfaceCarrier;
+    Some(match carrier {
+        InterfaceCarrier::RegExp => "RegExp",
+        InterfaceCarrier::TemporalInstant => "Temporal#Instant",
+        InterfaceCarrier::TemporalDuration => "Temporal#Duration",
+        InterfaceCarrier::TemporalZonedDateTime => "Temporal#ZonedDateTime",
+        InterfaceCarrier::TemporalPlainDate => "Temporal#PlainDate",
+        InterfaceCarrier::TemporalPlainTime => "Temporal#PlainTime",
+        InterfaceCarrier::TemporalPlainDateTime => "Temporal#PlainDateTime",
+        InterfaceCarrier::TemporalPlainYearMonth => "Temporal#PlainYearMonth",
+        InterfaceCarrier::TemporalPlainMonthDay => "Temporal#PlainMonthDay",
+        _ => return None,
     })
 }
 

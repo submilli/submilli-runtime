@@ -427,11 +427,13 @@ impl CodegenAnalysis {
                     ))?;
                     self.visit_type(&Type::prelude_class("Set", vec![Type::Unknown]))?;
                 }
-                if test
+                // A class carrier's test walks to the class's vtable.
+                for class in test
                     .non_shape_carriers
-                    .contains(&crate::InterfaceCarrier::RegExp)
+                    .iter()
+                    .filter_map(cast_check::carrier_class)
                 {
-                    self.visit_type(&Type::prelude_class("RegExp", Vec::new()))?;
+                    self.visit_type(&Type::prelude_class(class, Vec::new()))?;
                 }
             }
             crate::FieldNarrowingTest::NonNull

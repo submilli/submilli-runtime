@@ -4,6 +4,7 @@ mod install;
 
 pub(super) use install::{declare, install};
 
+use crate::runtime::number::format_number_js;
 use std::cmp::Ordering;
 use std::str::FromStr;
 
@@ -100,14 +101,18 @@ pub(super) fn field_from_f64(value: f64, index: usize, label: &str) -> Result<i6
     if value.fract() != 0.0 {
         return Err(super::shared::temporal_error(
             label,
-            format!("duration field {field}={value} must be an integer"),
+            format!(
+                "duration field {field}={} must be an integer",
+                format_number_js(value)
+            ),
         ));
     }
     if index == 9 && value.abs() >= MAX_TIME_NANOSECONDS_EXCLUSIVE {
         return Err(super::shared::temporal_error(
             label,
             format!(
-                "duration field nanoseconds={value} reaches Temporal's exclusive 2^53-second limit; use an absolute value below 9007199254740992000000000"
+                "duration field nanoseconds={} reaches Temporal's exclusive 2^53-second limit; use an absolute value below 9007199254740992000000000",
+                format_number_js(value)
             ),
         ));
     }
@@ -116,7 +121,8 @@ pub(super) fn field_from_f64(value: f64, index: usize, label: &str) -> Result<i6
         return Err(super::shared::temporal_error(
             label,
             format!(
-                "duration field {field}={value} is outside this runtime's supported range; use a smaller absolute value"
+                "duration field {field}={} is outside this runtime's supported range; use a smaller absolute value",
+                format_number_js(value)
             ),
         ));
     }

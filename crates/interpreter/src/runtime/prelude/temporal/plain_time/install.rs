@@ -1,12 +1,12 @@
+use super::super::class::register_fn;
 use crate::runtime::host::{abi_arg, abi_result};
 use wasmtime::{FuncType, HeapType, Linker, RefType, ValType};
 
 use super::super::shared::*;
 use super::super::{DirectTypes, shared};
 use crate::runtime::StoreData;
-use crate::runtime::host::register_host_fn;
 use crate::runtime::intrinsic_types::IntrinsicTypes;
-use crate::{DefaultValue, PackageDeclaration, Param, Type};
+use crate::{PackageDeclaration, Param, Type};
 
 pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
     let engine = &types.engine;
@@ -15,7 +15,7 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         engine,
         obj,
-        "PlainTimeConstructor",
+        super::super::TemporalClass::PlainTime,
         super::super::like::plain_time,
     )?;
     for method in ["toString", "toJSON"] {
@@ -82,7 +82,7 @@ fn reg_plain_time_duration_op(
 ) -> wasmtime::Result<()> {
     let label = format!("PlainTime.{method}");
     let add = method == "add";
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainTime", method),
@@ -113,7 +113,7 @@ fn reg_plain_time_with(
     _engine: &wasmtime::Engine,
     ty: FuncType,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainTime", "with"),
@@ -149,7 +149,7 @@ fn reg_plain_time_pair_op(
 ) -> wasmtime::Result<()> {
     let label = format!("PlainTime.{method}");
     let until = method == "until";
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainTime", method),
@@ -182,7 +182,6 @@ fn reg_plain_time_pair_op(
 
 pub(crate) fn declare(defs: &mut PackageDeclaration) {
     let ty = || shared::temporal_type("PlainTime");
-    let receiver = || Param::new("receiver", ty());
     shared::declare_direct_fn(
         defs,
         "from",
@@ -192,25 +191,6 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
             super::super::like::overflow_param(),
         ],
         ty(),
-    );
-    for method in ["toString", "toJSON"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("PlainTime", method),
-            vec![receiver()],
-            Type::String,
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "equals",
-        shared::prelude_key("PlainTime", "equals"),
-        vec![
-            receiver(),
-            Param::new("other", super::super::like::like_type("PlainTime")),
-        ],
-        Type::Boolean,
     );
     shared::declare_direct_fn(
         defs,
@@ -222,63 +202,4 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
         ],
         Type::Number,
     );
-    let duration_like = || {
-        Param::new(
-            "duration",
-            Type::Union(vec![
-                Type::String,
-                shared::temporal_type("Duration"),
-                shared::object_shape_type(&shared::DURATION_FIELD_NAMES),
-            ]),
-        )
-    };
-    for method in ["add", "subtract"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("PlainTime", method),
-            vec![receiver(), duration_like()],
-            ty(),
-        );
-    }
-    for method in ["until", "since"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("PlainTime", method),
-            vec![
-                receiver(),
-                Param::new("other", super::super::like::like_type("PlainTime")),
-                Param::with_default(
-                    "options",
-                    Type::Union(vec![Type::any_object(), Type::Undefined]),
-                    DefaultValue::Undefined,
-                ),
-            ],
-            shared::temporal_type("Duration"),
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "with",
-        shared::prelude_key("PlainTime", "with"),
-        vec![receiver(), Param::new("fields", Type::any_object())],
-        ty(),
-    );
-    for field in [
-        "hour",
-        "minute",
-        "second",
-        "millisecond",
-        "microsecond",
-        "nanosecond",
-    ] {
-        shared::declare_direct_fn(
-            defs,
-            field,
-            shared::prelude_key("PlainTime", field),
-            vec![receiver()],
-            Type::Number,
-        );
-    }
 }

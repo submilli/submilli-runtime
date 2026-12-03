@@ -1,7 +1,9 @@
 //! Shared Temporal ABI and object construction; the per-type method surfaces
 //! live in the sibling type modules.
 
+use super::class::{TemporalClass, register_fn, wrap};
 use crate::runtime::host::{abi_arg, abi_result};
+use crate::runtime::host_class::UniversalSlots;
 use std::collections::BTreeMap;
 
 use jiff::{
@@ -15,12 +17,12 @@ use wasmtime::{
 
 use crate::runtime::StoreData;
 use crate::runtime::fuel::host_func_async;
-use crate::runtime::host::{read_string_arg, register_host_fn, write_submilli_string_struct};
+use crate::runtime::host::{read_string_arg, write_submilli_string_struct};
 use crate::runtime::intrinsic_types::IntrinsicTypes;
 use crate::runtime::prelude::undefined::is_undefined;
 use crate::{
-    MangledName, NamespaceSymbol, ObjectField, Package, PackageDeclaration, Param,
-    Span as DiagSpan, Type, ValueKind, ValueSymbol,
+    MangledName, NamespaceSymbol, ObjectField, PackageDeclaration, Param, Span as DiagSpan, Type,
+    ValueKind, ValueSymbol,
 };
 
 pub const TEMPORAL_MODULE_NAME: &str = "submilli:temporal";
@@ -37,14 +39,46 @@ pub(crate) struct TemporalAbi {
     pub(crate) plain_date_time: StructType,
     pub(crate) plain_year_month: StructType,
     pub(crate) plain_month_day: StructType,
-    pub(crate) instant_vtable: Global,
-    pub(crate) duration_vtable: Global,
-    pub(crate) zoned_date_time_vtable: Global,
-    pub(crate) plain_date_vtable: Global,
-    pub(crate) plain_time_vtable: Global,
-    pub(crate) plain_date_time_vtable: Global,
-    pub(crate) plain_year_month_vtable: Global,
-    pub(crate) plain_month_day_vtable: Global,
+    instant_vtable: Global,
+    duration_vtable: Global,
+    zoned_date_time_vtable: Global,
+    plain_date_vtable: Global,
+    plain_time_vtable: Global,
+    plain_date_time_vtable: Global,
+    plain_year_month_vtable: Global,
+    plain_month_day_vtable: Global,
+    /// The classes whose instances hold these states.
+    pub(crate) classes: super::class::TemporalClasses,
+}
+
+impl TemporalAbi {
+    /// The struct type of `class`'s state.
+    pub(super) fn state_type(&self, class: TemporalClass) -> &StructType {
+        match class {
+            TemporalClass::Instant => &self.instant,
+            TemporalClass::Duration => &self.duration,
+            TemporalClass::ZonedDateTime => &self.zoned_date_time,
+            TemporalClass::PlainDate => &self.plain_date,
+            TemporalClass::PlainTime => &self.plain_time,
+            TemporalClass::PlainDateTime => &self.plain_date_time,
+            TemporalClass::PlainYearMonth => &self.plain_year_month,
+            TemporalClass::PlainMonthDay => &self.plain_month_day,
+        }
+    }
+
+    /// The vtable of `class`'s state, which tells states of one layout apart.
+    fn state_vtable(&self, class: TemporalClass) -> Global {
+        match class {
+            TemporalClass::Instant => self.instant_vtable,
+            TemporalClass::Duration => self.duration_vtable,
+            TemporalClass::ZonedDateTime => self.zoned_date_time_vtable,
+            TemporalClass::PlainDate => self.plain_date_vtable,
+            TemporalClass::PlainTime => self.plain_time_vtable,
+            TemporalClass::PlainDateTime => self.plain_date_time_vtable,
+            TemporalClass::PlainYearMonth => self.plain_year_month_vtable,
+            TemporalClass::PlainMonthDay => self.plain_month_day_vtable,
+        }
+    }
 }
 
 pub(crate) fn install_abi(
@@ -52,6 +86,7 @@ pub(crate) fn install_abi(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
     module: &str,
+    string_vtable: Val,
 ) -> wasmtime::Result<TemporalAbi> {
     use crate::runtime::gc_singleton::singleton_struct;
     use wasmtime::Finality;
@@ -239,6 +274,26 @@ pub(crate) fn install_abi(
         plain_month_day_slots,
     )?;
 
+    let universal = |slots: [Func; 4]| UniversalSlots {
+        to_string: slots[0],
+        to_json: slots[1],
+        equals: slots[2],
+        hash: slots[3],
+    };
+    let classes =
+        super::class::TemporalClasses::install(linker, store, intr, string_vtable, |class| {
+            universal(match class {
+                TemporalClass::Instant => instant_slots,
+                TemporalClass::Duration => duration_slots,
+                TemporalClass::ZonedDateTime => zdt_slots,
+                TemporalClass::PlainDate => plain_date_slots,
+                TemporalClass::PlainTime => plain_time_slots,
+                TemporalClass::PlainDateTime => plain_date_time_slots,
+                TemporalClass::PlainYearMonth => plain_year_month_slots,
+                TemporalClass::PlainMonthDay => plain_month_day_slots,
+            })
+        })?;
+
     Ok(TemporalAbi {
         instant: intr.temporal_instant.clone(),
         duration: intr.temporal_duration.clone(),
@@ -256,6 +311,7 @@ pub(crate) fn install_abi(
         plain_date_time_vtable,
         plain_year_month_vtable,
         plain_month_day_vtable,
+        classes,
     })
 }
 
@@ -362,6 +418,18 @@ fn plain_vtable_slots(
         move |mut caller, params, results| {
             let st_ty = st_ty.clone();
             Box::new(async move {
+                // A script subclass's instance is an object of its own, with
+                // its own fields, so it compares by identity, as an instance
+                // of any class does; a Temporal value compares by its value.
+                let (left, right) = (*abi_arg(params, 0)?, *abi_arg(params, 1)?);
+                if super::class::is_subclass_instance(&mut caller, &left)?
+                    || super::class::is_subclass_instance(&mut caller, &right)?
+                {
+                    *abi_result(results, 0)? = Val::I32(i32::from(
+                        crate::runtime::host_class::same_ref(&mut caller, &left, &right)?,
+                    ));
+                    return Ok(());
+                }
                 let a = cast_struct(
                     &mut caller,
                     abi_arg(params, 0)?,
@@ -426,12 +494,14 @@ fn plain_vtable_slots(
     Ok([to_string, to_json, equals, hash])
 }
 
+/// `val` as a struct: a Temporal value's state (see [`super::class::state_or_self`]),
+/// any other object as it is.
 pub(super) fn as_struct_val(
     caller: &mut Caller<'_, StoreData>,
     val: &Val,
     label: &str,
 ) -> wasmtime::Result<Rooted<StructRef>> {
-    match val {
+    match &super::class::state_or_self(caller, val)? {
         Val::AnyRef(Some(any)) => any
             .as_struct(&mut *caller)?
             .ok_or_else(|| wasmtime::Error::msg(format!("{label}: expected object"))),
@@ -455,7 +525,7 @@ fn try_cast_struct(
     val: &Val,
     ty: &StructType,
 ) -> wasmtime::Result<Option<Rooted<StructRef>>> {
-    let Val::AnyRef(Some(any)) = val else {
+    let Val::AnyRef(Some(any)) = super::class::state_or_self(caller, val)? else {
         return Ok(None);
     };
     let Some(value) = any.as_struct(&mut *caller)? else {
@@ -550,21 +620,6 @@ pub(super) fn plain_to_string_month_day(
         st_i32(caller, st, 1, "PlainMonthDay")?,
         st_i32(caller, st, 2, "PlainMonthDay")?,
     ))
-}
-
-fn fields_equal(
-    caller: &mut Caller<'_, StoreData>,
-    a: Rooted<StructRef>,
-    b: Rooted<StructRef>,
-    fields: &[u32],
-    label: &str,
-) -> wasmtime::Result<bool> {
-    for &field in fields {
-        if st_i32(caller, a, field, label)? != st_i32(caller, b, field, label)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 pub(super) fn plain_equals_date(
@@ -668,13 +723,15 @@ fn duration_equals_host(
     a: Rooted<StructRef>,
     b: Rooted<StructRef>,
 ) -> wasmtime::Result<bool> {
-    fields_equal(
-        caller,
-        a,
-        b,
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        "Duration.equals",
-    )
+    // The calendar units are i32 fields and the time units i64 ones.
+    for index in 0..DURATION_FIELD_NAMES.len() {
+        if duration_struct_field(caller, a, index, "Duration.equals")?
+            != duration_struct_field(caller, b, index, "Duration.equals")?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn zoned_date_time_to_string_host(
@@ -706,7 +763,7 @@ pub(super) fn reg_plain_date_to_year_month(
     iface: &'static str,
     ty: FuncType,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key(iface, "toPlainYearMonth"),
@@ -726,7 +783,7 @@ pub(super) fn reg_plain_date_to_month_day(
     iface: &'static str,
     ty: FuncType,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key(iface, "toPlainMonthDay"),
@@ -748,36 +805,58 @@ pub(super) fn prelude_key(iface: &str, method: &str) -> MangledName {
     )
 }
 
+/// Register `Temporal.<class>.from` and `fromJson`, which convert with
+/// `convert`. Given a value of the class, both make a new one, as
+/// JavaScript does: never the value itself or the subclass instance it may be.
 pub(super) fn reg_plain_from(
     linker: &mut Linker<StoreData>,
     engine: &wasmtime::Engine,
     obj: &ValType,
-    ctor_iface: &str,
+    class: TemporalClass,
     convert: super::like::PlainConverter,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    let ctor_iface = class.constructor_interface();
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
-        prelude_key(ctor_iface, "from"),
+        prelude_key(&ctor_iface, "from"),
         FuncType::new(engine, [obj.clone(), obj.clone()], [obj.clone()]),
         move |caller, params, results| {
-            *abi_result(results, 0)? =
-                convert(caller, abi_arg(params, 0)?, Some(*abi_arg(params, 1)?))?;
+            let item = *abi_arg(params, 0)?;
+            let out = convert(caller, &item, Some(*abi_arg(params, 1)?))?;
+            *abi_result(results, 0)? = fresh(caller, class, out, &item)?;
             Ok(())
         },
     )?;
 
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
-        prelude_key(ctor_iface, "fromJson"),
+        prelude_key(&ctor_iface, "fromJson"),
         FuncType::new(engine, [obj.clone()], [obj.clone()]),
         move |caller, params, results| {
-            *abi_result(results, 0)? = convert(caller, abi_arg(params, 0)?, None)?;
+            let item = *abi_arg(params, 0)?;
+            let out = convert(caller, &item, None)?;
+            *abi_result(results, 0)? = fresh(caller, class, out, &item)?;
             Ok(())
         },
     )?;
     Ok(())
+}
+
+/// `out`, a conversion of `item`, as a new value: a copy when the conversion
+/// returned `item` itself.
+fn fresh(
+    caller: &mut Caller<'_, StoreData>,
+    class: TemporalClass,
+    out: Val,
+    item: &Val,
+) -> wasmtime::Result<Val> {
+    if crate::runtime::host_class::same_ref(caller, &out, item)? {
+        super::class::copy(caller, class, &out)
+    } else {
+        Ok(out)
+    }
 }
 
 pub(super) fn reg_plain_string(
@@ -790,7 +869,7 @@ pub(super) fn reg_plain_string(
     op: PlainStringer,
 ) -> wasmtime::Result<()> {
     let label = format!("{iface}.{method}");
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key(iface, method),
@@ -814,7 +893,7 @@ pub(super) fn reg_plain_equals(
     convert: super::like::PlainConverter,
 ) -> wasmtime::Result<()> {
     let label = format!("{iface}.equals");
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key(iface, "equals"),
@@ -838,7 +917,7 @@ pub(super) fn reg_plain_compare(
     convert: super::like::PlainConverter,
 ) -> wasmtime::Result<()> {
     let label = format!("{ctor_iface}.compare");
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key(ctor_iface, "compare"),
@@ -872,7 +951,7 @@ pub(super) fn reg_plain_i32_getter(
     field: u32,
 ) -> wasmtime::Result<()> {
     let label = format!("{iface}.{name}");
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key(iface, name),
@@ -899,7 +978,7 @@ pub(super) fn reg_plain_time_getters(
         ("nanosecond", 1),
     ] {
         let label = format!("{iface}.{name}");
-        register_host_fn(
+        register_fn(
             linker,
             crate::runtime::prelude::MODULE_NAME,
             prelude_key(iface, name),
@@ -953,7 +1032,7 @@ pub(super) fn reg_plain_date_derived_getters(
         } else {
             ValType::F64
         };
-        register_host_fn(
+        register_fn(
             linker,
             crate::runtime::prelude::MODULE_NAME,
             prelude_key(iface, name),
@@ -1002,7 +1081,7 @@ pub(super) fn reg_plain_month_code_getter(
     month_field: u32,
 ) -> wasmtime::Result<()> {
     let label = format!("{iface}.monthCode");
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key(iface, "monthCode"),
@@ -1017,63 +1096,15 @@ pub(super) fn reg_plain_month_code_getter(
     )
 }
 
-/// The prelude interface of a Temporal value (`Temporal#PlainDate`), told
-/// apart by its vtable, as classes of one layout share a struct type.
-pub(crate) fn temporal_interface(
+/// Whether `value` is of the struct type `ty`, a Temporal value testing as
+/// its state.
+pub(super) fn is_a(
     caller: &mut Caller<'_, StoreData>,
-    object: &wasmtime::Rooted<StructRef>,
-) -> wasmtime::Result<Option<MangledName>> {
-    let Some(abi) = caller
-        .data()
-        .host_abi
-        .as_ref()
-        .map(|abi| abi.temporal.clone())
-    else {
-        return Ok(None);
-    };
-    let classes = [
-        (&abi.instant, &abi.instant_vtable, "Instant"),
-        (&abi.duration, &abi.duration_vtable, "Duration"),
-        (
-            &abi.zoned_date_time,
-            &abi.zoned_date_time_vtable,
-            "ZonedDateTime",
-        ),
-        (&abi.plain_date, &abi.plain_date_vtable, "PlainDate"),
-        (&abi.plain_time, &abi.plain_time_vtable, "PlainTime"),
-        (
-            &abi.plain_date_time,
-            &abi.plain_date_time_vtable,
-            "PlainDateTime",
-        ),
-        (
-            &abi.plain_year_month,
-            &abi.plain_year_month_vtable,
-            "PlainYearMonth",
-        ),
-        (
-            &abi.plain_month_day,
-            &abi.plain_month_day_vtable,
-            "PlainMonthDay",
-        ),
-    ];
-    for (ty, vtable, name) in classes {
-        if !object.matches_ty(&*caller, ty)? {
-            continue;
-        }
-        let (Val::AnyRef(Some(actual)), Val::AnyRef(Some(expected))) =
-            (object.field(&mut *caller, 0)?, vtable.get(&mut *caller))
-        else {
-            continue;
-        };
-        if wasmtime::Rooted::ref_eq(&*caller, &actual, &expected)? {
-            return Ok(Some(crate::mangle::extend(
-                &crate::mangle::prelude("Temporal"),
-                name,
-            )));
-        }
-    }
-    Ok(None)
+    value: &Val,
+    ty: &StructType,
+) -> wasmtime::Result<bool> {
+    let value = super::class::state_or_self(caller, value)?;
+    crate::runtime::prelude::collection::is_a(caller, &value, ty)
 }
 
 pub(super) fn temporal_abi<'a>(
@@ -1087,26 +1118,16 @@ pub(super) fn temporal_abi<'a>(
         .ok_or_else(|| wasmtime::Error::msg("host_abi unset (prelude not instantiated)"))
 }
 
-fn make_plain_struct(
+/// A Temporal state: `class`'s struct, holding `fields` after its vtable.
+fn new_state(
     caller: &mut Caller<'_, StoreData>,
-    ty: StructType,
-    vtable: Global,
-    fields: &[i32],
-) -> wasmtime::Result<Val> {
-    let mut vals = Vec::with_capacity(fields.len() + 1);
-    vals.push(vtable.get(&mut *caller));
-    vals.extend(fields.iter().copied().map(Val::I32));
-    let pre = StructRefPre::new(&mut *caller, ty);
-    let st = StructRef::new(&mut *caller, &pre, &vals)?;
-    Ok(Val::AnyRef(Some(st.to_anyref())))
-}
-
-fn make_temporal_struct(
-    caller: &mut Caller<'_, StoreData>,
-    ty: StructType,
-    vtable: Global,
+    class: TemporalClass,
     fields: &[Val],
 ) -> wasmtime::Result<Val> {
+    let (ty, vtable) = {
+        let abi = temporal_abi(caller)?;
+        (abi.state_type(class).clone(), abi.state_vtable(class))
+    };
     let mut vals = Vec::with_capacity(fields.len() + 1);
     vals.push(vtable.get(&mut *caller));
     vals.extend_from_slice(fields);
@@ -1115,33 +1136,49 @@ fn make_temporal_struct(
     Ok(Val::AnyRef(Some(st.to_anyref())))
 }
 
+fn new_plain_state(
+    caller: &mut Caller<'_, StoreData>,
+    class: TemporalClass,
+    fields: &[i32],
+) -> wasmtime::Result<Val> {
+    let fields: Vec<Val> = fields.iter().copied().map(Val::I32).collect();
+    new_state(caller, class, &fields)
+}
+
+pub(super) fn duration_state(
+    caller: &mut Caller<'_, StoreData>,
+    span: &Span,
+) -> wasmtime::Result<Val> {
+    let mut fields = vec![Val::I32(0); 10];
+    write_span(&mut fields, span)?;
+    new_state(caller, TemporalClass::Duration, &fields)
+}
+
 pub(super) fn make_duration(
     caller: &mut Caller<'_, StoreData>,
     span: &Span,
 ) -> wasmtime::Result<Val> {
-    let (ty, vtable) = {
-        let abi = temporal_abi(caller)?;
-        (abi.duration.clone(), abi.duration_vtable)
-    };
-    let mut fields = vec![Val::I32(0); 10];
-    write_span(&mut fields, span)?;
-    make_temporal_struct(caller, ty, vtable, &fields)
+    let state = duration_state(caller, span)?;
+    wrap(caller, TemporalClass::Duration, state)
+}
+
+pub(super) fn instant_state(
+    caller: &mut Caller<'_, StoreData>,
+    ts: Timestamp,
+) -> wasmtime::Result<Val> {
+    new_state(
+        caller,
+        TemporalClass::Instant,
+        &[Val::I64(ts.as_second()), Val::I32(ts.subsec_nanosecond())],
+    )
 }
 
 pub(super) fn make_instant(
     caller: &mut Caller<'_, StoreData>,
     ts: Timestamp,
 ) -> wasmtime::Result<Val> {
-    let (ty, vtable) = {
-        let abi = temporal_abi(caller)?;
-        (abi.instant.clone(), abi.instant_vtable)
-    };
-    make_temporal_struct(
-        caller,
-        ty,
-        vtable,
-        &[Val::I64(ts.as_second()), Val::I32(ts.subsec_nanosecond())],
-    )
+    let state = instant_state(caller, ts)?;
+    wrap(caller, TemporalClass::Instant, state)
 }
 
 pub(super) fn instant_from_struct(
@@ -1166,15 +1203,11 @@ pub(super) fn epoch_milliseconds(ts: Timestamp) -> f64 {
     ts.as_nanosecond().div_euclid(1_000_000) as f64
 }
 
-pub(super) fn make_zoned_date_time(
+pub(super) fn zoned_date_time_state(
     caller: &mut Caller<'_, StoreData>,
     zoned: &Zoned,
     tz_id: &str,
 ) -> wasmtime::Result<Val> {
-    let (ty, vtable) = {
-        let abi = temporal_abi(caller)?;
-        (abi.zoned_date_time.clone(), abi.zoned_date_time_vtable)
-    };
     let bytes = (std::mem::size_of::<CachedZoned>() + 128) as u64;
     caller.data().tenant_limits.charge_host_bytes(bytes)?;
     let payload = CachedZoned {
@@ -1185,10 +1218,9 @@ pub(super) fn make_zoned_date_time(
     let cached = wasmtime::ExternRef::new(&mut *caller, payload)?;
     let ts = zoned.timestamp();
     let tz = write_submilli_string_struct(caller, tz_id)?;
-    make_temporal_struct(
+    new_state(
         caller,
-        ty,
-        vtable,
+        TemporalClass::ZonedDateTime,
         &[
             Val::I64(ts.as_second()),
             Val::I32(ts.subsec_nanosecond()),
@@ -1198,17 +1230,42 @@ pub(super) fn make_zoned_date_time(
     )
 }
 
+pub(super) fn make_zoned_date_time(
+    caller: &mut Caller<'_, StoreData>,
+    zoned: &Zoned,
+    tz_id: &str,
+) -> wasmtime::Result<Val> {
+    let state = zoned_date_time_state(caller, zoned, tz_id)?;
+    wrap(caller, TemporalClass::ZonedDateTime, state)
+}
+
+pub(super) fn plain_date_state(
+    caller: &mut Caller<'_, StoreData>,
+    y: i32,
+    m: i32,
+    d: i32,
+) -> wasmtime::Result<Val> {
+    new_plain_state(caller, TemporalClass::PlainDate, &[y, m, d])
+}
+
 pub(super) fn make_plain_date(
     caller: &mut Caller<'_, StoreData>,
     y: i32,
     m: i32,
     d: i32,
 ) -> wasmtime::Result<Val> {
-    let (ty, vtable) = {
-        let abi = temporal_abi(caller)?;
-        (abi.plain_date.clone(), abi.plain_date_vtable)
-    };
-    make_plain_struct(caller, ty, vtable, &[y, m, d])
+    let state = plain_date_state(caller, y, m, d)?;
+    wrap(caller, TemporalClass::PlainDate, state)
+}
+
+pub(super) fn plain_time_state(
+    caller: &mut Caller<'_, StoreData>,
+    h: i32,
+    m: i32,
+    s: i32,
+    ns: i32,
+) -> wasmtime::Result<Val> {
+    new_plain_state(caller, TemporalClass::PlainTime, &[h, m, s, ns])
 }
 
 pub(super) fn make_plain_time(
@@ -1218,11 +1275,26 @@ pub(super) fn make_plain_time(
     s: i32,
     ns: i32,
 ) -> wasmtime::Result<Val> {
-    let (ty, vtable) = {
-        let abi = temporal_abi(caller)?;
-        (abi.plain_time.clone(), abi.plain_time_vtable)
-    };
-    make_plain_struct(caller, ty, vtable, &[h, m, s, ns])
+    let state = plain_time_state(caller, h, m, s, ns)?;
+    wrap(caller, TemporalClass::PlainTime, state)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plain_date_time_state(
+    caller: &mut Caller<'_, StoreData>,
+    y: i32,
+    m: i32,
+    d: i32,
+    h: i32,
+    mi: i32,
+    s: i32,
+    ns: i32,
+) -> wasmtime::Result<Val> {
+    new_plain_state(
+        caller,
+        TemporalClass::PlainDateTime,
+        &[y, m, d, h, mi, s, ns],
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1236,11 +1308,16 @@ pub(super) fn make_plain_date_time(
     s: i32,
     ns: i32,
 ) -> wasmtime::Result<Val> {
-    let (ty, vtable) = {
-        let abi = temporal_abi(caller)?;
-        (abi.plain_date_time.clone(), abi.plain_date_time_vtable)
-    };
-    make_plain_struct(caller, ty, vtable, &[y, m, d, h, mi, s, ns])
+    let state = plain_date_time_state(caller, y, m, d, h, mi, s, ns)?;
+    wrap(caller, TemporalClass::PlainDateTime, state)
+}
+
+pub(super) fn plain_year_month_state(
+    caller: &mut Caller<'_, StoreData>,
+    y: i32,
+    m: i32,
+) -> wasmtime::Result<Val> {
+    new_plain_state(caller, TemporalClass::PlainYearMonth, &[y, m])
 }
 
 pub(super) fn make_plain_year_month(
@@ -1248,11 +1325,20 @@ pub(super) fn make_plain_year_month(
     y: i32,
     m: i32,
 ) -> wasmtime::Result<Val> {
-    let (ty, vtable) = {
-        let abi = temporal_abi(caller)?;
-        (abi.plain_year_month.clone(), abi.plain_year_month_vtable)
-    };
-    make_plain_struct(caller, ty, vtable, &[y, m])
+    let state = plain_year_month_state(caller, y, m)?;
+    wrap(caller, TemporalClass::PlainYearMonth, state)
+}
+
+pub(super) fn plain_month_day_state(
+    caller: &mut Caller<'_, StoreData>,
+    m: i32,
+    d: i32,
+) -> wasmtime::Result<Val> {
+    new_state(
+        caller,
+        TemporalClass::PlainMonthDay,
+        &[Val::I32(m), Val::I32(d), Val::I64(PLAIN_MONTH_DAY_MARKER)],
+    )
 }
 
 pub(super) fn make_plain_month_day(
@@ -1260,16 +1346,8 @@ pub(super) fn make_plain_month_day(
     m: i32,
     d: i32,
 ) -> wasmtime::Result<Val> {
-    let (ty, vtable) = {
-        let abi = temporal_abi(caller)?;
-        (abi.plain_month_day.clone(), abi.plain_month_day_vtable)
-    };
-    make_temporal_struct(
-        caller,
-        ty,
-        vtable,
-        &[Val::I32(m), Val::I32(d), Val::I64(PLAIN_MONTH_DAY_MARKER)],
-    )
+    let state = plain_month_day_state(caller, m, d)?;
+    wrap(caller, TemporalClass::PlainMonthDay, state)
 }
 
 pub(super) fn plain_date_from_struct(
@@ -1444,7 +1522,7 @@ pub(super) fn read_duration_like(
         crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::PARSE, text.len() as u64)?;
         return super::duration::parse(&text).map_err(crate::runtime::host::range_error);
     }
-    if let Val::AnyRef(Some(any)) = val
+    if let Val::AnyRef(Some(any)) = super::class::state_or_self(caller, val)?
         && let Some(st) = any.as_struct(&mut *caller)?
         && st.matches_ty(&*caller, &intr.temporal_duration)?
     {
@@ -1684,12 +1762,7 @@ pub fn temporal_module_package_declaration() -> PackageDeclaration {
 }
 
 pub(super) fn temporal_type(name: &str) -> Type {
-    Type::interface_ref(
-        Package::prelude(),
-        format!("Temporal.{name}"),
-        crate::mangle::extend(&crate::mangle::prelude("Temporal"), name),
-        Vec::new(),
-    )
+    crate::runtime::prelude::declaration::temporal_ref(name)
 }
 
 pub(super) fn object_shape_type(optional_numbers: &[&str]) -> Type {
@@ -1764,7 +1837,7 @@ pub(super) fn y_m_d_date(
     let day = checked_field(day, 1, 31, label, "day")?;
     civil::Date::new(year, month, day).map_err(|_| {
         crate::runtime::host::range_error(format!(
-            "Temporal.{label}: the resulting date is outside the representable range"
+            "Temporal.{label}: {year:04}-{month:02}-{day:02} is not a valid date (the month has fewer days)"
         ))
     })
 }
@@ -2452,6 +2525,76 @@ pub(super) fn span_total(span: &Span, unit: &str, anchor: Option<Anchor>) -> was
     })
 }
 
+/// The internal slot of a Temporal class instance: the value's state, the
+/// host struct (`$temporal_plain_date`, …) the methods read.
+pub(crate) const TEMPORAL_STATE: &str = "[[TemporalValue]]";
+
+/// A Temporal type declared as an interface, as a class: the state in its
+/// internal slot, each property a getter on the prototype (as in JavaScript),
+/// the methods as they are and `constructor` as the constructor. The statics
+/// stay on the `<name>Constructor` interface the `Temporal.<name>` value has.
+fn into_class(symbol: crate::TypeSymbol, constructor: Vec<Param>) -> crate::TypeSymbol {
+    use crate::{AccessorSig, FieldSig, TypeKind, Visibility};
+    let TypeKind::Interface {
+        methods,
+        properties,
+        doc,
+        ..
+    } = symbol.kind
+    else {
+        return symbol;
+    };
+    let field = |ty: Type, visibility, optional, doc| FieldSig {
+        ty,
+        visibility,
+        readonly: true,
+        optional,
+        method: false,
+        over_prototype: false,
+        abstract_property: false,
+        doc,
+    };
+    let mut fields = BTreeMap::from([(
+        TEMPORAL_STATE.to_string(),
+        field(Type::Unknown, Visibility::Private, false, None),
+    )]);
+    let mut accessors = Vec::with_capacity(properties.len());
+    for (name, property) in properties {
+        accessors.push(AccessorSig::Getter {
+            name: name.clone(),
+            ret_ty: property.ty.clone(),
+        });
+        fields.insert(
+            name,
+            field(
+                property.ty,
+                Visibility::Public,
+                property.optional,
+                property.doc,
+            ),
+        );
+    }
+    crate::TypeSymbol {
+        kind: TypeKind::Class {
+            generics: Default::default(),
+            fields,
+            narrowing_checks: BTreeMap::new(),
+            methods,
+            method_visibility: BTreeMap::new(),
+            accessors,
+            constructor,
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            extends: None,
+            implements: Vec::new(),
+            doc,
+        },
+        ..symbol
+    }
+}
+
 /// The type/interface surface this module implements — its slice of the
 /// prelude declaration (see `declaration::prelude_package_declaration`).
 #[allow(clippy::too_many_lines)]
@@ -2796,7 +2939,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 construct: None,
                 dispatch: Dispatch::VTable,
                 doc: doc(
-                    "/** Options bag for `new Temporal.Duration({...})`. Every field is optional and defaults to 0. */",
+                    "/** Fields bag for `Temporal.Duration.from({...})`. Every field is optional and defaults to 0. */",
                 ),
             },
         },
@@ -3350,16 +3493,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ]),
                 properties: BTreeMap::new(),
                 call: None,
-                construct: Some(MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new("fields", temporal_duration_fields_ref())],
-                            ret: temporal_duration_ref(),
-                            predicate: None,
-                            doc: doc(
-                                "/** Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). Every field defaults to 0. */",
-                            ),
-                        }),
+                construct: None,
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `Temporal.Duration`. Accessed via the global `Temporal.Duration` binding. */",
@@ -4279,11 +4413,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
     );
     temporal.namespaces.insert("Now".to_string(), now);
 
-    for name in super::JSON_TYPES {
+    for class in TemporalClass::ALL {
         if let Some(TypeSymbol {
             kind: TypeKind::Interface { methods, .. },
             ..
-        }) = temporal.types.get_mut(&format!("{name}Constructor"))
+        }) = temporal.types.get_mut(&class.constructor_interface())
             && let Some(mut method) = methods.get("from").cloned()
         {
             method.params = vec![Param::new("value", Type::Unknown)];
@@ -4291,6 +4425,35 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 "/** Construct from an already parsed JSON value, using the same conversion as `from`. */",
             );
             methods.insert("fromJson".into(), method);
+        }
+    }
+
+    for class in TemporalClass::ALL {
+        let local = class.local();
+        if let Some(symbol) = temporal.types.remove(local) {
+            temporal.types.insert(
+                local.to_string(),
+                into_class(symbol, super::class::constructor_params(class)),
+            );
+        }
+        // `new Temporal.PlainDate(…)` constructs through the value, as the
+        // class's constructor does.
+        if let Some(TypeSymbol {
+            kind: TypeKind::Interface { construct, .. },
+            ..
+        }) = temporal.types.get_mut(&class.constructor_interface())
+        {
+            *construct = Some(MethodSig {
+                overloads: Vec::new(),
+                optional: false,
+                generics: Default::default(),
+                params: super::class::constructor_params(class),
+                ret: temporal_ref(local),
+                predicate: None,
+                doc: doc(
+                    "/** Construct from JavaScript's positional arguments, in the ISO calendar. A component outside its range throws a `RangeError`. */",
+                ),
+            });
         }
     }
 

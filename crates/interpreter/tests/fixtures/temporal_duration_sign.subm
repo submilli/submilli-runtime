@@ -5,14 +5,14 @@ function main(): void {
   const neg: Temporal.Duration = pos.negated();
   assert(neg.sign === -1, "negated duration has sign -1");
 
-  const zero: Temporal.Duration = new Temporal.Duration({});
+  const zero: Temporal.Duration = new Temporal.Duration();
   assert(zero.sign === 0, "zero duration has sign 0");
 
   // Sign comes from the first non-zero slot regardless of which unit it is.
-  const calendar: Temporal.Duration = new Temporal.Duration({ days: 3 });
+  const calendar: Temporal.Duration = new Temporal.Duration(0, 0, 0, 3);
   assert(calendar.sign === 1, "positive calendar-only duration has sign 1");
 
-  const negCalendar: Temporal.Duration = new Temporal.Duration({ months: -2 });
+  const negCalendar: Temporal.Duration = new Temporal.Duration(0, -2);
   assert(negCalendar.sign === -1, "negative calendar-only duration has sign -1");
 
   // Matches JS: sign drives the >/< comparison Instant.since produces.

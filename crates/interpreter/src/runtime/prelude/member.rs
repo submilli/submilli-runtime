@@ -972,10 +972,7 @@ fn receiver_interface(
     if object.matches_ty(&*caller, &intr.object_shape)? {
         return Ok(Some(crate::mangle::prelude("Object").as_str().to_owned()));
     }
-    Ok(
-        super::temporal::shared::temporal_interface(caller, &object)?
-            .map(|interface| interface.as_str().to_owned()),
-    )
+    Ok(None)
 }
 
 fn box_boolean(

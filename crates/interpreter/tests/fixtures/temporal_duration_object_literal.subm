@@ -1,24 +1,14 @@
-// `new Temporal.Duration({...})` — the object-literal constructor.
+// `new Temporal.Duration(...)` — JavaScript's positional constructor; each
+// omitted component is 0.
 
 function main(): void {
-  const d: Temporal.Duration = new Temporal.Duration({ hours: 1, minutes: 30 });
-  assert(d.hours === 1, "hours from literal");
-  assert(d.minutes === 30, "minutes from literal");
+  const d: Temporal.Duration = new Temporal.Duration(0, 0, 0, 0, 1, 30);
+  assert(d.hours === 1, "hours from the arguments");
+  assert(d.minutes === 30, "minutes from the arguments");
   assert(d.seconds === 0, "missing field defaults to 0");
-  assert(d.toString() === "PT1H30M", "ISO format from literal");
+  assert(d.toString() === "PT1H30M", "ISO format");
 
-  const big: Temporal.Duration = new Temporal.Duration({
-    years: 1,
-    months: 2,
-    weeks: 3,
-    days: 4,
-    hours: 5,
-    minutes: 6,
-    seconds: 7,
-    milliseconds: 8,
-    microseconds: 9,
-    nanoseconds: 10,
-  });
+  const big: Temporal.Duration = new Temporal.Duration(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
   assert(big.years === 1, "years");
   assert(big.nanoseconds === 10, "nanoseconds");
 }

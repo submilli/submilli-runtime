@@ -1,11 +1,11 @@
+use super::super::class::register_fn;
 use crate::runtime::host::{abi_arg, abi_result};
 use wasmtime::{FuncType, Linker};
 
 use super::super::shared::*;
 use super::super::{DirectTypes, shared};
 use crate::runtime::StoreData;
-use crate::runtime::host::register_host_fn;
-use crate::{PackageDeclaration, Param, Type};
+use crate::{PackageDeclaration, Param};
 
 pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime::Result<()> {
     let engine = &types.engine;
@@ -14,7 +14,7 @@ pub(crate) fn install(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wa
         linker,
         engine,
         obj,
-        "PlainMonthDayConstructor",
+        super::super::TemporalClass::PlainMonthDay,
         super::super::like::plain_month_day,
     )?;
     for method in ["toString", "toJSON"] {
@@ -63,7 +63,7 @@ fn reg_plain_month_day_with(
     _engine: &wasmtime::Engine,
     ty: FuncType,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainMonthDay", "with"),
@@ -90,7 +90,7 @@ fn reg_plain_month_day_to_plain_date(
     linker: &mut Linker<StoreData>,
     ty: FuncType,
 ) -> wasmtime::Result<()> {
-    register_host_fn(
+    register_fn(
         linker,
         crate::runtime::prelude::MODULE_NAME,
         prelude_key("PlainMonthDay", "toPlainDate"),
@@ -133,7 +133,6 @@ fn reg_plain_month_day_to_plain_date(
 
 pub(crate) fn declare(defs: &mut PackageDeclaration) {
     let ty = || shared::temporal_type("PlainMonthDay");
-    let receiver = || Param::new("receiver", ty());
     shared::declare_direct_fn(
         defs,
         "from",
@@ -144,50 +143,4 @@ pub(crate) fn declare(defs: &mut PackageDeclaration) {
         ],
         ty(),
     );
-    for method in ["toString", "toJSON"] {
-        shared::declare_direct_fn(
-            defs,
-            method,
-            shared::prelude_key("PlainMonthDay", method),
-            vec![receiver()],
-            Type::String,
-        );
-    }
-    shared::declare_direct_fn(
-        defs,
-        "equals",
-        shared::prelude_key("PlainMonthDay", "equals"),
-        vec![
-            receiver(),
-            Param::new("other", super::super::like::like_type("PlainMonthDay")),
-        ],
-        Type::Boolean,
-    );
-    shared::declare_direct_fn(
-        defs,
-        "with",
-        shared::prelude_key("PlainMonthDay", "with"),
-        vec![receiver(), Param::new("fields", Type::any_object())],
-        ty(),
-    );
-    shared::declare_direct_fn(
-        defs,
-        "toPlainDate",
-        shared::prelude_key("PlainMonthDay", "toPlainDate"),
-        vec![receiver(), Param::new("fields", Type::any_object())],
-        shared::temporal_type("PlainDate"),
-    );
-    for (field, ret) in [
-        ("month", Type::Number),
-        ("monthCode", Type::String),
-        ("day", Type::Number),
-    ] {
-        shared::declare_direct_fn(
-            defs,
-            field,
-            shared::prelude_key("PlainMonthDay", field),
-            vec![receiver()],
-            ret,
-        );
-    }
 }
