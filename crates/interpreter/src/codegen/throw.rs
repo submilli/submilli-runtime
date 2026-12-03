@@ -26,6 +26,13 @@ pub const NON_NULL_ASSERT_MESSAGE: &str = "non-null assertion failed: value is n
 pub const READ_ONLY_PROPERTY_MESSAGE: &str =
     "cannot assign to a property backed by a getter with no setter";
 
+/// Thrown by a call of an abstract method that nothing implements: JavaScript
+/// finds no function on the prototype. Interned per method by the analysis
+/// pass.
+pub(crate) fn absent_method_message(name: &str) -> String {
+    format!("{name} is not a function")
+}
+
 /// Thrown when a function that must return a value reaches its end. The
 /// missing-return rule leaves that possible only through an exhaustive
 /// `switch` whose value a call or closure moved outside the type a narrowing

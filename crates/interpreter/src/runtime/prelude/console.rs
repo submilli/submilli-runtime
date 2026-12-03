@@ -143,6 +143,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/**\n * Writes values to the console output, separated by spaces and followed by a newline.\n * @param args Values to write; each is coerced as in template interpolation.\n */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     },
                 )]),
                 properties: BTreeMap::new(),

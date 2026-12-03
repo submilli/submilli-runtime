@@ -195,6 +195,7 @@ impl<'a> Inferer<'a> {
                                 predicate: None,
                                 doc: None,
                                 private_name: false,
+                                abstract_member: false,
                             },
                             BTreeMap::new(),
                             sym.mangled_name.clone(),

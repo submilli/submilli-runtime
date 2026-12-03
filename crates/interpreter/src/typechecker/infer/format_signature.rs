@@ -508,6 +508,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let sub = TypeParamSubstitution::new();
         let out = format_signature(
@@ -532,6 +533,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let receiver = Type::Union(vec![
             Type::Array(Box::new(Type::Number)),
@@ -570,6 +572,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let sub = TypeParamSubstitution::from_pairs(&["T".to_string()], &[Type::Number]);
         let out = format_signature(
@@ -594,6 +597,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let receiver = Type::InterfaceRef {
             mangled: crate::mangle::prelude("Map"),
@@ -627,6 +631,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let receiver = Type::InterfaceRef {
             mangled: crate::mangle::prelude("Map"),

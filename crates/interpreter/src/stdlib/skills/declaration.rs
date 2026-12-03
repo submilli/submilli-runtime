@@ -65,6 +65,7 @@ fn skill_methods() -> BTreeMap<String, MethodSig> {
                 "/** Read a bundled file as text. Pass a path from `files`, relative to this skill with `/` separators. Absolute paths, empty, `.` or `..` segments, `\\`, `:` or NUL, and paths over 4096 bytes throw a `RangeError` before asking the provider. A missing file throws a catchable error. Files are never accessible through `submilli:fs`. The `skill.load` policy is checked again using this skill's name.\n * @param path The file's path inside this skill.\n * @capability skill.load\n */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     )])
 }

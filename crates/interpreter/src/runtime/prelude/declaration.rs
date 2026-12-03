@@ -58,6 +58,7 @@ pub(crate) fn insert_temporal_plain_type(
                 predicate: None,
                 doc: doc("/** The ISO 8601 string form. */"),
                 private_name: false,
+                abstract_member: false,
             },
         ),
         (
@@ -71,6 +72,7 @@ pub(crate) fn insert_temporal_plain_type(
                 predicate: None,
                 doc: doc("/** Returns the ISO string form used by JSON.stringify. */"),
                 private_name: false,
+                abstract_member: false,
             },
         ),
         (
@@ -84,6 +86,7 @@ pub(crate) fn insert_temporal_plain_type(
                 predicate: None,
                 doc: doc("/** `true` if `this` and `other` denote the same value. */"),
                 private_name: false,
+                abstract_member: false,
             },
         ),
     ]);
@@ -148,6 +151,7 @@ pub(crate) fn insert_temporal_plain_type(
                 "/** Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     )]);
     if has_compare {
@@ -167,6 +171,7 @@ pub(crate) fn insert_temporal_plain_type(
                     "/** Orders two values: -1, 0, or 1. Usable as an Array#sort comparator. */",
                 ),
                 private_name: false,
+                abstract_member: false,
             },
         );
     }
@@ -294,6 +299,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                                 "/** Parse a JSON string as unknown; use `JSON.parse(s) as T` to validate a target type. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -324,6 +330,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                                 "/** Serialize a value to a JSON string. The replacer is `null` or `undefined`; `space` indents with a number or a string. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),

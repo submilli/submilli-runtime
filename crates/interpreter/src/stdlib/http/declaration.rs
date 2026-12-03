@@ -276,6 +276,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
                 "/** Throw if `ok` is `false`. The error message includes the status code, reason phrase, and final URL; catch it with `try`/`catch` like any other `Error`. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -290,6 +291,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
                 "/** Concise description of the response — `\"Response(200 OK, https://...)\"`. Built host-side for efficiency. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     // Runtime-generic: the call passes `T`'s type descriptor, and the host
@@ -306,6 +308,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
                 "/** Parse the response body as JSON and decode it as `T`, for example `r.json<User>()`. A type with `fromJson`, such as a direct Temporal type, constructs its value; otherwise the value is validated structurally. Nested conversion is not performed; a body that does not match throws a catchable `TypeError` naming the type, a body that is not JSON throws a `SyntaxError`, and a number past the `number` range throws a `RangeError`. The expected type supplies `T` when none is written (`const user: User = r.json()`); with neither, the result is an unchecked `unknown`. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
 

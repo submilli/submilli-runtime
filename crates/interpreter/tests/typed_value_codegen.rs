@@ -1910,16 +1910,7 @@ fn accessor_half_redeclared_alone_clears_inherited_half() {
 
 #[test]
 fn cross_package_field_over_prototype_and_method_assign() {
-    use submilli_engine::FrontEnd;
-    use submilli_engine::front_end::EngineFrontEnd;
-    use submilli_engine::runtime::{
-        LinkedPackageModule, StoreData, Vfs, install_package_modules_async, install_runtime_async,
-        install_tenant_limits,
-    };
-    use submilli_engine::{
-        ModulePath, PackageSourceModule, Sources, TypeKind, compile_package, dispatch_main_async,
-    };
-    use wasmtime::{Linker, Module};
+    use submilli_engine::TypeKind;
 
     let lib_source = r#"
 /** Base class with a prototype method. */
@@ -1987,40 +1978,13 @@ export function main(): string {
 }
 "#;
 
-    let result = std::thread::Builder::new()
-        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
-        .spawn(move || {
-            let (prelude, host, internal) =
-                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
-            let runtime_deps: Vec<_> = prelude.iter().chain(host).chain(internal).collect();
-            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
-            let stdlib_refs: Vec<_> = stdlib.iter().collect();
-
-            // Compile `@test/proto` with `ExportedSub.m` marked `over_prototype: true`.
-            let lib_modules = vec![PackageSourceModule {
-                path: ModulePath::from("lib"),
-                source: lib_source,
-            }];
-            let mut lib_decl =
-                compile_package("@test/proto", ModulePath::from("lib"), &lib_modules, &[])
-                    .expect("placeholder lib package compiles")
-                    .declaration;
-            let (mut lib_ast, lib_diags) = submilli_engine::compile::typecheck_package_to_typed_ast(
-                "@test/proto",
-                ModulePath::from("lib"),
-                &lib_modules,
-            );
-            assert!(lib_diags.is_empty(), "{lib_diags:?}");
-            for decl in &mut lib_ast.types {
-                if let submilli_engine::TypedTypeDecl::Class(class) = decl {
-                    for field in &mut class.fields {
-                        if let Some(real) = field.name.name.strip_prefix("__shadow_") {
-                            field.name.name = real.to_string();
-                            field.over_prototype = true;
-                        }
-                    }
-                }
-            }
+    // `ExportedSub.m` and `LocalSub.m` are marked `over_prototype: true`.
+    let result = run_two_packages(
+        "@test/proto",
+        lib_source,
+        app_source,
+        |lib_ast, lib_decl| {
+            rename_shadow_fields(lib_ast, 1);
             for sym in lib_decl
                 .types
                 .values_mut()
@@ -2033,37 +1997,9 @@ export function main(): string {
                     fields.insert("m".to_string(), sig);
                 }
             }
-            let lib_ast =
-                submilli_engine::desugar(submilli_engine::capture(lib_ast).unwrap(), FileId(0))
-                    .unwrap();
-            let (lib_sources, _) = Sources::single("lib.ts", lib_source).unwrap();
-            let lib_gen = submilli_engine::codegen::codegen_package_with_type_info(
-                &lib_sources,
-                FileId(0),
-                &lib_ast,
-                &runtime_deps,
-            )
-            .unwrap();
-
-            // Compile `app` against `@test/proto`.
-            let deps_slice = [&lib_decl];
-            let mut request = submilli_engine::front_end::script_request(&stdlib_refs);
-            request.dependencies = &deps_slice;
-            let checked = EngineFrontEnd
-                .parse_script(app_source.to_string(), FileId(0))
-                .check(&request)
-                .unwrap();
-            let mut app_ast = checked.typed_ast;
-            for decl in &mut app_ast.types {
-                if let submilli_engine::TypedTypeDecl::Class(class) = decl {
-                    for field in &mut class.fields {
-                        if let Some(real) = field.name.name.strip_prefix("__shadow_") {
-                            field.name.name = real.to_string();
-                            field.over_prototype = true;
-                        }
-                    }
-                }
-            }
+        },
+        |app_ast| {
+            rename_shadow_fields(app_ast, 1);
             for id in app_ast.stmt_ids().unwrap() {
                 let stmt = app_ast.try_stmt(id).unwrap();
                 let TypedStmtKind::Expr(expr) = stmt.kind else {
@@ -2086,6 +2022,301 @@ export function main(): string {
                     };
                 }
             }
+        },
+    );
+
+    assert_eq!(
+        result,
+        "1|20|2|a,before,m,tail|1|20|a,before,m,tail,gc|1|50|a,before,m|990|10|true|false"
+    );
+}
+
+#[test]
+fn abstract_member_across_package_boundary() {
+    use submilli_engine::TypeKind;
+
+    // The library's members commented `abstract` are marked so in both its
+    // TypedAst and its declaration, which the app's codegen rebuilds the
+    // layout from.
+    let lib_source = r#"
+/** A shape with an abstract area and label. */
+export class Shape {
+  area(): number { return -1; } // abstract
+  get label(): string { return "placeholder"; } // abstract
+  describe(): string { return String(this.area()) + ":" + this.label; }
+  run(): string {
+    try {
+      return String(this.area());
+    } catch (e) {
+      return e instanceof TypeError ? "TypeError" : "other";
+    }
+  }
+}
+
+/** A base with a concrete method. */
+export class Base0 {
+  m(): number { return 1; }
+}
+
+/** An abstract method over the inherited one. */
+export class Mid0 extends Base0 {
+  m(): number { return -1; } // abstract
+  call(): number { return this.m(); }
+}
+
+/** The library's own implementation. */
+export class LibSq extends Shape {
+  __shadow_area: () => number = (): number => 4;
+  get label(): string { return "libsq"; }
+}
+
+/** An accessor pair. */
+export class A7 {
+  _x: number = 1;
+  get x(): number { return this._x; }
+  set x(v: number) { this._x = v; }
+}
+
+/** An abstract getter beside a concrete setter, over the pair. */
+export class B7 extends A7 {
+  get x(): number { return -1; } // abstract
+  set x(v: number) { this._x = v * 2; }
+  readX(): unknown { return this.x; }
+}
+
+/** An abstract getter beside a concrete setter, with nothing below. */
+export class R7 {
+  seen: number = 0;
+  get y(): number { return -1; } // abstract
+  set y(v: number) { this.seen = v; }
+  readY(): unknown { return this.y; }
+}
+
+/** A method with one parameter. */
+export class Base8 {
+  m(x: number): number { return x; }
+}
+
+/** An abstract redeclaration with another calling convention. */
+export class Mid8 extends Base8 {
+  m(x: number, y?: number): number { return -1; } // abstract
+  call(): number { return this.m(1, 2); }
+}
+
+/** The library's own subclass, whose vtable holds the library's thunk. */
+export class LibBare8 extends Mid8 {}
+
+/** A concrete getter beside an abstract setter, with nothing below. */
+export class R9 {
+  _v: number = 1;
+  get v(): number { return this._v; }
+  set v(x: number) {} // abstract
+  readV(): unknown { return this.v; }
+}
+"#;
+    let app_source = r#"
+import { Shape, Mid0, LibSq, B7, R7, Base8, Mid8, LibBare8, R9 } from "@test/abstract";
+
+class Sq extends Shape {
+  side: number = 3;
+  __shadow_area: () => number = (): number => this.side * this.side;
+  __shadow_label: string = "sq";
+}
+
+class Circle extends Shape {
+  area(): number { return 7; }
+  get label(): string { return "circle"; }
+}
+
+class Bare extends Shape {}
+
+class Leaf extends Mid0 {}
+
+class Leaf2 extends LibSq {}
+
+class C7 extends B7 {}
+
+class C8 extends R7 {}
+
+class Impl8 extends Mid8 {
+  m(x: number, y?: number): number { return x + (y ?? 0); }
+}
+
+class Bare8 extends Mid8 {}
+
+class AppMid8 extends Base8 {
+  m(x: number, y?: number): number { return -1; } // abstract
+  call(): number { return this.m(1, 2); }
+}
+
+class AppImpl8 extends AppMid8 {
+  m(x: number, y?: number): number { return x * 10 + (y ?? 0); }
+}
+
+class AppBare8 extends AppMid8 {}
+
+class S9 extends R9 {}
+
+class T9 extends R9 {
+  set v(x: number) { this._v = x * 2; }
+}
+
+export function main(): string {
+  const bare = new Bare();
+  const leaf = new Leaf();
+  const c7 = new C7();
+  c7.x = 3;
+  const c8 = new C8();
+  c8.y = 4;
+  const i8 = new Impl8();
+  const s9 = new S9();
+  let written = "ok";
+  try {
+    s9.v = 4;
+  } catch (e) {
+    written = e instanceof TypeError ? "TypeError" : "other";
+  }
+  const t9 = new T9();
+  t9.v = 3;
+  return [
+    new Sq().describe(),
+    new Circle().describe(),
+    new LibSq().describe(),
+    new Leaf2().describe(),
+    bare.run(),
+    String("area" in bare),
+    String("label" in bare),
+    String(leaf.call()),
+    String("m" in leaf),
+    String(c7.readX()),
+    String(c7._x),
+    String("x" in c7),
+    String(c8.readY()),
+    String(c8.seen),
+    String(Object.hasOwn(c8, "y")),
+    String((i8 as Mid8).m(1, 2)),
+    String(i8.call()),
+    String(new Bare8().call()),
+    String((new LibBare8() as Mid8).m(1, 2)),
+    String((new AppImpl8() as AppMid8).m(1, 2)),
+    String(new AppImpl8().call()),
+    String((new AppBare8() as AppMid8).m(1, 2)),
+    written,
+    String(s9.readV()),
+    String(t9.readV()),
+    String(t9._v),
+  ].join("|");
+}
+"#;
+    let result = run_two_packages(
+        "@test/abstract",
+        lib_source,
+        app_source,
+        |lib_ast, lib_decl| {
+            use submilli_engine::AccessorKind::{Get, Set};
+            for (class, member, kind) in [
+                ("Shape", "area", None),
+                ("Shape", "label", None),
+                ("Mid0", "m", None),
+                ("Mid8", "m", None),
+                ("B7", "x", Some(Get)),
+                ("R7", "y", Some(Get)),
+                ("R9", "v", Some(Set)),
+            ] {
+                mark_class_member_abstract(lib_ast, class, member, kind);
+                mark_declared_member_abstract(lib_decl, class, member, kind);
+            }
+            rename_shadow_fields(lib_ast, 1);
+            for sym in lib_decl
+                .types
+                .values_mut()
+                .chain(lib_decl.runtime_types.values_mut())
+            {
+                if let TypeKind::Class { fields, .. } = &mut sym.kind
+                    && let Some(mut sig) = fields.remove("__shadow_area")
+                {
+                    sig.over_prototype = true;
+                    fields.insert("area".to_string(), sig);
+                }
+            }
+        },
+        |app_ast| {
+            mark_class_member_abstract(app_ast, "AppMid8", "m", None);
+            rename_shadow_fields(app_ast, 2);
+        },
+    );
+    assert_eq!(
+        result,
+        "9:sq|7:circle|4:libsq|4:libsq|TypeError|false|false|1|true|undefined|6|true|undefined|4|false|3|3|1|1|12|12|1|TypeError|1|undefined|6"
+    );
+}
+
+/// Compiles `lib_source` as package `lib_name` and `app_source` as a script
+/// importing it, letting `edit_lib` and `edit_app` change the TypedAsts (and
+/// the library's declaration) before codegen, then links and runs `main`.
+fn run_two_packages(
+    lib_name: &'static str,
+    lib_source: &'static str,
+    app_source: &'static str,
+    edit_lib: impl FnOnce(&mut TypedAst, &mut submilli_engine::PackageDeclaration) + Send + 'static,
+    edit_app: impl FnOnce(&mut TypedAst) + Send + 'static,
+) -> String {
+    use submilli_engine::FrontEnd;
+    use submilli_engine::front_end::EngineFrontEnd;
+    use submilli_engine::runtime::{
+        LinkedPackageModule, StoreData, Vfs, install_package_modules_async, install_runtime_async,
+        install_tenant_limits,
+    };
+    use submilli_engine::{
+        ModulePath, PackageSourceModule, Sources, compile_package, dispatch_main_async,
+    };
+    use wasmtime::{Linker, Module};
+
+    std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let runtime_deps: Vec<_> = prelude.iter().chain(host).chain(internal).collect();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib_refs: Vec<_> = stdlib.iter().collect();
+
+            let lib_modules = vec![PackageSourceModule {
+                path: ModulePath::from("lib"),
+                source: lib_source,
+            }];
+            let mut lib_decl =
+                compile_package(lib_name, ModulePath::from("lib"), &lib_modules, &[])
+                    .expect("placeholder lib package compiles")
+                    .declaration;
+            let (mut lib_ast, lib_diags) = submilli_engine::compile::typecheck_package_to_typed_ast(
+                lib_name,
+                ModulePath::from("lib"),
+                &lib_modules,
+            );
+            assert!(lib_diags.is_empty(), "{lib_diags:?}");
+            edit_lib(&mut lib_ast, &mut lib_decl);
+            let lib_ast =
+                submilli_engine::desugar(submilli_engine::capture(lib_ast).unwrap(), FileId(0))
+                    .unwrap();
+            let (lib_sources, _) = Sources::single("lib.ts", lib_source).unwrap();
+            let lib_gen = submilli_engine::codegen::codegen_package_with_type_info(
+                &lib_sources,
+                FileId(0),
+                &lib_ast,
+                &runtime_deps,
+            )
+            .unwrap();
+
+            let deps_slice = [&lib_decl];
+            let mut request = submilli_engine::front_end::script_request(&stdlib_refs);
+            request.dependencies = &deps_slice;
+            let checked = EngineFrontEnd
+                .parse_script(app_source.to_string(), FileId(0))
+                .check(&request)
+                .unwrap();
+            let mut app_ast = checked.typed_ast;
+            edit_app(&mut app_ast);
             let app_ast =
                 submilli_engine::desugar(submilli_engine::capture(app_ast).unwrap(), FileId(0))
                     .unwrap();
@@ -2102,7 +2333,7 @@ export function main(): string {
 
             let config = RuntimeConfig::default();
             let engine = config.engine_async().unwrap();
-            let data = StoreData::with_vfs("cross-pkg-proto".into(), Vfs::none());
+            let data = StoreData::with_vfs("cross-pkg".into(), Vfs::none());
             let mut store = config.store_async(&engine, data).unwrap();
             install_tenant_limits(&mut store);
             let mut linker = Linker::new(&engine);
@@ -2135,12 +2366,7 @@ export function main(): string {
         })
         .unwrap()
         .join()
-        .unwrap();
-
-    assert_eq!(
-        result,
-        "1|20|2|a,before,m,tail|1|20|a,before,m,tail,gc|1|50|a,before,m|990|10|true|false"
-    );
+        .unwrap()
 }
 
 #[test]
@@ -5594,6 +5820,248 @@ fn abstract_property_non_null_utility_narrowing() {
     );
 }
 
+/// The members of `abstract-member.ts` commented `abstract`, by class.
+const ABSTRACT_MEMBERS: [(&str, &str); 18] = [
+    ("Shape", "area"),
+    ("B0", "x"),
+    ("B1", "m"),
+    ("B2", "f"),
+    ("B3", "v"),
+    ("G", "id"),
+    ("T0", "toString"),
+    ("B5", "y"),
+    ("B4", "x"),
+    ("B6", "m"),
+    ("B6", "g"),
+    ("B8", "m"),
+    ("A9", "m"),
+    ("B9", "m"),
+    ("B10", "m"),
+    ("B11", "m"),
+    ("C11", "m"),
+    ("R1", "m"),
+];
+
+#[test]
+fn abstract_member_defines_nothing_on_the_prototype() {
+    let source = include_str!("typed_value_sources/abstract-member.ts");
+    assert_eq!(
+        run(source, |ast| {
+            for (class, member) in ABSTRACT_MEMBERS {
+                mark_class_member_abstract(ast, class, member, None);
+            }
+            for class in ["B10", "C10", "C11"] {
+                drop_last_param(ast, class, "m");
+            }
+            rename_shadow_fields(ast, 6);
+            let mut replaced = 0;
+            for id in ast.stmt_ids().unwrap() {
+                let stmt = ast.try_stmt(id).unwrap().clone();
+                let TypedStmtKind::Expr(expr) = stmt.kind else {
+                    continue;
+                };
+                let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(expr).unwrap().kind
+                else {
+                    continue;
+                };
+                let name = match mangled.as_str() {
+                    "main#writeG" => "g",
+                    "main#writeX" => "x",
+                    _ => continue,
+                };
+                ast.try_stmt_mut(id).unwrap().kind = TypedStmtKind::AssignField {
+                    receiver: args[0],
+                    value: args[1],
+                    name: Ident {
+                        name: name.into(),
+                        span: stmt.span,
+                    },
+                    private_name: None,
+                };
+                replaced += 1;
+            }
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr(id).unwrap().clone();
+                let TypedExprKind::Call { mangled, args, .. } = expr.kind else {
+                    continue;
+                };
+                let name = Ident {
+                    name: "m".into(),
+                    span: expr.span,
+                };
+                let kind = match mangled.as_str() {
+                    "main#deleteM" => TypedExprKind::DeleteField {
+                        receiver: args[0],
+                        name,
+                    },
+                    "main#readM" => TypedExprKind::FieldAccess {
+                        receiver: args[0],
+                        name,
+                        private_name: None,
+                    },
+                    _ => continue,
+                };
+                ast.try_expr_mut(id).unwrap().kind = kind;
+                replaced += 1;
+            }
+            assert_eq!(replaced, 4);
+        }),
+        [
+            "9|9|7|true|true|area,side|true|false",
+            "9|7|9|7|undefined",
+            "9|false|true",
+            "1|5|5",
+            "4|true|false",
+            "TypeError: f is not a function|3",
+            "11|21|v|_v",
+            "ab2",
+            "[object Object]|own|own|own|own|own|n,s,toString",
+            "undefined|undefined|false|3|3|true",
+            "3|3|1|12|10|100|100|3|1",
+            "120|300|120|100|100|3",
+            "5|5|1|1|1|1|3|1|1|4|7|TypeError|false|true|false|4|true",
+        ]
+        .join(" // ")
+    );
+}
+
+/// Marks the members named `member` on `class_name` abstract, leaving their
+/// placeholder bodies, which codegen ignores: with `Some(kind)` only that
+/// accessor half, with `None` the method or both accessor halves.
+fn mark_class_member_abstract(
+    ast: &mut TypedAst,
+    class_name: &str,
+    member: &str,
+    kind: Option<submilli_engine::AccessorKind>,
+) {
+    use submilli_engine::{AccessorKind, TypedClassAccessor};
+    let mut found = false;
+    for decl in &mut ast.types {
+        let submilli_engine::TypedTypeDecl::Class(class) = decl else {
+            continue;
+        };
+        if class.name.name != class_name {
+            continue;
+        }
+        for method in &mut class.methods {
+            if kind.is_none() && method.name.name == member {
+                method.abstract_member = true;
+                found = true;
+            }
+        }
+        for accessor in &mut class.accessors {
+            let (name, half, abstract_member) = match accessor {
+                TypedClassAccessor::Getter {
+                    name,
+                    abstract_member,
+                    ..
+                } => (name, AccessorKind::Get, abstract_member),
+                TypedClassAccessor::Setter {
+                    name,
+                    abstract_member,
+                    ..
+                } => (name, AccessorKind::Set, abstract_member),
+            };
+            if name.name == member && kind.is_none_or(|kind| kind == half) {
+                *abstract_member = true;
+                found = true;
+            }
+        }
+    }
+    assert!(found, "expected member `{member}` on class `{class_name}`");
+}
+
+/// [`mark_class_member_abstract`] on a package's declaration, which a
+/// consumer's codegen rebuilds the class's layout from.
+fn mark_declared_member_abstract(
+    declaration: &mut submilli_engine::PackageDeclaration,
+    class_name: &str,
+    member: &str,
+    kind: Option<submilli_engine::AccessorKind>,
+) {
+    use submilli_engine::{AccessorKind, AccessorSig, TypeKind};
+    let mut found = false;
+    for sym in declaration
+        .types
+        .values_mut()
+        .chain(declaration.runtime_types.values_mut())
+    {
+        let TypeKind::Class {
+            methods, accessors, ..
+        } = &mut sym.kind
+        else {
+            continue;
+        };
+        if sym.name != class_name {
+            continue;
+        }
+        if kind.is_none()
+            && let Some(method) = methods.get_mut(member)
+        {
+            method.abstract_member = true;
+            found = true;
+        }
+        for accessor in accessors.iter_mut() {
+            let (name, half, abstract_member) = match accessor {
+                AccessorSig::Getter {
+                    name,
+                    abstract_member,
+                    ..
+                } => (name, AccessorKind::Get, abstract_member),
+                AccessorSig::Setter {
+                    name,
+                    abstract_member,
+                    ..
+                } => (name, AccessorKind::Set, abstract_member),
+            };
+            if name == member && kind.is_none_or(|kind| kind == half) {
+                *abstract_member = true;
+                found = true;
+            }
+        }
+    }
+    assert!(
+        found,
+        "expected declared member `{member}` on class `{class_name}`"
+    );
+}
+
+/// Drops the last parameter of method `method` on `class_name`.
+fn drop_last_param(ast: &mut TypedAst, class_name: &str, method: &str) {
+    let mut found = false;
+    for decl in &mut ast.types {
+        if let submilli_engine::TypedTypeDecl::Class(class) = decl
+            && class.name.name == class_name
+        {
+            for m in &mut class.methods {
+                if m.name.name == method {
+                    m.params.pop();
+                    found = true;
+                }
+            }
+        }
+    }
+    assert!(found, "expected method `{method}` on class `{class_name}`");
+}
+
+/// Renames each `__shadow_x` field to `x`, marking it `over_prototype` as a
+/// front end marks a field over a prototype member.
+fn rename_shadow_fields(ast: &mut TypedAst, expected: usize) {
+    let mut renamed = 0;
+    for decl in &mut ast.types {
+        if let submilli_engine::TypedTypeDecl::Class(class) = decl {
+            for field in &mut class.fields {
+                if let Some(real) = field.name.name.strip_prefix("__shadow_") {
+                    field.name.name = real.to_string();
+                    field.over_prototype = true;
+                    renamed += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(renamed, expected);
+}
+
 fn mark_class_field_abstract(ast: &mut TypedAst, class_name: &str, field_name: &str) {
     let mut found = false;
     for decl in &mut ast.types {
@@ -7024,6 +7492,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                         }],
                         doc: None,
                         private_name: false,
+                        abstract_member: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -7075,6 +7544,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                         ],
                         doc: None,
                         private_name: false,
+                        abstract_member: false,
                     },
                 )]),
                 properties: BTreeMap::new(),

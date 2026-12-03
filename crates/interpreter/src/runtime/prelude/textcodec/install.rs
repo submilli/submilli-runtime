@@ -182,6 +182,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/**\n * UTF-8 encode `s` into a `Uint8Array`. Strings are UTF-16 internally; each Unicode code point becomes one to four UTF-8 bytes.\n * @param s The string to encode.\n */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -215,6 +216,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/**\n * Decode `bytes` as UTF-8 into a UTF-16 string. Throws a catchable `TypeError` on invalid UTF-8.\n * @param bytes The bytes to decode.\n */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -249,6 +251,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/** Construct a new `TextEncoder` instance. v1 takes no options (UTF-8 only). */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     }),
                 dispatch: Dispatch::Static,
                 doc: doc(
@@ -279,6 +282,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/** Construct a new `TextDecoder` instance. v1 takes no options (UTF-8 only; throws on invalid bytes). */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     }),
                 dispatch: Dispatch::Static,
                 doc: doc(

@@ -572,12 +572,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             name: name.clone(),
             ret_ty: field.ty.clone(),
             private_name: false,
+            abstract_member: false,
         })
         .collect();
     accessors.push(AccessorSig::Setter {
         name: "lastIndex".to_string(),
         param: Param::new("value", Type::Number),
         private_name: false,
+        abstract_member: false,
     });
     let method = |params: Vec<Param>, ret: Type, doc_text: &'static str| MethodSig {
         overloads: Vec::new(),
@@ -588,6 +590,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         predicate: None,
         doc: doc(doc_text),
         private_name: false,
+        abstract_member: false,
     };
     defs.types.insert(
         "RegExp".to_string(),
@@ -688,6 +691,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/**\n * Returns `string` with every character that has a meaning in a pattern escaped, so `new RegExp(RegExp.escape(s))` matches `s` literally.\n * @param string The text to escape.\n */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -701,6 +705,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/** Compile a pattern as `new RegExp` does. Returns an existing regex unchanged when flags are omitted or undefined. */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     }),
                 construct: Some(MethodSig { overloads: Vec::new(),
                         optional: false,
@@ -712,6 +717,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/**\n * Construct a fresh `RegExp` from a pattern string or an existing regex. Throws SyntaxError on an invalid pattern or flags.\n * @param source The JS regex pattern (without delimiters), or a regex to copy.\n * @param flags Any subset of `gimsuy`; omitted or undefined flags inherit from a regex source, otherwise default to an empty string.\n */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     }),
                 dispatch: Dispatch::Static,
                 doc: doc(

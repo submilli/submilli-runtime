@@ -471,6 +471,7 @@ impl<'a> Inferer<'a> {
                         predicate: None,
                         doc: s_doc,
                         private_name: false,
+                        abstract_member: false,
                     });
                 }
                 InterfaceMember::ConstructSignature {
@@ -511,6 +512,7 @@ impl<'a> Inferer<'a> {
                         predicate: None,
                         doc: s_doc,
                         private_name: false,
+                        abstract_member: false,
                     });
                 }
                 InterfaceMember::Method {
@@ -569,6 +571,7 @@ impl<'a> Inferer<'a> {
                             predicate: None,
                             doc: m_doc,
                             private_name: false,
+                            abstract_member: false,
                         },
                     );
                 }

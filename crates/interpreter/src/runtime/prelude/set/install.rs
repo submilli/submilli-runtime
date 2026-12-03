@@ -321,6 +321,7 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         predicate: None,
         doc: crate::runtime::prelude::declaration::doc(doc),
         private_name: false,
+        abstract_member: false,
     }
 }
 
@@ -556,6 +557,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     name: "size".to_string(),
                     ret_ty: Type::Number,
                     private_name: false,
+                    abstract_member: false,
                 }],
                 constructor: vec![values_param],
                 constructor_visibility: Visibility::Public,

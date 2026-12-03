@@ -1507,6 +1507,30 @@ pub enum TypedTypeDecl {
 /// A class can't declare both a private name and a member named by the same
 /// string (`#x` and `"#x"`), because [`crate::TypeKind::Class`] keys its
 /// members by name. A front end refuses such a class.
+///
+/// # Abstract members
+///
+/// `abstract_member` on a [`TypedClassMethod`] or a [`TypedClassAccessor`]
+/// half, and on its [`crate::MethodSig`] or [`crate::AccessorSig`], marks an
+/// abstract method or accessor (`abstract m(): T;`, `abstract get x(): T;`). As
+/// in JavaScript, it defines nothing on its class's prototype, and its `body`
+/// is ignored (a front end gives each its own empty block):
+///
+/// - A read of the name finds the instance's own property (a subclass's field,
+///   which a front end marks `over_prototype`), else whatever the prototype
+///   chain below holds: an ancestor's concrete member, or nothing. With nothing,
+///   the read is `undefined`, `"m" in o` is `false`, a call throws `TypeError`,
+///   and a write defines an own property.
+/// - A subclass's method, accessor or field of the name implements it, and the
+///   class's own calls (`this.m()`) dispatch to that implementation.
+/// - An abstract accessor half doesn't replace the inherited descriptor: an
+///   ancestor's other half stays.
+/// - An optional abstract method (`abstract m?(): T;`) is not an abstract
+///   member: it is a bodyless optional method, a [`TypedClassField`] with
+///   `method_signature`, which already defines nothing.
+///
+/// A front end refuses what TypeScript refuses: an abstract member that is
+/// private or a private name, or one read through `super`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypedClassDecl {
     pub name: Ident,
@@ -1548,18 +1572,26 @@ pub enum TypedClassAccessor {
         name: Ident,
         ret_ty: Type,
         visibility: crate::Visibility,
+        /// Ignored when `abstract_member` is set: a front end gives its own empty block.
         body: StmtId,
         /// A private name (`get #x()`). See [`TypedClassDecl`].
         private_name: bool,
+        /// `abstract get x(): T;`: defines nothing on the prototype. See
+        /// [`TypedClassDecl`].
+        abstract_member: bool,
     },
     Setter {
         name: Ident,
         /// The setter parameter; `param.ty` is the property's write type.
         param: TypedParam,
         visibility: crate::Visibility,
+        /// Ignored when `abstract_member` is set: a front end gives its own empty block.
         body: StmtId,
         /// A private name (`set #x(v)`). See [`TypedClassDecl`].
         private_name: bool,
+        /// `abstract set x(v: T);`: defines nothing on the prototype. See
+        /// [`TypedClassDecl`].
+        abstract_member: bool,
     },
 }
 
@@ -1591,6 +1623,17 @@ impl TypedClassAccessor {
         match self {
             TypedClassAccessor::Getter { private_name, .. }
             | TypedClassAccessor::Setter { private_name, .. } => *private_name,
+        }
+    }
+
+    pub fn abstract_member(&self) -> bool {
+        match self {
+            TypedClassAccessor::Getter {
+                abstract_member, ..
+            }
+            | TypedClassAccessor::Setter {
+                abstract_member, ..
+            } => *abstract_member,
         }
     }
 }
@@ -1863,10 +1906,14 @@ pub struct TypedClassMethod {
     pub generics: crate::GenericParameters,
     pub params: Vec<TypedParam>,
     pub return_type: Type,
+    /// Ignored when `abstract_member` is set: a front end gives its own empty block.
     pub body: StmtId,
     pub visibility: crate::Visibility,
     /// A private name (`#m()`). See [`TypedClassDecl`].
     pub private_name: bool,
+    /// Declared abstract (`abstract m(): T;`): defines nothing on the
+    /// prototype. See [`TypedClassDecl`].
+    pub abstract_member: bool,
     pub doc: Option<crate::DocComment>,
 }
 

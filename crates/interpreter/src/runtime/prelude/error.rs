@@ -1113,6 +1113,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/**\n * Returns `true` when `value` is an `Error` instance (including subclasses). The static-typed true branch narrows `value` to `Error`.\n * @param value The value to test.\n */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     },
                 )]),
                 static_visibility: BTreeMap::new(),

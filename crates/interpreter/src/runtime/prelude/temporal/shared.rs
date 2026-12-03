@@ -2565,6 +2565,7 @@ fn into_class(symbol: crate::TypeSymbol, constructor: Vec<Param>) -> crate::Type
             name: name.clone(),
             ret_ty: property.ty.clone(),
             private_name: false,
+            abstract_member: false,
         });
         fields.insert(
             name,
@@ -2635,6 +2636,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         predicate: None,
         doc: doc("/** Returns the ISO string form used by JSON.stringify. */"),
         private_name: false,
+        abstract_member: false,
     };
     let temporal_plain_date_ref = || temporal_ref("PlainDate");
     // `relativeTo` anchors calendar-aware Duration operations.
@@ -2682,6 +2684,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns a new Instant `d` later. Only time-unit components contribute. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2694,6 +2697,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns a new Instant `d` earlier. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2713,6 +2717,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns the Duration from `this` to `other` (positive if `other` is later). `options` controls unit balancing and rounding. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2732,6 +2737,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns the Duration from `other` to `this` (positive if `this` is later). `options` controls unit balancing and rounding. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2752,6 +2758,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Rounds this Instant to the requested time unit and increment. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2764,6 +2771,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Project this Instant onto the IANA time zone `tz`. Throws on unknown zone id. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2778,6 +2786,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns the ISO 8601 representation (e.g. `\"2024-03-09T15:30:45.123Z\"`). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
@@ -2791,6 +2800,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** `true` if `this` and `other` refer to the same instant. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -2846,6 +2856,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Parse an ISO 8601 instant string (e.g. `\"2024-03-09T15:30:45.123Z\"`). Throws on malformed input. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2858,6 +2869,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Construct an Instant from milliseconds since the Unix epoch. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2872,6 +2884,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Construct an Instant from nanoseconds since the Unix epoch (full precision). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2889,6 +2902,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Orders two Instants: -1, 0, or 1. Usable as an Array#sort comparator. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -3315,6 +3329,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns `this + d` as a new Duration. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3327,6 +3342,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns `this - d` as a new Duration. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3339,6 +3355,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns a Duration with every field's sign flipped. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3356,6 +3373,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Total length of this Duration in a unit — `total(\"hours\")` or `total({ unit, relativeTo })`. Calendar units (`\"weeks\"`/`\"months\"`/`\"years\"`) require a `relativeTo` anchor (a PlainDate or ZonedDateTime). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3376,6 +3394,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Rounds this Duration — `round(\"hour\")` (smallestUnit shorthand) or `round({ smallestUnit, largestUnit, roundingMode, roundingIncrement, relativeTo })`. Calendar units need a `relativeTo` anchor. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3392,6 +3411,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns the ISO 8601 duration form (e.g. `\"PT1H30M\"`), optionally rounded/formatted. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
@@ -3407,6 +3427,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns a copy of this Duration with the given slots replaced (e.g. `d.with({ hours: 5 })`); unlisted slots are kept. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3421,6 +3442,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns a Duration with every slot's absolute value (a non-negative Duration). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -3491,6 +3513,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Build a Duration from an ISO 8601 string (e.g. `\"PT1H30M\"`), an existing Duration, or a fields bag (`{ hours: 1 }`). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3513,6 +3536,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Compares two Durations: `-1`, `0`, or `1`. Calendar durations need `options.relativeTo` (a PlainDate or ZonedDateTime). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -3567,6 +3591,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns a new ZonedDateTime `d` later. Calendar-aware (DST transitions respected). `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3579,6 +3604,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns a new ZonedDateTime `d` earlier. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3598,6 +3624,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns the calendar-aware Duration from `this` to `other`. `options` controls unit balancing and rounding. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3617,6 +3644,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns the calendar-aware Duration from `other` to `this`. `options` controls unit balancing and rounding. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3631,6 +3659,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Same instant, different IANA time zone. Wall-clock fields shift accordingly. Throws on unknown zone id. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3648,6 +3677,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns a copy with the listed wall-clock fields replaced (keeping the time zone); unlisted fields are kept. Out-of-range values are constrained. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3668,6 +3698,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Rounds this ZonedDateTime in its time zone, from day through nanosecond precision. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3682,6 +3713,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns the first valid instant on this date in the current time zone. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3694,6 +3726,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Drops the time-zone, returns the underlying Instant. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3708,6 +3741,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** The wall-clock calendar date in this time zone, as a tz-free `PlainDate`. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3722,6 +3756,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** The wall-clock time in this time zone, as a tz-free `PlainTime` (with nanosecond precision). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3736,6 +3771,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** The wall-clock date and time in this time zone, as a tz-free `PlainDateTime`. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3750,6 +3786,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns the ISO 8601 form with bracketed tz (e.g. `\"2024-03-09T12:00:00+00:00[UTC]\"`). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
@@ -3765,6 +3802,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** `true` if `this` and `other` have the same instant **and** the same time-zone id. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -3890,6 +3928,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Parse an ISO 8601 zoned datetime with bracketed tz (e.g. `\"2026-01-15T10:00:00-05:00[America/New_York]\"`). Throws on malformed input or unknown zone id. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -3907,6 +3946,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Orders two ZonedDateTimes by their exact instant: -1, 0, or 1. Usable as an Array#sort comparator. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -3951,6 +3991,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     predicate: None,
                     doc: doc("/** Returns a new value with `duration` added. */"),
                     private_name: false,
+                    abstract_member: false,
                 },
             ),
             (
@@ -3964,6 +4005,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     predicate: None,
                     doc: doc("/** Returns a new value with `duration` subtracted. */"),
                     private_name: false,
+                    abstract_member: false,
                 },
             ),
             (
@@ -3986,6 +4028,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         "/** The `Duration` from `this` until `other`. `options` controls unit balancing and rounding. */",
                     ),
                     private_name: false,
+                    abstract_member: false,
                 },
             ),
             (
@@ -4008,6 +4051,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         "/** The `Duration` from `other` since which `this` occurs. `options` controls unit balancing and rounding. */",
                     ),
                     private_name: false,
+                    abstract_member: false,
                 },
             ),
         ]
@@ -4029,6 +4073,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Returns a copy with the listed fields replaced; unlisted fields are kept. Out-of-range values are constrained. */",
                 ),
                 private_name: false,
+                abstract_member: false,
             },
         )
     };
@@ -4046,6 +4091,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 predicate: None,
                 doc: doc("/** The year-and-month part as a `PlainYearMonth`. */"),
                 private_name: false,
+                abstract_member: false,
             },
         )
     };
@@ -4061,6 +4107,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 predicate: None,
                 doc: doc("/** The month-and-day part as a `PlainMonthDay`. */"),
                 private_name: false,
+                abstract_member: false,
             },
         )
     };
@@ -4111,6 +4158,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         "/** Combines this date with `time` (default midnight) into a `PlainDateTime`. */",
                     ),
                     private_name: false,
+                    abstract_member: false,
                 },
             ));
             m.push((
@@ -4131,6 +4179,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         "/** Interprets this date in a time zone — pass a zone id (midnight) or `{ timeZone, plainTime? }`. Resolves DST gaps with `compatible` disambiguation. */",
                     ),
                     private_name: false,
+                    abstract_member: false,
                 },
             ));
             m
@@ -4220,6 +4269,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     predicate: None,
                     doc: doc("/** The calendar-date part as a `PlainDate`. */"),
                     private_name: false,
+                    abstract_member: false,
                 },
             ));
             m.push((
@@ -4233,6 +4283,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     predicate: None,
                     doc: doc("/** The wall-clock-time part as a `PlainTime`. */"),
                     private_name: false,
+                    abstract_member: false,
                 },
             ));
             m.push(to_year_month_method());
@@ -4249,6 +4300,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         "/** Interprets this wall clock in `timeZone`, resolving DST gaps with `compatible` disambiguation. */",
                     ),
                     private_name: false,
+                    abstract_member: false,
                 },
             ));
             m.push(with_method(
@@ -4297,6 +4349,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         "/** Adds a `day` to make a `PlainDate`; the day constrains to the month length. */",
                     ),
                     private_name: false,
+                    abstract_member: false,
                 },
             ));
             m
@@ -4331,6 +4384,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         "/** Adds a `year` to make a `PlainDate`; a Feb-29 month-day constrains to Feb-28 in a non-leap year. */",
                     ),
                     private_name: false,
+                    abstract_member: false,
                 },
             ),
         ],
@@ -4509,6 +4563,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Construct from JavaScript's positional arguments, in the ISO calendar. A component outside its range throws a `RangeError`. */",
                 ),
                 private_name: false,
+                abstract_member: false,
             });
         }
     }
