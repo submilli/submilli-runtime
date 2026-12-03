@@ -295,11 +295,6 @@ export interface GetThumbnailOptions {
     thumbnailSize?: ThumbnailSize;
 }
 
-export interface CreatePresentationOptions {
-    pageSize?: SizePt;
-    locale?: string;
-}
-
 export interface TextReplacement {
     find: string;
     replace: string;

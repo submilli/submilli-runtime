@@ -26,7 +26,6 @@ import {
 import {
     BatchUpdateOptions,
     BatchUpdateResult,
-    CreatePresentationOptions,
     DeleteSlideOptions,
     DeleteSlideResult,
     DuplicateSlideOptions,
@@ -57,7 +56,6 @@ export type {
     ColorHex,
     CreateImageUpdate,
     CreateParagraphBulletsUpdate,
-    CreatePresentationOptions,
     CreateShapeUpdate,
     CreateSlideUpdate,
     CreateTableUpdate,
@@ -218,12 +216,11 @@ export function extractText(presentationRef: string): ExtractedPresentationText 
 /**
  * Create a new blank Google Slides presentation.
  * @param title Presentation title.
- * @param options Optional `pageSize` (in points) and `locale`.
  * @returns The created `Presentation` with its `presentationId`, `revisionId`, and initial slides.
  * @capability submilli/google-slides.createPresentation {}
  */
-export function createPresentation(title: string, options: CreatePresentationOptions = {}): Presentation {
-    const payload = encodeCreatePresentationPayload(title, options);
+export function createPresentation(title: string): Presentation {
+    const payload = encodeCreatePresentationPayload(title);
     check("submilli/google-slides.createPresentation", {});
     return parsePresentation(parseJson(slidesPost("presentations", payload)));
 }
@@ -352,7 +349,7 @@ export function updateSpeakerNotes(
                 throw new SlidesError(
                     "FAILED_PRECONDITION",
                     "Presentation revision " + presentation.revisionId + " does not match requiredRevisionId " + requiredRevisionId,
-                    412,
+                    400,
                 );
             }
             return {

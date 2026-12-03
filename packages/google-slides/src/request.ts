@@ -2,7 +2,6 @@ import { parse } from "submilli:url";
 import { validationError } from "./errors";
 import {
     ColorHex,
-    CreatePresentationOptions,
     ElementTransformInput,
     GetThumbnailOptions,
     Link,
@@ -98,23 +97,12 @@ export function validateThumbnailOptions(options: GetThumbnailOptions): { mimeTy
     return { mimeType: mimeType, thumbnailSize: thumbnailSize };
 }
 
-export function encodeCreatePresentationPayload(title: string, options: CreatePresentationOptions): Record<string, unknown> {
+export function encodeCreatePresentationPayload(title: string): Record<string, unknown> {
     const cleanTitle = title.trim();
     if (cleanTitle.length === 0) {
         throw validationError("invalid_input", "title cannot be empty");
     }
-    const { pageSize, locale } = options;
-    const payload: Record<string, unknown> = { title: cleanTitle };
-    if (pageSize !== undefined) {
-        const { widthPt, heightPt } = pageSize;
-        const snappedSize: SizePt = { widthPt: widthPt, heightPt: heightPt };
-        requireBothDimensions(snappedSize, "pageSize");
-        payload["pageSize"] = encodeSizePt(snappedSize, "pageSize");
-    }
-    if (locale !== undefined) {
-        payload["locale"] = requireNonEmpty(locale, "locale");
-    }
-    return payload;
+    return { title: cleanTitle };
 }
 
 export function encodeReplaceAllTextRules(

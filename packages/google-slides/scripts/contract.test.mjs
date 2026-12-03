@@ -307,19 +307,11 @@ test('createPresentation and replaceAllText send exact payloads and aggregate oc
         slides: [{ objectId: 'p', pageType: 'SLIDE', pageElements: [] }],
     }));
 
-    const created = slides.createPresentation('Tailored Deck', {
-        pageSize: { widthPt: 720, heightPt: 405 },
-        locale: 'en',
-    });
+    const created = slides.createPresentation('Tailored Deck');
     assert.equal(created.presentationId, 'new-deck');
     assert.deepEqual(checks[0], { capability: 'submilli/google-slides.createPresentation', context: {} });
     assert.deepEqual(requests[0].body, {
         title: 'Tailored Deck',
-        pageSize: {
-            width: { magnitude: 720, unit: 'PT' },
-            height: { magnitude: 405, unit: 'PT' },
-        },
-        locale: 'en',
     });
 
     on('POST', 'presentations/new-deck:batchUpdate', reply(200, {
@@ -443,7 +435,7 @@ test('updateSpeakerNotes handles non-empty, empty-initial, clear-to-empty, and n
     on('GET', 'presentations/deck1', reply(200, { presentationId: 'deck1', title: 'Deck', revisionId: 'rev-current', slides: [] }));
     assert.throws(
         () => slides.updateSpeakerNotes('deck1', 'slide_empty', '', { requiredRevisionId: 'rev-stale' }),
-        (e) => e.code === 'FAILED_PRECONDITION' && e.status === 412,
+        (e) => e.code === 'FAILED_PRECONDITION' && e.status === 400,
     );
     const r5 = slides.updateSpeakerNotes('deck1', 'slide_empty', '', { requiredRevisionId: 'rev-current' });
     assert.equal(r5.revisionId, 'rev-current');

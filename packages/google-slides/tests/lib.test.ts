@@ -227,8 +227,8 @@ function main(): void {
     // Table cell search populates cellLocation for batchUpdate compatibility
     const tableHits = findText(deck, "Metric");
     assert(tableHits.length === 2, "finds Metric in both table cells");
-    assert(tableHits[0].objectId === "table_1" && tableHits[0].cellLocation?.rowIndex === 0 && tableHits[0].cellLocation?.columnIndex === 0, "first cellLocation is (0,0)");
-    assert(tableHits[1].objectId === "table_1" && tableHits[1].cellLocation?.rowIndex === 1 && tableHits[1].cellLocation?.columnIndex === 0 && tableHits[1].startIndex === 8 && tableHits[1].endIndex === 14, "second cellLocation is (1,0) with exact span");
+    assert(tableHits[0].objectId === "table_1" && tableHits[0].cellLocation?.rowIndex === 0 && tableHits[0].cellLocation.columnIndex === 0, "first cellLocation is (0,0)");
+    assert(tableHits[1].objectId === "table_1" && tableHits[1].cellLocation?.rowIndex === 1 && tableHits[1].cellLocation.columnIndex === 0 && tableHits[1].startIndex === 8 && tableHits[1].endIndex === 14, "second cellLocation is (1,0) with exact span");
 
     // Unicode/UTF-16 findText: surrogate pairs, lone-surrogate rejection, case expansion, Greek sigma
     const unicodeDeck: Presentation = {
@@ -286,10 +286,6 @@ function main(): void {
     assert(failure(() => { getPage("deck1", "a/b"); }) === "invalid_object_id", "slash in pageObjectId rejected");
     assert(failure(() => { getPage("deck1", "a..b"); }) === "invalid_object_id", "dot-dot in pageObjectId rejected");
     assert(failure(() => { createPresentation("   "); }) === "invalid_input", "blank title rejected");
-    assert(failure(() => { createPresentation("Deck", { locale: "   " }); }) === "invalid_input", "blank locale rejected");
-    assert(failure(() => { createPresentation("Deck", { pageSize: { widthPt: 720 } }); }) === "invalid_input", "partial pageSize rejected");
-    assert(failure(() => { createPresentation("Deck", { pageSize: { widthPt: -10, heightPt: 400 } }); }) === "invalid_input", "negative pageSize rejected");
-    assert(failure(() => { createPresentation("Deck", { pageSize: { widthPt: Number.NaN, heightPt: 400 } }); }) === "invalid_input", "NaN pageSize rejected");
 
     assert(failure(() => { replaceAllText("deck1", []); }) === "empty_updates", "empty replacements rejected");
     assert(failure(() => { replaceAllText("deck1", [{ find: "", replace: "x" }]); }) === "invalid_input", "empty find rejected");
