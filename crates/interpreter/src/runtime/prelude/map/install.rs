@@ -8,7 +8,7 @@ use wasmtime::{FuncType, HeapType, Linker, RefType, Store, Val, ValType};
 
 use crate::runtime::StoreData;
 use crate::runtime::host::{register_host_fn, register_host_fn_async};
-use crate::runtime::host_class::{self, HostClass, HostClassSpec, SlotDecl};
+use crate::runtime::host_class::{self, ACCEPTS_UNDEFINED, HostClass, HostClassSpec, SlotDecl};
 use crate::runtime::intrinsic_types::{IntrinsicTypes, build_intrinsic_types};
 use crate::runtime::prelude::{MODULE_NAME, closure};
 use crate::{MangledName, Type};
@@ -21,15 +21,19 @@ const MAP_DATA: &str = "[[MapData]]";
 /// The vtable slots, in vtable order.
 const SLOTS: [SlotDecl; 11] = [
     SlotDecl::new("clear", 0),
-    SlotDecl::new("delete", 1).returns_boolean(),
+    SlotDecl::new("delete", 1)
+        .with_parameters(ACCEPTS_UNDEFINED)
+        .returns_boolean(),
     SlotDecl::new("entries", 0),
     SlotDecl::new("forEach", 1),
-    SlotDecl::new("get", 1),
+    SlotDecl::new("get", 1).with_parameters(ACCEPTS_UNDEFINED),
     SlotDecl::new("get size", 0),
-    SlotDecl::new("has", 1).returns_boolean(),
+    SlotDecl::new("has", 1)
+        .with_parameters(ACCEPTS_UNDEFINED)
+        .returns_boolean(),
     SlotDecl::new("iterator", 0),
     SlotDecl::new("keys", 0),
-    SlotDecl::new("set", 2),
+    SlotDecl::new("set", 2).with_parameters(r#"[{"u":true},{"u":true}]"#),
     SlotDecl::new("values", 0),
 ];
 

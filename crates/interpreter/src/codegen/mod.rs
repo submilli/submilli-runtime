@@ -1011,7 +1011,7 @@ fn codegen_inner(
     let mut next_func_idx: u32 = 0;
 
     // Intrinsic types hard-coded locally in every consumer module; WasmGC canonicalization
-    // unifies them across modules at instantiation. Instance-interface types (e.g. $TextEncoder)
+    // unifies them across modules at instantiation. Instance-interface types (e.g. fs `Stat`)
     // stay in their owning module — consumers see them as (ref null $Object) via InterfaceRef.
     let intrinsics = intrinsics::declare_intrinsic_types(&mut types);
     symbols.set_intrinsic_type_indices(intrinsics);
@@ -4918,9 +4918,12 @@ function main(): number { return counter + max_iterations; }"#,
             ("Uint8Array", "length"),
             ("Uint8Array", "toHex"),
             ("Uint8ArrayConstructor", "fromHex"),
-            // TextEncoder/TextDecoder: stateless instance methods.
+            // TextEncoder/TextDecoder are classes: their slots and
+            // constructors import under the class's own name.
             ("TextEncoder", "encode"),
             ("TextDecoder", "decode"),
+            ("TextEncoder", "constructor"),
+            ("TextDecoder", "constructor"),
             // RegExp is a class: its slots and getter halves import under
             // the class's own name.
             ("RegExp", "test"),
@@ -4955,19 +4958,14 @@ function main(): number { return counter + max_iterations; }"#,
                 "{iface}#{method} should import from the prelude host module"
             );
         }
-        for iface in [
-            "TextEncoderConstructor",
-            "TextDecoderConstructor",
-            "RegExpConstructor",
-        ] {
-            let key = crate::mangle::construct_signature(&crate::mangle::prelude(iface));
-            assert!(
-                imp.iter()
-                    .any(|(m, n, _, _)| m == crate::runtime::prelude::MODULE_NAME
-                        && n == key.as_str()),
-                "{iface}'s construct signature should import from the prelude host module"
-            );
-        }
+        // `new TextEncoder()` calls the class's constructor; the construct
+        // signature of the `TextEncoder` value serves `new` through a value.
+        let key = crate::mangle::construct_signature(&crate::mangle::prelude("RegExpConstructor"));
+        assert!(
+            imp.iter()
+                .any(|(m, n, _, _)| m == crate::runtime::prelude::MODULE_NAME && n == key.as_str()),
+            "RegExpConstructor's construct signature should import from the prelude host module"
+        );
 
         for name in ["PI", "abs", "imul", "min", "random"] {
             let key = crate::runtime::prelude::math::math_key(name);

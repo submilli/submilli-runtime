@@ -41,12 +41,15 @@ pub(crate) const GLOBAL_NAME: &str = "undefined_value";
 
 /// The store's rooted `undefined`. Every module reads this one global, so a
 /// missing global is a setup failure, never a reason to mint a second identity.
-pub(crate) fn value(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
-    let global = caller
+pub(crate) fn value(
+    ctx: &mut impl wasmtime::AsContextMut<Data = StoreData>,
+) -> wasmtime::Result<Val> {
+    let global = ctx
+        .as_context()
         .data()
         .undefined_value
         .ok_or_else(|| invariant_trap("the undefined global is not installed"))?;
-    Ok(global.get(&mut *caller))
+    Ok(global.get(&mut *ctx))
 }
 
 pub(crate) fn is_undefined(

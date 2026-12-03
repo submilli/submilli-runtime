@@ -51,7 +51,8 @@ impl<'a> PackageFacts<'a> {
                     self.is_rebindable(mangled) || self.exported_globals.contains(mangled);
                 reachable.then_some(Some(global.span))
             }
-            // The runtime's own bindings, such as `console`, hold no state.
+            // The runtime's own bindings, such as `console`, hold no state
+            // (a write to `console` throws).
             // Another package's global is one the caller can import as well.
             None => (!is_runtime_symbol(mangled)).then_some(None),
         }

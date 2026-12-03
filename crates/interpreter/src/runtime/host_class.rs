@@ -15,9 +15,9 @@
 use std::sync::Arc;
 
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, Engine, FieldType, Finality, Func, FuncType, Global, GlobalType,
-    HeapType, Linker, Mutability, RecGroupBuilder, RefType, Rooted, StorageType, Store, StructRef,
-    StructRefPre, StructType, Val, ValType,
+    ArrayRef, ArrayRefPre, AsContextMut, Caller, Engine, FieldType, Finality, Func, FuncType,
+    Global, GlobalType, HeapType, Linker, Mutability, RecGroupBuilder, RefType, Rooted,
+    StorageType, Store, StructRef, StructRefPre, StructType, Val, ValType,
 };
 
 use crate::MangledName;
@@ -31,13 +31,18 @@ use crate::runtime::intrinsic_types::IntrinsicTypes;
 /// (`[[MapData]]`, `[[SetData]]`), first in the payload.
 pub(crate) const STATE_SLOT: u32 = 0;
 
+/// The call metadata of a method whose one parameter accepts `undefined`
+/// (a type parameter's, `Map#get(key: K)`), so a call through a looser
+/// function type may leave it out.
+pub(crate) const ACCEPTS_UNDEFINED: &str = r#"[{"u":true}]"#;
+
 /// One vtable slot of a host class: a method, or `get <property>` /
 /// `set <property>` for an accessor half. A class lists its slots in vtable
 /// order, sorted by
 /// `(name, accessor)` as `imported_classes` sorts a class's own slots, and
 /// registers each slot's body under `<class>#<name>` with [`slot_types`]'s
 /// type.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SlotDecl {
     pub(crate) name: &'static str,
     pub(crate) arity: usize,
@@ -51,15 +56,16 @@ pub(crate) struct SlotDecl {
     pub(crate) parameters: Option<&'static str>,
 }
 
-/// A slot's result: a method's declared `boolean`, `number` or `string`
-/// lowers as itself (`i32`, `f64`, `(ref $String)`); anything else, a
-/// getter's included, is erased.
+/// A slot's result: a method's declared `boolean`, `number`, `string` or
+/// `Uint8Array` lowers as itself (`i32`, `f64`, `(ref $String)`,
+/// `(ref $Uint8Array)`); anything else, a getter's included, is erased.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlotResult {
     Erased,
     Boolean,
     Number,
     String,
+    Uint8Array,
 }
 
 impl SlotResult {
@@ -69,6 +75,7 @@ impl SlotResult {
             crate::Type::Boolean => Self::Boolean,
             crate::Type::Number => Self::Number,
             crate::Type::String => Self::String,
+            crate::Type::Uint8Array => Self::Uint8Array,
             _ => Self::Erased,
         }
     }
@@ -95,6 +102,30 @@ impl SlotDecl {
     pub(crate) const fn returns_boolean(self) -> Self {
         Self {
             result: SlotResult::Boolean,
+            ..self
+        }
+    }
+
+    /// The slot's call metadata (`codegen::call_arguments::metadata`), for a
+    /// method with a rest parameter or one that accepts `undefined`
+    /// ([`ACCEPTS_UNDEFINED`]).
+    pub(crate) const fn with_parameters(self, parameters: &'static str) -> Self {
+        Self {
+            parameters: Some(parameters),
+            ..self
+        }
+    }
+
+    pub(crate) const fn returns_string(self) -> Self {
+        Self {
+            result: SlotResult::String,
+            ..self
+        }
+    }
+
+    pub(crate) const fn returns_uint8_array(self) -> Self {
+        Self {
+            result: SlotResult::Uint8Array,
             ..self
         }
     }
@@ -163,6 +194,9 @@ fn slot_func_type(engine: &Engine, intr: &IntrinsicTypes, slot: &SlotDecl) -> Fu
         SlotResult::Boolean => ValType::I32,
         SlotResult::Number => ValType::F64,
         SlotResult::String => ValType::Ref(RefType::new(false, intr.string.clone().into())),
+        SlotResult::Uint8Array => {
+            ValType::Ref(RefType::new(false, intr.uint8_array.clone().into()))
+        }
     };
     FuncType::new(engine, params, [result])
 }
@@ -246,14 +280,10 @@ impl ClosureSlot {
     /// ID, so a class's instances share one parsed copy rather than one each.
     fn env(&self, caller: &mut Caller<'_, StoreData>, this: Val) -> wasmtime::Result<Val> {
         use std::sync::atomic::Ordering;
-        let Some(parameters) = self.parameters else {
+        let id = self.parameters_id.load(Ordering::Relaxed);
+        let Some(wrapped) = self.wrap(caller, this, id)? else {
             return Ok(this);
         };
-        let metadata = crate::runtime::prelude::arguments::metadata_type(caller)?;
-        let text = parameters.get(&mut *caller);
-        let id = self.parameters_id.load(Ordering::Relaxed);
-        let pre = StructRefPre::new(&mut *caller, metadata);
-        let wrapped = StructRef::new(&mut *caller, &pre, &[this, text, Val::I64(id)])?;
         let env = Val::AnyRef(Some(wrapped.to_anyref()));
         if id == 0 {
             // `metadata` records the cache ID it assigns in the wrapper's
@@ -267,6 +297,32 @@ impl ClosureSlot {
             self.parameters_id.store(parsed, Ordering::Relaxed);
         }
         Ok(env)
+    }
+
+    /// [`Self::env`] while the runtime is installed: the metadata is parsed
+    /// at the first call through the closure, not here.
+    fn env_at_install(&self, store: &mut Store<StoreData>, this: Val) -> wasmtime::Result<Val> {
+        Ok(match self.wrap(store, this, 0)? {
+            Some(wrapped) => Val::AnyRef(Some(wrapped.to_anyref())),
+            None => this,
+        })
+    }
+
+    /// `this` wrapped with the slot's argument metadata and the cache ID
+    /// `id` of its parsed form; `None` for a slot with no metadata.
+    fn wrap(
+        &self,
+        ctx: &mut impl AsContextMut<Data = StoreData>,
+        this: Val,
+        id: i64,
+    ) -> wasmtime::Result<Option<Rooted<StructRef>>> {
+        let Some(parameters) = self.parameters else {
+            return Ok(None);
+        };
+        let metadata = crate::runtime::prelude::arguments::metadata_type(ctx)?;
+        let text = parameters.get(&mut *ctx);
+        let pre = StructRefPre::new(&mut *ctx, metadata);
+        StructRef::new(&mut *ctx, &pre, &[this, text, Val::I64(id)]).map(Some)
     }
 }
 
@@ -349,20 +405,57 @@ impl HostClass {
             crate::runtime::fuel::ELEM,
             (self.data_fields + 2 * self.closures.len() + wrappers) as u64,
         )?;
-        let intr = crate::runtime::intrinsic_types::intrinsic_types(&mut *caller)?;
-        // The closures need `this`, so the payload is filled after allocation.
+        let closure_vtable = crate::runtime::host::host_closure_vtable(caller)?;
+        self.allocate(caller, data, closure_vtable, |caller, slot, this| {
+            slot.env(caller, this)
+        })
+    }
+
+    /// Allocate an instance while the runtime is installed, for a global the
+    /// host defines (`console`): what [`Self::new_instance`] makes, for a
+    /// class with no data fields, spending none of the program's fuel. The
+    /// store's `HostAbi` is not set yet, so `closure_vtable` is passed in.
+    pub(crate) fn new_instance_at_install(
+        &self,
+        store: &mut Store<StoreData>,
+        closure_vtable: Val,
+    ) -> wasmtime::Result<Rooted<StructRef>> {
+        if self.data_fields != 0 {
+            return Err(fatal_host_error(
+                "host class: an instance built at install has no data fields",
+            ));
+        }
+        self.allocate(store, &[], closure_vtable, |store, slot, this| {
+            slot.env_at_install(store, this)
+        })
+    }
+
+    /// Allocate an instance: the payload holds `data`, then one closure per
+    /// slot, whose environment `env` gives for the slot and the instance.
+    /// The closures need the instance, so `undefined` holds their places
+    /// until it exists.
+    fn allocate<C: AsContextMut<Data = StoreData>>(
+        &self,
+        ctx: &mut C,
+        data: &[Val],
+        closure_vtable: Val,
+        mut env: impl FnMut(&mut C, &ClosureSlot, Val) -> wasmtime::Result<Val>,
+    ) -> wasmtime::Result<Rooted<StructRef>> {
+        let object_fields = crate::runtime::intrinsic_types::intrinsic_types(&mut *ctx)?
+            .object_fields
+            .clone();
         let mut payload = data.to_vec();
         payload.extend(std::iter::repeat_n(
-            crate::runtime::prelude::undefined::value(caller)?,
+            crate::runtime::prelude::undefined::value(ctx)?,
             self.closures.len(),
         ));
-        let pre = ArrayRefPre::new(&mut *caller, intr.object_fields.clone());
-        let fields = ArrayRef::new_fixed(&mut *caller, &pre, &payload)?;
-        let vtable = self.vtable.get(&mut *caller);
-        let names = self.field_names.get(&mut *caller);
-        let pre = StructRefPre::new(&mut *caller, self.instance_type.clone());
+        let pre = ArrayRefPre::new(&mut *ctx, object_fields);
+        let fields = ArrayRef::new_fixed(&mut *ctx, &pre, &payload)?;
+        let vtable = self.vtable.get(&mut *ctx);
+        let names = self.field_names.get(&mut *ctx);
+        let pre = StructRefPre::new(&mut *ctx, self.instance_type.clone());
         let instance = StructRef::new(
-            &mut *caller,
+            &mut *ctx,
             &pre,
             &[
                 vtable,
@@ -373,13 +466,12 @@ impl HostClass {
             ],
         )?;
         let this = Val::AnyRef(Some(instance.to_anyref()));
-        let closure_vtable = crate::runtime::host::host_closure_vtable(caller)?;
         for (index, slot) in self.closures.iter().enumerate() {
-            let env = slot.env(caller, this)?;
-            let state = crate::runtime::prelude::closure::new_property_state(caller)?;
-            let pre = StructRefPre::new(&mut *caller, slot.closure_type.clone());
+            let env = env(ctx, slot, this)?;
+            let state = crate::runtime::prelude::closure::new_property_state(ctx)?;
+            let pre = StructRefPre::new(&mut *ctx, slot.closure_type.clone());
             let closure = StructRef::new(
-                &mut *caller,
+                &mut *ctx,
                 &pre,
                 &[
                     closure_vtable,
@@ -389,8 +481,8 @@ impl HostClass {
                     Val::I64(0),
                 ],
             )?;
-            let at = u32::try_from(self.data_fields + index).map_err(fatal_host_error)?;
-            fields.set(&mut *caller, at, Val::AnyRef(Some(closure.to_anyref())))?;
+            let at = u32::try_from(data.len() + index).map_err(fatal_host_error)?;
+            fields.set(&mut *ctx, at, Val::AnyRef(Some(closure.to_anyref())))?;
         }
         Ok(instance)
     }
@@ -439,6 +531,24 @@ impl HostClass {
             None => Ok(false),
         }
     }
+}
+
+/// Whether `value` is an instance of a class, compiled or host-built: the
+/// cheap test before asking which class.
+pub(crate) fn is_class_instance(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<bool> {
+    let Some(Val::AnyRef(Some(vtable))) = vtable_of(caller, value)? else {
+        return Ok(false);
+    };
+    let Some(vtable) = vtable.as_struct(&mut *caller)? else {
+        return Ok(false);
+    };
+    let class_vtable = crate::runtime::intrinsic_types::intrinsic_types(&mut *caller)?
+        .class_vtable
+        .clone();
+    vtable.matches_ty(&mut *caller, &class_vtable)
 }
 
 /// The payload slot `index` of a class instance.
@@ -815,33 +925,41 @@ fn box_result(caller: &mut Caller<'_, StoreData>, value: Val) -> wasmtime::Resul
     })
 }
 
-/// The slots of a class declared in a `'static` declaration, in vtable order:
-/// what [`assert_slots_follow`] checks a hand-written table against, for a
-/// class whose members are too many to list by hand (the Temporal types).
-/// An accessor half's slot name (`get year`) is built here, so the names are
-/// leaked: once per class per process, as the caller caches the table.
-pub(crate) fn declared_slots(class: &'static crate::TypeKind) -> wasmtime::Result<Vec<SlotDecl>> {
-    let crate::TypeKind::Class {
-        methods, accessors, ..
-    } = class
-    else {
-        return Err(fatal_host_error("host class: not declared as a class"));
+/// The slots a declaration implies, in vtable order: one per method, with
+/// its arity, generics, result and call metadata, and one per accessor half
+/// (`get year`), whose result is always erased. The declaration is a class,
+/// or an interface whose one object the host makes (`Console`). It is what
+/// [`assert_slots_follow`] checks a hand-written table against, and the table
+/// itself for a class whose members are too many to list by hand (the
+/// Temporal types). The names and call metadata are leaked: the Temporal
+/// classes cache their tables, so once per class per process; a test's
+/// assertion leaks per call.
+pub(crate) fn declared_slots(declaration: &crate::TypeKind) -> wasmtime::Result<Vec<SlotDecl>> {
+    let (methods, accessors) = match declaration {
+        crate::TypeKind::Class {
+            methods, accessors, ..
+        } => (methods, accessors.as_slice()),
+        crate::TypeKind::Interface { methods, .. } => (methods, &[][..]),
+        _ => {
+            return Err(fatal_host_error(
+                "host class: not declared as a class or an interface",
+            ));
+        }
     };
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
     let mut slots: Vec<SlotDecl> = methods
         .iter()
         .map(|(name, sig)| {
             let parameters =
-                crate::codegen::call_arguments::param_metadata(&sig.params, None, None)
-                    .map_err(|_| {
-                        fatal_host_error(format!("host class: `{name}` has no call metadata"))
-                    })?
-                    .map(|text| &*Box::leak(text.into_boxed_str()));
+                crate::codegen::call_arguments::param_metadata(&sig.params, None, None).map_err(
+                    |_| fatal_host_error(format!("host class: `{name}` has no call metadata")),
+                )?;
             Ok(SlotDecl {
-                name: name.as_str(),
+                name: leak(name.clone()),
                 arity: sig.params.len(),
                 generic: !sig.generics.is_empty(),
                 result: SlotResult::of(&sig.ret),
-                parameters,
+                parameters: parameters.map(leak),
             })
         })
         .chain(accessors.iter().map(|accessor| {
@@ -853,53 +971,17 @@ pub(crate) fn declared_slots(class: &'static crate::TypeKind) -> wasmtime::Resul
                     (crate::codegen::classes::accessor_setter_name(name), 1)
                 }
             };
-            Ok(SlotDecl::new(Box::leak(name.into_boxed_str()), arity))
+            Ok(SlotDecl::new(leak(name), arity))
         }))
         .collect::<wasmtime::Result<_>>()?;
     slots.sort_by(|a, b| a.name.cmp(b.name));
     Ok(slots)
 }
 
-/// Assert that a host class's slots are its declaration's methods and
-/// accessor halves, with their arity, generics and results. An accessor
-/// half's result is always erased.
+/// Assert that a host class's hand-written slots are the ones its
+/// declaration implies ([`declared_slots`]).
 #[cfg(test)]
-pub(crate) fn assert_slots_follow(class: &crate::TypeKind, slots: &[SlotDecl]) {
-    let crate::TypeKind::Class {
-        methods, accessors, ..
-    } = class
-    else {
-        panic!("a host class is declared as a class");
-    };
-    let mut declared: Vec<(String, usize, bool, SlotResult)> = methods
-        .iter()
-        .map(|(name, sig)| {
-            (
-                name.clone(),
-                sig.params.len(),
-                !sig.generics.is_empty(),
-                SlotResult::of(&sig.ret),
-            )
-        })
-        .chain(accessors.iter().map(|accessor| match accessor {
-            crate::AccessorSig::Getter { name, .. } => (
-                crate::codegen::classes::accessor_getter_name(name),
-                0,
-                false,
-                SlotResult::Erased,
-            ),
-            crate::AccessorSig::Setter { name, .. } => (
-                crate::codegen::classes::accessor_setter_name(name),
-                1,
-                false,
-                SlotResult::Erased,
-            ),
-        }))
-        .collect();
-    declared.sort_by(|a, b| a.0.cmp(&b.0));
-    let slots: Vec<(String, usize, bool, SlotResult)> = slots
-        .iter()
-        .map(|slot| (slot.name.to_owned(), slot.arity, slot.generic, slot.result))
-        .collect();
-    assert_eq!(declared, slots);
+pub(crate) fn assert_slots_follow(declaration: &crate::TypeKind, slots: &[SlotDecl]) {
+    let declared = declared_slots(declaration).expect("a host class's declaration implies slots");
+    assert_eq!(declared.as_slice(), slots);
 }

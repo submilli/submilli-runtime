@@ -1037,30 +1037,86 @@ pub(crate) fn object_from_fields(
     Ok(object)
 }
 
-/// Refuse a new own property named for a method of a `Map`, `Set` or
-/// `RegExp` (a subclass's included): a call on the instance runs the method
-/// through its vtable, which an own property can't shadow, so the write would
-/// leave the instance with two methods of one name.
-pub(super) fn refuse_collection_method_shadow(
+/// A built-in object whose properties a program can't change freely. A
+/// method `Object.assign` copies from a class instance over one of the
+/// object's methods, or onto `console`, is skipped, as JavaScript copies no
+/// prototype member; other writes that add a property or replace a method go
+/// through [`refuse_built_in_write`].
+pub(super) enum BuiltIn {
+    /// `console`: the runtime's own object, shared by every module, holds
+    /// nothing a caller wrote, so a package's `console.log` never runs its
+    /// caller's code. Unlike in JavaScript, any new property or method
+    /// replacement is refused.
+    Console,
+    /// An instance of a built-in class (`Map`, `Set`, `RegExp`,
+    /// `TextEncoder`, `TextDecoder`, a Temporal class) or of a subclass: a
+    /// call runs its methods through the class's vtable, which an own
+    /// property can't shadow, so a write naming one is refused rather than
+    /// leave the instance with two methods of one name.
+    Class(std::borrow::Cow<'static, str>),
+}
+
+/// The built-in `object` is, if it is one.
+pub(super) fn built_in(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+) -> wasmtime::Result<Option<BuiltIn>> {
+    if !crate::runtime::host_class::is_class_instance(caller, object)? {
+        return Ok(None);
+    }
+    if super::console::is_console(caller, object)? {
+        return Ok(Some(BuiltIn::Console));
+    }
+    let class = if super::map::is_map(caller, object)? {
+        "Map".into()
+    } else if super::set::is_set(caller, object)? {
+        "Set".into()
+    } else if super::regex::is_regexp(caller, object)? {
+        "RegExp".into()
+    } else if let Some(codec) = super::textcodec::codec_of(caller, object)? {
+        codec.name().into()
+    } else if let Some(class) = super::temporal::class_of(caller, object)? {
+        format!("Temporal.{}", class.local()).into()
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(BuiltIn::Class(class)))
+}
+
+/// Whether `key` names a method of `object`, its class's or an ancestor's.
+pub(super) fn names_method(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
     key: &[u16],
-) -> wasmtime::Result<()> {
-    let class = if super::map::is_map(caller, object)? {
-        "Map"
-    } else if super::set::is_set(caller, object)? {
-        "Set"
-    } else if super::regex::is_regexp(caller, object)? {
-        "RegExp"
-    } else {
-        return Ok(());
-    };
+) -> wasmtime::Result<bool> {
     let receiver = as_struct(caller, object, "property receiver")?;
     let Some(slot) = index::lookup(caller, &receiver, key, false, false)? else {
-        return Ok(());
+        return Ok(false);
     };
     let name = field_array(caller, &receiver, 1)?.get(&mut *caller, slot)?;
-    if !is_method_slot(caller, &name)? {
+    is_method_slot(caller, &name)
+}
+
+/// Refuse, with a `TypeError`, a new property `key` or a replacement of the
+/// method `key` that the built-in `object` can't take. A write to a field the
+/// object already has, a subclass's own, is not checked here.
+pub(super) fn refuse_built_in_write(
+    caller: &mut Caller<'_, StoreData>,
+    built_in: BuiltIn,
+    object: &Val,
+    key: &[u16],
+) -> wasmtime::Result<()> {
+    let class = match built_in {
+        BuiltIn::Console => {
+            let property = String::from_utf16_lossy(key);
+            return Err(crate::runtime::host::throw_host_error(
+                caller,
+                type_error(format!("Cannot assign to '{property}' of console")),
+            ));
+        }
+        BuiltIn::Class(class) => class,
+    };
+    if !names_method(caller, object, key)? {
         return Ok(());
     }
     let method = String::from_utf16_lossy(key);
@@ -1586,7 +1642,9 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         ft(vec![obj.clone(), string, obj.clone()], vec![]),
         |caller, params, _| {
             let key = read_string_units(caller, abi_arg(params, 1)?, FIELD_NAME)?;
-            refuse_collection_method_shadow(caller, abi_arg(params, 0)?, &key)?;
+            if let Some(built_in) = built_in(caller, abi_arg(params, 0)?)? {
+                refuse_built_in_write(caller, built_in, abi_arg(params, 0)?, &key)?;
+            }
             insert_field(
                 caller,
                 abi_arg(params, 0)?,

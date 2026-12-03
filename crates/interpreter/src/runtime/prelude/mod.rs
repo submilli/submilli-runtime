@@ -103,7 +103,6 @@ pub(crate) fn install_vtables(
 pub fn package_declaration() -> PackageDeclaration {
     let mut defs = PackageDeclaration::with_package(MODULE_NAME);
     vtable::declare_walk_guards(&mut defs);
-    console::declare(&mut defs);
     index::declare(&mut defs);
     string::declare(&mut defs);
     array::declare(&mut defs);

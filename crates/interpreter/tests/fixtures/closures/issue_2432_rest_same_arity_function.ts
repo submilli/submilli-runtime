@@ -201,8 +201,8 @@ function main(): void {
     "multi-level derived interface rest method does not double-pack",
   );
 
-  // Local VTable interface extending a prelude `Dispatch::Static` interface
-  // with a rest method (`Console#log(...args: unknown[])`).
+  // Local interface extending a prelude interface with a rest method
+  // (`Console#log(...args: unknown[])`).
   let loggedCount = 0;
   const myConsole: MyConsole = {
     log(...args: unknown[]): void {
