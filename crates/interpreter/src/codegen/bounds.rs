@@ -55,6 +55,7 @@ pub(crate) fn receiver_name(
             TypedExprKind::FieldAccess {
                 receiver: base,
                 name,
+                private_name: _,
             }
             | TypedExprKind::InterfacePropertyAccess {
                 receiver: base,

@@ -106,6 +106,7 @@ fn lower(
             receiver,
             name,
             target_ty,
+            private_name,
         } => {
             let read = ctx
                 .ta
@@ -113,6 +114,7 @@ fn lower(
                     kind: TypedExprKind::FieldAccess {
                         receiver,
                         name: name.clone(),
+                        private_name: private_name.clone(),
                     },
                     span,
                     ty: target_ty.clone(),
@@ -135,6 +137,7 @@ fn lower(
                 receiver,
                 name,
                 value,
+                private_name,
             }
         }
         PostfixTarget::Index {

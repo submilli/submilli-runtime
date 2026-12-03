@@ -1514,7 +1514,11 @@ impl CodegenAnalysis {
                     "#deleteField",
                 ));
             }
-            TypedExprKind::FieldAccess { receiver, name } => {
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name: _,
+            } => {
                 self.extra_field_names.push(name.name.clone());
                 let receiver_ty = ta
                     .source_type(*receiver)
@@ -1580,6 +1584,7 @@ impl CodegenAnalysis {
                     receiver,
                     name,
                     target_ty,
+                    private_name: _,
                 } => {
                     self.note_postfix_target(&expr.ty)?;
                     if !target_ty.is_void() && !matches!(target_ty.lowered(), Type::Unknown) {

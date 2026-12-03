@@ -25,6 +25,7 @@ use wasm_encoder::{
 
 use crate::codegen::CodegenCtx;
 use crate::codegen::closures::ClosureSig;
+use crate::codegen::field_names::Privacy;
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::imported_classes::ImportedClassLayout;
 use crate::codegen::intrinsics::IntrinsicTypeIndices;
@@ -97,7 +98,10 @@ pub(crate) struct OwnSlotCandidate<'a> {
 }
 
 struct ClassLayout {
-    private_members: BTreeSet<String>,
+    /// The payload names along the chain whose privacy flag isn't public:
+    /// TypeScript `private` fields and accessors, and private names (`#x`,
+    /// `#m`, `get #p`), which no lookup by name finds.
+    privacy: BTreeMap<String, Privacy>,
     generics: Vec<String>,
     mangled: MangledName,
     name: String,
@@ -197,7 +201,7 @@ impl ClassLayout {
                 is_accessor: false,
                 is_method: false,
                 privacy: if f.internal {
-                    super::field_names::Privacy::Internal
+                    Privacy::Internal
                 } else {
                     self.privacy(&f.name)
                 },
@@ -216,12 +220,8 @@ impl ClassLayout {
         names
     }
 
-    fn privacy(&self, name: &str) -> super::field_names::Privacy {
-        if self.private_members.contains(name) {
-            super::field_names::Privacy::Private
-        } else {
-            super::field_names::Privacy::Public
-        }
+    fn privacy(&self, name: &str) -> Privacy {
+        self.privacy.get(name).copied().unwrap_or(Privacy::Public)
     }
 }
 
@@ -299,9 +299,9 @@ impl ClassPlan {
             .collect();
 
         let order = topo_order(&by_mangled)?;
-        let mut private_members: BTreeMap<MangledName, BTreeSet<String>> = imported
+        let mut privacy: BTreeMap<MangledName, BTreeMap<String, Privacy>> = imported
             .iter()
-            .map(|(name, layout)| (name.clone(), layout.private_members.clone()))
+            .map(|(name, layout)| (name.clone(), layout.privacy.clone()))
             .collect();
 
         // Build layouts in topo order so a parent's resolved layout is available
@@ -311,25 +311,14 @@ impl ClassPlan {
 
         for mangled in &order {
             let decl = class_decl(&by_mangled, mangled)?;
-            let mut private = match decl.parent() {
-                Some(parent) => private_members
+            let inherited_privacy = match decl.parent() {
+                Some(parent) => privacy
                     .get(parent)
                     .cloned()
                     .ok_or_else(|| unavailable_parent(parent))?,
-                None => BTreeSet::new(),
+                None => BTreeMap::new(),
             };
-            for field in &decl.fields {
-                if !field.abstract_property && field.visibility == crate::Visibility::Private {
-                    private.insert(field.name.name.clone());
-                }
-            }
-            for accessor in &decl.accessors {
-                if accessor.visibility() == crate::Visibility::Private {
-                    private.insert(accessor_getter_name(&accessor.name().name));
-                    private.insert(accessor_setter_name(&accessor.name().name));
-                }
-            }
-            private_members.insert(mangled.clone(), private);
+            let class_privacy = with_own_privacy(decl, inherited_privacy);
             // Parent prefix: a local parent (resolved earlier this pass) or an
             // imported parent (its full layout reconstructed in `imported_classes`).
             let ParentPrefix {
@@ -341,6 +330,8 @@ impl ClassPlan {
                 Some(parent) => parent_prefix(parent, &layouts, imported)?,
                 None => ParentPrefix::default(),
             };
+            check_no_member_claims_a_hidden_slot(decl, &parent_fields, &class_privacy)?;
+            privacy.insert(mangled.clone(), class_privacy);
 
             // Slot order is an internal ABI, not source order: own members sort
             // by name and append after the inherited prefix. A cross-package
@@ -360,7 +351,10 @@ impl ClassPlan {
             )> = decl
                 .methods
                 .iter()
-                .map(|m| (m, format!("{}.{}", decl.name.name, m.name.name), None))
+                .map(|m| {
+                    let name = super::private_names::source_name(&m.name.name, m.private_name);
+                    (m, format!("{}.{name}", decl.name.name), None)
+                })
                 .chain(
                     synth_methods
                         .iter()
@@ -596,11 +590,11 @@ impl ClassPlan {
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            let private_members = private_members
+            let privacy = privacy
                 .remove(&mangled)
-                .ok_or_else(|| internal_failure("a class's private members were not recorded"))?;
+                .ok_or_else(|| internal_failure("a class's member privacy was not recorded"))?;
             classes.push(ClassLayout {
-                private_members,
+                privacy,
                 generics: decl.generics.names.clone(),
                 mangled: mangled.clone(),
                 name: decl.name.name.clone(),
@@ -2248,7 +2242,8 @@ fn accessor_methods(
                     crate::Type::Void,
                 ),
             };
-            let frame_name = format!("{kind} {}.{}", decl.name.name, acc.name().name);
+            let property = super::private_names::source_name(&acc.name().name, acc.private_name());
+            let frame_name = format!("{kind} {}.{property}", decl.name.name);
             let method = crate::TypedClassMethod {
                 name: crate::Ident {
                     name,
@@ -2260,10 +2255,90 @@ fn accessor_methods(
                 body: acc.body(),
                 visibility: acc.visibility(),
                 doc: None,
+                private_name: acc.private_name(),
             };
             (method, frame_name, accessor_kind)
         })
         .collect()
+}
+
+/// `inherited` with the privacy of `decl`'s own payload names added: a
+/// private name's (`#x`, `#m`, `get #p`) is internal, a TypeScript `private`
+/// field's or accessor's is private.
+fn with_own_privacy(
+    decl: &TypedClassDecl,
+    mut inherited: BTreeMap<String, Privacy>,
+) -> BTreeMap<String, Privacy> {
+    for field in decl.fields.iter().filter(|field| !field.abstract_property) {
+        if let Some(privacy) = Privacy::of_property(field.private_name, field.visibility) {
+            inherited.insert(field.name.name.clone(), privacy);
+        }
+    }
+    for accessor in &decl.accessors {
+        if let Some(privacy) = Privacy::of_property(accessor.private_name(), accessor.visibility())
+        {
+            inherited.insert(accessor_getter_name(&accessor.name().name), privacy);
+            inherited.insert(accessor_setter_name(&accessor.name().name), privacy);
+        }
+    }
+    for method in decl.methods.iter().filter(|method| method.private_name) {
+        inherited.insert(method.name.name.clone(), Privacy::Internal);
+    }
+    inherited
+}
+
+/// Refuses an own member of `decl` named like a slot the class or an ancestor
+/// hides: a private name's storage key or a built-in's internal slot
+/// (`[[MapData]]`). Codegen keys members by name, so the member would share
+/// that slot.
+fn check_no_member_claims_a_hidden_slot(
+    decl: &TypedClassDecl,
+    inherited_fields: &[FieldLayout],
+    privacy: &BTreeMap<String, Privacy>,
+) -> Result<(), CompilerFailure> {
+    let hidden = |name: &str| {
+        inherited_fields
+            .iter()
+            .any(|field| field.internal && field.name == name)
+            || privacy.get(name) == Some(&Privacy::Internal)
+    };
+    let fields = decl
+        .fields
+        .iter()
+        .filter(|field| !field.private_name)
+        .map(|field| (&field.name, field.name.name.clone()));
+    let methods = decl
+        .methods
+        .iter()
+        .filter(|method| !method.private_name)
+        .map(|method| (&method.name, method.name.name.clone()));
+    let accessors = decl
+        .accessors
+        .iter()
+        .filter(|accessor| !accessor.private_name())
+        .map(|accessor| (accessor.name(), accessor_slot_name(accessor)));
+    for (name, slot) in fields.chain(methods).chain(accessors) {
+        if hidden(&slot) {
+            return Err(CompilerFailure::Limit {
+                stage: crate::compiler_error::CompilerStage::Codegen,
+                span: Some(name.span),
+                message: format!(
+                    "the member `{}` of the class `{}` has the name a private name's slot or an internal slot is stored under",
+                    name.name, decl.name.name
+                ),
+                help: vec!["rename the member".into()],
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The payload name of an accessor half: `get x` or `set x`.
+fn accessor_slot_name(accessor: &crate::TypedClassAccessor) -> String {
+    match accessor {
+        crate::TypedClassAccessor::Getter { name, .. } => accessor_getter_name(&name.name),
+        crate::TypedClassAccessor::Setter { name, .. } => accessor_setter_name(&name.name),
+    }
 }
 
 /// A method overriding an inherited optional method (`f?(): T;`, a data
@@ -3371,7 +3446,7 @@ mod tests {
         let vtable_type_idx = crate::codegen::intrinsics::INTRINSIC_TYPE_COUNT;
         let struct_type_idx = vtable_type_idx + 1;
         let layout = ClassLayout {
-            private_members: BTreeSet::new(),
+            privacy: BTreeMap::new(),
             generics: Vec::new(),
             mangled: crate::mangle::prelude("ErrorWitness"),
             name: "ErrorWitness".to_string(),

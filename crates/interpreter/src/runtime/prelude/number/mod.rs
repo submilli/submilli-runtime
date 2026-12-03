@@ -530,6 +530,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Returns this number formatted in the given base.\n * @param radix Base 2–36 (out of range throws a `RangeError`). Defaults to `10`.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -547,6 +548,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Fixed-point notation with exactly `digits` fraction digits — `(3.14159).toFixed(2)` is `\"3.14\"`.\n * @param digits 0–100 (out of range throws a `RangeError`). Defaults to `0`.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -564,6 +566,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Formats to `precision` significant digits, switching to exponential form for very large or small values.\n * @param precision 1–100 (out of range throws a `RangeError`). Omitted behaves like `toString()`.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -581,6 +584,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Exponential notation — `(1234.5).toExponential(2)` is `\"1.23e+3\"`.\n * @param fractionDigits 0–100 fraction digits. Omitted uses as many digits as the value needs.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -594,6 +598,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Returns the JSON representation of this number. NaN and ±Infinity become `\"null\"` (JSON has no literal for either). */",
                             ),
+                            private_name: false,
                         },
                     ),
                 ]),
@@ -625,6 +630,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Returns `true` when `value` is `NaN`. Non-number values return `false` without coercion. */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -638,6 +644,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Returns `true` when `value` is neither `NaN` nor ±`Infinity`. */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -651,6 +658,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Returns `true` when `value` is a finite whole number. */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -664,6 +672,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Returns `true` when `value` is an integer that f64 represents exactly (|value| ≤ 2^53 − 1). */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -680,6 +689,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Same as the global `parseInt` — parses the longest leading integer, ignoring trailing junk. Returns `NaN` when no prefix parses.\n * @param s The string to parse.\n * @param radix Base 2–36. `0`, omitted or `undefined` reads a `0x` prefix as base 16 and anything else as base 10.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -693,6 +703,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Same as the global `parseFloat` — parses the longest leading decimal, ignoring trailing junk. Returns `NaN` when no prefix parses.\n * @param s The string to parse.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                 ]),
@@ -789,6 +800,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`.\n * - A number is returned as it is; called with no argument, the result is 0.\n * - A boolean becomes 1 for true or 0 for false.\n * - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN.\n * - BigInt input is converted lossily to the nearest representable f64.\n */",
                             ),
+                            private_name: false,
                         }),
                 construct: None,
                 dispatch: Dispatch::Static,

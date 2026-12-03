@@ -1256,6 +1256,7 @@ pub mod tests {
                 ret: Type::NumberLiteral(crate::types::LiteralF64(f64::from(depth))),
                 predicate: None,
                 doc: None,
+                private_name: false,
             };
             limits.compare_methods(&signature, &signature, || nested(depth + 1, limits))
         }
@@ -1270,6 +1271,7 @@ pub mod tests {
                 ret: Type::Number,
                 predicate: None,
                 doc: None,
+                private_name: false,
             };
             assert_eq!(
                 limits.compare_methods(&signature, &signature, || Ok(true)),

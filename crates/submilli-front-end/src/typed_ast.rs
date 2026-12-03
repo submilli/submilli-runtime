@@ -186,6 +186,9 @@ pub enum TypedExprKind {
         member: Member,
         args: Vec<ExprId>,
         type_predicate: Option<Box<crate::TypePredicate>>,
+        /// `o.#m(…)`: the class that declares the private name; `None` for a
+        /// member named by a string. See [`TypedClassDecl`].
+        private_name: Option<MangledName>,
     },
     /// `super(...)` in a subclass constructor: a direct call of the parent's
     /// constructor *init* fn on the current `this` (self-first ABI). Codegen
@@ -238,6 +241,9 @@ pub enum TypedExprKind {
         return_cast: Option<crate::Type>,
         /// Guard or assertion predicate after type-arg substitution; codegen ignores it.
         type_predicate: Option<Box<crate::TypePredicate>>,
+        /// `o.#m<T>(…)`: the class that declares the private name; `None` for a
+        /// member named by a string. See [`TypedClassDecl`].
+        private_name: Option<MangledName>,
     },
     /// `fields` records the static shape in canonical order. `members` retains
     /// source evaluation order. In a spread literal, ordinary properties become
@@ -264,6 +270,9 @@ pub enum TypedExprKind {
     FieldAccess {
         receiver: ExprId,
         name: Ident,
+        /// `o.#x`: the class that declares the private name; `None` for a
+        /// member named by a string. See [`TypedClassDecl`].
+        private_name: Option<MangledName>,
     },
     /// `delete receiver.name` (also `delete receiver["name"]` with a literal key).
     /// The front end must check that TypeScript accepts the operand and that
@@ -411,6 +420,9 @@ pub enum PostfixTarget {
         receiver: ExprId,
         name: Ident,
         target_ty: Type,
+        /// `o.#x++`: the class that declares the private name; `None` for a
+        /// member named by a string. See [`TypedClassDecl`].
+        private_name: Option<MangledName>,
     },
     /// Both `receiver` and `index` are cached in anonymous locals to avoid double-evaluation.
     Index {
@@ -983,6 +995,9 @@ pub enum TypedStmtKind {
         receiver: ExprId,
         name: Ident,
         value: ExprId,
+        /// `o.#x = v`: the class that declares the private name; `None` for a
+        /// member named by a string. See [`TypedClassDecl`].
+        private_name: Option<MangledName>,
     },
     /// `super.x = value`: evaluates `value`, then directly calls `owner`'s
     /// setter body with the current `this` and the value, skipping vtable
@@ -1322,7 +1337,8 @@ pub struct TypedAst {
     /// interface declarations and generic substitutions. Codegen consults this
     /// for narrowed reads instead of re-deriving type structure.
     pub runtime_type_tests: std::collections::BTreeMap<Type, FieldNarrowingTest>,
-    /// Substituted data fields for generic-class runtime validation.
+    /// Substituted data fields for generic-class runtime validation, without
+    /// private names (see [`TypedClassDecl`]).
     pub runtime_class_fields: std::collections::BTreeMap<Type, Type>,
     pub runtime_class_contexts: std::collections::BTreeMap<Type, Vec<InstanceTypeContext>>,
     pub runtime_field_guards: std::collections::BTreeMap<Type, Vec<InstantiatedFieldGuard>>,
@@ -1437,6 +1453,60 @@ pub enum TypedTypeDecl {
 
 /// A typechecked class. Method/constructor bodies are checked in the class-body
 /// pass; codegen (SUB-480+) consumes the field layout, body IDs, and signatures.
+///
+/// # Private names
+///
+/// A member whose `private_name` flag is set is a JavaScript private name
+/// (`#x = 0`, `#m()`, `get #x()`). Its name keeps the `#`, and its
+/// `visibility` is `Private`. Each declaration is its own member: a
+/// subclass's `#x` is another member than its base's `#x`, and both live on
+/// one instance.
+///
+/// - A private field's slot is no property of the object: no key of
+///   `Object.keys`, `Object.entries`, `for…in`, `JSON.stringify`, a spread or
+///   `Object.assign`, and no read or `in` by name finds it.
+/// - A private method or accessor runs the declaring class's body. A
+///   subclass's member of the same name overrides nothing.
+/// - An access reaches one only through its own `private_name`, which names
+///   the class that declares it: the class whose body the access is in, or
+///   the nearest enclosing one that declares the name, as TypeScript
+///   resolves it ([`TypedExprKind::FieldAccess`], [`TypedStmtKind::AssignField`],
+///   [`TypedExprKind::MethodCall`], [`TypedExprKind::GenericMethodCall`] and
+///   [`PostfixTarget::Field`]). The name alone can't say it: inside `A`,
+///   `b.#x` of a `b: B` whose class `B extends A` declares its own `#x` is
+///   `A`'s, and `b["#x"]` is a property named by a string, which `B` or a
+///   structural type may hold. Its receiver's type is an instance of that
+///   class or a subclass (a [`Type::ClassRef`], through aliases); a front end
+///   casts a receiver of any other type, such as a union of classes, to the
+///   declaring class first.
+/// - No part of an optional chain is a private name (TS18030 rejects
+///   `o?.#x`). An optional call of one is written without a chain part:
+///   `this.#m?.()` of a private method, which is always defined, is the
+///   flagged `MethodCall`, and `this.#f?.()` of a private field is an
+///   [`TypedExprKind::OptionalChain`] whose base is the flagged
+///   `FieldAccess`.
+/// - A private static (`static #s`, `static #m()`) is a `Private` static
+///   whose name keeps its `#`, with its own global or function, which no
+///   other package imports. A read through `this` in a static method
+///   (`this.#s`) reaches it only when `this` is the declaring class itself,
+///   and JavaScript throws `TypeError` when the method is called on a
+///   subclass: a front end tests `this === C` before the read, or refuses it.
+/// - `#x in o` is JavaScript's brand check. For an instance member it is
+///   [`TypedExprKind::InstanceOf`] of the declaring class, which an instance
+///   of the class or a subclass passes. For a private static it is whether
+///   `o` is the declaring class itself (`o === C`), which neither an instance
+///   nor a subclass is.
+/// - A package's declaration carries the flag on its [`crate::FieldSig`],
+///   [`crate::AccessorSig`] and [`crate::MethodSig`], including a private
+///   accessor's property field: a consumer needs the members to lay out a
+///   subclass. They are not part of the class's TypeScript surface.
+/// - [`TypedAst::runtime_class_fields`] leaves them out: a run-time check of
+///   a class instance reads its fields by name, and no read by name finds a
+///   private field.
+///
+/// A class can't declare both a private name and a member named by the same
+/// string (`#x` and `"#x"`), because [`crate::TypeKind::Class`] keys its
+/// members by name. A front end refuses such a class.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypedClassDecl {
     pub name: Ident,
@@ -1479,6 +1549,8 @@ pub enum TypedClassAccessor {
         ret_ty: Type,
         visibility: crate::Visibility,
         body: StmtId,
+        /// A private name (`get #x()`). See [`TypedClassDecl`].
+        private_name: bool,
     },
     Setter {
         name: Ident,
@@ -1486,6 +1558,8 @@ pub enum TypedClassAccessor {
         param: TypedParam,
         visibility: crate::Visibility,
         body: StmtId,
+        /// A private name (`set #x(v)`). See [`TypedClassDecl`].
+        private_name: bool,
     },
 }
 
@@ -1510,6 +1584,13 @@ impl TypedClassAccessor {
         match self {
             TypedClassAccessor::Getter { visibility, .. }
             | TypedClassAccessor::Setter { visibility, .. } => *visibility,
+        }
+    }
+
+    pub fn private_name(&self) -> bool {
+        match self {
+            TypedClassAccessor::Getter { private_name, .. }
+            | TypedClassAccessor::Setter { private_name, .. } => *private_name,
         }
     }
 }
@@ -1540,6 +1621,8 @@ pub struct TypedClassField {
     /// [`FieldNarrowingCheck`]. Boxed because every class field carries this and
     /// almost none of them narrow.
     pub narrowing_check: Option<Box<FieldNarrowingCheck>>,
+    /// A private name (`#x`). See [`TypedClassDecl`].
+    pub private_name: bool,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -1782,6 +1865,8 @@ pub struct TypedClassMethod {
     pub return_type: Type,
     pub body: StmtId,
     pub visibility: crate::Visibility,
+    /// A private name (`#m()`). See [`TypedClassDecl`].
+    pub private_name: bool,
     pub doc: Option<crate::DocComment>,
 }
 

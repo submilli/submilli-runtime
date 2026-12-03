@@ -914,7 +914,12 @@ impl Inferer<'_> {
             .typed_ast
             .try_expr(typed_disc)
             .map_err(crate::typechecker::arena_failure)?;
-        if let TypedExprKind::FieldAccess { receiver, name } = &disc_expr.kind {
+        if let TypedExprKind::FieldAccess {
+            receiver,
+            name,
+            private_name: _,
+        } = &disc_expr.kind
+        {
             let receiver_expr = self
                 .typed_ast
                 .try_expr(*receiver)

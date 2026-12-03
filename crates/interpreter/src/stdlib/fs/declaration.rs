@@ -583,6 +583,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
             doc: crate::doc(crate::FileId::FS,
                 "/** Flush the internal buffer, fsync the temp file, and atomically rename it over the destination. Subsequent method calls on this writer trap — close once. */",
             ),
+            private_name: false,
         },
     );
     methods.insert(
@@ -596,6 +597,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
             doc: crate::doc(crate::FileId::FS,
                 "/** Append `bytes` to the buffer. Crash before `close()` means nothing reaches `final_path`. */",
             ),
+            private_name: false,
         },
     );
     methods.insert(
@@ -609,6 +611,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
             doc: crate::doc(crate::FileId::FS,
                 "/** Append `line` followed by `\\n` (LF). Pair with `appendText` for CRLF-aware output. */",
             ),
+            private_name: false,
         },
     );
     defs.types.insert(

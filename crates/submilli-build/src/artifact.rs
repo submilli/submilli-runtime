@@ -841,6 +841,7 @@ mod tests {
                 ret: Type::Void,
                 predicate: None,
                 doc: doc(file, "/** Rename. */"),
+                private_name: false,
             },
         );
         defs.types.insert(

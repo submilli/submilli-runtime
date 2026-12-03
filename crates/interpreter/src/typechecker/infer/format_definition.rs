@@ -853,6 +853,7 @@ mod tests {
             ret: Type::String,
             predicate: None,
             doc: None,
+            private_name: false,
         }
     }
 
@@ -942,6 +943,7 @@ mod tests {
             ret: Type::Array(Box::new(Type::TypeVar("U".to_string()))),
             predicate: None,
             doc: None,
+            private_name: false,
         };
         let ns = ns_with(
             "Array",
@@ -1001,6 +1003,7 @@ mod tests {
             ret: Type::TypeVar("V".to_string()),
             predicate: None,
             doc: None,
+            private_name: false,
         };
         let ns = ns_with(
             "Map",
@@ -1212,6 +1215,7 @@ mod tests {
             over_prototype: false,
             abstract_property: false,
             doc: None,
+            private_name: false,
         };
         let mut static_fields = BTreeMap::new();
         static_fields.insert("MAX".to_string(), field(true, Visibility::Public));

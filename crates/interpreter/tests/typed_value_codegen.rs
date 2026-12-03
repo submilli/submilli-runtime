@@ -94,6 +94,7 @@ fn constructs_through_a_union_of_constructors() {
                     member: submilli_engine::Member::ConstructSignature(span),
                     args: constructor_args,
                     type_predicate: None,
+                    private_name: None,
                 };
                 ast.record_authored_arguments(span, authored);
                 count += 1;
@@ -218,6 +219,7 @@ fn replace_field_write_markers(ast: &mut TypedAst, name: &str) -> usize {
                 name: name.into(),
                 span: stmt.span,
             },
+            private_name: None,
         };
         replaced += 1;
     }
@@ -465,6 +467,7 @@ fn primitive_property_write_throws_after_evaluating_value() {
                         name: "toString".into(),
                         span: stmt.span,
                     },
+                    private_name: None,
                 };
                 count += 1;
             }
@@ -1798,6 +1801,7 @@ fn field_over_prototype_shadows_base_method_and_accessor() {
                                 name: "m".into(),
                                 span: expr.span,
                             },
+                            private_name: None,
                         };
                         reads += 1;
                     }
@@ -1876,6 +1880,7 @@ fn assign_field_creates_own_property_over_prototype_method() {
                         name: prop.into(),
                         span: stmt.span,
                     },
+                    private_name: None,
                 };
                 replaced += 1;
             }
@@ -2077,6 +2082,7 @@ export function main(): string {
                             name: "m".into(),
                             span: stmt.span,
                         },
+                        private_name: None,
                     };
                 }
             }
@@ -2434,6 +2440,7 @@ export function main(): string {
                             name: "m".into(),
                             span: stmt.span,
                         },
+                        private_name: None,
                     };
                 }
             }
@@ -7016,6 +7023,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                             predicate: None,
                         }],
                         doc: None,
+                        private_name: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -7066,6 +7074,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                             },
                         ],
                         doc: None,
+                        private_name: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -7220,6 +7229,7 @@ fn class_value_markers(
                 member: submilli_engine::Member::ConstructSignature(expr.span),
                 args: constructor_args,
                 type_predicate: None,
+                private_name: None,
             };
             ast.record_authored_arguments(expr.span, authored);
             replaced += 1;
@@ -7920,6 +7930,602 @@ fn a_class_value_typed_other_than_an_object_is_an_internal_failure() {
     .expect_err("a string-typed class value is rejected");
     assert!(
         failure.contains("typed `unknown` or as an interface"),
+        "{failure}"
+    );
+}
+
+/// `source` with each private name of `names` (`#x`) spelled as the engine
+/// front end takes it: a `private` member `pn_x`. [`give_private_names`]
+/// turns the tree back.
+fn spell_private_names(source: &str, names: &[&str]) -> String {
+    let mut source = source.to_string();
+    for name in names {
+        for (from, to) in [
+            (
+                format!("static #{name}"),
+                format!("private static pn_{name}"),
+            ),
+            (format!(".#{name}"), format!(".pn_{name}")),
+            (format!("get #{name}("), format!("private get pn_{name}(")),
+            (format!("set #{name}("), format!("private set pn_{name}(")),
+            (format!("  #{name}("), format!("  private pn_{name}(")),
+            (format!("  #{name}<"), format!("  private pn_{name}<")),
+            (format!("  #{name}:"), format!("  private pn_{name}:")),
+        ] {
+            source = source.replace(&from, &to);
+        }
+    }
+    source
+}
+
+/// The private name `#x` spelled `name`: `pn_x` from [`spell_private_names`],
+/// or `pnb_x`, a subclass's redeclaration a test spells by hand. `None` for
+/// another name.
+fn restored_private_name(name: &str) -> Option<String> {
+    let rest = name
+        .strip_prefix("pn_")
+        .or_else(|| name.strip_prefix("pnb_"))?;
+    Some(format!("#{rest}"))
+}
+
+/// Gives each member and access spelled as [`restored_private_name`] reads
+/// back its private name `#x`, as a front end that takes them writes it. As
+/// the contract asks, the class checks in `runtime_class_fields` leave the
+/// private names out. An access names the class whose body holds it: in these
+/// single-module sources with no nested classes, the last class declared
+/// before it. Returns how many declarations and accesses it changed.
+fn give_private_names(ast: &mut TypedAst) -> (usize, usize) {
+    fn restore_name(name: &mut Ident) -> bool {
+        let Some(private) = restored_private_name(&name.name) else {
+            return false;
+        };
+        name.name = private;
+        true
+    }
+    for shape in ast.runtime_class_fields.values_mut() {
+        if let Type::Object { fields, .. } = shape {
+            fields.retain(|name, _| restored_private_name(name).is_none());
+        }
+    }
+    let mut classes: Vec<(u32, submilli_engine::MangledName)> = ast
+        .types
+        .iter()
+        .filter_map(|decl| match decl {
+            submilli_engine::TypedTypeDecl::Class(class) => {
+                Some((class.name.span.start, class.mangled_name.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    classes.sort();
+    let enclosing_class = |name: &Ident| {
+        classes
+            .iter()
+            .rev()
+            .find(|(start, _)| *start <= name.span.start)
+            .map(|(_, class)| class.clone())
+    };
+    let restore_access =
+        |name: &mut Ident| restore_name(name).then(|| enclosing_class(name)).flatten();
+    let mut declarations = 0;
+    for decl in &mut ast.types {
+        let submilli_engine::TypedTypeDecl::Class(class) = decl else {
+            continue;
+        };
+        for field in &mut class.fields {
+            field.private_name = restore_name(&mut field.name);
+            declarations += usize::from(field.private_name);
+        }
+        for method in &mut class.methods {
+            method.private_name = restore_name(&mut method.name);
+            declarations += usize::from(method.private_name);
+        }
+        for accessor in &mut class.accessors {
+            let (submilli_engine::TypedClassAccessor::Getter {
+                name, private_name, ..
+            }
+            | submilli_engine::TypedClassAccessor::Setter {
+                name, private_name, ..
+            }) = accessor;
+            *private_name = restore_name(name);
+            declarations += usize::from(*private_name);
+        }
+    }
+    let mut accesses = 0;
+    for id in ast.expr_ids().unwrap() {
+        match &mut ast.try_expr_mut(id).unwrap().kind {
+            TypedExprKind::FieldAccess {
+                name, private_name, ..
+            }
+            | TypedExprKind::MethodCall {
+                member: submilli_engine::Member::Named(name),
+                private_name,
+                ..
+            }
+            | TypedExprKind::GenericMethodCall {
+                member: submilli_engine::Member::Named(name),
+                private_name,
+                ..
+            }
+            | TypedExprKind::PostfixUnary {
+                target:
+                    submilli_engine::PostfixTarget::Field {
+                        name, private_name, ..
+                    },
+                ..
+            } => {
+                *private_name = restore_access(name);
+                accesses += usize::from(private_name.is_some());
+            }
+            _ => {}
+        }
+    }
+    for id in ast.stmt_ids().unwrap() {
+        if let TypedStmtKind::AssignField {
+            name, private_name, ..
+        } = &mut ast.try_stmt_mut(id).unwrap().kind
+        {
+            *private_name = restore_access(name);
+            accesses += usize::from(private_name.is_some());
+        }
+    }
+    (declarations, accesses)
+}
+
+#[test]
+fn private_names_are_members_of_their_class_alone() {
+    // The output is Node's for the TypeScript source (tsc 5.9.3 `--strict`,
+    // target ES2022), which prints `main()`'s result.
+    let source = spell_private_names(
+        include_str!("typed_value_sources/private-names.ts"),
+        &[
+            "m",
+            "x",
+            "count",
+            "doubled",
+            "id",
+            "start",
+            "fn",
+            "y",
+            "n",
+            "g",
+            "opt",
+            "def",
+            "rest",
+            "same",
+            "tagged",
+            "taggedRest",
+        ],
+    )
+    .replace("console.log(main());", "");
+    // `Redeclares` redeclares its base's private names, which the engine
+    // front end would take for the base's `private` members under one
+    // spelling; it gets its own (`pnb_`). It is followed by `Calls`.
+    let (before, rest) = source.split_once("class Redeclares").unwrap();
+    let (redeclares, after) = rest.split_once("class Calls").unwrap();
+    let source = format!(
+        "{before}class Redeclares{}class Calls{after}",
+        redeclares.replace("pn_", "pnb_")
+    );
+    assert_eq!(
+        run(&source, |ast| {
+            assert_eq!(give_private_names(ast), (23, 42));
+        }),
+        "110|220|10|11|12|50|25|25|-1|e3|#count,label|#count=7,label=c|#count,label|\
+         {\"#count\":7,\"label\":\"c\"}|{\"#count\":7,\"label\":\"c\"}|\
+         {\"#count\":7,\"label\":\"c\"}|true|7||{}|34||110|{\"#x\":5}|111,5,222|\
+         109,101,102,102,103,4,a105,b103,9,2,3,true5"
+    );
+}
+
+/// The engine front end, with [`give_private_names`] applied to each package
+/// it checks: the tree and the package's declaration.
+struct PrivateNamesFrontEnd;
+
+impl submilli_engine::FrontEnd for PrivateNamesFrontEnd {
+    fn parse_script(&self, source: String, file: FileId) -> Box<dyn submilli_engine::ParsedScript> {
+        submilli_engine::EngineFrontEnd.parse_script(source, file)
+    }
+
+    fn check_package(
+        &self,
+        request: &submilli_engine::PackageRequest<'_>,
+    ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+        let mut checked = submilli_engine::EngineFrontEnd.check_package(request)?;
+        give_private_names(&mut checked.typed_ast);
+        give_declaration_private_names(&mut checked.declaration);
+        Ok(checked)
+    }
+}
+
+/// [`give_private_names`] for a package's declaration: its exported classes
+/// and the hidden ones a subclass elsewhere is laid out from.
+fn give_declaration_private_names(declaration: &mut submilli_engine::PackageDeclaration) {
+    fn restore_keys<T>(
+        map: &mut std::collections::BTreeMap<String, T>,
+        mut flag: impl FnMut(&mut T),
+    ) {
+        *map = std::mem::take(map)
+            .into_iter()
+            .map(|(name, mut value)| match restored_private_name(&name) {
+                Some(private) => {
+                    flag(&mut value);
+                    (private, value)
+                }
+                None => (name, value),
+            })
+            .collect();
+    }
+    let classes = declaration
+        .types
+        .values_mut()
+        .chain(declaration.runtime_types.values_mut());
+    for symbol in classes {
+        let submilli_engine::TypeKind::Class {
+            fields,
+            methods,
+            method_visibility,
+            statics,
+            static_visibility,
+            static_fields,
+            accessors,
+            ..
+        } = &mut symbol.kind
+        else {
+            continue;
+        };
+        restore_keys(fields, |field| field.private_name = true);
+        restore_keys(static_fields, |field| field.private_name = true);
+        restore_keys(methods, |method| method.private_name = true);
+        restore_keys(statics, |method| method.private_name = true);
+        restore_keys(method_visibility, |_| {});
+        restore_keys(static_visibility, |_| {});
+        for accessor in accessors {
+            let (submilli_engine::AccessorSig::Getter {
+                name, private_name, ..
+            }
+            | submilli_engine::AccessorSig::Setter {
+                name, private_name, ..
+            }) = accessor;
+            if let Some(private) = restored_private_name(name) {
+                *name = private;
+                *private_name = true;
+            }
+        }
+    }
+}
+
+/// The package `name` of the single module `source`, compiled through
+/// [`PrivateNamesFrontEnd`].
+fn compile_private_names_package(name: &str, source: &str) -> submilli_engine::CompiledPackage {
+    let modules = [submilli_engine::compile::PackageSourceModule {
+        path: submilli_engine::ModulePath::from("lib"),
+        source,
+    }];
+    let stdlib = submilli_engine::Stdlib::core().package_declarations();
+    let stdlib: Vec<_> = stdlib.iter().collect();
+    let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+    let package_modules = submilli_engine::compile::package_modules(&sources);
+    let runtime = submilli_engine::runtime_declarations();
+    let config = std::collections::BTreeMap::new();
+    submilli_engine::compile::compile_package_request(
+        &PrivateNamesFrontEnd,
+        &submilli_engine::PackageRequest {
+            name,
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &package_modules,
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib,
+            dependencies: &[],
+            transitive: &[],
+            config: Some(&config),
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .expect("compile the package")
+}
+
+/// Runs the script `source` against `package`, with [`give_private_names`]
+/// applied to the script's tree, which must change `expected` declarations
+/// and accesses. The engine front end checks the script against `check_against`,
+/// codegen and the runtime get the package's own declaration. Returns what
+/// `main` gives.
+fn run_with_private_names_package(
+    package: submilli_engine::CompiledPackage,
+    check_against: submilli_engine::PackageDeclaration,
+    source: String,
+    expected: (usize, usize),
+) -> String {
+    std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib: Vec<_> = stdlib.iter().collect();
+            let dependencies = [&check_against];
+            let mut request = submilli_engine::script_request(&stdlib);
+            request.dependencies = &dependencies;
+            let checked = submilli_engine::FrontEnd::parse_script(
+                &submilli_engine::EngineFrontEnd,
+                source.clone(),
+                FileId(0),
+            )
+            .check(&request)
+            .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let mut ast = checked.typed_ast;
+            assert_eq!(give_private_names(&mut ast), expected);
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let all_deps: Vec<_> = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(std::iter::once(&package.declaration))
+                .collect();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                &source,
+                "private-names.ts",
+                FileId(0),
+                &ast,
+                &all_deps,
+            )
+            .unwrap();
+            let cfg = RuntimeConfig::default();
+            let engine = cfg.engine().unwrap();
+            let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+            data.install_type_info(generated.type_info);
+            let mut store = cfg.store_async(&engine, data).unwrap();
+            let mut linker = wasmtime::Linker::new(&engine);
+            let package_module = wasmtime::Module::new(&engine, &package.wasm).unwrap();
+            pollster::block_on(async {
+                submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                submilli_engine::runtime::install_package_modules_async(
+                    &mut linker,
+                    &mut store,
+                    &[submilli_engine::runtime::LinkedPackageModule {
+                        module: &package_module,
+                        declaration: &package.declaration,
+                        type_info: &package.type_info,
+                    }],
+                )
+                .await
+                .unwrap();
+                let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let inst = submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                    .await
+                    .unwrap();
+                submilli_engine::dispatch_main_async(&mut store, &inst)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn private_names_cross_a_package_boundary() {
+    let package = compile_private_names_package(
+        "@test/private",
+        &spell_private_names(
+            r#"
+            /** A base class with private names. */
+            export class Base {
+              #secret: number = 1;
+              static #instances: number = 0;
+              label: string = "base";
+              #m(): number {
+                return 10;
+              }
+              get #twice(): number {
+                return this.#secret * 2;
+              }
+              /** The private members' sum. */
+              reveal(): number {
+                return this.#m() + this.#secret + this.#twice;
+              }
+              /** Adds one to the secret. */
+              bump(): void {
+                this.#secret += 1;
+              }
+            }
+            "#,
+            &["secret", "m", "twice", "instances"],
+        ),
+    );
+
+    let rendered = submilli_engine::packages::render_declarations(&package.declaration);
+    assert!(!rendered.contains('#'), "{rendered}");
+    assert!(rendered.contains("reveal(): number;"), "{rendered}");
+    let d_ts = submilli_engine::packages::render_packages_d_ts(&[&package.declaration], &[]);
+    assert!(d_ts.contains("#private;"), "{d_ts}");
+    assert!(!d_ts.contains("#secret"), "{d_ts}");
+    assert!(d_ts.contains("reveal(): number;"), "{d_ts}");
+
+    // A subclass in another package declares its own `#secret` and `#m`,
+    // which are other members than the base's. A checked read of a `Base`
+    // validates its fields, which leave the private ones out.
+    let source = spell_private_names(
+        r#"
+        import { Base } from "@test/private";
+        class Sub extends Base {
+          #secret: number = 100;
+          #m(): number {
+            return 1000;
+          }
+          mine(): number {
+            return this.#m() + this.#secret;
+          }
+        }
+        function main(): string {
+          const s = new Sub();
+          s.bump();
+          const byKey: Record<string, Base> = { k: s };
+          return [
+            String(s.reveal()),
+            String(s.mine()),
+            Object.keys(s).join(","),
+            JSON.stringify(s),
+            String(byKey["k"].reveal()),
+          ].join("|");
+        }
+        "#,
+        &["secret", "m"],
+    );
+    // Node: `16|1100|label|{"label":"base"}|16`.
+    let checked = package.declaration.clone();
+    assert_eq!(
+        run_with_private_names_package(package, checked, source, (2, 2)),
+        "16|1100|label|{\"label\":\"base\"}|16"
+    );
+}
+
+#[test]
+fn private_names_of_an_unexported_base_cross_a_package_boundary() {
+    // `Hidden` is in the package's runtime types only, which a consumer lays
+    // out `Impl` and its own subclass from.
+    let package = compile_private_names_package(
+        "@test/hidden",
+        &spell_private_names(
+            r#"
+            class Hidden {
+              #secret: number = 3;
+              #m(): number {
+                return 30;
+              }
+              get #twice(): number {
+                return this.#secret * 2;
+              }
+              hidden(): number {
+                return this.#m() + this.#twice;
+              }
+            }
+            /** An exported subclass of an unexported base. */
+            export class Impl extends Hidden {
+              #secret: number = 4;
+              /** Both classes' secrets. */
+              both(): number {
+                return this.hidden() * 100 + this.#secret;
+              }
+            }
+            "#,
+            &["secret", "m", "twice"],
+        ),
+    );
+    let source = spell_private_names(
+        r#"
+        import { Impl } from "@test/hidden";
+        class Sub extends Impl {
+          #secret: number = 5;
+          mine(): number {
+            return this.#secret;
+          }
+        }
+        function main(): string {
+          const s = new Sub();
+          return [String(s.both()), String(s.mine()), Object.keys(s).join(","), JSON.stringify(s)].join("|");
+        }
+        "#,
+        &["secret"],
+    );
+    // The engine front end resolves no class in `runtime_types` (SUB-2597),
+    // so the script is checked against a copy that exports `Hidden` too.
+    let mut checked = package.declaration.clone();
+    let hidden = checked
+        .runtime_types
+        .values()
+        .find(|symbol| symbol.name == "Hidden")
+        .cloned()
+        .unwrap();
+    checked.types.insert("Hidden".into(), hidden);
+    assert!(
+        !package.declaration.types.contains_key("Hidden"),
+        "codegen lays `Hidden` out from the runtime types"
+    );
+    // Node: `3604|5||{}`.
+    assert_eq!(
+        run_with_private_names_package(package, checked, source, (1, 1)),
+        "3604|5||{}"
+    );
+}
+
+/// `source` with its one access `.y` renamed to the private name `#x` of the
+/// class `owner` and the class `A`'s `pn_x` restored to `#x`, which must
+/// fail to compile with `expected`.
+fn misnamed_private_access(source: &str, owner: &str, expected: &str) {
+    let owner = submilli_engine::mangle::package_symbol("main", owner);
+    let failure = codegen_only(source, Vec::new(), move |ast| {
+        give_private_names(ast);
+        let mut renamed = 0;
+        for id in ast.expr_ids().unwrap() {
+            if let TypedExprKind::FieldAccess {
+                name, private_name, ..
+            } = &mut ast.try_expr_mut(id).unwrap().kind
+                && name.name == "y"
+            {
+                name.name = "#x".into();
+                *private_name = Some(owner.clone());
+                renamed += 1;
+            }
+        }
+        assert_eq!(renamed, 1);
+    })
+    .expect_err("a front end's bad access is refused");
+    assert!(failure.contains(expected), "{failure}");
+}
+
+#[test]
+fn a_private_access_the_tree_cannot_resolve_is_an_internal_failure() {
+    // A front end resolves a private name to the class that declares it,
+    // on an instance of that class: anything else is its bug, reported at
+    // compile time. `{receiver}.y` is the access each case misnames.
+    let source = |receiver: &str| {
+        format!(
+            "class A {{ private pn_x: number = 1; read(): number {{ return this.pn_x; }} }}
+             class Other {{ y: number = 2; }}
+             function main(): string {{
+                 const o = {{ y: 3 }};
+                 return String(new A().read() + {receiver}.y);
+             }}"
+        )
+    };
+    misnamed_private_access(
+        &source("new Other()"),
+        "Other",
+        "no class `main#Other` of this module declares the private name `#x`",
+    );
+    misnamed_private_access(
+        &source("new Other()"),
+        "A",
+        "which is no instance of `main#A`",
+    );
+    misnamed_private_access(&source("o"), "A", "which is no class instance");
+}
+
+#[test]
+fn a_member_named_like_a_private_names_key_is_refused() {
+    let source = r##"
+        class A {
+            private pn_x: number = 1;
+            "#x@main#A": number = 2;
+            read(): number { return this.pn_x; }
+        }
+        function main(): string { return String(new A().read()); }
+    "##;
+    let failure = codegen_only(source, Vec::new(), |ast| {
+        assert_eq!(give_private_names(ast), (1, 1));
+    })
+    .expect_err("the string-named member would share the private slot");
+    assert!(
+        failure.contains("has the name a private name's slot or an internal slot is stored under"),
         "{failure}"
     );
 }

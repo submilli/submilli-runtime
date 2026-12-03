@@ -497,8 +497,16 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
                 .for_each(|method| method_types(method, visit));
             for accessor in accessors {
                 match accessor {
-                    AccessorSig::Getter { name: _, ret_ty } => visit(ret_ty),
-                    AccessorSig::Setter { name: _, param } => visit(&param.ty),
+                    AccessorSig::Getter {
+                        name: _,
+                        ret_ty,
+                        private_name: _,
+                    } => visit(ret_ty),
+                    AccessorSig::Setter {
+                        name: _,
+                        param,
+                        private_name: _,
+                    } => visit(&param.ty),
                 }
             }
             constructor.iter().for_each(|param| visit(&param.ty));
@@ -614,6 +622,7 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
         params,
         ret,
         predicate,
+        private_name: _,
         doc: _,
     } = method;
     params.iter().for_each(|param| visit(&param.ty));
@@ -1166,6 +1175,9 @@ pub enum TypeKind {
     /// Privacy is enforced at the access site (module-scoped), not by stripping here.
     /// A built-in class's `private` field named `[[Name]]` is an internal slot,
     /// never part of its TypeScript surface ([`is_internal_slot`]).
+    /// A private name (`#x`) is keyed with its `#`, its signature flagged
+    /// `private_name` ([`crate::TypedClassDecl`] says what it means); it is
+    /// not part of the TypeScript surface either.
     /// Methods are always vtable-dispatched (overrides slot into the inherited index),
     /// so there is no per-class `dispatch` — unlike `Interface`, where the prelude opts
     /// into direct/static dispatch.
@@ -1220,6 +1232,31 @@ pub enum TypeKind {
 }
 
 impl TypeKind {
+    /// Whether a class declares a private name (`#x`, `#m()`, `get #p()`,
+    /// `static #s`).
+    pub fn has_private_names(&self) -> bool {
+        let TypeKind::Class {
+            fields,
+            methods,
+            statics,
+            static_fields,
+            accessors,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        fields
+            .values()
+            .chain(static_fields.values())
+            .any(|field| field.private_name)
+            || methods
+                .values()
+                .chain(statics.values())
+                .any(|method| method.private_name)
+            || accessors.iter().any(AccessorSig::private_name)
+    }
+
     /// Whether an interface declares a call or construct signature.
     pub fn has_signature(&self) -> bool {
         matches!(
@@ -1316,6 +1353,10 @@ pub struct MethodSig {
     /// Guard or assertion predicate (`x is T`, `asserts x is T`, `asserts x`);
     /// `None` for ordinary methods.
     pub predicate: Option<crate::TypePredicate>,
+    /// A class's private method or static (`#m()`, `static #m()`); never
+    /// set on an interface's method. See [`crate::TypedClassDecl`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_name: bool,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -1345,6 +1386,7 @@ impl MethodSig {
             params: signature.params,
             ret: signature.ret,
             predicate: signature.predicate,
+            private_name: self.private_name,
             doc: self.doc.clone(),
         })
     }
@@ -1389,6 +1431,7 @@ impl MethodSig {
             ret: (**ret).clone(),
             predicate: predicate.as_deref().cloned(),
             doc: None,
+            private_name: false,
         })
     }
 
@@ -1455,14 +1498,34 @@ impl MethodSig {
 /// need not match. The setter carries its parameter (name + write type).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AccessorSig {
-    Getter { name: String, ret_ty: Type },
-    Setter { name: String, param: Param },
+    Getter {
+        name: String,
+        ret_ty: Type,
+        /// A private name (`get #x()`). See [`crate::TypedClassDecl`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_name: bool,
+    },
+    Setter {
+        name: String,
+        param: Param,
+        /// A private name (`set #x(v)`). See [`crate::TypedClassDecl`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_name: bool,
+    },
 }
 
 impl AccessorSig {
     pub fn name(&self) -> &str {
         match self {
             AccessorSig::Getter { name, .. } | AccessorSig::Setter { name, .. } => name,
+        }
+    }
+
+    pub fn private_name(&self) -> bool {
+        match self {
+            AccessorSig::Getter { private_name, .. } | AccessorSig::Setter { private_name, .. } => {
+                *private_name
+            }
         }
     }
 }
@@ -1532,6 +1595,10 @@ pub struct FieldSig {
     /// with an accessor.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub abstract_property: bool,
+    /// A private field or static (`#x`, `static #s`), or the property field
+    /// of a private accessor (`get #x()`). See [`crate::TypedClassDecl`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_name: bool,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -1798,6 +1865,7 @@ mod non_finite_artifact_roundtrip {
             over_prototype: false,
             abstract_property: false,
             doc: None,
+            private_name: false,
         };
         let plain_json = serde_json::to_string(&plain).unwrap();
         assert!(
@@ -1841,6 +1909,7 @@ mod field_sig_tests {
             over_prototype: false,
             abstract_property: false,
             doc: None,
+            private_name: false,
         };
         let concrete_json = serde_json::to_string(&concrete).unwrap();
         assert!(
@@ -1881,6 +1950,7 @@ mod field_sig_tests {
             over_prototype: false,
             abstract_property: false,
             doc: None,
+            private_name: false,
         };
         let public = FieldSig {
             visibility: Visibility::Public,

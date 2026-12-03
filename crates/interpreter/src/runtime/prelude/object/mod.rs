@@ -1939,6 +1939,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::String,
                             predicate: None,
                             doc: doc("/** Returns `\"[object Object]\"`. */"),
+                            private_name: false,
                         },
                     ),
                     (
@@ -1952,6 +1953,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Returns the JSON representation of this object — `\"{\"` + `\"key\":value-json` pairs joined with `\",\"` + `\"}\"`. Field iteration order matches the type's struct layout. */",
                             ),
+                            private_name: false,
                         },
                     ),
                 ]),
@@ -1987,6 +1989,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Returns the object's field names in canonical sorted order (the same order JSON output uses).\n * An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -2000,6 +2003,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`.\n * A string or array lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -2016,17 +2020,20 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them.\n * A string or array lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     ("assign".into(), MethodSig { overloads: Vec::new(),
                         optional: false, generics: crate::GenericParameters::unconstrained(vec!["T".into()]), params: assign_params(),
                         ret: Type::TypeVar("T".into()), predicate: None,
                         doc: doc("/** Copies own enumerable values from sources to the original target, in source order. Nullish sources are ignored. */"),
+                        private_name: false,
                     }),
                     ("groupBy".into(), MethodSig { overloads: Vec::new(),
                         optional: false, generics: crate::GenericParameters::unconstrained(vec!["K".into(), "T".into()]), params: group_by_params(),
                         ret: group_by_output(), predicate: None,
                         doc: doc("/** Groups iterable elements by the callback's property key. The callback receives the element and its index; missing groups read as undefined. */"),
+                        private_name: false,
                     }),
                     (
                         "fromEntries".to_string(),
@@ -2039,6 +2046,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Creates a string-keyed object from entry pairs. Later entries replace earlier values with the same key. Numeric keys are converted to strings. Object.keys preserves entry insertion order; JSON output uses canonical key order. */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -2055,6 +2063,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Returns `true` when `obj` has a field named `key`: an omitted optional field answers `false`, one holding `undefined` answers `true`. Non-object values have no fields; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to test.\n * @param key The field name.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -2071,6 +2080,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * SameValue comparison: like `===` but `Object.is(NaN, NaN)` is `true` and `Object.is(0, -0)` is `false`.\n * Two objects or arrays are the same value only when they are one object, while `===` compares them by structure.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                 ]),

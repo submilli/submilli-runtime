@@ -254,6 +254,7 @@ pub fn emit_statement(
             receiver,
             name,
             value,
+            private_name: _,
         } => {
             emit_assign_field(emitter, ctx, *receiver, name, *value)?;
         }

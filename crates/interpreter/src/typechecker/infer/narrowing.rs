@@ -2271,6 +2271,7 @@ mod tests {
                 ret: Type::Boolean,
                 predicate: None,
                 doc: None,
+                private_name: false,
             }),
             BTreeMap::new(),
         );

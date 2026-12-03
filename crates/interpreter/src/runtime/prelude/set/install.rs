@@ -320,6 +320,7 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         ret,
         predicate: None,
         doc: crate::runtime::prelude::declaration::doc(doc),
+        private_name: false,
     }
 }
 
@@ -530,6 +531,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             over_prototype: false,
                             abstract_property: false,
                             doc: None,
+                            private_name: false,
                         },
                     ),
                     (
@@ -543,6 +545,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             over_prototype: false,
                             abstract_property: false,
                             doc: doc("/** The number of elements currently in the set. */"),
+                            private_name: false,
                         },
                     ),
                 ]),
@@ -552,6 +555,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 accessors: vec![crate::AccessorSig::Getter {
                     name: "size".to_string(),
                     ret_ty: Type::Number,
+                    private_name: false,
                 }],
                 constructor: vec![values_param],
                 constructor_visibility: Visibility::Public,

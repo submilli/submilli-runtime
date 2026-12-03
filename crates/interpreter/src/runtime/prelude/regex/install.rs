@@ -528,6 +528,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         over_prototype: false,
         abstract_property: false,
         doc: doc(doc_text),
+        private_name: false,
     };
     let mut fields = BTreeMap::from([
         (
@@ -570,11 +571,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         .map(|(name, field)| AccessorSig::Getter {
             name: name.clone(),
             ret_ty: field.ty.clone(),
+            private_name: false,
         })
         .collect();
     accessors.push(AccessorSig::Setter {
         name: "lastIndex".to_string(),
         param: Param::new("value", Type::Number),
+        private_name: false,
     });
     let method = |params: Vec<Param>, ret: Type, doc_text: &'static str| MethodSig {
         overloads: Vec::new(),
@@ -584,6 +587,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         ret,
         predicate: None,
         doc: doc(doc_text),
+        private_name: false,
     };
     defs.types.insert(
         "RegExp".to_string(),
@@ -683,6 +687,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/**\n * Returns `string` with every character that has a meaning in a pattern escaped, so `new RegExp(RegExp.escape(s))` matches `s` literally.\n * @param string The text to escape.\n */",
                         ),
+                        private_name: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -695,6 +700,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/** Compile a pattern as `new RegExp` does. Returns an existing regex unchanged when flags are omitted or undefined. */",
                         ),
+                        private_name: false,
                     }),
                 construct: Some(MethodSig { overloads: Vec::new(),
                         optional: false,
@@ -705,6 +711,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/**\n * Construct a fresh `RegExp` from a pattern string or an existing regex. Throws SyntaxError on an invalid pattern or flags.\n * @param source The JS regex pattern (without delimiters), or a regex to copy.\n * @param flags Any subset of `gimsuy`; omitted or undefined flags inherit from a regex source, otherwise default to an empty string.\n */",
                         ),
+                        private_name: false,
                     }),
                 dispatch: Dispatch::Static,
                 doc: doc(
