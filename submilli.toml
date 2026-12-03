@@ -62,6 +62,13 @@ keywords = ["google", "sheets", "spreadsheets", "tables", "agents", "api"]
 path = "packages/google-sheets"
 
 [[package]]
+name = "@submilli/google-slides"
+version = "0.1.0"
+description = "Google Slides API v1 client with typed presentation and slide models, text and speaker-notes extraction, placeholder replacement, slide duplication/deletion, and typed batch updates."
+keywords = ["google", "slides", "presentations", "decks", "speaker-notes", "api"]
+path = "packages/google-slides"
+
+[[package]]
 name = "@submilli/notion"
 version = "0.1.0"
 description = "Native Notion client for agent discovery, enhanced Markdown, pages, data sources, views, comments, blocks, and file uploads."

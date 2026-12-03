@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "a6e378c9e2145b0ddd07ef9c82a9fca421caacdf49180a5ac43ef4b39122106d"
+  contentHash: "dff52df8b3e5c958da339e6af422070214a990c51e362588442b93100d14ca20"
   confirmedAt: "2026-10-05T13:07:41.890Z"
 ---
 
@@ -35,6 +35,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/google-docs`](#submilligoogle-docs) | Google Docs full typed document components, typed batch updates with automatic field masks, structured block writers, and Markdown/text/table/range helpers. | `GOOGLE_ACCESS_TOKEN` | `docs.googleapis.com` |
 | [`@submilli/google-drive`](#submilligoogle-drive) | Google Drive files and folders in My Drive and Shared Drives: search, read, download, upload, organize, and share. | `GOOGLE_ACCESS_TOKEN` | `www.googleapis.com` |
 | [`@submilli/google-sheets`](#submilligoogle-sheets) | Google Sheets typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers. | `GOOGLE_ACCESS_TOKEN` | `sheets.googleapis.com` |
+| [`@submilli/google-slides`](#submilligoogle-slides) | Google Slides presentations, pages, thumbnails, text and speaker-notes extraction, placeholder replacement, slide duplication and deletion, and typed batch updates. | `GOOGLE_ACCESS_TOKEN` | `slides.googleapis.com` |
 | [`@submilli/jina`](#submillijina) | Web pages and search results as Markdown or structured data, through Jina Reader and Search. | `JINA_API_KEY` | `r.jina.ai`, `s.jina.ai` |
 | [`@submilli/linear`](#submillilinear) | Linear issues, comments, teams, projects, users, and agent sessions, through Linear's GraphQL API. | `LINEAR_API_KEY` | `api.linear.app` |
 | [`@submilli/notion`](#submillinotion) | Notion search, pages as enhanced Markdown, databases, data sources, views, comments, users, blocks, and file uploads. | `NOTION_ACCESS_TOKEN` | `api.notion.com` |
@@ -337,6 +338,26 @@ submilli install submilli/submilli-runtime @submilli/google-sheets
 submilli blueprint add-package @submilli/google-sheets --no-capabilities
 submilli blueprint capability list @submilli/google-sheets
 submilli blueprint capability add submilli/google-sheets.getValues
+```
+
+## @submilli/google-slides
+
+Google Slides presentations, pages, thumbnails, text and speaker-notes extraction, placeholder replacement, slide duplication and deletion, and typed batch updates.
+
+| | |
+| --- | --- |
+| Secret | `GOOGLE_ACCESS_TOKEN` |
+| Credential | A Google OAuth access token with a Google Slides scope (`presentations` covers every operation; `presentations.readonly` covers reads). The Package doesn't refresh it |
+| Without the secret | Throws `SlidesError` with code `missing_token` |
+| HTTP | `slides.googleapis.com`: GET, POST |
+| Filesystem | None |
+| Readme | [`packages/google-slides/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/google-slides/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/google-slides
+submilli blueprint add-package @submilli/google-slides --no-capabilities
+submilli blueprint capability list @submilli/google-slides
+submilli blueprint capability add submilli/google-slides.getPresentation
 ```
 
 ## @submilli/jina
