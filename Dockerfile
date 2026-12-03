@@ -165,7 +165,10 @@ COPY --from=runtime /usr/local/bin/ /usr/local/bin/
 # elsewhere hides these; move state with the per-path settings instead.
 COPY dist/packages/ /var/lib/submilli/packages/
 
+# Render is Submilli's own service, not a customer installation. Keep its
+# usage count off even if a future build carries the project key.
 ENV SUBMILLI_HOME=/var/lib/submilli \
+    SUBMILLI_USAGE=0 \
     HOST=0.0.0.0 \
     TZ=Etc/UTC \
     SSL_CERT_DIR=/etc/ssl/certs

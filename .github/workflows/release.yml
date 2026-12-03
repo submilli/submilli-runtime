@@ -92,6 +92,9 @@ jobs:
 
       - name: Build
         shell: bash
+        env:
+          # Unset outside release automation, so source and ordinary CI builds keep usage off.
+          SUBMILLI_USAGE_KEY: ${{ vars.SUBMILLI_USAGE_KEY }}
         run: |
           if [ "${{ matrix.zig }}" = "true" ]; then
             cargo zigbuild --locked --release --target ${{ matrix.target }} \
