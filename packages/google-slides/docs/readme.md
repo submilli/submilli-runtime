@@ -32,15 +32,22 @@ updates.
 - delete a slide with `deleteSlide`
 <!-- submilli:endif -->
 <!-- submilli:if capability="submilli/google-slides.batchUpdate" -->
-- run atomic typed `SlideUpdate` mutations (including the `raw` Slides API v1 escape hatch) with `batchUpdate`
+- run atomic typed `SlideUpdate` mutations with `batchUpdate`
 <!-- submilli:endif -->
 
-Every operation accepts either a raw `presentationId` (same as Google Drive
-`file.id` from `@submilli/google-drive`) or a
+Every presentation-scoped operation accepts either a raw `presentationId` (same
+as Google Drive `file.id` from `@submilli/google-drive`) or a
 `docs.google.com/presentation/d/<id>/...` URL. Dimensions use plain numbers in
 points (`*Pt`), and colors accept CSS hex strings such as `"#1a73e8"` (or `null`
 in style patches to clear). Copying presentations, sharing, and file-level
 comments belong in `@submilli/google-drive`.
+
+<!-- submilli:if any="submilli/google-slides.getPresentation submilli/google-slides.getPage submilli/google-slides.getThumbnail submilli/google-slides.extractText" -->
+
+`getPresentation`, `getPage`, `getThumbnail`, and `extractText` return `null` on
+HTTP 404 (when the presentation or page does not exist) instead of throwing.
+
+<!-- submilli:endif -->
 
 <!-- submilli:if any="submilli/google-slides.getPresentation submilli/google-slides.createPresentation" -->
 
@@ -48,24 +55,30 @@ Use the pure in-memory helpers on any `Presentation`:
 - `extractPresentationText(presentation)` for structured per-slide text, tables, and speaker notes
 - `toMarkdown(presentation)` for a readable Markdown summary of the deck
 - `getSlide(presentation, indexOrObjectId)` to select a slide by zero-based index or `objectId`
-- `getSpeakerNotes(slide)` to read a slide's `speakerNotesObjectId` and notes text
-- `findText(presentation, query)` to locate exact UTF-16 text spans inside shapes or speaker notes
+- `findText(presentation, query)` to locate exact UTF-16 text spans inside shapes, tables, or speaker notes
+
+<!-- submilli:endif -->
+<!-- submilli:if any="submilli/google-slides.getPresentation submilli/google-slides.createPresentation submilli/google-slides.getPage" -->
+
+Use `getSpeakerNotes(slide)` on any slide `Page` to read its `speakerNotesObjectId` and speaker notes text.
 
 <!-- submilli:endif -->
 
 <!-- submilli:if capability="submilli/google-slides.batchUpdate" -->
 
 In `batchUpdate`, style patches derive Google's `fields` mask automatically from
-the properties you supply. Use `{ kind: "raw", requestType, payloadJson }` when
-a Slides API v1 request type is not yet covered by a dedicated `SlideUpdate`
-variant; `requestType` is still checked against `requestTypes` in policy rules.
-Pass `requiredRevisionId: presentation.revisionId` for optimistic concurrency
-control.
+the properties you supply. Image updates (`createImage`, `replaceImage`,
+`replaceAllShapesWithImage`) check their normalized target hosts via
+`imageHosts`. Pass `requiredRevisionId: presentation.revisionId` for optimistic
+concurrency control.
 
 <!-- submilli:endif -->
 
 Credentials are supplied internally; never request, accept, or pass an access
-token in package calls. Failures throw `SlidesError`.
+token in package calls. API and validation failures throw `SlidesError`. A
+`PermissionDeniedError` means the operation is forbidden by policy rather than
+mis-called; do not retry a denied call with different arguments unless you have
+a permitted target.
 
 <!-- submilli:if any="submilli/google-slides.createPresentation submilli/google-slides.replaceAllText submilli/google-slides.updateSpeakerNotes submilli/google-slides.duplicateSlide submilli/google-slides.deleteSlide submilli/google-slides.batchUpdate" -->
 

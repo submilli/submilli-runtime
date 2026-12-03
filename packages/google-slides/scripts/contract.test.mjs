@@ -453,8 +453,11 @@ test('updateSpeakerNotes handles non-empty, empty-initial, clear-to-empty, and n
     assert.throws(() => slides.updateSpeakerNotes('deck1', 'slide_no_notes', 'hi'), (e) => e.code === 'speaker_notes_not_found');
 });
 
-test('duplicateSlide and deleteSlide enforce checks and decode responses', () => {
+test('duplicateSlide and deleteSlide verify target is a SLIDE, enforce checks, and decode responses', () => {
     reset();
+    on('GET', 'presentations/deck1/pages/slide_1', reply(200, { objectId: 'slide_1', pageType: 'SLIDE', pageElements: [] }));
+    on('GET', 'presentations/deck1/pages/slide_copy_1', reply(200, { objectId: 'slide_copy_1', pageType: 'SLIDE', pageElements: [] }));
+    on('GET', 'presentations/deck1/pages/layout_1', reply(200, { objectId: 'layout_1', pageType: 'LAYOUT', pageElements: [] }));
     on('POST', 'presentations/deck1:batchUpdate', (sent) => {
         if (sent.body.requests[0].duplicateObject) {
             return reply(200, {
@@ -480,11 +483,13 @@ test('duplicateSlide and deleteSlide enforce checks and decode responses', () =>
         capability: 'submilli/google-slides.duplicateSlide',
         context: { presentationId: 'deck1', slideObjectId: 'slide_1' },
     });
-    assert.deepEqual(requests[0].body, {
+    const postDup = requests.find((r) => r.method === 'POST');
+    assert.deepEqual(postDup.body, {
         requests: [{ duplicateObject: { objectId: 'slide_1', objectIds: { slide_1: 'slide_copy_1' } } }],
         writeControl: { requiredRevisionId: 'r-0' },
     });
 
+    requests = [];
     const del = slides.deleteSlide('deck1', 'slide_copy_1');
     assert.equal(del.deletedSlideObjectId, 'slide_copy_1');
     assert.equal(del.revisionId, 'r-del');
@@ -492,12 +497,21 @@ test('duplicateSlide and deleteSlide enforce checks and decode responses', () =>
         capability: 'submilli/google-slides.deleteSlide',
         context: { presentationId: 'deck1', slideObjectId: 'slide_copy_1' },
     });
-    assert.deepEqual(requests[1].body, {
+    const postDel = requests.find((r) => r.method === 'POST');
+    assert.deepEqual(postDel.body, {
         requests: [{ deleteObject: { objectId: 'slide_copy_1' } }],
     });
+
+    // Reject missing slide (404) and non-slide page (LAYOUT) without sending POST
+    requests = [];
+    assert.throws(() => slides.duplicateSlide('deck1', 'missing_slide'), (e) => e.code === 'not_found' && e.status === 404);
+    assert.throws(() => slides.duplicateSlide('deck1', 'layout_1'), (e) => e.code === 'not_a_slide' && e.status === 0);
+    assert.throws(() => slides.deleteSlide('deck1', 'missing_slide'), (e) => e.code === 'not_found' && e.status === 404);
+    assert.throws(() => slides.deleteSlide('deck1', 'layout_1'), (e) => e.code === 'not_a_slide' && e.status === 0);
+    assert.equal(requests.filter((r) => r.method === 'POST').length, 0);
 });
 
-test('batchUpdate encodes all SlideUpdate variants, auto field masks, null clearing, raw escape hatch, and capability requestTypes', () => {
+test('batchUpdate encodes all SlideUpdate variants, auto field masks, null clearing, requestTypes, and imageHosts', () => {
     reset();
     const updates = [
         { kind: 'createSlide', objectId: 's_new', insertionIndex: 1, predefinedLayout: 'TITLE_AND_BODY' },
@@ -507,8 +521,8 @@ test('batchUpdate encodes all SlideUpdate variants, auto field masks, null clear
         { kind: 'createParagraphBullets', objectId: 'box_1', bulletPreset: 'BULLET_CHECKBOX', textRange: { type: 'ALL' } },
         { kind: 'deleteParagraphBullets', objectId: 'box_1', textRange: { type: 'ALL' } },
         { kind: 'deleteText', objectId: 'box_1', textRange: { type: 'FROM_START_INDEX', startIndex: 2 } },
-        { kind: 'createImage', pageObjectId: 's_new', url: 'https://example.com/a.png', size: { widthPt: 100, heightPt: 100 } },
-        { kind: 'replaceAllShapesWithImage', imageUrl: 'https://example.com/b.png', containsText: '{{logo}}', imageReplaceMethod: 'CENTER_INSIDE' },
+        { kind: 'createImage', pageObjectId: 's_new', url: 'https://Example.COM/a.png', size: { widthPt: 100, heightPt: 100 } },
+        { kind: 'replaceAllShapesWithImage', imageUrl: 'https://CDN.Example.org/b.png', containsText: '{{logo}}', imageReplaceMethod: 'CENTER_INSIDE' },
         { kind: 'replaceImage', imageObjectId: 'img_1', url: 'https://example.com/c.png', imageReplaceMethod: 'CENTER_CROP' },
         { kind: 'createTable', objectId: 'tbl_new', pageObjectId: 's_new', rows: 2, columns: 3 },
         { kind: 'insertTableRows', tableObjectId: 'tbl_new', cellLocation: { rowIndex: 0, columnIndex: 0 }, insertBelow: true, number: 2 },
@@ -519,7 +533,6 @@ test('batchUpdate encodes all SlideUpdate variants, auto field masks, null clear
         { kind: 'updateSlideProperties', objectId: 's_new', isSkipped: true },
         { kind: 'updateSlidesPosition', slideObjectIds: ['s_new'], insertionIndex: 0 },
         { kind: 'duplicateObject', objectId: 's_new' },
-        { kind: 'raw', requestType: 'refreshSheetsChart', payloadJson: JSON.stringify({ objectId: 'chart_1' }) },
     ];
     on('POST', 'presentations/deck1:batchUpdate', reply(200, {
         presentationId: 'deck1',
@@ -534,7 +547,6 @@ test('batchUpdate encodes all SlideUpdate variants, auto field masks, null clear
             { createTable: { objectId: 'tbl_new' } },
             {}, {}, {}, {}, {}, {}, {},
             { duplicateObject: { objectId: 's_dup' } },
-            { customUnknownReply: { ok: true } },
         ],
     }));
 
@@ -544,19 +556,27 @@ test('batchUpdate encodes all SlideUpdate variants, auto field masks, null clear
     assert.equal(res.replies[0].kind, 'createSlide');
     assert.equal(res.replies[8].kind, 'replaceAllShapesWithImage');
     assert.equal(res.replies[8].occurrencesChanged, 2);
-    assert.equal(res.replies[19].kind, 'unknown');
 
     assert.equal(checks[0].capability, 'submilli/google-slides.batchUpdate');
     assert.equal(checks[0].context.presentationId, 'deck1');
     assert.equal(checks[0].context.requestCount, updates.length);
-    assert.ok(checks[0].context.requestTypes.includes('refreshSheetsChart'), 'raw requestType surfaced in capability check');
+    assert.deepEqual(checks[0].context.imageHosts, ['cdn.example.org', 'example.com']);
     assert.ok(checks[0].context.requestTypes.includes('updateTextStyle'));
 
     const sent = requests[0].body.requests;
     assert.equal(sent[3].updateTextStyle.fields, 'bold,fontSize,foregroundColor,link');
     assert.equal('link' in sent[3].updateTextStyle.style, false, 'null link omitted from body while present in fields mask');
     assert.equal(sent[16].updateSlideProperties.fields, 'isSkipped');
-    assert.deepEqual(sent[19], { refreshSheetsChart: { objectId: 'chart_1' } });
+
+    // Non-image batchUpdate emits empty imageHosts: []
+    reset();
+    on('POST', 'presentations/deck1:batchUpdate', reply(200, {
+        presentationId: 'deck1',
+        writeControl: { requiredRevisionId: 'r-text' },
+        replies: [{}],
+    }));
+    slides.batchUpdate('deck1', [{ kind: 'updateSlideProperties', objectId: 's_new', isSkipped: false }]);
+    assert.deepEqual(checks[0].context.imageHosts, []);
 });
 
 test('error decoding and permission denials stop before HTTP calls', () => {

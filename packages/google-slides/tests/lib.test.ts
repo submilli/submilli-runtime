@@ -351,26 +351,6 @@ function main(): void {
         batchUpdate("deck1", bad);
     }) === "invalid_input", "zero table rows rejected");
     assert(failure(() => {
-        const bad: SlideUpdate[] = [{ kind: "raw", requestType: "123-bad!", payloadJson: "{}" }];
-        batchUpdate("deck1", bad);
-    }) === "invalid_input", "invalid raw requestType rejected");
-    assert(failure(() => {
-        const bad: SlideUpdate[] = [{ kind: "raw", requestType: "delete_object", payloadJson: "{}" }];
-        batchUpdate("deck1", bad);
-    }) === "invalid_input", "snake_case raw requestType rejected");
-    assert(failure(() => {
-        const bad: SlideUpdate[] = [{ kind: "raw", requestType: "DeleteObject", payloadJson: "{}" }];
-        batchUpdate("deck1", bad);
-    }) === "invalid_input", "PascalCase raw requestType rejected");
-    assert(failure(() => {
-        const bad: SlideUpdate[] = [{ kind: "raw", requestType: "refreshSheetsChart", payloadJson: "not-json" }];
-        batchUpdate("deck1", bad);
-    }) === "invalid_input", "invalid raw payloadJson rejected");
-    assert(failure(() => {
-        const bad: SlideUpdate[] = [{ kind: "raw", requestType: "refreshSheetsChart", payloadJson: "[]" }];
-        batchUpdate("deck1", bad);
-    }) === "invalid_input", "non-object raw payloadJson rejected");
-    assert(failure(() => {
         const bad: SlideUpdate[] = [{ kind: "updatePageElementAltText", objectId: "img1" }];
         batchUpdate("deck1", bad);
     }) === "invalid_input", "updatePageElementAltText without title or description rejected");

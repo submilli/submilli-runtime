@@ -1,8 +1,10 @@
 namespace: submilli
 provides:
 - name: submilli/google-slides.batchUpdate
-  description: Apply an atomic batch of strongly-typed `SlideUpdate` mutations (including the `raw` escape hatch for any Slides API v1 request) to a presentation. Style patches automatically compute Google's `fields` mask; pass `null` on a clearable property to reset it.
+  description: Apply an atomic batch of strongly-typed `SlideUpdate` mutations to a presentation. Style patches automatically compute Google's `fields` mask; pass `null` on a clearable property to reset it. Image requests (`createImage`, `replaceImage`, `replaceAllShapesWithImage`) surface their normalized target hosts in `imageHosts` for Blueprint filtering.
   fields:
+    imageHosts:
+      type: string[]
     presentationId:
       type: string
     requestCount:

@@ -32,7 +32,7 @@ permissions:
       filter: presentationId == "allowedDeck123" and slideObjectId == "slide_2"
       action: allow
     - capability: submilli/google-slides.batchUpdate
-      filter: presentationId == "allowedDeck123" and requestCount <= 5 and not (requestTypes contains "deleteObject")
+      filter: presentationId == "allowedDeck123" and requestCount <= 5 and not (requestTypes contains "deleteObject") and not (imageHosts contains "evil.example")
       action: allow
   # Deliberate sentinel: allowed calls must reach `secrets.get`, which is denied
   # here so no token is read and no network request is attempted.

@@ -532,18 +532,6 @@ export interface UpdateSlidePropertiesUpdate {
     isSkipped: boolean;
 }
 
-/**
- * Typed escape hatch for any Google Slides API v1 `batchUpdate` request type not covered
- * by a dedicated `SlideUpdate` variant. `requestType` is surfaced in the capability check's
- * `requestTypes` field so Blueprint policies can restrict allowed operations.
- */
-export interface RawSlideUpdate {
-    kind: "raw";
-    requestType: string;
-    /** JSON-encoded object body for the Slides API v1 request (e.g. `JSON.stringify({ objectId: "chart_1" })`). */
-    payloadJson: string;
-}
-
 export type SlideUpdate =
     | ReplaceAllTextUpdate
     | InsertTextUpdate
@@ -565,8 +553,7 @@ export type SlideUpdate =
     | DeleteTableRowUpdate
     | DeleteTableColumnUpdate
     | UpdatePageElementAltTextUpdate
-    | UpdateSlidePropertiesUpdate
-    | RawSlideUpdate;
+    | UpdateSlidePropertiesUpdate;
 
 export interface BatchUpdateOptions {
     requiredRevisionId?: string;

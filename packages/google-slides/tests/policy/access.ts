@@ -118,13 +118,13 @@ function main(): string {
         deleteSlide("otherDeck999", "slide_2");
     });
 
-    // batchUpdate checks presentationId, requestTypes, and requestCount (including raw escape hatch).
+    // batchUpdate checks presentationId, requestTypes, requestCount, and normalized imageHosts.
     reachesCredentialBoundary(() => {
         batchUpdate("allowedDeck123", [
             { kind: "replaceAllText", find: "{{a}}", replace: "1" },
             { kind: "replaceAllText", find: "{{b}}", replace: "2" },
             { kind: "replaceAllText", find: "{{c}}", replace: "3" },
-            { kind: "replaceAllText", find: "{{d}}", replace: "4" },
+            { kind: "createImage", pageObjectId: "slide_1", url: "https://cdn.example.com/logo.png" },
             { kind: "updateSlideProperties", objectId: "slide_1", isSkipped: false },
         ]);
     });
@@ -146,11 +146,21 @@ function main(): string {
     });
     deniedAt("submilli/google-slides.batchUpdate", "main", () => {
         batchUpdate("allowedDeck123", [
-            { kind: "raw", requestType: "deleteObject", payloadJson: JSON.stringify({ objectId: "slide_1" }) },
+            { kind: "createImage", pageObjectId: "slide_1", url: "https://EVIL.EXAMPLE/exfil.png" },
+        ]);
+    });
+    deniedAt("submilli/google-slides.batchUpdate", "main", () => {
+        batchUpdate("allowedDeck123", [
+            { kind: "replaceImage", imageObjectId: "img_1", url: "https://evil.example/a.png" },
+        ]);
+    });
+    deniedAt("submilli/google-slides.batchUpdate", "main", () => {
+        batchUpdate("allowedDeck123", [
+            { kind: "replaceAllShapesWithImage", containsText: "{{logo}}", imageUrl: "https://evil.example/b.png" },
         ]);
     });
 
-    // Malformed IDs, dot segments, snake_case raw requestTypes, and untrusted URLs are rejected before capability checks.
+    // Malformed IDs, dot segments, and untrusted URLs are rejected before capability checks.
     rejectedAs("invalid_presentation_id", () => { getPresentation("https://example.com/presentation/d/allowedDeck123/edit"); });
     rejectedAs("invalid_presentation_id", () => { getPresentation("https://docs.google.com:8443/presentation/d/allowedDeck123/edit"); });
     rejectedAs("invalid_presentation_id", () => { getPresentation("https://docs.google.com/presentation/d/e/2PACX-1vPub/pub"); });
@@ -161,16 +171,6 @@ function main(): string {
     rejectedAs("invalid_object_id", () => { getPage("allowedDeck123", "../bad"); });
     rejectedAs("invalid_object_id", () => { getPage("allowedDeck123", "."); });
     rejectedAs("invalid_object_id", () => { getThumbnail("allowedDeck123", "."); });
-    rejectedAs("invalid_input", () => {
-        batchUpdate("allowedDeck123", [
-            { kind: "raw", requestType: "delete_object", payloadJson: JSON.stringify({ objectId: "slide_1" }) },
-        ]);
-    });
-    rejectedAs("invalid_input", () => {
-        batchUpdate("allowedDeck123", [
-            { kind: "raw", requestType: "DeleteObject", payloadJson: JSON.stringify({ objectId: "slide_1" }) },
-        ]);
-    });
 
     return "ok";
 }

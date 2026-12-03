@@ -3,7 +3,7 @@
 // - Reads: `getPresentation`, `getPage`, `getThumbnail`, `extractText`
 // - Writes: `createPresentation`, `replaceAllText`, `updateSpeakerNotes`,
 //   `duplicateSlide`, `deleteSlide`, and typed `batchUpdate` (with automatic
-//   field masks and a `raw` escape hatch surfaced in `requestTypes`)
+//   field masks and `imageHosts` / `requestTypes` policy fields)
 // - Pure in-memory helpers: `extractPresentationText`, `toMarkdown`, `getSlide`,
 //   `getSpeakerNotes`, `findText`
 
@@ -94,7 +94,6 @@ export type {
     Placeholder,
     PredefinedLayout,
     Presentation,
-    RawSlideUpdate,
     ReplaceAllShapesWithImageUpdate,
     ReplaceAllTextOptions,
     ReplaceAllTextResult,
@@ -313,10 +312,7 @@ export function updateSpeakerNotes(
         slideObjectId: cleanSlideId,
     });
 
-    const slide = fetchPage(presentationId, cleanSlideId);
-    if (slide === null) {
-        throw new SlidesError("not_found", "Slide not found: " + cleanSlideId, 404);
-    }
+    const slide = requireSlidePage(presentationId, cleanSlideId);
     const existing = getSpeakerNotes(slide);
     const notesId = existing.speakerNotesObjectId;
     if (notesId === undefined || notesId.length === 0) {
@@ -404,6 +400,7 @@ export function duplicateSlide(
         presentationId: presentationId,
         slideObjectId: cleanSlideId,
     });
+    requireSlidePage(presentationId, cleanSlideId);
     const res = postBatchUpdate(presentationId, [request], requiredRevisionId);
     const first = res.replies.length > 0 ? res.replies[0] : undefined;
     if (first === undefined || first.kind !== "duplicateObject" || first.objectId.length === 0) {
@@ -437,6 +434,7 @@ export function deleteSlide(
         presentationId: presentationId,
         slideObjectId: cleanSlideId,
     });
+    requireSlidePage(presentationId, cleanSlideId);
     const res = postBatchUpdate(presentationId, [{ deleteObject: { objectId: cleanSlideId } }], requiredRevisionId);
     return {
         presentationId: res.presentationId || presentationId,
@@ -446,14 +444,15 @@ export function deleteSlide(
 }
 
 /**
- * Apply an atomic batch of strongly-typed `SlideUpdate` mutations (including the `raw` escape hatch
- * for any Slides API v1 request) to a presentation.
+ * Apply an atomic batch of strongly-typed `SlideUpdate` mutations to a presentation.
  * Style patches automatically compute Google's `fields` mask; pass `null` on a clearable property to reset it.
+ * Image requests (`createImage`, `replaceImage`, `replaceAllShapesWithImage`) surface their normalized
+ * target hosts in `imageHosts` for Blueprint filtering.
  * @param presentationRef Presentation ID or Google Slides URL.
  * @param updates Non-empty array of typed `SlideUpdate` mutations.
  * @param options Optional `requiredRevisionId` for optimistic concurrency control.
  * @returns The updated `revisionId` and one typed `UpdateReply` per request sent.
- * @capability submilli/google-slides.batchUpdate { presentationId: string, requestTypes: string[], requestCount: number }
+ * @capability submilli/google-slides.batchUpdate { presentationId: string, requestTypes: string[], requestCount: number, imageHosts: string[] }
  */
 export function batchUpdate(
     presentationRef: string,
@@ -673,11 +672,6 @@ export function batchUpdate(
                 snapped.push({ kind: "updateSlideProperties", objectId: objectId ?? "", isSkipped: isSkipped });
                 break;
             }
-            case "raw": {
-                const { requestType, payloadJson } = u;
-                snapped.push({ kind: "raw", requestType: requestType, payloadJson: payloadJson });
-                break;
-            }
         }
     }
     const encoded = encodeUpdateList(snapped);
@@ -685,6 +679,7 @@ export function batchUpdate(
         presentationId: presentationId,
         requestTypes: encoded.requestTypes,
         requestCount: encoded.requests.length,
+        imageHosts: encoded.imageHosts,
     });
     return postBatchUpdate(presentationId, encoded.requests, requiredRevisionId);
 }
@@ -692,6 +687,21 @@ export function batchUpdate(
 // ---------------------------------------------------------------------------
 // Internal HTTP & batch helpers
 // ---------------------------------------------------------------------------
+
+function requireSlidePage(presentationId: string, slideObjectId: string): Page {
+    const page = fetchPage(presentationId, slideObjectId);
+    if (page === null) {
+        throw new SlidesError("not_found", "Slide not found: " + slideObjectId, 404);
+    }
+    if (page.pageType !== "SLIDE") {
+        throw new SlidesError(
+            "not_a_slide",
+            "Object " + slideObjectId + " is a " + page.pageType + ", not a SLIDE",
+            0,
+        );
+    }
+    return page;
+}
 
 function fetchPresentation(presentationId: string): Presentation | null {
     const response = slidesRawGet("presentations/" + encodeComponent(presentationId), new Map<string, string>());

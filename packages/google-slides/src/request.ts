@@ -19,8 +19,6 @@ import {
 
 const PRESENTATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
 const OBJECT_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,256}$/;
-// Strict lowerCamelCase so Proto3 snake_case aliases (e.g. `delete_object`) cannot bypass `requestTypes` policy filters.
-const REQUEST_TYPE_PATTERN = /^[a-z][A-Za-z0-9]{0,127}$/;
 const DIGITS_PATTERN = /^[0-9]+$/;
 const HEX_SHORT = /^#[0-9A-Fa-f]{3}$/;
 const HEX_LONG = /^#[0-9A-Fa-f]{6}$/;
@@ -105,13 +103,16 @@ export function encodeCreatePresentationPayload(title: string, options: CreatePr
     if (cleanTitle.length === 0) {
         throw validationError("invalid_input", "title cannot be empty");
     }
+    const { pageSize, locale } = options;
     const payload: Record<string, unknown> = { title: cleanTitle };
-    if (options.pageSize !== undefined) {
-        requireBothDimensions(options.pageSize, "pageSize");
-        payload["pageSize"] = encodeSizePt(options.pageSize, "pageSize");
+    if (pageSize !== undefined) {
+        const { widthPt, heightPt } = pageSize;
+        const snappedSize: SizePt = { widthPt: widthPt, heightPt: heightPt };
+        requireBothDimensions(snappedSize, "pageSize");
+        payload["pageSize"] = encodeSizePt(snappedSize, "pageSize");
     }
-    if (options.locale !== undefined) {
-        payload["locale"] = requireNonEmpty(options.locale, "locale");
+    if (locale !== undefined) {
+        payload["locale"] = requireNonEmpty(locale, "locale");
     }
     return payload;
 }
@@ -158,29 +159,41 @@ export function encodeDuplicateObjectRequest(
 export function encodeUpdateList(updates: SlideUpdate[]): {
     requests: Record<string, unknown>[];
     requestTypes: string[];
+    imageHosts: string[];
 } {
     if (updates.length === 0) {
         throw validationError("empty_updates", "updates cannot be empty");
     }
     const requests: Record<string, unknown>[] = [];
-    const seen = new Set<string>();
+    const seenTypes = new Set<string>();
     const requestTypes: string[] = [];
+    const seenHosts = new Set<string>();
+    const imageHosts: string[] = [];
     for (const update of updates) {
         const encoded = encodeUpdate(update);
         requests.push(encoded.request);
-        if (!seen.has(encoded.requestType)) {
-            seen.add(encoded.requestType);
+        if (!seenTypes.has(encoded.requestType)) {
+            seenTypes.add(encoded.requestType);
             requestTypes.push(encoded.requestType);
         }
+        if (encoded.imageHost !== undefined && !seenHosts.has(encoded.imageHost)) {
+            seenHosts.add(encoded.imageHost);
+            imageHosts.push(encoded.imageHost);
+        }
     }
-    return { requests: requests, requestTypes: requestTypes };
+    imageHosts.sort();
+    return { requests: requests, requestTypes: requestTypes, imageHosts: imageHosts };
 }
 
 // ---------------------------------------------------------------------------
 // SlideUpdate encoders
 // ---------------------------------------------------------------------------
 
-function encodeUpdate(update: SlideUpdate): { requestType: string; request: Record<string, unknown> } {
+function encodeUpdate(update: SlideUpdate): {
+    requestType: string;
+    request: Record<string, unknown>;
+    imageHost?: string;
+} {
     switch (update.kind) {
         case "replaceAllText": {
             const pageIds = update.pageObjectIds !== undefined
@@ -315,21 +328,23 @@ function encodeUpdate(update: SlideUpdate): { requestType: string; request: Reco
             return { requestType: "createShape", request: { createShape: body } };
         }
         case "createImage": {
+            const validatedUrl = validateHttpUrl(update.url, "url");
             const body: Record<string, unknown> = {
-                url: validateHttpUrl(update.url, "url"),
+                url: validatedUrl.url,
                 elementProperties: encodeElementProperties(update.pageObjectId, update.size, update.transform),
             };
             if (update.objectId !== undefined) {
                 body["objectId"] = requireObjectId(update.objectId, "objectId");
             }
-            return { requestType: "createImage", request: { createImage: body } };
+            return { requestType: "createImage", request: { createImage: body }, imageHost: validatedUrl.host };
         }
         case "replaceAllShapesWithImage": {
             if (update.containsText.length === 0) {
                 throw validationError("invalid_input", "containsText cannot be empty");
             }
+            const validatedUrl = validateHttpUrl(update.imageUrl, "imageUrl");
             const body: Record<string, unknown> = {
-                imageUrl: validateHttpUrl(update.imageUrl, "imageUrl"),
+                imageUrl: validatedUrl.url,
                 containsText: {
                     text: update.containsText,
                     matchCase: update.matchCase !== false,
@@ -344,12 +359,17 @@ function encodeUpdate(update: SlideUpdate): { requestType: string; request: Reco
             if (update.pageObjectIds !== undefined) {
                 body["pageObjectIds"] = validateObjectIdList(update.pageObjectIds, "pageObjectIds");
             }
-            return { requestType: "replaceAllShapesWithImage", request: { replaceAllShapesWithImage: body } };
+            return {
+                requestType: "replaceAllShapesWithImage",
+                request: { replaceAllShapesWithImage: body },
+                imageHost: validatedUrl.host,
+            };
         }
         case "replaceImage": {
+            const validatedUrl = validateHttpUrl(update.url, "url");
             const body: Record<string, unknown> = {
                 imageObjectId: requireObjectId(update.imageObjectId, "imageObjectId"),
-                url: validateHttpUrl(update.url, "url"),
+                url: validatedUrl.url,
             };
             if (update.imageReplaceMethod !== undefined) {
                 if (!VALID_IMAGE_REPLACE_METHODS.includes(update.imageReplaceMethod)) {
@@ -357,7 +377,7 @@ function encodeUpdate(update: SlideUpdate): { requestType: string; request: Reco
                 }
                 body["imageReplaceMethod"] = update.imageReplaceMethod;
             }
-            return { requestType: "replaceImage", request: { replaceImage: body } };
+            return { requestType: "replaceImage", request: { replaceImage: body }, imageHost: validatedUrl.host };
         }
         case "createTable": {
             if (update.size !== undefined) requireBothDimensions(update.size, "size");
@@ -433,24 +453,6 @@ function encodeUpdate(update: SlideUpdate): { requestType: string; request: Reco
                     },
                 },
             };
-        }
-        case "raw": {
-            const reqType = update.requestType.trim();
-            if (!REQUEST_TYPE_PATTERN.test(reqType)) {
-                throw validationError("invalid_input", "Invalid raw Slides batchUpdate requestType: " + JSON.stringify(update.requestType));
-            }
-            let parsedPayload: unknown;
-            try {
-                parsedPayload = JSON.parse(update.payloadJson);
-            } catch (_err) {
-                throw validationError("invalid_input", "raw Slides batchUpdate payloadJson must be valid JSON");
-            }
-            if (parsedPayload === null || typeof parsedPayload !== "object" || Array.isArray(parsedPayload)) {
-                throw validationError("invalid_input", "raw Slides batchUpdate payloadJson must encode a JSON object");
-            }
-            const req: Record<string, unknown> = {};
-            req[reqType] = parsedPayload;
-            return { requestType: reqType, request: req };
         }
     }
 }
@@ -545,7 +547,7 @@ function encodeTextStylePatch(style: TextStylePatch): EncodedPatch {
 function encodeLink(link: Link): Record<string, unknown> {
     switch (link.kind) {
         case "url":
-            return { url: validateHttpUrl(link.url, "link.url") };
+            return { url: validateHttpUrl(link.url, "link.url").url };
         case "relativeSlide":
             return { relativeLink: requireNonEmpty(link.relativeLink, "link.relativeLink") };
         case "pageObjectId":
@@ -681,14 +683,18 @@ function validateObjectIdList(ids: string[], label: string): string[] {
     return out;
 }
 
-function validateHttpUrl(raw: string, label: string): string {
+function validateHttpUrl(raw: string, label: string): { url: string; host: string } {
     const trimmed = raw.trim();
     const parsed = parseUrlOrThrow(trimmed, "invalid_input", "Invalid URL for " + label + ": " + JSON.stringify(raw));
     const proto = parsed.protocol.toLowerCase();
     if (proto !== "https" && proto !== "http") {
         throw validationError("invalid_input", label + " must use http or https scheme");
     }
-    return trimmed;
+    const host = parsed.host.toLowerCase();
+    if (host.length === 0) {
+        throw validationError("invalid_input", label + " must include a host");
+    }
+    return { url: trimmed, host: host };
 }
 
 function parseUrlOrThrow(
@@ -697,7 +703,13 @@ function parseUrlOrThrow(
     message: string,
 ): { protocol: string; host: string; port?: number; path: string } {
     try {
-        return parse(raw);
+        const parsed = parse(raw);
+        return {
+            protocol: parsed.protocol,
+            host: parsed.host,
+            port: parsed.port,
+            path: parsed.path,
+        };
     } catch (_err) {
         throw validationError(code, message);
     }
