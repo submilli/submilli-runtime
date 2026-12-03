@@ -793,6 +793,15 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 
 .expressive-code {
 	--ec-frm-edTabBrdRad: 0;
+	/* Code blocks hold most of a page's elements (2,200 of 3,000 on the
+	   quickstart). Opening the search dialog or switching the theme restyles
+	   the whole page, so let the browser skip blocks that are off screen.
+	   `auto` remembers a block's real height once it has been shown. */
+	content-visibility: auto;
+	contain-intrinsic-size: auto 12rem;
+	/* Containment clips painting at the block's edge; keep focus rings and
+	   the copy feedback visible. */
+	overflow-clip-margin: 0.5rem;
 }
 .expressive-code .frame {
 	background: var(--sub-code-bg);
