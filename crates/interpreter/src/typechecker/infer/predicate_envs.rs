@@ -81,7 +81,11 @@ impl<'a> Inferer<'a> {
                 path: narrowing::ReferencePath::root(narrowing::BindingId::Global(mangled.clone())),
                 contains_getter: false,
             }),
-            TypedExprKind::FieldAccess { receiver, name }
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name: _,
+            }
             | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
                 let receiver_expr = self
                     .typed_ast
@@ -462,6 +466,7 @@ impl<'a> Inferer<'a> {
                 member,
                 args,
                 type_predicate: None,
+                private_name: _,
             } if member.is_named("every") && iface == crate::mangle::prelude("Array") => {
                 self.every_guard_envs(receiver, &args, cond_expr_id)?
             }
@@ -1261,7 +1266,11 @@ impl<'a> Inferer<'a> {
                             null,
                         }));
                     }
-                    TypedExprKind::FieldAccess { receiver, name }
+                    TypedExprKind::FieldAccess {
+                        receiver,
+                        name,
+                        private_name: None,
+                    }
                 }
                 TypedChainPart::Index { idx, .. } => {
                     if !reads_fields(&receiver_expr.ty) {
@@ -1504,6 +1513,7 @@ impl<'a> Inferer<'a> {
                         name: field_name.to_string(),
                         span,
                     },
+                    private_name: None,
                 },
                 span,
                 ty: Type::union(fields.iter().map(crate::ObjectField::read_ty).collect()),
@@ -1940,7 +1950,11 @@ impl<'a> Inferer<'a> {
     ) -> Result<Option<DiscriminantRoot>, crate::compiler_error::CompilerFailure> {
         use crate::TypedExprKind;
         Ok(Some(match path_kind {
-            TypedExprKind::FieldAccess { receiver, name } => {
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name: _,
+            } => {
                 let receiver_expr = self
                     .typed_ast
                     .try_expr(*receiver)

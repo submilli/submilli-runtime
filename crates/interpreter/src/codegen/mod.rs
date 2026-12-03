@@ -39,6 +39,7 @@ pub mod intrinsics;
 mod invariant_tests;
 mod nullish;
 mod number_remainder;
+mod private_names;
 pub mod recursive_validators;
 mod runtime_descriptors;
 pub(crate) mod template_objects;
@@ -943,6 +944,14 @@ fn codegen_inner(
     tree_height::check_typed(ta, CompilerStage::Codegen)?;
     crate::typechecker::infer::check_declaration_types(dependencies.iter().copied())
         .map_err(|failure| failure.with_stage(CompilerStage::Codegen))?;
+    let ta = private_names::lower(ta)?;
+    let ta: &TypedAst = &ta;
+    let dependencies: Vec<Cow<'_, PackageDeclaration>> = dependencies
+        .iter()
+        .map(|declaration| private_names::lower_declaration(declaration))
+        .collect::<Result<_, _>>()?;
+    let dependencies: Vec<&PackageDeclaration> = dependencies.iter().map(Cow::as_ref).collect();
+    let dependencies: &[&PackageDeclaration] = &dependencies;
     u32::try_from(source.len()).map_err(|_| CompilerFailure::Limit {
         stage: CompilerStage::Codegen,
         span: None,

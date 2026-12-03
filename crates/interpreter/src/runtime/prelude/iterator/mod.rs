@@ -842,6 +842,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/** Returns the next element wrapped in an `IteratorResult<T>`. Yield: `{ done: false; value: <element> }`. End-of-stream: `{ done: true }`. Subsequent calls after exhaustion keep returning the end-of-stream shape. */",
                         ),
+                        private_name: false,
                     },
                 )]),
                 properties: BTreeMap::from([(
@@ -890,6 +891,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/** Returns a fresh `Iterator<T>` over this collection's elements. Multiple `for-of` loops over the same `Iterable` walk independently. */",
                         ),
+                        private_name: false,
                     },
                 )]),
                 properties: BTreeMap::new(),

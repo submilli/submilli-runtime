@@ -141,6 +141,7 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
                 crate::FileId::EMBEDDING,
                 "/**\n * The vector of `texts[index]` as a `number[]` of `dimensions` numbers. Built on demand, so read the ones you need rather than every vector: a plain array costs far more run memory than the sealed result does.\n * @param index Zero-based position; throws a `RangeError` unless it is an integer below `count`.\n */",
             ),
+            private_name: false,
         },
     );
     methods.insert(
@@ -155,6 +156,7 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
                 crate::FileId::EMBEDDING,
                 "/**\n * The vector of `texts[index]` as little-endian 32-bit floats: `dimensions * 4` bytes, the compact form for storing a vector.\n * @param index Zero-based position; throws a `RangeError` unless it is an integer below `count`.\n */",
             ),
+            private_name: false,
         },
     );
     insert_interface(

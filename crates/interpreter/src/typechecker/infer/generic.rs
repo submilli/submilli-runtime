@@ -1203,6 +1203,7 @@ impl Inferer<'_> {
                     args: generic_args,
                     return_cast,
                     type_predicate,
+                    private_name: None,
                 },
                 result_ty,
             ));
@@ -1221,6 +1222,7 @@ impl Inferer<'_> {
                 member,
                 args: typed_args,
                 type_predicate,
+                private_name: None,
             },
             result_ty,
         ))

@@ -3211,6 +3211,7 @@ impl Inferer<'_> {
                         member: crate::Member::Named(name.clone()),
                         args: Vec::new(),
                         type_predicate: None,
+                        private_name: None,
                     },
                     Type::String,
                 ));
@@ -3312,6 +3313,7 @@ impl Inferer<'_> {
                     member: crate::Member::CallSignature(span),
                     args: typed_args,
                     type_predicate: None,
+                    private_name: None,
                 },
                 ret_ty,
             ));
@@ -3919,6 +3921,7 @@ impl Inferer<'_> {
                 args: generic_args,
                 return_cast,
                 type_predicate,
+                private_name: None,
             };
             // `Object.values` and `Object.entries` take `obj: unknown`, so
             // they always take this branch.
@@ -3934,6 +3937,7 @@ impl Inferer<'_> {
                 member,
                 args: typed_args,
                 type_predicate,
+                private_name: None,
             },
             sig.ret,
         ))
@@ -5608,6 +5612,7 @@ impl Inferer<'_> {
                     }),
                     args: vec![start, end],
                     type_predicate: None,
+                    private_name: None,
                 },
                 Type::Array(Box::new(rest_ty.clone())),
                 span,
@@ -6465,6 +6470,7 @@ impl Inferer<'_> {
                         member: crate::Member::Named(method_name),
                         args: Vec::new(),
                         type_predicate: None,
+                        private_name: None,
                     },
                     span: substitution_span,
                     ty: Type::Error,
@@ -6517,6 +6523,7 @@ impl Inferer<'_> {
                     member: crate::Member::Named(method_name),
                     args,
                     type_predicate: None,
+                    private_name: None,
                 },
                 span: substitution_span,
                 ty: if matches!(ty, Type::Error) {
@@ -8576,6 +8583,7 @@ impl Inferer<'_> {
                     }),
                     args: vec![source, mapper],
                     type_predicate: None,
+                    private_name: None,
                 },
                 ty: Type::Array(Box::new(element)),
                 span,
@@ -9812,6 +9820,7 @@ impl Inferer<'_> {
                 TypedExprKind::FieldAccess {
                     receiver: typed_receiver,
                     name,
+                    private_name: None,
                 },
                 Type::Error,
             ));
@@ -9840,6 +9849,7 @@ impl Inferer<'_> {
                     TypedExprKind::FieldAccess {
                         receiver: typed_receiver,
                         name,
+                        private_name: None,
                     },
                     read_ty,
                 ));
@@ -9861,6 +9871,7 @@ impl Inferer<'_> {
                     TypedExprKind::FieldAccess {
                         receiver: typed_receiver,
                         name,
+                        private_name: None,
                     },
                     read_ty,
                 ));
@@ -9883,6 +9894,7 @@ impl Inferer<'_> {
                 TypedExprKind::FieldAccess {
                     receiver: typed_receiver,
                     name,
+                    private_name: None,
                 },
                 Type::Error,
             ));
@@ -9895,6 +9907,7 @@ impl Inferer<'_> {
                 TypedExprKind::FieldAccess {
                     receiver: typed_receiver,
                     name,
+                    private_name: None,
                 },
                 index.read_ty(),
             ));
@@ -9907,6 +9920,7 @@ impl Inferer<'_> {
                 TypedExprKind::FieldAccess {
                     receiver: typed_receiver,
                     name,
+                    private_name: None,
                 },
                 Type::Error,
             ));
@@ -10006,6 +10020,7 @@ impl Inferer<'_> {
             TypedExprKind::FieldAccess {
                 receiver: typed_receiver,
                 name,
+                private_name: None,
             },
             field_ty,
         ))
@@ -12695,6 +12710,7 @@ impl Inferer<'_> {
                     receiver: typed_receiver,
                     name,
                     target_ty: target_ty.clone(),
+                    private_name: None,
                 },
             },
             if matches!(target_ty, Type::Error) {

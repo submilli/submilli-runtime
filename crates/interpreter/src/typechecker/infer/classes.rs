@@ -263,6 +263,7 @@ impl<'a> Inferer<'a> {
                             over_prototype: false,
                             abstract_property: false,
                             doc: f_doc.clone(),
+                            private_name: false,
                         },
                     );
                 }
@@ -299,6 +300,7 @@ impl<'a> Inferer<'a> {
                             ret: resolved_ret,
                             predicate: None,
                             doc: m_doc.clone(),
+                            private_name: false,
                         },
                     );
                     static_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -327,6 +329,7 @@ impl<'a> Inferer<'a> {
                             over_prototype: false,
                             abstract_property: false,
                             doc: f_doc.clone(),
+                            private_name: false,
                         },
                     );
                 }
@@ -362,6 +365,7 @@ impl<'a> Inferer<'a> {
                             ret: resolved_ret,
                             predicate: None,
                             doc: m_doc.clone(),
+                            private_name: false,
                         },
                     );
                     method_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -423,6 +427,7 @@ impl<'a> Inferer<'a> {
                                 over_prototype: false,
                                 abstract_property: false,
                                 doc: None,
+                                private_name: false,
                             },
                         );
                     }
@@ -478,10 +483,12 @@ impl<'a> Inferer<'a> {
                                     over_prototype: false,
                                     abstract_property: false,
                                     doc: None,
+                                    private_name: false,
                                 });
                             accessor_sigs.push(AccessorSig::Getter {
                                 name: a_name.name.clone(),
                                 ret_ty,
+                                private_name: false,
                             });
                         }
                         AccessorKind::Set => {
@@ -506,6 +513,7 @@ impl<'a> Inferer<'a> {
                                     over_prototype: false,
                                     abstract_property: false,
                                     doc: None,
+                                    private_name: false,
                                 });
                             accessor_sigs.push(AccessorSig::Setter {
                                 name: a_name.name.clone(),
@@ -516,6 +524,7 @@ impl<'a> Inferer<'a> {
                                     default: None,
                                     rest: false,
                                 },
+                                private_name: false,
                             });
                         }
                     }
@@ -2498,9 +2507,10 @@ impl<'a> Inferer<'a> {
                 });
             }
             for (name, field) in declared {
-                // An accessor reads no stored field, and an internal slot is
-                // not readable by name.
+                // An accessor reads no stored field, and neither a private
+                // name nor an internal slot is readable by name.
                 if accessors.iter().any(|accessor| accessor.name() == name)
+                    || field.private_name
                     || crate::package_declaration::is_internal_slot(
                         symbol.mangled_name.as_str(),
                         name,
@@ -4156,6 +4166,7 @@ impl<'a> Inferer<'a> {
                 abstract_property: sig.abstract_property,
                 narrowing_check: self.narrowing_check_for(mangled, &name.name),
                 doc: doc.clone(),
+                private_name: false,
             });
         }
         // Parameter properties: declared on the constructor, assigned from the
@@ -4191,6 +4202,7 @@ impl<'a> Inferer<'a> {
                     abstract_property: false,
                     narrowing_check: self.narrowing_check_for(mangled, &param.name.name),
                     doc: None,
+                    private_name: false,
                 });
             }
         }
@@ -4387,6 +4399,7 @@ impl<'a> Inferer<'a> {
                     .copied()
                     .unwrap_or(Visibility::Public),
                 doc: doc.clone(),
+                private_name: false,
             });
         }
         Ok(out)
@@ -4566,6 +4579,7 @@ impl<'a> Inferer<'a> {
                         ret_ty: erase_generic_params(&ret_ty),
                         visibility,
                         body: body_id,
+                        private_name: false,
                     });
                 }
                 AccessorKind::Set => {
@@ -4603,6 +4617,7 @@ impl<'a> Inferer<'a> {
                         },
                         visibility,
                         body: body_id,
+                        private_name: false,
                     });
                 }
             }
@@ -5038,16 +5053,26 @@ fn substitute_accessor_sig(
     limits: &TypeLimits,
 ) -> Result<AccessorSig, TypeTooLarge> {
     Ok(match sig {
-        AccessorSig::Getter { name, ret_ty } => AccessorSig::Getter {
+        AccessorSig::Getter {
+            name,
+            ret_ty,
+            private_name,
+        } => AccessorSig::Getter {
             name: name.clone(),
             ret_ty: substitute_typevars(ret_ty, bindings, limits)?,
+            private_name: *private_name,
         },
-        AccessorSig::Setter { name, param } => AccessorSig::Setter {
+        AccessorSig::Setter {
+            name,
+            param,
+            private_name,
+        } => AccessorSig::Setter {
             name: name.clone(),
             param: Param {
                 ty: substitute_typevars(&param.ty, bindings, limits)?,
                 ..param.clone()
             },
+            private_name: *private_name,
         },
     })
 }

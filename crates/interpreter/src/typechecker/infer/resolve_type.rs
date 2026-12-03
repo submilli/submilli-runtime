@@ -1805,6 +1805,7 @@ mod tests {
                 ret: t(),
                 predicate: None,
                 doc: None,
+                private_name: false,
             },
         );
         methods.insert(
@@ -1817,6 +1818,7 @@ mod tests {
                 ret: Type::Void,
                 predicate: None,
                 doc: None,
+                private_name: false,
             },
         );
         package.types.insert(

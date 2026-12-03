@@ -1878,7 +1878,11 @@ impl Visitor for CallVisitor<'_, '_> {
                     span,
                 )?;
             }
-            TypedExprKind::FieldAccess { receiver, name }
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name: _,
+            }
             | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
                 self.accessor(*receiver, &name.name, false, span)?;
             }
@@ -2377,13 +2381,10 @@ fn external_class_surface(
         accessors: accessors
             .iter()
             .filter(|accessor| {
-                let name = match accessor {
-                    crate::AccessorSig::Getter { name, .. }
-                    | crate::AccessorSig::Setter { name, .. } => name,
-                };
-                fields
-                    .get(name)
-                    .is_none_or(|field| field.visibility != Visibility::Private)
+                !accessor.private_name()
+                    && fields
+                        .get(accessor.name())
+                        .is_none_or(|field| field.visibility != Visibility::Private)
             })
             .map(|accessor| match accessor {
                 crate::AccessorSig::Getter { name, .. } => (name.clone(), false),

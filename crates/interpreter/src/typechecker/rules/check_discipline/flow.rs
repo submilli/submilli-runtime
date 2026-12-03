@@ -132,6 +132,7 @@ impl<'a> Walker<'a, '_, '_> {
                 receiver,
                 name,
                 value,
+                private_name: _,
             } => {
                 self.write_through(*receiver)?;
                 let target = format!("the property `{}`", name.name);
@@ -572,7 +573,11 @@ impl<'a> Walker<'a, '_, '_> {
             | TypedExprKind::NonNullAssert { value }
             | TypedExprKind::InstantiateFunction { value, .. }
             | TypedExprKind::Cast { value, .. } => self.eval(*value)?,
-            TypedExprKind::FieldAccess { receiver, name }
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name: _,
+            }
             | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
                 let key = ReadKey::Property(name.name.clone());
                 self.read_of(*receiver, key, span, yields_primitive)?

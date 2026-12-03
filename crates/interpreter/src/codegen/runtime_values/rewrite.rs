@@ -270,6 +270,7 @@ fn rewrite_operation(
             iface,
             member: crate::Member::Named(name),
             args,
+            private_name,
             ..
         } if super::dynamic_member_interface(&iface)
             && (flow.expr_is_wide(receiver)
@@ -282,7 +283,13 @@ fn rewrite_operation(
                         )
                         .is_some())) =>
         {
-            rewrite_member_call(ast, id, receiver, &iface, &name.name, args, Vec::new())?;
+            let method = MethodRef {
+                receiver,
+                iface: &iface,
+                name: &name.name,
+                private_owner: private_name.as_ref(),
+            };
+            rewrite_member_call(ast, id, &method, args, Vec::new())?;
         }
         // A program's generic method on a wide receiver without omitted/spread
         // argument metadata: read the method through the host, then call it as
@@ -293,6 +300,7 @@ fn rewrite_operation(
             member: crate::Member::Named(name),
             args,
             type_args,
+            private_name,
             ..
         } if !type_args.is_empty()
             && !crate::codegen::is_host_package(iface.as_str())
@@ -305,12 +313,16 @@ fn rewrite_operation(
                 )
                 .is_none() =>
         {
+            let method = MethodRef {
+                receiver,
+                iface: &iface,
+                name: &name.name,
+                private_owner: private_name.as_ref(),
+            };
             rewrite_generic_member_call(
                 ast,
                 id,
-                receiver,
-                &iface,
-                &name.name,
+                &method,
                 args.into_iter().map(|arg| arg.expr).collect(),
                 type_args,
             )?;
@@ -325,6 +337,7 @@ fn rewrite_operation(
             member: crate::Member::Named(name),
             args,
             type_args,
+            private_name,
             ..
         } if super::dynamic_member_interface(&iface)
             && (flow.expr_is_wide(receiver)
@@ -337,12 +350,16 @@ fn rewrite_operation(
                         )
                         .is_some())) =>
         {
+            let method = MethodRef {
+                receiver,
+                iface: &iface,
+                name: &name.name,
+                private_owner: private_name.as_ref(),
+            };
             rewrite_member_call(
                 ast,
                 id,
-                receiver,
-                &iface,
-                &name.name,
+                &method,
                 args.into_iter().map(|arg| arg.expr).collect(),
                 type_args,
             )?;
@@ -467,6 +484,18 @@ fn rewrite_operation(
     Ok(())
 }
 
+/// The method a rewritten member call names: read by name through the
+/// host, or, for a private name (`private_owner`), from its class-typed
+/// receiver.
+struct MethodRef<'a> {
+    receiver: ExprId,
+    iface: &'a crate::MangledName,
+    name: &'a str,
+    /// The class that declares the method, when `name` is a private name
+    /// (already its storage key).
+    private_owner: Option<&'a crate::MangledName>,
+}
+
 fn member_helper(name: &str, args: Vec<ExprId>) -> TypedExprKind {
     TypedExprKind::Call {
         mangled: crate::mangle::prelude(&format!("__value_{name}")),
@@ -509,16 +538,13 @@ fn member_arguments(
 fn rewrite_generic_member_call(
     ast: &mut TypedAst,
     id: ExprId,
-    receiver: ExprId,
-    iface: &crate::MangledName,
-    name: &str,
+    method: &MethodRef<'_>,
     args: Vec<ExprId>,
     type_args: Vec<Type>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let call = ast.try_expr(id).map_err(crate::codegen::arena_failure)?;
     let span = call.span;
     let returns_void = call.ty.is_void();
-    let lookup_args = member_arguments(ast, id, receiver, iface, name)?;
     let method_ty = Type::Function {
         generics: crate::GenericParameters::unconstrained(
             (0..type_args.len())
@@ -535,13 +561,17 @@ fn rewrite_generic_member_call(
         predicate: None,
         has_rest: false,
     };
-    let callee = ast
-        .try_push_expr(crate::TypedExpr {
+    let callee = if let Some(owner) = method.private_owner {
+        private_method_value(ast, span, method.receiver, method.name, owner, method_ty)?
+    } else {
+        let lookup_args = member_arguments(ast, id, method.receiver, method.iface, method.name)?;
+        ast.try_push_expr(crate::TypedExpr {
             kind: member_helper("property", lookup_args),
             ty: method_ty,
             span,
         })
-        .map_err(crate::codegen::arena_failure)?;
+        .map_err(crate::codegen::arena_failure)?
+    };
     ast.try_expr_mut(id)
         .map_err(crate::codegen::arena_failure)?
         .kind = TypedExprKind::CallClosure {
@@ -556,9 +586,7 @@ fn rewrite_generic_member_call(
 fn rewrite_member_call(
     ast: &mut TypedAst,
     id: ExprId,
-    receiver: ExprId,
-    iface: &crate::MangledName,
-    name: &str,
+    method: &MethodRef<'_>,
     args: Vec<ExprId>,
     type_args: Vec<Type>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
@@ -574,14 +602,17 @@ fn rewrite_member_call(
         },
         <[crate::TypedArrayElement]>::to_vec,
     );
-    let lookup_args = member_arguments(ast, id, receiver, iface, name)?;
-    let mut member = ast
-        .try_push_expr(crate::TypedExpr {
+    let mut member = if let Some(owner) = method.private_owner {
+        private_method_token(ast, span, method.receiver, method.name, owner)?
+    } else {
+        let lookup_args = member_arguments(ast, id, method.receiver, method.iface, method.name)?;
+        ast.try_push_expr(crate::TypedExpr {
             kind: member_helper("member", lookup_args),
             ty: Type::Unknown,
             span,
         })
-        .map_err(crate::codegen::arena_failure)?;
+        .map_err(crate::codegen::arena_failure)?
+    };
     if !type_args.is_empty() {
         member = ast
             .try_push_expr(crate::TypedExpr {
@@ -629,4 +660,69 @@ fn rewrite_member_call(
         }
     };
     Ok(())
+}
+
+/// The call token the host's `invoke` calls, `[null, "", method]` (the shape
+/// `runtime/prelude/member.rs` `write_token` gives), for the private method
+/// `name` of `receiver`. The host reads a member by name, and no read by name
+/// finds a private name, so the token reads it from the class-typed receiver.
+/// It is typed `unknown`, as the host's token is, so a call's type arguments
+/// bind onto its method (`generic_binding`).
+fn private_method_token(
+    ast: &mut TypedAst,
+    span: crate::Span,
+    receiver: ExprId,
+    name: &str,
+    owner: &crate::MangledName,
+) -> Result<ExprId, crate::compiler_error::CompilerFailure> {
+    let value = private_method_value(ast, span, receiver, name, owner, Type::Unknown)?;
+    let mut push = |kind, ty| {
+        ast.try_push_expr(crate::TypedExpr { kind, ty, span })
+            .map_err(crate::codegen::arena_failure)
+    };
+    let no_receiver = push(TypedExprKind::Null, Type::Null)?;
+    let key = push(TypedExprKind::String(String::new()), Type::String)?;
+    let token = push(
+        TypedExprKind::ArrayLiteral {
+            elements: [no_receiver, key, value]
+                .into_iter()
+                .map(crate::TypedArrayElement::Value)
+                .collect(),
+            element_ty: Type::Unknown,
+        },
+        Type::Array(Box::new(Type::Unknown)),
+    )?;
+    push(
+        TypedExprKind::Cast {
+            value: token,
+            target_ty: Type::Unknown,
+            check: None,
+        },
+        Type::Unknown,
+    )
+}
+
+/// The private method `name` of `receiver` read as a value of type `ty`,
+/// bound to the receiver as a class method read as a value is.
+fn private_method_value(
+    ast: &mut TypedAst,
+    span: crate::Span,
+    receiver: ExprId,
+    name: &str,
+    owner: &crate::MangledName,
+    ty: Type,
+) -> Result<ExprId, crate::compiler_error::CompilerFailure> {
+    ast.try_push_expr(crate::TypedExpr {
+        kind: TypedExprKind::FieldAccess {
+            receiver,
+            name: crate::Ident {
+                name: name.to_owned(),
+                span,
+            },
+            private_name: Some(owner.clone()),
+        },
+        ty,
+        span,
+    })
+    .map_err(crate::codegen::arena_failure)
 }

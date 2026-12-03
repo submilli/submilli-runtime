@@ -769,7 +769,11 @@ fn connect_expression(
         TypedExprKind::SuperGet { name, .. } => {
             flow.edge(Place::Field(name.name.clone()), target);
         }
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess {
+            receiver,
+            name,
+            private_name: _,
+        } => {
             flow.widened.insert(target.clone());
             flow.edge(Place::Field(name.name.clone()), target.clone());
             flow.value(*receiver, target);

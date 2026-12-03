@@ -1529,7 +1529,11 @@ impl<'a> Walker<'a, '_> {
             | TypedExprKind::NonNullAssert { value }
             | TypedExprKind::InstantiateFunction { value, .. }
             | TypedExprKind::Cast { value, .. } => self.eval(*value)?,
-            TypedExprKind::FieldAccess { receiver, name }
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name: _,
+            }
             | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
                 let receiver = self.eval(*receiver)?;
                 read(&receiver, &ReadKey::Property(name.name.clone()))

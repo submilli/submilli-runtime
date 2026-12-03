@@ -437,6 +437,7 @@ fn emit_expr_value(
             member,
             args,
             type_predicate: _,
+            private_name: _,
         } => {
             emit_method_call_at(
                 emitter,
@@ -460,6 +461,7 @@ fn emit_expr_value(
             args,
             return_cast,
             type_predicate: _,
+            private_name: _,
         } => {
             let plain_args: Vec<ExprId> = args.iter().map(|a| a.expr).collect();
             emit_method_call_at(
@@ -501,7 +503,11 @@ fn emit_expr_value(
             emitter.instruction(Instruction::GlobalGet(name));
             emitter.instruction(Instruction::Call(delete));
         }
-        TypedExprKind::FieldAccess { receiver, name } => {
+        TypedExprKind::FieldAccess {
+            receiver,
+            name,
+            private_name: _,
+        } => {
             emit_field_access(emitter, ctx, id, &expr.ty, receiver, name)?;
         }
         TypedExprKind::InterfacePropertyAccess {
@@ -2778,6 +2784,7 @@ fn emit_postfix_unary(
             receiver,
             name,
             target_ty,
+            private_name: _,
         } => {
             // A class instance resolves its payload slot statically, like every
             // other class field path. The by-name scan below would be wrong here:

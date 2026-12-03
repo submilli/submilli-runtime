@@ -132,9 +132,11 @@ impl Inferer<'_> {
             .kind
             .clone()
         {
-            TypedExprKind::FieldAccess { receiver, name } => {
-                (receiver, narrowing::PathElem::Field(name.name))
-            }
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name: _,
+            } => (receiver, narrowing::PathElem::Field(name.name)),
             TypedExprKind::IndexAccess { receiver, index } => {
                 let Some(element) = self.index_path_elem(index)? else {
                     return Ok(None);

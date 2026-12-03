@@ -147,7 +147,11 @@ pub(crate) fn lower_declaration(
         }
         for accessor in accessors {
             match accessor {
-                crate::AccessorSig::Getter { name, ret_ty } => {
+                crate::AccessorSig::Getter {
+                    name,
+                    ret_ty,
+                    private_name: _,
+                } => {
                     if let Some(signature) = source.runtime_functions.get(&crate::mangle::extend(
                         &symbol.mangled_name,
                         &format!("get {name}"),
@@ -155,7 +159,11 @@ pub(crate) fn lower_declaration(
                         *ret_ty = signature.ret.clone();
                     }
                 }
-                crate::AccessorSig::Setter { name, param } => {
+                crate::AccessorSig::Setter {
+                    name,
+                    param,
+                    private_name: _,
+                } => {
                     if let Some(signature) = source.runtime_functions.get(&crate::mangle::extend(
                         &symbol.mangled_name,
                         &format!("set {name}"),

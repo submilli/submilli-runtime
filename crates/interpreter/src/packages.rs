@@ -1622,7 +1622,10 @@ fn public_surface(symbol: &TypeSymbol) -> TypeSymbol {
         let is_public = |visibility: Option<&crate::Visibility>| {
             visibility != Some(&crate::Visibility::Private)
         };
-        accessors.retain(|accessor| is_public(fields.get(accessor.name()).map(|f| &f.visibility)));
+        accessors.retain(|accessor| {
+            !accessor.private_name()
+                && is_public(fields.get(accessor.name()).map(|f| &f.visibility))
+        });
         fields.retain(|_, field| is_public(Some(&field.visibility)));
         static_fields.retain(|_, field| is_public(Some(&field.visibility)));
         methods.retain(|name, _| is_public(method_visibility.get(name)));
@@ -2132,8 +2135,13 @@ fn render_ts_type(
                 ts_generics(generics),
                 extends.unwrap_or_default()
             );
+            // As TypeScript's own declaration emit, a class with private names
+            // says so without naming them, which keeps it nominal for tsc.
+            if sym.kind.has_private_names() {
+                let _ = writeln!(out, "{inner}#private;");
+            }
             for (fname, field) in static_fields {
-                let Some(modifier) = exported_member_modifier(field.visibility) else {
+                let Some(modifier) = member_modifier(field.visibility, field.private_name) else {
                     continue;
                 };
                 push_doc(out, &field.doc, &inner);
@@ -2147,7 +2155,7 @@ fn render_ts_type(
             }
             for (mname, m) in statics {
                 let visibility = static_visibility.get(mname).copied().unwrap_or_default();
-                let Some(modifier) = exported_member_modifier(visibility) else {
+                let Some(modifier) = member_modifier(visibility, m.private_name) else {
                     continue;
                 };
                 for m in m.signatures() {
@@ -2164,7 +2172,7 @@ fn render_ts_type(
                 }
             }
             for (fname, field) in fields {
-                let Some(modifier) = exported_member_modifier(field.visibility) else {
+                let Some(modifier) = member_modifier(field.visibility, field.private_name) else {
                     continue;
                 };
                 if accessors.iter().any(|a| a.name() == fname) {
@@ -2198,7 +2206,7 @@ fn render_ts_type(
             );
             for (mname, m) in methods {
                 let visibility = method_visibility.get(mname).copied().unwrap_or_default();
-                let Some(modifier) = exported_member_modifier(visibility) else {
+                let Some(modifier) = member_modifier(visibility, m.private_name) else {
                     continue;
                 };
                 for m in m.signatures() {
@@ -2218,6 +2226,15 @@ fn render_ts_type(
             let _ = writeln!(out, "{indent}}}\n");
         }
     }
+}
+
+/// The modifier a class member renders with on the public surface, or `None`
+/// for one it leaves out: a `private` member or a private name (`#x`).
+fn member_modifier(visibility: crate::Visibility, private_name: bool) -> Option<&'static str> {
+    if private_name {
+        return None;
+    }
+    exported_member_modifier(visibility)
 }
 
 fn exported_member_modifier(visibility: crate::Visibility) -> Option<&'static str> {
@@ -2242,7 +2259,7 @@ fn render_class_accessors(
     use crate::AccessorSig;
     let mut by_name: std::collections::BTreeMap<&str, (Option<&Type>, Option<&crate::Param>)> =
         std::collections::BTreeMap::new();
-    for acc in accessors {
+    for acc in accessors.iter().filter(|acc| !acc.private_name()) {
         let entry = by_name.entry(acc.name()).or_insert((None, None));
         match acc {
             AccessorSig::Getter { ret_ty, .. } => entry.0 = Some(ret_ty),
@@ -2841,7 +2858,7 @@ fn render_type_for(
             // keeps private names/types out of the agent-facing docs.
             let _ = writeln!(out, "{indent}class {name}{} {{", generics_str(generics));
             for (fname, field) in static_fields {
-                let Some(modifier) = exported_member_modifier(field.visibility) else {
+                let Some(modifier) = member_modifier(field.visibility, field.private_name) else {
                     continue;
                 };
                 push_doc_for(out, &field.doc, &inner, audience);
@@ -2851,7 +2868,7 @@ fn render_type_for(
             }
             for (mname, m) in statics {
                 let visibility = static_visibility.get(mname).copied().unwrap_or_default();
-                let Some(modifier) = exported_member_modifier(visibility) else {
+                let Some(modifier) = member_modifier(visibility, m.private_name) else {
                     continue;
                 };
                 for m in m.signatures() {
@@ -2867,7 +2884,7 @@ fn render_type_for(
                 }
             }
             for (fname, field) in fields {
-                let Some(modifier) = exported_member_modifier(field.visibility) else {
+                let Some(modifier) = member_modifier(field.visibility, field.private_name) else {
                     continue;
                 };
                 if accessors.iter().any(|a| a.name() == fname) {
@@ -2896,7 +2913,7 @@ fn render_type_for(
             }
             for (mname, m) in methods {
                 let visibility = method_visibility.get(mname).copied().unwrap_or_default();
-                let Some(modifier) = exported_member_modifier(visibility) else {
+                let Some(modifier) = member_modifier(visibility, m.private_name) else {
                     continue;
                 };
                 for m in m.signatures() {
@@ -5112,6 +5129,7 @@ mod tests {
                     over_prototype: false,
                     abstract_property: false,
                     doc: None,
+                    private_name: false,
                 },
             );
         }
@@ -5669,6 +5687,7 @@ mod tests {
             over_prototype: false,
             abstract_property: false,
             doc: None,
+            private_name: false,
         };
         fields.insert("size".into(), field.clone());
         fields.insert("value".into(), field.clone());
@@ -5683,14 +5702,17 @@ mod tests {
         accessors.push(AccessorSig::Getter {
             name: "value".into(),
             ret_ty: Type::Number,
+            private_name: false,
         });
         accessors.push(AccessorSig::Getter {
             name: "adjustment".into(),
             ret_ty: Type::Number,
+            private_name: false,
         });
         accessors.push(AccessorSig::Setter {
             name: "adjustment".into(),
             param: Param::new("next", Type::Number),
+            private_name: false,
         });
         let method = MethodSig {
             overloads: Vec::new(),
@@ -5700,6 +5722,7 @@ mod tests {
             ret: Type::Number,
             predicate: None,
             doc: None,
+            private_name: false,
         };
         methods.insert("area".into(), method.clone());
         method_visibility.insert("area".into(), protected);
@@ -5742,6 +5765,7 @@ mod tests {
             over_prototype: false,
             abstract_property: false,
             doc: None,
+            private_name: false,
         };
         let method = |ret| MethodSig {
             overloads: Vec::new(),
@@ -5751,6 +5775,7 @@ mod tests {
             ret,
             predicate: None,
             doc: None,
+            private_name: false,
         };
 
         let mut fields = BTreeMap::new();
@@ -5822,6 +5847,7 @@ mod tests {
             over_prototype: false,
             abstract_property: false,
             doc: None,
+            private_name: false,
         };
         let mut fields = BTreeMap::new();
         fields.insert("area".to_string(), prop(Type::Number, true)); // get-only
@@ -5832,10 +5858,12 @@ mod tests {
         let setter = |name: &str, ty: Type| AccessorSig::Setter {
             name: name.to_string(),
             param: Param::new("v", ty),
+            private_name: false,
         };
         let getter = |name: &str, ty: Type| AccessorSig::Getter {
             name: name.to_string(),
             ret_ty: ty,
+            private_name: false,
         };
         let accessors = vec![
             getter("area", Type::Number),
@@ -5908,6 +5936,7 @@ mod tests {
             ret,
             predicate: None,
             doc: None,
+            private_name: false,
         };
         let mut statics = BTreeMap::new();
         statics.insert("make".to_string(), method(Type::Number));
@@ -5927,6 +5956,7 @@ mod tests {
                 over_prototype: false,
                 abstract_property: false,
                 doc: None,
+                private_name: false,
             },
         );
         static_fields.insert(
@@ -5940,6 +5970,7 @@ mod tests {
                 over_prototype: false,
                 abstract_property: false,
                 doc: None,
+                private_name: false,
             },
         );
         static_fields.insert(
@@ -5953,6 +5984,7 @@ mod tests {
                 over_prototype: false,
                 abstract_property: false,
                 doc: None,
+                private_name: false,
             },
         );
         static_fields.insert(
@@ -5966,6 +5998,7 @@ mod tests {
                 over_prototype: false,
                 abstract_property: false,
                 doc: None,
+                private_name: false,
             },
         );
 

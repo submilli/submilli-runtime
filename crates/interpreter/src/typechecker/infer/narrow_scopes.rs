@@ -1321,7 +1321,11 @@ impl<'a> Inferer<'a> {
                 }
                 crate::PostfixTarget::Local { .. } | crate::PostfixTarget::Global { .. } => false,
             },
-            TypedExprKind::FieldAccess { receiver, name }
+            TypedExprKind::FieldAccess {
+                receiver,
+                name,
+                private_name: _,
+            }
             | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
                 let ty = &self
                     .typed_ast
@@ -1852,6 +1856,7 @@ impl<'a> Inferer<'a> {
                         name: field_name.clone(),
                         span,
                     },
+                    private_name: None,
                 };
                 return Ok(Some((read, field_ty)));
             }

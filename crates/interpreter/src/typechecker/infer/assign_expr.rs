@@ -142,6 +142,7 @@ impl Inferer<'_> {
                 receiver,
                 name,
                 value,
+                private_name: _,
             } => self.sequence_field_assignment(receiver, name, value, span, stmts)?,
             TypedStmtKind::AssignIndex {
                 receiver,
@@ -214,6 +215,7 @@ impl Inferer<'_> {
             receiver: held_receiver,
             name,
             value: held_value,
+            private_name: None,
         };
         stmts.push(self.push_typed_stmt(assignment, span)?);
         Ok(held_value)

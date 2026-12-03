@@ -32,9 +32,26 @@ pub enum Privacy {
     Public = PUBLIC as isize,
     /// A TypeScript private member.
     Private = PRIVATE as isize,
-    /// A built-in class's internal slot (`[[MapData]]`): private, and a slot
-    /// no property lookup by name finds.
+    /// A built-in class's internal slot (`[[MapData]]`) or a private name's
+    /// slot (`#x`, `#m`): private, and a slot no property lookup by name
+    /// finds.
     Internal = INTERNAL as isize,
+}
+
+impl Privacy {
+    /// The flag of a field's or an accessor's payload name, `None` for a
+    /// public one: a private name's is internal, a TypeScript `private`
+    /// one's private. Methods don't use it: only a private name's method is
+    /// flagged (internal); a TypeScript `private` method's name stays public.
+    pub fn of_property(private_name: bool, visibility: crate::Visibility) -> Option<Self> {
+        if private_name {
+            Some(Self::Internal)
+        } else if visibility == crate::Visibility::Private {
+            Some(Self::Private)
+        } else {
+            None
+        }
+    }
 }
 
 // The presence flags of marked names that are not own data properties. Flags

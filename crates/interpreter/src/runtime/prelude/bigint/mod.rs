@@ -206,6 +206,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Returns this bigint formatted in the given base.\n * @param radix Base 2–36 (out of range throws a `RangeError`). Defaults to `10`.\n */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -219,6 +220,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Returns the canonical decimal representation — JSON has no native bigint literal, so this matches `toString`. A future strict mode may quote the result. */",
                             ),
+                            private_name: false,
                         },
                     ),
                 ]),
@@ -252,6 +254,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** Parse a decimal string as a bigint. Throws `Error` on a malformed string. */",
                             ),
+                            private_name: false,
                         },
                     ),
                 ]),
@@ -268,6 +271,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/**\n * Convert a `string` or `number` to a `bigint`.\n * - String input is parsed as a decimal of arbitrary length. Throws `Error` on a malformed string.\n * - Number input must be a finite integer. Throws on NaN, ±Inf, or non-integer values.\n */",
                             ),
+                            private_name: false,
                         }),
                 construct: None,
                 dispatch: Dispatch::Static,

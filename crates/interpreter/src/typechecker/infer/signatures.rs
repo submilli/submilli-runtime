@@ -470,6 +470,7 @@ impl<'a> Inferer<'a> {
                         ret: resolved_ret,
                         predicate: None,
                         doc: s_doc,
+                        private_name: false,
                     });
                 }
                 InterfaceMember::ConstructSignature {
@@ -509,6 +510,7 @@ impl<'a> Inferer<'a> {
                         ret: resolved_ret,
                         predicate: None,
                         doc: s_doc,
+                        private_name: false,
                     });
                 }
                 InterfaceMember::Method {
@@ -566,6 +568,7 @@ impl<'a> Inferer<'a> {
                             ret: resolved_ret,
                             predicate: None,
                             doc: m_doc,
+                            private_name: false,
                         },
                     );
                 }

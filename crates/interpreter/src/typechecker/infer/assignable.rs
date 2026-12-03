@@ -3749,6 +3749,7 @@ mod tests {
                     ret: Type::Void,
                     predicate: None,
                     doc: None,
+                    private_name: false,
                 },
             );
         }

@@ -1550,6 +1550,7 @@ impl Inferer<'_> {
             receiver: typed_receiver,
             name: name.clone(),
             value: typed_value,
+            private_name: None,
         })
     }
 
@@ -1611,6 +1612,7 @@ impl Inferer<'_> {
                     receiver: typed_receiver,
                     name: name.clone(),
                     value: typed_value,
+                    private_name: None,
                 })
             };
         let result = if let Type::ClassRef { mangled, args, .. } = receiver_ty.peel() {
@@ -1673,6 +1675,7 @@ impl Inferer<'_> {
                     receiver: typed_receiver,
                     name: name.clone(),
                     value: typed_value,
+                    private_name: None,
                 }
             } else {
                 if !self.try_report_method_assignment(name.span, &receiver_ty, &name.name) {
@@ -1721,6 +1724,7 @@ impl Inferer<'_> {
                     receiver: typed_receiver,
                     name: name.clone(),
                     value: typed_value,
+                    private_name: None,
                 }
             }
         } else if matches!(receiver_ty, Type::Error) {
@@ -1763,6 +1767,7 @@ impl Inferer<'_> {
                     receiver: typed_receiver,
                     name: name.clone(),
                     value: typed_value,
+                    private_name: None,
                 }
             } else {
                 let help = vec![self.format_definition(&receiver_ty)];
@@ -1812,6 +1817,7 @@ impl Inferer<'_> {
         let kind = TypedExprKind::FieldAccess {
             receiver,
             name: name.clone(),
+            private_name: None,
         };
         if self.kind_to_reference_path(&kind)?.is_none()
             || self.path_root_is_captured_mutator(&path)
@@ -2803,6 +2809,7 @@ impl Inferer<'_> {
                 receiver: typed_receiver,
                 name: name.clone(),
                 value: typed_value,
+                private_name: None,
             })
         };
         let result = if let Type::ClassRef { mangled, args, .. } = receiver_ty.peel() {
@@ -2966,6 +2973,7 @@ impl Inferer<'_> {
             None => TypedExprKind::FieldAccess {
                 receiver: typed_receiver,
                 name: name.clone(),
+                private_name: None,
             },
         };
         let synth_lhs = self
@@ -3002,6 +3010,7 @@ impl Inferer<'_> {
             receiver: typed_receiver,
             name,
             value: synth_binary,
+            private_name: None,
         })
     }
 

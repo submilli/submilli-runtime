@@ -1020,6 +1020,7 @@ mod importless_library_tests {
                 ret: Type::Number,
                 predicate: None,
                 doc: None,
+                private_name: false,
             },
         );
         defs.types.insert(

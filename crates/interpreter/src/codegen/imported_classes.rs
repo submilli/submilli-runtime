@@ -27,6 +27,7 @@ use crate::codegen::classes::{
     OwnSlotCandidate, VtableSlot, extend_vtable_slots, method_vtable_slot, shadows_inherited_field,
 };
 use crate::codegen::dependency_usage::DependencyUsage;
+use crate::codegen::field_names::Privacy;
 use crate::codegen::intrinsics::IntrinsicTypeIndices;
 use crate::codegen::symbol_table::SymbolTable;
 use crate::codegen::{internal_failure, next_index, wasm_u32};
@@ -37,7 +38,9 @@ use crate::{MangledName, Param, TypeKind, TypedAst, TypedTypeDecl};
 /// so a local subclass extending it lays its own fields/methods out after the
 /// inherited prefix.
 pub struct ImportedClassLayout {
-    pub private_members: BTreeSet<String>,
+    /// The payload names along the chain whose privacy flag isn't public, as
+    /// `classes` keeps them for a local class.
+    pub privacy: BTreeMap<String, Privacy>,
     /// The built-in classes' internal slots among its fields (`[[MapData]]`).
     pub internal_slots: BTreeSet<String>,
     /// Full data-field names (inherited prefix then own), object-payload order.
@@ -103,15 +106,16 @@ impl<'a> ClassInfo<'a> {
     /// Private statics are not exported by the producer, so the consumer must
     /// not import them.
     fn public_statics(&self) -> impl Iterator<Item = (&'a String, &'a crate::MethodSig)> {
-        self.statics.iter().filter(|(name, _)| {
-            self.static_visibility.get(*name) != Some(&crate::Visibility::Private)
+        self.statics.iter().filter(|(name, method)| {
+            !method.private_name
+                && self.static_visibility.get(*name) != Some(&crate::Visibility::Private)
         })
     }
 
     fn public_static_fields(&self) -> impl Iterator<Item = (&'a String, &'a crate::FieldSig)> {
-        self.static_fields
-            .iter()
-            .filter(|(_, field)| field.visibility != crate::Visibility::Private)
+        self.static_fields.iter().filter(|(_, field)| {
+            !field.private_name && field.visibility != crate::Visibility::Private
+        })
     }
 }
 
@@ -139,13 +143,21 @@ fn vtable_methods(
             .collect();
     for acc in class.accessors {
         match acc {
-            crate::AccessorSig::Getter { name, ret_ty } => {
+            crate::AccessorSig::Getter {
+                name,
+                ret_ty,
+                private_name: _,
+            } => {
                 out.insert(
                     crate::codegen::classes::accessor_getter_name(name),
                     (Vec::new(), ret_ty.clone(), Some(crate::AccessorKind::Get)),
                 );
             }
-            crate::AccessorSig::Setter { name, param } => {
+            crate::AccessorSig::Setter {
+                name,
+                param,
+                private_name: _,
+            } => {
                 out.insert(
                     crate::codegen::classes::accessor_setter_name(name),
                     (
@@ -645,7 +657,11 @@ fn reconstruct_one(
             generic: !sig.generics.is_empty(),
         })
         .chain(class.accessors.iter().map(|acc| match acc {
-            crate::AccessorSig::Getter { name, ret_ty } => OwnSlotCandidate {
+            crate::AccessorSig::Getter {
+                name,
+                ret_ty,
+                private_name: _,
+            } => OwnSlotCandidate {
                 name: Cow::Owned(crate::codegen::classes::accessor_getter_name(name)),
                 accessor: Some(crate::AccessorKind::Get),
                 arity: 0,
@@ -944,32 +960,41 @@ fn reconstruct_one(
         })
         .collect();
 
-    let mut private_members = parent_layout
-        .map(|layout| layout.private_members.clone())
+    let mut privacy = parent_layout
+        .map(|layout| layout.privacy.clone())
         .unwrap_or_default();
     let mut internal_slots = parent_layout
         .map(|layout| layout.internal_slots.clone())
         .unwrap_or_default();
     for (name, field) in class.fields {
-        if !field.abstract_property && field.visibility == crate::Visibility::Private {
-            private_members.insert(name.clone());
+        if field.abstract_property {
+            continue;
+        }
+        if let Some(flag) = Privacy::of_property(field.private_name, field.visibility) {
+            privacy.insert(name.clone(), flag);
         }
         if crate::package_declaration::is_internal_slot(class.mangled.as_str(), name, field) {
             internal_slots.insert(name.clone());
         }
     }
+    for (name, method) in class.methods {
+        if method.private_name {
+            privacy.insert(name.clone(), Privacy::Internal);
+        }
+    }
     for accessor in class.accessors {
-        if class
+        // The accessor's property field carries its visibility.
+        let visibility = class
             .fields
             .get(accessor.name())
-            .is_some_and(|field| field.visibility == crate::Visibility::Private)
-        {
-            private_members.insert(super::classes::accessor_getter_name(accessor.name()));
-            private_members.insert(super::classes::accessor_setter_name(accessor.name()));
+            .map_or(crate::Visibility::Public, |field| field.visibility);
+        if let Some(flag) = Privacy::of_property(accessor.private_name(), visibility) {
+            privacy.insert(super::classes::accessor_getter_name(accessor.name()), flag);
+            privacy.insert(super::classes::accessor_setter_name(accessor.name()), flag);
         }
     }
     Ok(ImportedClassLayout {
-        private_members,
+        privacy,
         internal_slots,
         fields,
         optional_fields,

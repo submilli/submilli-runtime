@@ -282,7 +282,11 @@ fn switch_is_exhaustive(
             .collect();
         return Ok(enum_is_covered(declarations, mangled, name, &named));
     }
-    if let TypedExprKind::FieldAccess { receiver, name } = &disc_expr.kind
+    if let TypedExprKind::FieldAccess {
+        receiver,
+        name,
+        private_name: _,
+    } = &disc_expr.kind
         && let Type::Union(members) = ta
             .try_expr(*receiver)
             .map_err(crate::typechecker::arena_failure)?

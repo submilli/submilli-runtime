@@ -1053,6 +1053,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** The error that led to this one, passed as `new Error(message, { cause })`; `undefined` when none was. */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -1068,6 +1069,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** The human-readable message passed to `new Error(message)`. */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -1083,6 +1085,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** The error class name. Defaults to `\"Error\"`; subclasses conventionally set `this.name` in their constructor. */",
                             ),
+                            private_name: false,
                         },
                     ),
                 ]),
@@ -1109,6 +1112,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/**\n * Returns `true` when `value` is an `Error` instance (including subclasses). The static-typed true branch narrows `value` to `Error`.\n * @param value The value to test.\n */",
                         ),
+                        private_name: false,
                     },
                 )]),
                 static_visibility: BTreeMap::new(),
@@ -1318,6 +1322,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** The Package the denied call was attributed to (e.g. `\"main\"`). */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -1333,6 +1338,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc(
                                 "/** The denied capability name (e.g. `\"fs.read\"`, `\"http.get\"`). */",
                             ),
+                            private_name: false,
                         },
                     ),
                     (
@@ -1346,6 +1352,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             over_prototype: false,
                             abstract_property: false,
                             doc: doc("/** The policy-supplied denial reason. */"),
+                            private_name: false,
                         },
                     ),
                 ]),
@@ -1395,6 +1402,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc(
                             "/** Why there is no answer: `\"declined\"` (the person said no; `message` holds what they said, if anything), `\"expired\"` (nobody answered before the deadline), or `\"unanswerable\"` (this run cannot ask anyone). */",
                         ),
+                        private_name: false,
                     },
                 )]),
                 narrowing_checks: BTreeMap::new(),
