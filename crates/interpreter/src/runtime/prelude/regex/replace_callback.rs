@@ -6,7 +6,7 @@
 
 use wasmtime::{Caller, Rooted, StructRef, Val};
 
-use super::{FlagSet, as_struct, flag_bits, input, input_units, with_regex};
+use super::{FlagSet, flag_bits, input, input_units, with_regex};
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
 use crate::runtime::host::{write_boxed_number_struct, write_submilli_string_struct_units};
@@ -41,7 +41,7 @@ pub(super) async fn replace_with_callback(
         let needle = read_string_units(caller, search, label)?;
         (literal_matches(caller, &units, &needle, all)?, false)
     } else {
-        let regex = as_struct(caller, search, label)?;
+        let regex = super::state(caller, search, label)?;
         regex_matches(caller, receiver, &regex, all)?
     };
     let mut output: Vec<u16> = Vec::new();

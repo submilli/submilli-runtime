@@ -12766,10 +12766,17 @@ impl Inferer<'_> {
         // reads and writes that slot directly, with nowhere to hand its computed
         // value to a setter call; statement-position postfix desugars to an
         // assignment and could dispatch the setter, but the position isn't
-        // visible here, so both are rejected together.
-        if self.class_getter(mangled, class_args, &name.name).is_some()
-            || self.class_setter(mangled, class_args, &name.name).is_some()
-        {
+        // visible here, so both are rejected together. A built-in class's
+        // accessor pair (`RegExp#lastIndex`) is the exception: codegen reaches
+        // it by name, through the getter and setter closures.
+        let getter = self.class_getter(mangled, class_args, &name.name);
+        let setter = self.class_setter(mangled, class_args, &name.name);
+        let builtin_pair = getter.is_some()
+            && setter.is_some()
+            && self
+                .property_owner(mangled, class_args, &name.name)
+                .is_some_and(|owner| crate::mangle::is_builtin(&owner));
+        if (getter.is_some() || setter.is_some()) && !builtin_pair {
             let delta = format!("{} 1", rw_op.sign());
             let op_symbol = rw_op.text();
             self.error_with_help(
@@ -15897,7 +15904,7 @@ impl Inferer<'_> {
         match crate::runtime::prelude::regex::engine::build_regex(&source, &flags) {
             Ok(_) => (
                 TypedExprKind::Regex { source, flags },
-                Type::prelude_interface("RegExp", Vec::new()),
+                Type::prelude_class("RegExp", Vec::new()),
             ),
             Err(e) => {
                 let help = regex_error_help(&e);

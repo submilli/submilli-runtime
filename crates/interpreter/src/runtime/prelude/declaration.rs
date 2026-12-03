@@ -618,7 +618,7 @@ mod tests {
             ) {
                 continue;
             }
-            // `Error` and its built-in subclasses, `Map` and `Set` are the
+            // `Error` and its built-in subclasses, `Map`, `Set` and `RegExp` are the
             // prelude-declared classes (host-implemented).
             if matches!(
                 *name,
@@ -635,6 +635,7 @@ mod tests {
                     | "URIError"
                     | "PermissionDeniedError"
                     | "NoAnswerError"
+                    | "RegExp"
             ) {
                 assert!(matches!(&defs.types[*name].kind, TypeKind::Class { .. }));
                 continue;

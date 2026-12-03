@@ -1037,10 +1037,10 @@ pub(crate) fn object_from_fields(
     Ok(object)
 }
 
-/// Refuse a new own property named for a method of a `Map` or `Set` (a
-/// subclass's included): a call on the instance runs the method through its
-/// vtable, which an own property can't shadow, so the write would leave the
-/// instance with two methods of one name.
+/// Refuse a new own property named for a method of a `Map`, `Set` or
+/// `RegExp` (a subclass's included): a call on the instance runs the method
+/// through its vtable, which an own property can't shadow, so the write would
+/// leave the instance with two methods of one name.
 pub(super) fn refuse_collection_method_shadow(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
@@ -1050,6 +1050,8 @@ pub(super) fn refuse_collection_method_shadow(
         "Map"
     } else if super::set::is_set(caller, object)? {
         "Set"
+    } else if super::regex::is_regexp(caller, object)? {
+        "RegExp"
     } else {
         return Ok(());
     };

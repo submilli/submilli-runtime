@@ -2184,9 +2184,6 @@ impl<'a> Inferer<'a> {
         let mut carriers = std::collections::BTreeSet::new();
         if *dispatch != crate::Dispatch::VTable {
             match name {
-                "RegExp" => {
-                    carriers.insert(crate::InterfaceCarrier::RegExp);
-                }
                 "RegExpMatchArray" => {
                     carriers.insert(crate::InterfaceCarrier::RegExpMatchArray);
                 }
@@ -3156,6 +3153,28 @@ impl<'a> Inferer<'a> {
         self.find_accessor(class_mangled, class_args, prop, |a| match a {
             AccessorSig::Setter { param, .. } => Some(param.ty.clone()),
             AccessorSig::Getter { .. } => None,
+        })
+    }
+
+    /// The nearest class up the `extends` chain that declares `prop`, as a
+    /// field or an accessor half.
+    pub(super) fn property_owner(
+        &self,
+        class_mangled: &MangledName,
+        class_args: &[Type],
+        prop: &str,
+    ) -> Option<MangledName> {
+        self.walk_class_chain(class_mangled, class_args, |sym, _| {
+            let TypeKind::Class {
+                fields, accessors, ..
+            } = &sym.kind
+            else {
+                return ControlFlow::Break(None);
+            };
+            if fields.contains_key(prop) || accessors.iter().any(|a| a.name() == prop) {
+                return ControlFlow::Break(Some(sym.mangled_name.clone()));
+            }
+            ControlFlow::Continue(())
         })
     }
 

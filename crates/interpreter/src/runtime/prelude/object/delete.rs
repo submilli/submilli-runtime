@@ -96,7 +96,7 @@ fn delete_builtin(
     } else {
         super::super::array::has_template_raw(caller, object, key)?
             || (length && is_a(caller, object, &intr.array)?)
-            || (last_index && is_a(caller, object, &intr.regex)?)
+            || (last_index && super::super::regex::is_regexp(caller, object)?)
     };
     if fixed {
         return Err(throw_host_error(

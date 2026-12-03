@@ -2093,10 +2093,10 @@ fn may_change(ty: &Type, method: &str) -> bool {
         {
             COLLECTION_MUTATORS.contains(&method)
         }
+        // Matching moves `lastIndex`, which no check reads.
+        Type::ClassRef { mangled, .. } if mangled.as_str() == "submilli:prelude#RegExp" => false,
         Type::InterfaceRef { mangled, .. } => match mangled.as_str() {
-            "submilli:prelude#RegExp"
-            | "submilli:prelude#TextEncoder"
-            | "submilli:prelude#TextDecoder" => false,
+            "submilli:prelude#TextEncoder" | "submilli:prelude#TextDecoder" => false,
             name => !name.starts_with("submilli:prelude#Temporal#"),
         },
         _ => !is_primitive(ty),
@@ -2130,7 +2130,9 @@ fn is_fresh(ta: &crate::TypedAst, expr: &TypedExpr) -> Result<bool, CompilerFail
         TypedExprKind::Call { mangled, .. } | TypedExprKind::GenericCall { mangled, .. } => {
             matches!(
                 mangled.as_str(),
-                "submilli:prelude#Map#constructor" | "submilli:prelude#Set#constructor"
+                "submilli:prelude#Map#constructor"
+                    | "submilli:prelude#Set#constructor"
+                    | "submilli:prelude#RegExp#constructor"
             )
         }
         TypedExprKind::MethodCall {
@@ -2174,9 +2176,8 @@ fn compared_by_identity(ty: &Type) -> bool {
         Type::Union(members) => members.iter().all(compared_by_identity),
         Type::ClassRef { mangled, .. } => matches!(
             mangled.as_str(),
-            "submilli:prelude#Map" | "submilli:prelude#Set"
+            "submilli:prelude#Map" | "submilli:prelude#Set" | "submilli:prelude#RegExp"
         ),
-        Type::InterfaceRef { mangled, .. } => mangled.as_str() == "submilli:prelude#RegExp",
         _ => false,
     }
 }

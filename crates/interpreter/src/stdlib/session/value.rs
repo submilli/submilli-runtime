@@ -81,7 +81,6 @@ fn corrupt(detail: &str) -> wasmtime::Error {
 /// goes through the store, and the walk asks per node.
 struct Shapes {
     closure: StructType,
-    regex: StructType,
     regex_match: StructType,
     regex_match_box: StructType,
     array: StructType,
@@ -97,7 +96,6 @@ impl Shapes {
         let intr = intrinsic_types(&mut *caller)?;
         Ok(Self {
             closure: intr.closure.clone(),
-            regex: intr.regex.clone(),
             regex_match: intr.regex_match.clone(),
             regex_match_box: intr.regex_match_box.clone(),
             array: intr.array.clone(),
@@ -114,7 +112,6 @@ impl Shapes {
     ) -> wasmtime::Result<Option<&'static str>> {
         for (ty, what) in [
             (&self.closure, "a function"),
-            (&self.regex, "a RegExp"),
             (&self.regex_match, "a RegExp match"),
             (&self.regex_match_box, "a RegExp match"),
         ] {
@@ -127,6 +124,9 @@ impl Shapes {
         }
         if crate::runtime::prelude::set::is_set(caller, value)? {
             return Ok(Some("a Set"));
+        }
+        if crate::runtime::prelude::regex::is_regexp(caller, value)? {
+            return Ok(Some("a RegExp"));
         }
         let Val::AnyRef(Some(any)) = value else {
             return Ok(None);

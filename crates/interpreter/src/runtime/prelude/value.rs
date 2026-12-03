@@ -639,11 +639,7 @@ pub(super) async fn search_string(
     caller: &mut Caller<'_, StoreData>,
     value: &Val,
 ) -> wasmtime::Result<Vec<u16>> {
-    let intr = intrinsic_types(&mut *caller)?;
-    if let Val::AnyRef(Some(reference)) = value
-        && let Some(object) = reference.as_struct(&mut *caller)?
-        && object.matches_ty(&*caller, &intr.regex)?
-    {
+    if super::regex::is_regexp(caller, value)? {
         return Err(type_error("String search argument must not be a RegExp"));
     }
     let value = primitive_with_hint(caller, value, true).await?;

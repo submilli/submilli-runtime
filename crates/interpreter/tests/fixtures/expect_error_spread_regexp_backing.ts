@@ -1,4 +1,4 @@
-// expect-error: cannot spread interface `RegExp` whose runtime backing is not a structural object
+// expect-error: cannot spread `RegExp` into an object literal
 function main(): void {
   const original = /a/g;
   original.lastIndex = 1;

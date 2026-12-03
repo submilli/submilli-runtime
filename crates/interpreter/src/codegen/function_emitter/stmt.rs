@@ -579,6 +579,31 @@ fn emit_class_field_store(
     value: ExprId,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let has_accessor = class_has_accessor(ctx, mangled, &name.name);
+    // A built-in class's setter (`RegExp#lastIndex`) is called through its
+    // vtable slot, which no own property can shadow.
+    let setter = crate::codegen::classes::accessor_setter_name(&name.name);
+    if has_accessor && super::expr::is_host_class_accessor(ctx, mangled, &setter) {
+        let value_ty = ctx
+            .ta
+            .try_expr(value)
+            .map_err(crate::codegen::arena_failure)?
+            .ty
+            .clone();
+        emit_expr(emitter, ctx, value)?;
+        let stored = emitter.add_anonymous_local(ctx.symbols.value_type(&value_ty)?)?;
+        emitter.instruction(Instruction::LocalSet(stored));
+        super::expr::emit_accessor_slot_call(
+            emitter,
+            ctx,
+            mangled,
+            &setter,
+            recv,
+            Some((stored, &value_ty)),
+            &Type::Void,
+        )?;
+        emitter.instruction(Instruction::Drop);
+        return Ok(());
+    }
     // Accessor properties, unimplemented abstract properties, fields shadowing
     // an inherited accessor, and writes over methods or inherited Object
     // members (e.g. `toString`) go through the property write helper: an

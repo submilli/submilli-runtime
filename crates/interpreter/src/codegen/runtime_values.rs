@@ -103,7 +103,6 @@ pub(crate) fn dynamic_member_interface(iface: &MangledName) -> bool {
             "Array",
             "Uint8Array",
             "Object",
-            "RegExp",
         ]
         .iter()
         .any(|name| iface == &crate::mangle::prelude(name))

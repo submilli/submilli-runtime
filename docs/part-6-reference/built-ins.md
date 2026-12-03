@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "fd84b47826374d973d8c94a844613c288357acdec714ffe7e4ae3176e2937105"
+  contentHash: "078ff42675fcafa849ff925e5046f62e045fddf28f34775a7072a9d9b3d3a8b5"
   confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
@@ -619,6 +619,7 @@ Compiled regular expression.
 | `readonly source: string` | The original JS-source pattern (without the leading/trailing `/`). |
 | `readonly sticky: boolean` | `true` if the regex was constructed with the `y` flag (sticky / anchored at `lastIndex`). |
 | `readonly unicode: boolean` | `true` if the regex was constructed with the `u` flag. |
+| `constructor(source: string \| RegExp, flags?: string)` |  |
 | `exec(s: string): RegExpExecArray \| null` | Find the next match in `s`. |
 | `test(s: string): boolean` | Returns `true` if the pattern matches anywhere in `s`. |
 
