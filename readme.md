@@ -5,7 +5,7 @@
 A code-execution runtime with a [semantic permission model](https://submilli.ai/docs/blueprints/#semantic-permission-model), for business agents that
 generate code. For example, a support agent could issue a refund of up to $500 for platinum clients and up to $100 for all other customer tiers.
 
-The developer could try to add that rule as a safeguard to the prompt, but due to the nature of models, it will likely only work *some* of the time. By using the Submilli Runtime to execute the agent generated code, the owner of that agentic workflow can define these guardrails in advance, and they will be enforced by the runtime, outside the model's control.
+A developer could add that rule to the prompt, but a model follows a prompt only some of the time. With the Submilli Runtime executing the agent's code, the owner of the workflow defines these guardrails in advance, and the runtime enforces them outside the model's control.
 
 [Docs](https://submilli.ai/docs/) ·
 [Set up with your agent](https://submilli.ai/docs/quickstart/#agent-setup) ·
@@ -29,7 +29,7 @@ A support agent creates a replacement with $18 shipping. A $42 replacement is bl
 ---
 
 Code mode and programmatic tool calling let agents write code instead of calling
-tools one by one. You can read more about it [here](https://submilli.ai/docs/why/#video-code-execution-introduction).
+tools one by one. [Read more about code mode](https://submilli.ai/docs/why/#video-code-execution-introduction).
 
 Submilli is the runtime for those agents. The agent submits TypeScript code, and
 Submilli executes it in WebAssembly for isolation. Programs reach the outside
@@ -49,11 +49,11 @@ Packages. A Blueprint defines the environment the agent's code runs in. You
 write it in YAML.
 
 The permissions block in a Blueprint defines what the code can do, and you
-fill it by adding capabilities. Package authors publish the capabilities the package supports, and you
+fill it by adding Capabilities. Package authors publish the Capabilities the Package supports, and you
 grant them (or some of them) to the agent by declaring them in the Blueprint. 
 
-You may also define variables for a Blueprint. Now you control not only the
-agent's capabilities, but also the context it can use them in. In the example
+You may also define variables for a Blueprint. Now you control the
+agent's Capabilities and the context it can use them in. In the example
 below, we allow the code to access billing operations, but only for a specific customer (that is bound to the runtime by the host application), and to issue credits of up to $500. If the agent tries a different customer, or a higher amount, the operation fails.
 
 ```yaml

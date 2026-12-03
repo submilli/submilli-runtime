@@ -19,11 +19,11 @@ We want agents to carry out longer tasks, recover when things go wrong, and get 
 
 Since v0.5.0, agent runs survive server crashes and restarts, and finished steps are not repeated. See [run recovery](https://submilli.ai/docs/reference/run-recovery/). Next, we want an agent to recover from its own errors.
 
-**Example:** An agent's code fails with an error partway through a task. The agent fixes the code and continues execution from the point of failure, preserving completed work instead of starting over.
+**Example:** An agent's code fails with an error partway through a task. The agent fixes the code and continues from the point of failure, and the completed work is kept.
 
 We also plan safe retry of interrupted Git and code operations.
 
-External effects need explicit recovery rules: when a service's response is lost, the runtime must distinguish a completed action from one whose outcome is unknown.
+External effects need explicit recovery rules. When a service's response is lost, the runtime must distinguish a completed action from one whose outcome is unknown.
 
 ---
 
