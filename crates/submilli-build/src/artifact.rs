@@ -842,6 +842,7 @@ mod tests {
                 predicate: None,
                 doc: doc(file, "/** Rename. */"),
                 private_name: false,
+                abstract_member: false,
             },
         );
         defs.types.insert(

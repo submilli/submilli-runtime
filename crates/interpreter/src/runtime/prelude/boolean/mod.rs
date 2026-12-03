@@ -125,6 +125,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns `\"true\"` or `\"false\"`. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -139,6 +140,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns `\"true\"` or `\"false\"` — same as `toString` (booleans are JSON-native). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -172,6 +174,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/**\n * Convert any value to a boolean by its truthiness: `false`, `0`, `NaN`, `\"\"`, `0n`, `null` and `undefined` are `false`; everything else is `true`.\n */",
                         ),
                         private_name: false,
+                        abstract_member: false,
                     }),
                 construct: None,
                 dispatch: Dispatch::Static,

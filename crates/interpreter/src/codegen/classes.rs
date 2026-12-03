@@ -64,9 +64,10 @@ struct MethodSlot {
     /// Synthetic accessor half (`get <p>` / `set <p>`), as distinct from a user
     /// method whose string-literal key happens to start with `"get "` / `"set "`.
     accessor: Option<crate::AccessorKind>,
-    /// True when this class (or an ancestor) redeclared only the *other* half
-    /// of this accessor property, replacing the prototype descriptor so this
-    /// half is absent on instances of this class.
+    /// True when nothing backs the slot on the prototype: this class (or an
+    /// ancestor) redeclared only the *other* half of this accessor property,
+    /// replacing the descriptor, or declared the member abstract with nothing
+    /// inherited. See [`OwnMethodBody`].
     absent: bool,
 }
 
@@ -75,16 +76,18 @@ struct MethodSlot {
 /// the same [`MethodSlotAbi::same_convention`] reuses that slot, while an
 /// override that changes arity, rest packing, or `$types` appends a new slot
 /// for calls typed at the subclass and leaves inherited slots backed by
-/// adapting thunks.
+/// adapting thunks. An abstract redeclaration does the same with no body of
+/// its own, so its new slot holds a thunk to the inherited body.
 #[derive(Clone, Debug)]
 pub struct VtableSlot {
     pub name: String,
     pub accessor: Option<crate::AccessorKind>,
     pub sig_idx: u32,
     pub abi: MethodSlotAbi,
-    /// True for the single slot representing `(name, accessor)` on this class:
-    /// the signature of an own body declared here, and the slot that static
-    /// calls on this class dispatch through.
+    /// True for the single slot of this class's own convention for
+    /// `(name, accessor)`, which static calls on this class dispatch through:
+    /// an own body's, an abstract redeclaration's, or the inherited one.
+    /// Whether it holds the body or a thunk is [`holds_owner_body`]'s question.
     pub active: bool,
 }
 
@@ -125,6 +128,9 @@ struct ClassLayout {
     vtable_slots: Vec<VtableSlot>,
     /// Methods declared on *this* class (own or override) — each gets a real body.
     own_methods: Vec<OwnMethod>,
+    /// Abstract members over an inherited slot: no body, but calls typed at
+    /// this class take their calling convention.
+    abstract_redeclarations: Vec<AbstractRedeclaration>,
     /// Indices into `methods` whose payload adapter *this* class emits. A slot
     /// inherited from a local ancestor reuses that ancestor's adapter (topo
     /// order guarantees it exists); an imported owner has no adapter in this
@@ -175,7 +181,7 @@ struct ClassLayout {
 impl ClassLayout {
     /// The active vtable slots that enter the instance payload, in slot
     /// order — every live method and accessor half in the inheritance chain
-    /// (excluding accessor halves cleared by a single-half override). An
+    /// (excluding absent slots, which nothing backs on the prototype). An
     /// interface-typed receiver resolves a member by scanning this payload,
     /// and `implements` conformance may be satisfied by an inherited member,
     /// so a subclass instance has to carry the whole active chain.
@@ -243,9 +249,18 @@ struct FieldLayout {
     narrowing_check: Option<Box<crate::FieldNarrowingCheck>>,
 }
 
+/// What an own method's Wasm body runs. The `Absent*` bodies back slots with
+/// nothing on the prototype: an accessor half a single-half redeclaration
+/// cleared, or an abstract member nothing inherited implements. A read or
+/// write by name never reaches them (the payload leaves absent slots out);
+/// only a call through the vtable does.
 #[derive(Clone, Copy)]
 enum OwnMethodBody {
     User(crate::StmtId),
+    /// `this.m()` of an abstract method nothing implements: a `TypeError`, as
+    /// JavaScript's call of `undefined`; for `toString`, the class's universal
+    /// conversion, as JavaScript's `Object.prototype.toString`.
+    AbsentMethod,
     AbsentGetter,
     AbsentSetter,
 }
@@ -263,6 +278,18 @@ struct OwnMethod {
     return_type: crate::Type,
     /// The method's own type parameters, bound from the slot's `$types`.
     generics: crate::GenericParameters,
+}
+
+/// The signature of an abstract member redeclaring an inherited one. It adds
+/// no body, but a vtable slot of its calling convention, which a thunk adapts
+/// to the inherited body.
+struct AbstractRedeclaration {
+    name: String,
+    accessor: Option<crate::AccessorKind>,
+    arity: usize,
+    has_rest: bool,
+    return_type: crate::Type,
+    generic: bool,
 }
 
 /// The class-emission plan, computed once and threaded through the codegen phases.
@@ -419,15 +446,41 @@ impl ClassPlan {
                 });
             }
             let field_setup = field_setup_steps(decl, &inherited, &inherited_abstract, &fields)?;
-            for accessor in &decl.accessors {
+            // An abstract method or accessor implements nothing.
+            for accessor in decl.accessors.iter().filter(|a| !a.abstract_member()) {
                 abstract_fields.remove(&accessor.name().name);
                 abstract_narrowing_checks.remove(&accessor.name().name);
             }
-            for method in &decl.methods {
+            for method in decl.methods.iter().filter(|m| !m.abstract_member) {
                 abstract_fields.remove(&method.name.name);
                 abstract_narrowing_checks.remove(&method.name.name);
             }
 
+            // An abstract member defines nothing on the prototype. Over an
+            // inherited slot it adds no body, so the class keeps the
+            // ancestor's member (or the ancestor's absence), and only its
+            // signature counts: calls typed at this class take its calling
+            // convention. With no inherited slot it takes an absent slot of its
+            // own, which `this.m()` dispatches through and a subclass's
+            // override fills.
+            let (redeclared, sorted_methods): (Vec<_>, Vec<_>) =
+                sorted_methods.into_iter().partition(|(m, _, accessor)| {
+                    m.abstract_member
+                        && parent_methods
+                            .iter()
+                            .any(|s| s.name == m.name.name && s.accessor == *accessor)
+                });
+            let abstract_redeclarations: Vec<AbstractRedeclaration> = redeclared
+                .into_iter()
+                .map(|(m, _, accessor)| AbstractRedeclaration {
+                    name: m.name.name.clone(),
+                    accessor,
+                    arity: m.params.len(),
+                    has_rest: m.params.last().is_some_and(|p| p.rest),
+                    return_type: m.return_type.clone(),
+                    generic: !m.generics.is_empty(),
+                })
+                .collect();
             let mut methods: Vec<SlotDraft> = parent_methods;
             for (m, _, accessor) in &sorted_methods {
                 let param_tys: Vec<crate::Type> = m.params.iter().map(|p| p.ty.clone()).collect();
@@ -462,7 +515,7 @@ impl ClassPlan {
                         ret_ty: m.return_type.clone(),
                         generic: !m.generics.is_empty(),
                         accessor: *accessor,
-                        absent: false,
+                        absent: m.abstract_member,
                     });
                 }
             }
@@ -474,32 +527,44 @@ impl ClassPlan {
                     name_span: m.name.span,
                     frame_name,
                     params: m.params.clone(),
-                    body: OwnMethodBody::User(m.body),
+                    body: match (m.abstract_member, accessor) {
+                        (false, _) => OwnMethodBody::User(m.body),
+                        (true, None) => OwnMethodBody::AbsentMethod,
+                        (true, Some(crate::AccessorKind::Get)) => OwnMethodBody::AbsentGetter,
+                        (true, Some(crate::AccessorKind::Set)) => OwnMethodBody::AbsentSetter,
+                    },
                     return_type: m.return_type.clone(),
                     generics: m.generics.clone(),
                 })
                 .collect();
             // Redeclaring one accessor half replaces the whole prototype
             // descriptor for that property, so any inherited complementary half
-            // becomes absent on this class.
-            let missing_halves =
-                unpaired_accessor_halves(decl.accessors.iter().map(|acc| match acc {
-                    crate::TypedClassAccessor::Getter { name, .. } => {
-                        (name.name.as_str(), crate::AccessorKind::Get)
-                    }
-                    crate::TypedClassAccessor::Setter { name, .. } => {
-                        (name.name.as_str(), crate::AccessorKind::Set)
-                    }
-                }));
+            // becomes absent on this class. An abstract half replaces nothing.
+            let missing_halves = unpaired_accessor_halves(
+                decl.accessors
+                    .iter()
+                    .filter(|acc| !acc.abstract_member())
+                    .map(|acc| match acc {
+                        crate::TypedClassAccessor::Getter { name, .. } => {
+                            (name.name.as_str(), crate::AccessorKind::Get)
+                        }
+                        crate::TypedClassAccessor::Setter { name, .. } => {
+                            (name.name.as_str(), crate::AccessorKind::Set)
+                        }
+                    }),
+            );
             for (prop, missing) in missing_halves {
                 let slot_name = match missing {
                     crate::AccessorKind::Get => accessor_getter_name(prop),
                     crate::AccessorKind::Set => accessor_setter_name(prop),
                 };
-                if let Some(slot) = methods
-                    .iter_mut()
-                    .find(|s| s.accessor == Some(missing) && s.name == slot_name)
-                {
+                // The slot is already this class's own when it declares the
+                // missing half abstract: it is absent already.
+                if let Some(slot) = methods.iter_mut().find(|s| {
+                    s.accessor == Some(missing)
+                        && s.name == slot_name
+                        && s.owner != decl.mangled_name
+                }) {
                     slot.owner = decl.mangled_name.clone();
                     slot.absent = true;
                     let (frame_name, params, body, return_type) = match missing {
@@ -544,6 +609,7 @@ impl ClassPlan {
                     fields,
                     methods,
                     own_methods,
+                    abstract_redeclarations,
                     field_setup,
                     abstract_fields,
                     abstract_narrowing_checks,
@@ -568,6 +634,7 @@ impl ClassPlan {
                 fields,
                 methods: method_drafts,
                 own_methods,
+                abstract_redeclarations,
                 field_setup,
                 abstract_fields,
                 abstract_narrowing_checks,
@@ -620,6 +687,7 @@ impl ClassPlan {
                     .collect(),
                 vtable_slots: Vec::new(),
                 own_methods,
+                abstract_redeclarations,
                 adapter_slots: Vec::new(),
                 vtable_thunks: Vec::new(),
                 ctor_params,
@@ -715,6 +783,19 @@ impl ClassPlan {
                     ret_ty: &m.return_type,
                     generic: !m.generics.is_empty(),
                 })
+                .chain(
+                    class
+                        .abstract_redeclarations
+                        .iter()
+                        .map(|r| OwnSlotCandidate {
+                            name: std::borrow::Cow::Borrowed(&r.name),
+                            accessor: r.accessor,
+                            arity: r.arity,
+                            has_rest: r.has_rest,
+                            ret_ty: &r.return_type,
+                            generic: r.generic,
+                        }),
+                )
                 .collect();
             own_candidates
                 .sort_by(|a, b| (a.name.as_ref(), a.accessor).cmp(&(b.name.as_ref(), b.accessor)));
@@ -1024,10 +1105,10 @@ impl ClassPlan {
             class.adapter_slots = adapter_slots;
             let mut vtable_thunks: Vec<usize> = Vec::new();
             for (i, vslot) in class.vtable_slots.iter().enumerate() {
-                if vslot.active {
+                let active = active_method_for_vtable_slot(&class.methods, vslot)?;
+                if holds_owner_body(symbols, &active.owner, vslot) {
                     continue;
                 }
-                let active = active_method_for_vtable_slot(&class.methods, vslot)?;
                 let key = vtable_thunk_key(&active.owner, vslot);
                 if symbols.class_vtable_thunk_func_idx(&key).is_none() {
                     let idx = next_index(next_func_idx)?;
@@ -1144,7 +1225,10 @@ impl ClassPlan {
                 Instruction::RefFunc(class.hash_func_idx),
                 parent_link,
                 Instruction::I32Const(i32::from(
-                    !class.methods.iter().any(|slot| slot.name == "toJson")
+                    !class
+                        .methods
+                        .iter()
+                        .any(|slot| slot.name == "toJson" && !slot.absent)
                         && prelude_ancestor(symbols, class.struct_type_idx, &HOST_CLASSES)
                             .is_none(),
                 )),
@@ -1229,7 +1313,6 @@ impl ClassPlan {
             }
             for &i in &class.adapter_slots {
                 code.function(&self.emit_method_adapter_body(
-                    class,
                     class.methods.get(i).ok_or_else(|| {
                         crate::codegen::internal_failure(
                             "class adapter refers to a missing method slot",
@@ -1266,7 +1349,7 @@ impl ClassPlan {
                     class
                         .methods
                         .iter()
-                        .find(|s| s.accessor.is_none() && s.name == name)
+                        .find(|s| s.accessor.is_none() && !s.absent && s.name == name)
                         .map(|slot| emit_universal_slot_thunk(ctx, &slot.name))
                         .transpose()
                 };
@@ -1352,15 +1435,12 @@ impl ClassPlan {
     /// the body's self param, which is why one adapter serves every subclass.
     /// Mirrors [`function_adapters::emit_bodies`].
     ///
-    /// `class` is used only to look up the active [`MethodSlotAbi`]; every
-    /// other input comes from `slot`. That is sound because `slot.owner` names
-    /// the class that defined the active body: an override rewrites `slot.owner`
-    /// and sets its own convention active, while an inherited slot keeps
-    /// `slot.owner` and its active convention unchanged, so classes sharing an
-    /// adapter necessarily share the active ABI of `slot.owner`.
+    /// Every input comes from `slot`: the body's [`MethodSlotAbi`] is the one
+    /// `slot.owner` emitted it at, which is why classes sharing an adapter
+    /// share it. (A class's own active ABI can differ, where an abstract
+    /// redeclaration gave it another calling convention.)
     fn emit_method_adapter_body(
         &self,
-        class: &ClassLayout,
         slot: &MethodSlot,
         ctx: &crate::codegen::CodegenCtx<'_>,
     ) -> Result<Function, crate::compiler_error::CompilerFailure> {
@@ -1409,7 +1489,7 @@ impl ClassPlan {
         // reference results already carry the value the closure ABI wants.
         let abi = ctx
             .symbols
-            .class_method_abi(&class.mangled, &slot.name)
+            .class_method_abi(&slot.owner, &slot.name)
             .cloned()
             .ok_or_else(|| {
                 crate::codegen::internal_failure("class method slot ABI is not registered")
@@ -1520,6 +1600,33 @@ impl ClassPlan {
                     &mut emitter,
                     ctx,
                     super::throw::READ_ONLY_PROPERTY_MESSAGE,
+                );
+                emitter.instruction(Instruction::Unreachable);
+                return emitter.build_with_lines();
+            }
+            // Below an abstract `toString`, JavaScript finds
+            // `Object.prototype.toString` (or `Error`'s): the class's universal
+            // conversion, which skips absent slots.
+            OwnMethodBody::AbsentMethod if method.name == "toString" => {
+                emitter.instruction(Instruction::LocalGet(0));
+                super::function_emitter::expr::emit_vtable_dispatch_on_object_stack(
+                    &mut emitter,
+                    ctx,
+                    0,
+                );
+                super::function_emitter::cast::emit_coerce_to_slot(
+                    &mut emitter,
+                    ctx,
+                    &crate::Type::String,
+                    &method.return_type,
+                )?;
+                return emitter.build_with_lines();
+            }
+            OwnMethodBody::AbsentMethod => {
+                super::throw::emit_type_error_throw(
+                    &mut emitter,
+                    ctx,
+                    &super::throw::absent_method_message(&method.name),
                 );
                 emitter.instruction(Instruction::Unreachable);
                 return emitter.build_with_lines();
@@ -2256,6 +2363,7 @@ fn accessor_methods(
                 visibility: acc.visibility(),
                 doc: None,
                 private_name: acc.private_name(),
+                abstract_member: acc.abstract_member(),
             };
             (method, frame_name, accessor_kind)
         })
@@ -2398,6 +2506,7 @@ struct ResolvedLayout {
     fields: Vec<FieldLayout>,
     methods: Vec<SlotDraft>,
     own_methods: Vec<OwnMethod>,
+    abstract_redeclarations: Vec<AbstractRedeclaration>,
     field_setup: Vec<FieldSetup>,
     abstract_fields: BTreeSet<String>,
     abstract_narrowing_checks: BTreeMap<String, crate::FieldNarrowingCheck>,
@@ -2598,12 +2707,20 @@ fn vtable_thunk_key(owner: &MangledName, vslot: &VtableSlot) -> VtableThunkKey {
     }
 }
 
+/// Whether `vslot` is the slot the owner's body was emitted at, so it holds
+/// that body. Any other slot holds a thunk adapting its calling convention to
+/// the body's: an ancestor's slot an override left behind, or a slot an
+/// abstract redeclaration added over an inherited body.
+fn holds_owner_body(symbols: &SymbolTable, owner: &MangledName, vslot: &VtableSlot) -> bool {
+    symbols.class_method_sig(owner, &vslot.name) == Some(vslot.sig_idx)
+}
+
 fn vtable_slot_func_idx(
     symbols: &SymbolTable,
     owner: &MangledName,
     vslot: &VtableSlot,
 ) -> Result<u32, CompilerFailure> {
-    if vslot.active {
+    if holds_owner_body(symbols, owner, vslot) {
         return symbols
             .class_method_func_idx(owner, &vslot.name)
             .ok_or_else(|| internal_failure("a class method body was not allocated"));
@@ -2613,8 +2730,9 @@ fn vtable_slot_func_idx(
         .ok_or_else(|| internal_failure("a class vtable slot thunk was not allocated"))
 }
 
-/// Adapts a call arriving through an inherited vtable slot `vslot` (typed at an
-/// ancestor's parameter list) to the active method owner's overriding body:
+/// Adapts a call arriving through a vtable slot `vslot` that isn't the body's
+/// own (an inherited slot typed at an ancestor's parameter list, or one an
+/// abstract redeclaration added) to the active method owner's body:
 /// fills omitted trailing parameters with `undefined` (triggering the override's
 /// defaults), packs or unpacks rest `$Array` arguments, and forwards `$types`.
 fn emit_vtable_slot_thunk(
@@ -3475,6 +3593,7 @@ mod tests {
             methods: Vec::new(),
             vtable_slots: Vec::new(),
             own_methods: Vec::new(),
+            abstract_redeclarations: Vec::new(),
             adapter_slots: Vec::new(),
             vtable_thunks: Vec::new(),
             ctor_params: Vec::new(),
@@ -3572,14 +3691,14 @@ mod closure_adapter_invariant_tests {
         let slot = &class.methods[0];
         let mut symbols = crate::codegen::tests::mock_symbols_with_intrinsics();
         with_context(&ta, &symbols, |ctx| {
-            assert_internal(plan.emit_method_adapter_body(class, slot, ctx).unwrap_err());
+            assert_internal(plan.emit_method_adapter_body(slot, ctx).unwrap_err());
         });
         symbols.record_class_method_func(slot.owner.clone(), slot.name.clone(), 1);
         with_context(&ta, &symbols, |ctx| {
-            assert_internal(plan.emit_method_adapter_body(class, slot, ctx).unwrap_err());
+            assert_internal(plan.emit_method_adapter_body(slot, ctx).unwrap_err());
         });
         symbols.record_class_method_abi(
-            class.mangled.clone(),
+            slot.owner.clone(),
             slot.name.clone(),
             MethodSlotAbi {
                 types: false,
@@ -3591,7 +3710,7 @@ mod closure_adapter_invariant_tests {
             },
         );
         with_context(&ta, &symbols, |ctx| {
-            assert_internal(plan.emit_method_adapter_body(class, slot, ctx).unwrap_err());
+            assert_internal(plan.emit_method_adapter_body(slot, ctx).unwrap_err());
         });
     }
 }

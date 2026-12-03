@@ -285,6 +285,10 @@ impl CodegenAnalysis {
                 self.string_pool
                     .intern_text(throw::READ_ONLY_PROPERTY_MESSAGE);
             }
+            for method in class.methods.iter().filter(|method| method.abstract_member) {
+                self.string_pool
+                    .intern_text(&throw::absent_method_message(&method.name.name));
+            }
             if class
                 .methods
                 .iter()

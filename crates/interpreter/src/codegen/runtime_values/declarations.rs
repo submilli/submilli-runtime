@@ -151,6 +151,7 @@ pub(crate) fn lower_declaration(
                     name,
                     ret_ty,
                     private_name: _,
+                    abstract_member: _,
                 } => {
                     if let Some(signature) = source.runtime_functions.get(&crate::mangle::extend(
                         &symbol.mangled_name,
@@ -163,6 +164,7 @@ pub(crate) fn lower_declaration(
                     name,
                     param,
                     private_name: _,
+                    abstract_member: _,
                 } => {
                     if let Some(signature) = source.runtime_functions.get(&crate::mangle::extend(
                         &symbol.mangled_name,

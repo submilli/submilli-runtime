@@ -7636,7 +7636,7 @@ fn vtable_slot_for_method(method: &str) -> Option<u32> {
 /// `(ref $Object)` (or subtype) — already on the stack. The nullable-union
 /// `JSON.stringify` arm evaluates the receiver once into a local, null-checks
 /// it, then re-pushes the non-null cast into this tail.
-pub(super) fn emit_vtable_dispatch_on_object_stack(
+pub(in crate::codegen) fn emit_vtable_dispatch_on_object_stack(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     slot: u32,

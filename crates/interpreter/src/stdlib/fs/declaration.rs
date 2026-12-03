@@ -584,6 +584,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
                 "/** Flush the internal buffer, fsync the temp file, and atomically rename it over the destination. Subsequent method calls on this writer trap — close once. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -598,6 +599,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
                 "/** Append `bytes` to the buffer. Crash before `close()` means nothing reaches `final_path`. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -612,6 +614,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
                 "/** Append `line` followed by `\\n` (LF). Pair with `appendText` for CRLF-aware output. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     defs.types.insert(

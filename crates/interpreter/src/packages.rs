@@ -5703,16 +5703,19 @@ mod tests {
             name: "value".into(),
             ret_ty: Type::Number,
             private_name: false,
+            abstract_member: false,
         });
         accessors.push(AccessorSig::Getter {
             name: "adjustment".into(),
             ret_ty: Type::Number,
             private_name: false,
+            abstract_member: false,
         });
         accessors.push(AccessorSig::Setter {
             name: "adjustment".into(),
             param: Param::new("next", Type::Number),
             private_name: false,
+            abstract_member: false,
         });
         let method = MethodSig {
             overloads: Vec::new(),
@@ -5723,6 +5726,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         methods.insert("area".into(), method.clone());
         method_visibility.insert("area".into(), protected);
@@ -5776,6 +5780,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
 
         let mut fields = BTreeMap::new();
@@ -5859,11 +5864,13 @@ mod tests {
             name: name.to_string(),
             param: Param::new("v", ty),
             private_name: false,
+            abstract_member: false,
         };
         let getter = |name: &str, ty: Type| AccessorSig::Getter {
             name: name.to_string(),
             ret_ty: ty,
             private_name: false,
+            abstract_member: false,
         };
         let accessors = vec![
             getter("area", Type::Number),
@@ -5937,6 +5944,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let mut statics = BTreeMap::new();
         statics.insert("make".to_string(), method(Type::Number));

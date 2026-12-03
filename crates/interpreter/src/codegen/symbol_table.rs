@@ -87,8 +87,10 @@ pub struct SymbolTable {
     /// Wasm fn index of a class method's closure-ABI adapter, for the per-instance
     /// method closures placed in the object-fields payload (interface-typed dispatch).
     class_method_adapter_func_idx: BTreeMap<(MangledName, String), u32>,
-    /// Wasm fn index of an adapting thunk placed in an inherited vtable slot
-    /// whose calling convention differs from the overriding method's own.
+    /// Wasm fn index of an adapting thunk placed in a vtable slot whose calling
+    /// convention differs from the body it reaches: an inherited slot below an
+    /// override, or a slot an abstract redeclaration added over an ancestor's
+    /// body.
     class_vtable_thunk_func_idx: BTreeMap<VtableThunkKey, u32>,
     /// Vtable slot index (4 + declaration position) of a class method, for static
     /// `call_ref` dispatch; keyed for every class in the method's inheritance chain.

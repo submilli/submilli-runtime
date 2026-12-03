@@ -301,6 +301,7 @@ impl<'a> Inferer<'a> {
                             predicate: None,
                             doc: m_doc.clone(),
                             private_name: false,
+                            abstract_member: false,
                         },
                     );
                     static_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -366,6 +367,7 @@ impl<'a> Inferer<'a> {
                             predicate: None,
                             doc: m_doc.clone(),
                             private_name: false,
+                            abstract_member: false,
                         },
                     );
                     method_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -489,6 +491,7 @@ impl<'a> Inferer<'a> {
                                 name: a_name.name.clone(),
                                 ret_ty,
                                 private_name: false,
+                                abstract_member: false,
                             });
                         }
                         AccessorKind::Set => {
@@ -525,6 +528,7 @@ impl<'a> Inferer<'a> {
                                     rest: false,
                                 },
                                 private_name: false,
+                                abstract_member: false,
                             });
                         }
                     }
@@ -4400,6 +4404,7 @@ impl<'a> Inferer<'a> {
                     .unwrap_or(Visibility::Public),
                 doc: doc.clone(),
                 private_name: false,
+                abstract_member: false,
             });
         }
         Ok(out)
@@ -4580,6 +4585,7 @@ impl<'a> Inferer<'a> {
                         visibility,
                         body: body_id,
                         private_name: false,
+                        abstract_member: false,
                     });
                 }
                 AccessorKind::Set => {
@@ -4618,6 +4624,7 @@ impl<'a> Inferer<'a> {
                         visibility,
                         body: body_id,
                         private_name: false,
+                        abstract_member: false,
                     });
                 }
             }
@@ -5057,15 +5064,18 @@ fn substitute_accessor_sig(
             name,
             ret_ty,
             private_name,
+            abstract_member,
         } => AccessorSig::Getter {
             name: name.clone(),
             ret_ty: substitute_typevars(ret_ty, bindings, limits)?,
             private_name: *private_name,
+            abstract_member: *abstract_member,
         },
         AccessorSig::Setter {
             name,
             param,
             private_name,
+            abstract_member,
         } => AccessorSig::Setter {
             name: name.clone(),
             param: Param {
@@ -5073,6 +5083,7 @@ fn substitute_accessor_sig(
                 ..param.clone()
             },
             private_name: *private_name,
+            abstract_member: *abstract_member,
         },
     })
 }

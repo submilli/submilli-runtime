@@ -1257,6 +1257,7 @@ pub mod tests {
                 predicate: None,
                 doc: None,
                 private_name: false,
+                abstract_member: false,
             };
             limits.compare_methods(&signature, &signature, || nested(depth + 1, limits))
         }
@@ -1272,6 +1273,7 @@ pub mod tests {
                 predicate: None,
                 doc: None,
                 private_name: false,
+                abstract_member: false,
             };
             assert_eq!(
                 limits.compare_methods(&signature, &signature, || Ok(true)),

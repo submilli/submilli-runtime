@@ -3750,6 +3750,7 @@ mod tests {
                     predicate: None,
                     doc: None,
                     private_name: false,
+                    abstract_member: false,
                 },
             );
         }

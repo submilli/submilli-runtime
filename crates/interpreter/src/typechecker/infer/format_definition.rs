@@ -854,6 +854,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         }
     }
 
@@ -944,6 +945,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let ns = ns_with(
             "Array",
@@ -1004,6 +1006,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let ns = ns_with(
             "Map",

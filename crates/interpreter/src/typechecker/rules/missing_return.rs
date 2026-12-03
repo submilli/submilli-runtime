@@ -52,10 +52,15 @@ enum Body {
 }
 
 impl MissingReturn<'_, '_> {
-    /// Methods and getters; a constructor or setter returns no value.
+    /// Methods and getters; a constructor or setter returns no value, and an
+    /// abstract member has no body.
     fn check_class_members(&mut self, class: &TypedClassDecl) -> Result<(), CompilerFailure> {
         let class_name = &class.name.name;
-        for method in &class.methods {
+        for method in class
+            .methods
+            .iter()
+            .filter(|method| !method.abstract_member)
+        {
             let subject = format!("method `{class_name}.{}`", method.name.name);
             self.check(
                 method.body,
@@ -67,7 +72,11 @@ impl MissingReturn<'_, '_> {
         }
         for accessor in &class.accessors {
             let TypedClassAccessor::Getter {
-                name, ret_ty, body, ..
+                name,
+                ret_ty,
+                body,
+                abstract_member: false,
+                ..
             } = accessor
             else {
                 continue;

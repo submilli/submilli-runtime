@@ -64,6 +64,7 @@ fn insert_static(
             predicate: None,
             doc: crate::doc(FileId::GIT, doc),
             private_name: false,
+            abstract_member: false,
         },
     );
 }
@@ -109,6 +110,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 "/** Inspect staged, unstaged and untracked paths.\n * @capability git.read { path: string }\n */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -130,6 +132,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Read history, default 50 commits from HEAD; limit 1..1000, nonnegative integer offset; path keeps commits that changed that file and ref starts at that commit. Traversal is resource-bounded.\n * @capability git.read { path: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -152,6 +155,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Compare working (default), staged, or refs (requires from and to). Bounded patches and binary path markers.\n * @capability git.read { path: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -168,6 +172,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** List files and directories in a repository-relative directory at a commit. Omit path for the root. kind is file or directory; a file path can be passed to show. Working-tree and staged changes are not included.\n * @capability git.read { path: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -184,6 +189,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 "/** Read file bytes from a commit.\n * @capability git.read { path: string }\n */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -207,6 +213,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 "/** List local branches.\n * @capability git.read { path: string }\n */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -226,6 +233,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 "/** List named remotes without credentials.\n * @capability git.read { path: string }\n */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -238,6 +246,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Stage explicit files or directories, including deletions. Use . for the working tree.\n * @capability git.write { path: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -250,6 +259,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Commit staged changes with Blueprint identity and return the commit ID. With no staged changes it is refused unless allowEmpty is true.\n * @capability git.commit { path: string, branch: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -266,6 +276,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 "/** Create a branch without overwriting an existing branch.\n * @capability git.write { path: string }\n */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -282,6 +293,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 "/** Switch local branches; requires a completely clean working tree.\n * @capability git.write { path: string }\n */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -298,6 +310,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 "/** Add a named HTTPS remote, for example origin or upstream.\n * @capability git.write { path: string }\n */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -311,6 +324,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Update an existing remote's HTTPS URL.\n * @capability git.write { path: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -327,6 +341,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Fetch remote-tracking branches, defaulting to shallow depth 50 in an empty repository and preserving existing shallow or full history otherwise; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. Empty branch requests every remote branch; every selected branch must be authorized. GIT_TOKEN is optional for public repositories.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -346,6 +361,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Fetch and fast-forward the current branch under git.fetch, preserving existing shallow or full history by default; pass { depth } or { full: false } for a shallow fetch, or { full: true } for full history / unshallowing. Divergence and dirty worktrees are refused.\n * @capability git.fetch { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -372,6 +388,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Push a local branch to an HTTPS remote under git.push. Empty branch pushes the current branch; detached HEAD and non-fast-forward updates are refused. Authentication uses host-only GIT_TOKEN when needed.\n * @capability git.push { path: string, remoteName: $remote, remote: string, branch: string }\n */"),
             private_name: false,
+            abstract_member: false,
         },
     );
     defs.types.insert(

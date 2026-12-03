@@ -1806,6 +1806,7 @@ mod tests {
                 predicate: None,
                 doc: None,
                 private_name: false,
+                abstract_member: false,
             },
         );
         methods.insert(
@@ -1819,6 +1820,7 @@ mod tests {
                 predicate: None,
                 doc: None,
                 private_name: false,
+                abstract_member: false,
             },
         );
         package.types.insert(

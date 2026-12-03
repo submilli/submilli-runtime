@@ -501,11 +501,13 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
                         name: _,
                         ret_ty,
                         private_name: _,
+                        abstract_member: _,
                     } => visit(ret_ty),
                     AccessorSig::Setter {
                         name: _,
                         param,
                         private_name: _,
+                        abstract_member: _,
                     } => visit(&param.ty),
                 }
             }
@@ -623,6 +625,7 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
         ret,
         predicate,
         private_name: _,
+        abstract_member: _,
         doc: _,
     } = method;
     params.iter().for_each(|param| visit(&param.ty));
@@ -1357,6 +1360,11 @@ pub struct MethodSig {
     /// set on an interface's method. See [`crate::TypedClassDecl`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private_name: bool,
+    /// A class's abstract method (`abstract m(): T;`), which defines nothing on
+    /// the class's prototype; never set on an interface's method. See
+    /// [`crate::TypedClassDecl`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub abstract_member: bool,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -1387,6 +1395,7 @@ impl MethodSig {
             ret: signature.ret,
             predicate: signature.predicate,
             private_name: self.private_name,
+            abstract_member: self.abstract_member,
             doc: self.doc.clone(),
         })
     }
@@ -1432,6 +1441,7 @@ impl MethodSig {
             predicate: predicate.as_deref().cloned(),
             doc: None,
             private_name: false,
+            abstract_member: false,
         })
     }
 
@@ -1504,6 +1514,10 @@ pub enum AccessorSig {
         /// A private name (`get #x()`). See [`crate::TypedClassDecl`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         private_name: bool,
+        /// `abstract get x(): T;`, which defines nothing on the prototype. See
+        /// [`crate::TypedClassDecl`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        abstract_member: bool,
     },
     Setter {
         name: String,
@@ -1511,6 +1525,10 @@ pub enum AccessorSig {
         /// A private name (`set #x(v)`). See [`crate::TypedClassDecl`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         private_name: bool,
+        /// `abstract set x(v: T);`, which defines nothing on the prototype. See
+        /// [`crate::TypedClassDecl`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        abstract_member: bool,
     },
 }
 
@@ -1526,6 +1544,17 @@ impl AccessorSig {
             AccessorSig::Getter { private_name, .. } | AccessorSig::Setter { private_name, .. } => {
                 *private_name
             }
+        }
+    }
+
+    pub fn abstract_member(&self) -> bool {
+        match self {
+            AccessorSig::Getter {
+                abstract_member, ..
+            }
+            | AccessorSig::Setter {
+                abstract_member, ..
+            } => *abstract_member,
         }
     }
 }
@@ -1895,7 +1924,7 @@ mod non_finite_artifact_roundtrip {
 
 #[cfg(test)]
 mod field_sig_tests {
-    use super::FieldSig;
+    use super::{AccessorSig, FieldSig, MethodSig, Param};
     use crate::Type;
 
     #[test]
@@ -1934,6 +1963,79 @@ mod field_sig_tests {
             serde_json::from_str::<FieldSig>(&abstract_json).unwrap(),
             abstract_field
         );
+    }
+
+    /// SUB-2507: an older declaration without `abstract_member` reads as
+    /// concrete, a concrete member writes no flag, and an abstract one round
+    /// trips.
+    #[test]
+    fn abstract_member_defaults_and_round_trips() {
+        let method = MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: Type::Number,
+            predicate: None,
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        let getter = AccessorSig::Getter {
+            name: "x".to_string(),
+            ret_ty: Type::Number,
+            private_name: false,
+            abstract_member: false,
+        };
+        let setter = AccessorSig::Setter {
+            name: "x".to_string(),
+            param: Param {
+                name: "v".to_string(),
+                ty: Type::Number,
+                default: None,
+                optional: false,
+                rest: false,
+            },
+            private_name: false,
+            abstract_member: false,
+        };
+        for json in [
+            serde_json::to_string(&method).unwrap(),
+            serde_json::to_string(&getter).unwrap(),
+            serde_json::to_string(&setter).unwrap(),
+        ] {
+            assert!(!json.contains("abstract_member"), "{json}");
+        }
+        assert_eq!(
+            serde_json::from_str::<MethodSig>(&serde_json::to_string(&method).unwrap()).unwrap(),
+            method
+        );
+
+        let abstract_method = MethodSig {
+            abstract_member: true,
+            ..method
+        };
+        let json = serde_json::to_string(&abstract_method).unwrap();
+        assert!(json.contains(r#""abstract_member":true"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<MethodSig>(&json).unwrap(),
+            abstract_method
+        );
+        for mut accessor in [getter, setter] {
+            match &mut accessor {
+                AccessorSig::Getter {
+                    abstract_member, ..
+                }
+                | AccessorSig::Setter {
+                    abstract_member, ..
+                } => *abstract_member = true,
+            }
+            let json = serde_json::to_string(&accessor).unwrap();
+            assert!(json.contains(r#""abstract_member":true"#), "{json}");
+            let read = serde_json::from_str::<AccessorSig>(&json).unwrap();
+            assert!(read.abstract_member());
+            assert_eq!(read, accessor);
+        }
     }
 
     /// SUB-2592: the internal-slot rule keys on the owner, the privacy and the
