@@ -877,7 +877,7 @@ fn emit_global_ref(
     // ValueKind here — `FunctionRef` handles the
     // function-as-value path separately.
     //
-    // Static-interface bindings (`console`, `Map`, `Temporal.Instant`) have
+    // Static-interface bindings (`Number`, `TextEncoder`, `Temporal.Instant`) have
     // no global behind them (see `PackageDeclaration::static_interface_of`). As
     // a value, one reads as the host object that prints like the binding;
     // a user global typed at a static-dispatch interface reads its own global.
@@ -1199,7 +1199,7 @@ fn emit_static_property_global(
     Ok(())
 }
 
-/// Whether `receiver` reads a built-in static binding (`Number`, `console`),
+/// Whether `receiver` reads a built-in static binding (`Number`, `RegExp`),
 /// which has no effect to evaluate.
 fn is_static_binding_read(
     ctx: &CodegenCtx,
@@ -7099,13 +7099,13 @@ fn emit_method_call_with_receiver_on_stack(
         // - `Dispatch::Direct` — keep it (with a defensive
         //   `ref.as_non_null` for InterfaceRef receivers whose
         //   declared Wasm shape is `(ref null $Object)`).
-        // - `Dispatch::Static` (Console, Uint8ArrayConstructor) —
+        // - `Dispatch::Static` (Uint8ArrayConstructor) —
         //   drop it; the wrapper sees only the user args.
         // - `Dispatch::VTable` / unrecorded — keep it as-is.
         match ctx.symbols.iface_dispatch(iface) {
             Some(crate::Dispatch::Direct) => {
                 // InterfaceRef-typed receivers (instance
-                // interface values like `TextEncoder`, future
+                // interface values like fs `Stat`, future
                 // `File` / `Stream`) lower to `(ref null $Object)`.
                 // The Direct wrapper takes `(ref $Object)` (non-
                 // null), so coerce. Primitive Direct receivers

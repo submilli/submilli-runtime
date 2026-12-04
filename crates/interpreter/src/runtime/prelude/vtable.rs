@@ -2022,6 +2022,18 @@ pub(crate) fn regexp_universal_slots(
     })
 }
 
+/// The universal slots of a built-in class with no enumerable own property
+/// (`TextEncoder`, `Console`): `toString` is `tag`, the JSON is `{}`, and
+/// equality is reference identity.
+pub(crate) fn tagged_object_universal_slots(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+    tag: &'static str,
+) -> crate::runtime::host_class::UniversalSlots {
+    let to_json = empty_object_json_slot(store, intr);
+    identity_universal_slots(store, intr, tag, to_json.func)
+}
+
 /// Universal slots whose `toString` is `tag`, whose equality is reference
 /// identity and whose JSON is `to_json`.
 fn identity_universal_slots(

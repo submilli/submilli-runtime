@@ -1,7 +1,7 @@
 //! Rust implementations of the prelude's Temporal surface.
 
 mod class;
-pub(crate) use class::TemporalClass;
+pub(crate) use class::{TemporalClass, class_of};
 mod duration;
 mod instant;
 pub(crate) mod like;

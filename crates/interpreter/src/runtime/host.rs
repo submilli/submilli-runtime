@@ -93,6 +93,28 @@ fn install_prelude(
     let map_class = super::prelude::map::install_class(linker, store, &intr, string_vtable)?;
     let set_class = super::prelude::set::install_class(linker, store, &intr, string_vtable)?;
     let regexp_class = super::prelude::regex::install_class(linker, store, &intr, string_vtable)?;
+    let text_encoder_class = super::prelude::textcodec::install_class(
+        linker,
+        store,
+        &intr,
+        string_vtable,
+        super::prelude::textcodec::Codec::Encoder,
+    )?;
+    let text_decoder_class = super::prelude::textcodec::install_class(
+        linker,
+        store,
+        &intr,
+        string_vtable,
+        super::prelude::textcodec::Codec::Decoder,
+    )?;
+    let closure_vtable = vtables.closure.get(&mut *store);
+    let console_class = super::prelude::console::install_class(
+        linker,
+        store,
+        &intr,
+        string_vtable,
+        closure_vtable,
+    )?;
     let member_functions = super::prelude::member::functions(linker, store);
     let member_constants = super::prelude::member::constants(linker, store);
     store.data_mut().host_abi = Some(HostAbi {
@@ -112,6 +134,9 @@ fn install_prelude(
         map_class,
         set_class,
         regexp_class,
+        text_encoder_class,
+        text_decoder_class,
+        console_class,
         string_vtable: vtables.string,
         array_vtable: vtables.array,
         object_vtable: vtables.object,
@@ -824,6 +849,10 @@ pub struct HostAbi {
     pub(crate) map_class: super::host_class::HostClass,
     pub(crate) set_class: super::host_class::HostClass,
     pub(crate) regexp_class: super::host_class::HostClass,
+    pub(crate) text_encoder_class: super::host_class::HostClass,
+    pub(crate) text_decoder_class: super::host_class::HostClass,
+    /// The class of the one `console` object.
+    pub(crate) console_class: super::host_class::HostClass,
     // The host-owned vtable globals, kept as direct handles so host fns read
     // them straight from the store instead of via the prelude's re-exports.
     pub(crate) string_vtable: Global,

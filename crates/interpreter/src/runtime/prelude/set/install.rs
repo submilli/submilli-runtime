@@ -8,7 +8,7 @@ use wasmtime::{FuncType, Linker, RefType, Store, Val, ValType};
 
 use crate::runtime::StoreData;
 use crate::runtime::host::{register_host_fn, register_host_fn_async};
-use crate::runtime::host_class::{self, HostClass, HostClassSpec, SlotDecl};
+use crate::runtime::host_class::{self, ACCEPTS_UNDEFINED, HostClass, HostClassSpec, SlotDecl};
 use crate::runtime::intrinsic_types::{IntrinsicTypes, build_intrinsic_types};
 use crate::runtime::prelude::{MODULE_NAME, closure};
 use crate::{MangledName, Type};
@@ -20,14 +20,18 @@ const SET_DATA: &str = "[[SetData]]";
 
 /// The vtable slots, in vtable order.
 const SLOTS: [SlotDecl; 17] = [
-    SlotDecl::new("add", 1),
+    SlotDecl::new("add", 1).with_parameters(ACCEPTS_UNDEFINED),
     SlotDecl::new("clear", 0),
-    SlotDecl::new("delete", 1).returns_boolean(),
+    SlotDecl::new("delete", 1)
+        .with_parameters(ACCEPTS_UNDEFINED)
+        .returns_boolean(),
     SlotDecl::new("difference", 1).generic(),
     SlotDecl::new("entries", 0),
     SlotDecl::new("forEach", 1),
     SlotDecl::new("get size", 0),
-    SlotDecl::new("has", 1).returns_boolean(),
+    SlotDecl::new("has", 1)
+        .with_parameters(ACCEPTS_UNDEFINED)
+        .returns_boolean(),
     SlotDecl::new("intersection", 1).generic(),
     SlotDecl::new("isDisjointFrom", 1)
         .generic()

@@ -310,6 +310,20 @@ pub(super) async fn set_property(
             crate::runtime::host::type_error("cannot write a getter-only property"),
         ));
     }
+    // Own fields and setters were written above. Every write below adds a
+    // property or replaces a method, which a built-in object may refuse.
+    if let Some(built_in) = super::built_in(caller, object)? {
+        // A method `Object.assign` copies from a class instance is a
+        // prototype member, which JavaScript does not copy: one over a
+        // built-in's method, or onto `console`, is skipped.
+        if incoming_method
+            && (matches!(built_in, super::BuiltIn::Console)
+                || super::names_method(caller, object, &key)?)
+        {
+            return Ok(());
+        }
+        super::refuse_built_in_write(caller, built_in, object, &key)?;
+    }
     // A method-marked key copied by `Object.assign` must not resurrect an
     // absent/deleted own data slot into a present enumerable property.
     if !incoming_method && let Some((slot, false)) = own_data {
@@ -336,7 +350,6 @@ pub(super) async fn set_property(
             return Ok(());
         }
     }
-    super::refuse_collection_method_shadow(caller, object, &key)?;
     super::insert_field(caller, object, name, value)
 }
 

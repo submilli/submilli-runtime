@@ -106,6 +106,59 @@ fn constructs_through_a_union_of_constructors() {
     );
 }
 
+/// `const log = c.log` of a `Console` reads the method as a value: `console`
+/// is an object holding its `log`, as is any other object typed `Console`, so
+/// a front end reads it as it reads any interface method by name. The read
+/// closure keeps `log`'s rest parameter through a fixed-arity type.
+#[test]
+fn reads_console_log_as_a_value() {
+    let source = r#"
+        let seen = 0;
+        function readLog(_c: Console): (...xs: unknown[]) => void {
+            return (..._xs: unknown[]): void => {};
+        }
+        function main(): string {
+            const log = readLog(console);
+            log("read", 1);
+            const two: (a: unknown, b: unknown) => void = readLog(console);
+            two("fixed", "arity");
+            const mine: Console = {
+                log(...xs: unknown[]): void {
+                    seen = xs.length;
+                },
+            };
+            const own = readLog(mine);
+            own(1, 2, 3);
+            return String(typeof log) + "|" + String(seen) + "|" + String(log === readLog(console));
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            let mut reads = 0;
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr(id).unwrap().clone();
+                let TypedExprKind::Call { mangled, args, .. } = expr.kind else {
+                    continue;
+                };
+                if mangled.as_str() != "main#readLog" {
+                    continue;
+                }
+                ast.try_expr_mut(id).unwrap().kind = TypedExprKind::FieldAccess {
+                    receiver: args[0],
+                    name: Ident {
+                        name: "log".into(),
+                        span: expr.span,
+                    },
+                    private_name: None,
+                };
+                reads += 1;
+            }
+            assert_eq!(reads, 4);
+        }),
+        "function|3|true"
+    );
+}
+
 #[test]
 fn dynamically_constructs_a_namespaced_constructor() {
     let source = r#"

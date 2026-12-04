@@ -493,11 +493,13 @@ pub(super) fn declare(defs: &mut PackageDeclaration) {
 
 /// Mutable property state is shared by the callable copies made by generic
 /// instantiation. It is GC-owned, so retaining it does not retain the function.
-pub(crate) fn new_property_state(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<Val> {
-    let ty = super::map::raw_index_array_type(caller.engine())?;
-    let pre = wasmtime::ArrayRefPre::new(&mut *caller, ty);
+pub(crate) fn new_property_state(
+    ctx: &mut impl wasmtime::AsContextMut<Data = StoreData>,
+) -> wasmtime::Result<Val> {
+    let ty = super::map::raw_index_array_type(ctx.as_context_mut().engine())?;
+    let pre = wasmtime::ArrayRefPre::new(&mut *ctx, ty);
     Ok(Val::AnyRef(Some(
-        wasmtime::ArrayRef::new_fixed(&mut *caller, &pre, &[Val::I32(0)])?.to_anyref(),
+        wasmtime::ArrayRef::new_fixed(&mut *ctx, &pre, &[Val::I32(0)])?.to_anyref(),
     )))
 }
 

@@ -383,10 +383,10 @@ fn stringify_arg_may_omit_json_text(ty: &Type, types: TypeResolver<'_>) -> bool 
 
 /// Whether `ty` types a constructor binding used as a value (`Number`,
 /// `Map`), which is a function at run time. The prelude names these
-/// static-dispatch interfaces `…Constructor`, as TypeScript's lib does;
-/// `Console` is the one that types a plain object. Codegen tells the two
-/// apart by binding name instead (`static_value_tag` in codegen/mod.rs), and
-/// every prelude constructor interface is bound to a capitalized name.
+/// static-dispatch interfaces `…Constructor`, as TypeScript's lib does.
+/// Codegen tells them apart by binding name instead (`static_value_tag` in
+/// codegen/mod.rs): every prelude constructor interface is bound to a
+/// capitalized name.
 pub(super) fn is_constructor_binding(ty: &Type, types: TypeResolver<'_>) -> bool {
     let Type::InterfaceRef { mangled, name, .. } = ty.peel() else {
         return false;

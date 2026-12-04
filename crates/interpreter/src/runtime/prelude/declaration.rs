@@ -635,11 +635,14 @@ mod tests {
             ) {
                 continue;
             }
-            // `Error` and its built-in subclasses, `Map`, `Set`, `RegExp` and the
-            // Temporal types are the prelude-declared classes (host-implemented).
+            // `Error` and its built-in subclasses, `Map`, `Set`, `RegExp`, the
+            // Temporal types, `TextEncoder` and `TextDecoder` are the
+            // prelude-declared classes (host-implemented).
             if matches!(
                 *name,
                 "Error"
+                    | "TextEncoder"
+                    | "TextDecoder"
                     | "Temporal#Instant"
                     | "Temporal#Duration"
                     | "Temporal#ZonedDateTime"
@@ -676,9 +679,8 @@ mod tests {
     fn prelude_definitions_lists_runtime_functions_and_string_constants() {
         let defs = prelude_package_declaration();
         let names: Vec<&str> = defs.values.keys().map(String::as_str).collect();
-        // BTreeMap iteration is alphabetical. `console` is the
-        // InterfaceRef binding — a Const value, no Wasm
-        // representation, dispatched via `find_method`.
+        // BTreeMap iteration is alphabetical. `console` is a `Console`
+        // object, a global the host defines.
         assert_eq!(
             names,
             vec![

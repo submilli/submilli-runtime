@@ -3098,10 +3098,12 @@ pub(crate) const BUILTIN_COLLECTIONS: [&str; 2] = ["Map", "Set"];
 /// their universal slots rather than the structural ones, and their getters
 /// (`Map#size`, `RegExp#source`, `Temporal.PlainDate#year`), which nothing
 /// can shadow, are read through the vtable.
-pub(crate) const HOST_CLASSES: [&str; 11] = [
+pub(crate) const HOST_CLASSES: [&str; 13] = [
     "Map",
     "Set",
     "RegExp",
+    "TextEncoder",
+    "TextDecoder",
     "Temporal#Instant",
     "Temporal#Duration",
     "Temporal#ZonedDateTime",

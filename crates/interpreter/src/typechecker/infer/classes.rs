@@ -2203,9 +2203,6 @@ impl<'a> Inferer<'a> {
                 "RegExpExecArray" => {
                     carriers.insert(crate::InterfaceCarrier::RegExpMatch);
                 }
-                "TextEncoder" | "TextDecoder" => {
-                    carriers.insert(crate::InterfaceCarrier::ObjectShape);
-                }
                 _ => {}
             }
             let host_carrier = match (package.as_str(), name) {

@@ -1538,10 +1538,10 @@ fn emit_interface_test_inner(
         )?;
         emitter.instruction(Instruction::I32And);
     }
-    // Some direct-dispatch interfaces intentionally use `$ObjectShape` only as
-    // an inert receiver carrier (for example TextEncoder/TextDecoder); their
-    // methods are host imports, not payload slots. Admit those exact carriers
-    // alongside ordinary structural conformance.
+    // A direct-dispatch interface may use `$ObjectShape` only as an inert
+    // receiver carrier (`InterfaceCarrier::ObjectShape`; no prelude interface
+    // does now); its methods are host imports, not payload slots. Admit those
+    // exact carriers alongside ordinary structural conformance.
     emit_non_shape_interface_test(
         emitter,
         ctx,
