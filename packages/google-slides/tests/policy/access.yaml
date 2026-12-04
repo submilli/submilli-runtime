@@ -1,0 +1,39 @@
+kind: blueprint
+name: google-slides-access-test
+packages:
+  - '@submilli/google-slides'
+default: deny
+permissions:
+  main:
+    - capability: submilli/google-slides.getPresentation
+      filter: presentationId == "allowedDeck123"
+      action: allow
+    - capability: submilli/google-slides.getPage
+      filter: presentationId == "allowedDeck123" and pageObjectId == "slide_1"
+      action: allow
+    - capability: submilli/google-slides.getThumbnail
+      filter: presentationId == "allowedDeck123" and pageObjectId == "slide_1"
+      action: allow
+    - capability: submilli/google-slides.extractText
+      filter: presentationId == "allowedDeck123"
+      action: allow
+    - capability: submilli/google-slides.createPresentation
+      action: allow
+    - capability: submilli/google-slides.replaceAllText
+      filter: presentationId == "allowedDeck123" and replacementCount <= 3
+      action: allow
+    - capability: submilli/google-slides.updateSpeakerNotes
+      filter: presentationId == "allowedDeck123" and slideObjectId == "slide_1"
+      action: allow
+    - capability: submilli/google-slides.duplicateSlide
+      filter: presentationId == "allowedDeck123" and slideObjectId == "slide_1"
+      action: allow
+    - capability: submilli/google-slides.deleteSlide
+      filter: presentationId == "allowedDeck123" and slideObjectId == "slide_2"
+      action: allow
+    - capability: submilli/google-slides.batchUpdate
+      filter: presentationId == "allowedDeck123" and requestCount <= 5 and not (requestTypes contains "deleteObject") and not (imageHosts contains "evil.example")
+      action: allow
+  # Deliberate sentinel: allowed calls must reach `secrets.get`, which is denied
+  # here so no token is read and no network request is attempted.
+  '@submilli/google-slides': []
