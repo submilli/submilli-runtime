@@ -14,6 +14,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/browserbase-stagehand`](browserbase-stagehand/readme.md) | Hosted Stagehand `act`, `extract`, and `observe` on a cloud browser. |
 | [`@submilli/cloudflare-clef`](cloudflare-clef/readme.md) | Cloudflare's Clef model on Workers AI for the same yes/no, choice, and scoring judgments as Jev. |
 | [`@submilli/exa`](exa/readme.md) | Exa web search with highlights and content extraction from known URLs. |
+| [`@submilli/fathom`](fathom/readme.md) | Read-only Fathom meetings, AI summaries, action items, CRM matches, teams, meeting types, and session-file transcript downloads. |
 | [`@submilli/firecrawl`](firecrawl/readme.md) | Web search, page scraping, site URL discovery, and batch scrape and crawl jobs. |
 | [`@submilli/github`](github/readme.md) | GitHub repositories, files, commits, branches, issues, pull requests, teams, releases, and search. |
 | [`@submilli/gmail`](gmail/readme.md) | Gmail search, threads, messages, drafts, labels, attachments, and sending mail. |
