@@ -180,3 +180,10 @@ version = "0.1.0"
 description = "Zendesk Support client for tickets, public replies and internal notes, attachments, users, organizations, groups, views, macros, Help Center articles, satisfaction ratings and ticket metrics."
 keywords = ["zendesk", "support", "helpdesk", "tickets", "customer-service", "help-center", "api"]
 path = "packages/zendesk"
+
+[[package]]
+name = "@submilli/fathom"
+version = "0.1.0"
+description = "Read-only Fathom Video client for meetings, AI summaries, action items, CRM matches, teams, meeting types, and speaker-attributed transcripts written to workspace files or read in memory."
+keywords = ["fathom", "meetings", "transcripts", "summaries", "recordings", "action-items", "api"]
+path = "packages/fathom"

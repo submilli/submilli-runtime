@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "dff52df8b3e5c958da339e6af422070214a990c51e362588442b93100d14ca20"
+  contentHash: "3519f48194e9fe82acbbd1cc3abd440501700fe092153cef081f0667ccb07691"
   confirmedAt: "2026-10-05T13:07:41.890Z"
 ---
 
@@ -28,6 +28,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/browserbase-stagehand`](#submillibrowserbase-stagehand) | Hosted Stagehand `act`, `extract`, `observe`, and multi-tab `openTab` and `closeTab` on a cloud browser. | `BROWSERBASE_API_KEY` | `api.browserbase.com`, `api.stagehand.browserbase.com`, `api.use1.stagehand.browserbase.com`, `api.euc1.stagehand.browserbase.com`, `api.apse1.stagehand.browserbase.com`, `connect.browserbase.com`, `connect.use1.browserbase.com`, `connect.euc1.browserbase.com`, `connect.apse1.browserbase.com` |
 | [`@submilli/cloudflare-clef`](#submillicloudflare-clef) | Semantic judgments by Cloudflare's Clef model on Workers AI: the same choice, yes/no, and rubric-scored questions as `@submilli/typesafe`. | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | `api.cloudflare.com` |
 | [`@submilli/exa`](#submilliexa) | Web search with highlights, and extraction of known URLs with a status for each URL. | `EXA_API_KEY` | `api.exa.ai` |
+| [`@submilli/fathom`](#submillifathom) | Read-only Fathom meetings, AI summaries, action items, CRM matches, teams, meeting types, and speaker-attributed transcripts written to session files or read in memory. | `FATHOM_API_KEY` | `api.fathom.ai` |
 | [`@submilli/firecrawl`](#submillifirecrawl) | Firecrawl v2 web search, page scraping, site URL discovery, and explicit Batch Scrape and Crawl jobs. | `FIRECRAWL_API_KEY` | `api.firecrawl.dev` |
 | [`@submilli/github`](#submilligithub) | GitHub.com repositories, file contents, commits, branches, issues, pull requests, teams, releases, and search. | `GITHUB_TOKEN` | `api.github.com` |
 | [`@submilli/gmail`](#submilligmail) | Gmail profiles, thread search and triage, messages, drafts, sending and replying, labels, and attachment downloads. | `GOOGLE_ACCESS_TOKEN` | `gmail.googleapis.com` |
@@ -188,6 +189,28 @@ submilli install submilli/submilli-runtime @submilli/exa
 submilli blueprint add-package @submilli/exa --no-capabilities
 submilli blueprint capability list @submilli/exa
 submilli blueprint capability add exa.ai/search
+```
+
+## @submilli/fathom
+
+Read-only Fathom meetings, AI summaries, action items, CRM matches, teams, meeting types, and speaker-attributed transcripts written to session files or read in memory.
+
+| | |
+| --- | --- |
+| Secret | `FATHOM_API_KEY` |
+| Credential | A Fathom personal or internal API key from User Settings → API Access |
+| Without the secret | Throws `FathomError` with code `missing_credentials` |
+| HTTP | `api.fathom.ai`: GET |
+| Filesystem | `fs.write` (used by `downloadTranscript`) |
+| Readme | [`packages/fathom/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/fathom/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/fathom
+submilli blueprint add-package @submilli/fathom --no-capabilities
+submilli blueprint capability list @submilli/fathom
+submilli blueprint capability add fathom.ai/listMeetings --filter 'includeTranscript == false'
+submilli blueprint capability add fathom.ai/downloadTranscript
+submilli blueprint capability add fs.write --filter 'path glob "/transcripts/*"'
 ```
 
 ## @submilli/firecrawl
