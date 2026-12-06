@@ -1,0 +1,47 @@
+namespace: submilli
+provides:
+- name: fathom.ai/downloadTranscript
+  description: Fetch a recording's verbatim transcript and write it directly to a session VFS file. Returns only compact file metadata (`path`, `format`, `bytes`, `entries`, `speakers`) so the full transcript stays on disk and out of LLM context until read selectively. Destination path and byte limits are enforced by the caller's normalized `fs.write` rule.
+  fields:
+    recordingId:
+      type: number
+- name: fathom.ai/getSummary
+  description: Fetch the AI-generated Markdown summary for a recording, or `null` when Fathom has no summary for it.
+  fields:
+    recordingId:
+      type: number
+- name: fathom.ai/getTranscript
+  description: Fetch the speaker-attributed verbatim transcript for a recording in memory. Prefer `downloadTranscript` when persisting a long meeting to a session file so the transcript text stays out of LLM context.
+  fields:
+    recordingId:
+      type: number
+- name: fathom.ai/listMeetingTypes
+  description: List one cursor-paginated page of configured Fathom meeting types.
+  fields: {}
+- name: fathom.ai/listMeetings
+  description: List one cursor-paginated page of Fathom meetings with optional filters and inline payloads. Pass `nextCursor` from the previous page to continue; stop when `nextCursor` is null.
+  fields:
+    calendarInviteesDomainsType:
+      type: string
+    includeSummary:
+      type: boolean
+    includeTranscript:
+      type: boolean
+    recordedBy:
+      type: string[]
+    teams:
+      type: string[]
+- name: fathom.ai/listTeamMembers
+  description: List one cursor-paginated page of team members, optionally filtered by team name.
+  fields:
+    team:
+      type: string
+- name: fathom.ai/listTeams
+  description: List one cursor-paginated page of Fathom teams accessible to the API key.
+  fields: {}
+requires:
+- capability: fs.write
+- capability: http.get
+  filter: host == "api.fathom.ai"
+- capability: secrets.get
+  filter: name == "FATHOM_API_KEY"
