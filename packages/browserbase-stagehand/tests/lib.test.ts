@@ -1,12 +1,17 @@
 import { label } from "submilli:test";
 import { BrowserbaseError } from "@submilli/browserbase-stagehand";
 import {
+    MAX_TRANSIENT_RETRIES,
     browserbaseHttpError,
     fetchHost,
     frameIdValue,
+    hasPositiveRetryAfter,
+    isTransientHttpStatus,
     pageTarget,
     normalizeLiveViewJson,
     normalizeSessionJson,
+    retryTransient,
+    shouldRetryTransient,
 } from "../src/internal";
 import {
     assertNoCredentialEcho,
@@ -238,4 +243,59 @@ function main(): void {
         !(passthrough instanceof BrowserbaseError) && passthrough.message === "WebSocket exchange timed out",
         "non-HTTP WebSocket errors return unchanged",
     );
+
+    label("transient HTTP retry policy classifies 502/503/504 and respects Retry-After");
+    assert(MAX_TRANSIENT_RETRIES === 2, "bounded default max retries");
+    assert(isTransientHttpStatus(502) && isTransientHttpStatus(503) && isTransientHttpStatus(504), "502/503/504 are transient");
+    assert(!isTransientHttpStatus(200) && !isTransientHttpStatus(400) && !isTransientHttpStatus(401) && !isTransientHttpStatus(403) && !isTransientHttpStatus(404) && !isTransientHttpStatus(429) && !isTransientHttpStatus(500), "only 502/503/504 are transient");
+    assert(!hasPositiveRetryAfter(null) && !hasPositiveRetryAfter("") && !hasPositiveRetryAfter("  ") && !hasPositiveRetryAfter("0") && !hasPositiveRetryAfter(" 00 "), "absent or zero Retry-After allows immediate retry");
+    assert(hasPositiveRetryAfter("1") && hasPositiveRetryAfter("30") && hasPositiveRetryAfter("Wed, 21 Oct 2026 07:28:00 GMT") && hasPositiveRetryAfter("-1"), "positive or non-numeric Retry-After stops immediate retry");
+    assert(shouldRetryTransient(502, null) && shouldRetryTransient(503, "0") && shouldRetryTransient(504, ""), "502/503/504 without positive Retry-After retry");
+    assert(!shouldRetryTransient(502, "5") && !shouldRetryTransient(503, "Wed, 21 Oct 2026 07:28:00 GMT"), "502/503/504 with positive Retry-After do not retry");
+    assert(!shouldRetryTransient(429, null) && !shouldRetryTransient(400, null) && !shouldRetryTransient(401, null) && !shouldRetryTransient(403, null) && !shouldRetryTransient(404, null) && !shouldRetryTransient(500, null), "4xx and 500 never retry");
+
+    label("retryTransient recovers on retry and stops on exhaustion or non-retryable status");
+    interface FakeResponse { status: number; retryAfter: string | null; body: string; }
+    const runSequence = (responses: FakeResponse[]): { calls: number; final: FakeResponse } => {
+        let calls = 0;
+        const final = retryTransient(
+            (): FakeResponse => {
+                const index = calls < responses.length ? calls : responses.length - 1;
+                calls = calls + 1;
+                return responses[index];
+            },
+            (response: FakeResponse) => response.status,
+            (response: FakeResponse) => response.retryAfter,
+        );
+        return { calls: calls, final: final };
+    };
+    const recovered = runSequence([
+        { status: 502, retryAfter: null, body: "bad gateway" },
+        { status: 503, retryAfter: "0", body: "unavailable" },
+        { status: 200, retryAfter: null, body: "ok" },
+    ]);
+    assert(recovered.calls === 3 && recovered.final.status === 200 && recovered.final.body === "ok", "succeeds on second retry");
+
+    const exhausted = runSequence([
+        { status: 502, retryAfter: null, body: "1" },
+        { status: 503, retryAfter: null, body: "2" },
+        { status: 504, retryAfter: null, body: "3" },
+        { status: 200, retryAfter: null, body: "never reached" },
+    ]);
+    assert(exhausted.calls === 3 && exhausted.final.status === 504 && exhausted.final.body === "3", "stops after MAX_TRANSIENT_RETRIES retries");
+
+    const delayed = runSequence([
+        { status: 503, retryAfter: "10", body: "wait" },
+        { status: 200, retryAfter: null, body: "never reached" },
+    ]);
+    assert(delayed.calls === 1 && delayed.final.status === 503 && delayed.final.retryAfter === "10", "positive Retry-After stops immediately");
+
+    const badReq = runSequence([
+        { status: 400, retryAfter: null, body: "bad" },
+        { status: 200, retryAfter: null, body: "never reached" },
+    ]);
+    assert(badReq.calls === 1 && badReq.final.status === 400, "4xx never retries");
+    expectCode("invalid_argument", () => {
+        retryTransient(() => ({ status: 200, retryAfter: null }), (r) => r.status, (r) => r.retryAfter, -1);
+    });
 }

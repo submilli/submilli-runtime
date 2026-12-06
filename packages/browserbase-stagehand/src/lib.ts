@@ -67,6 +67,7 @@ import {
     normalizeLiveViewJson,
     normalizeSessionJson,
     resourceId,
+    retryTransient,
 } from "./internal";
 
 export {
@@ -170,7 +171,7 @@ export class StagehandSession {
         });
         const body = buildStartBody(request);
         const regionName = request.region;
-        const sessionId = resourceId(normalizeStartJson(requireOk(stagehandPost(regionName, "sessions/start", body))), "sessionId");
+        const sessionId = resourceId(normalizeStartJson(requireOk(stagehandPostOnce(regionName, "sessions/start", body))), "sessionId");
         const cleanup: BrowserCleanup = { id: sessionId, region: regionName };
         try {
             kv.registerFinalizer(sessionId, cleanup);
@@ -281,7 +282,7 @@ export class StagehandSession {
         const { waitUntil, timeoutMs, frameId } = options;
         const settle = waitUntil ?? "domcontentloaded";
         const body = buildGotoBody(url, settle, timeoutMs, frameId);
-        normalizeNavigateJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/navigate", body)));
+        normalizeNavigateJson(requireOk(stagehandPostIdempotent(regionName, "sessions/" + encodeComponent(sessionId) + "/navigate", body)));
     }
 
     /**
@@ -363,7 +364,7 @@ export class StagehandSession {
             ownedVariables = copyVariables(copied);
         }
         const body = buildActBody(instruction, ownedVariables, timeoutMs, frameId);
-        return normalizeActJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/act", body)));
+        return normalizeActJson(requireOk(stagehandPostOnce(regionName, "sessions/" + encodeComponent(sessionId) + "/act", body)));
     }
 
     /**
@@ -388,7 +389,7 @@ export class StagehandSession {
         for (const argument of args) copiedArgs.push(argument);
         const owned = copyAction({ selector: selector, description: description, method: method, arguments: copiedArgs, backendNodeId: backendNodeId });
         const body = buildReplayBody(owned, resolved.timeoutMs, resolved.frameId);
-        return normalizeActJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/act", body)));
+        return normalizeActJson(requireOk(stagehandPostOnce(regionName, "sessions/" + encodeComponent(sessionId) + "/act", body)));
     }
 
     /**
@@ -410,7 +411,7 @@ export class StagehandSession {
             for (const item of ignoreSelectors) ignored.push(item);
         }
         const body = buildObserveBody(instruction, scope, ignored, timeoutMs, frameId);
-        return normalizeObserveJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/observe", body)));
+        return normalizeObserveJson(requireOk(stagehandPostIdempotent(regionName, "sessions/" + encodeComponent(sessionId) + "/observe", body)));
     }
 
     /**
@@ -433,7 +434,7 @@ export class StagehandSession {
             for (const item of ignoreSelectors) ignored.push(item);
         }
         const body = buildExtractBody(instruction, schema, scope, ignored, screenshot ?? false, timeoutMs, frameId);
-        return normalizeExtractJson(requireOk(stagehandPost(regionName, "sessions/" + encodeComponent(sessionId) + "/extract", body)));
+        return normalizeExtractJson(requireOk(stagehandPostIdempotent(regionName, "sessions/" + encodeComponent(sessionId) + "/extract", body)));
     }
 
     /**
@@ -459,7 +460,7 @@ export class StagehandSession {
         check("browserbase.com/liveView", {});
         const sessionId = resourceId(this.sessionId, "sessionId");
         const query = expiresIn === undefined ? "" : liveQuery(expiresIn);
-        return normalizeLiveViewJson(requireOk(get(BASE + "/v1/sessions/" + encodeComponent(sessionId) + "/debug" + query, authHeaders())));
+        return normalizeLiveViewJson(requireOk(browserbaseSessionGetIdempotent(encodeComponent(sessionId) + "/debug" + query)));
     }
 }
 
@@ -478,7 +479,7 @@ export function finalizer(key: string, value: BrowserCleanup): void {
 
 function stagehandAlive(sessionId: string): boolean {
     const id = resourceId(sessionId, "sessionId");
-    const response = get(BASE + "/v1/sessions/" + encodeComponent(id), authHeaders());
+    const response = browserbaseSessionGetIdempotent(encodeComponent(id));
     if (response.status === 404) return false;
     if (!response.ok) throw browserbaseHttpError(response.status, response.headers.get("retry-after") ?? null);
     const found = normalizeSessionJson(response.body);
@@ -509,9 +510,24 @@ function requireStagehandRegion(region: string): string {
     return valid;
 }
 
-function stagehandPost(region: string, suffix: string, body: string | null): Response {
+function stagehandPostOnce(region: string, suffix: string, body: string | null): Response {
     const validRegion = requireStagehandRegion(region);
-    const headers = authHeaders();
+    const key = apiKey();
+    return sendStagehandPost(validRegion, suffix, body, key);
+}
+
+function stagehandPostIdempotent(region: string, suffix: string, body: string | null): Response {
+    const validRegion = requireStagehandRegion(region);
+    const key = apiKey();
+    return retryTransient(
+        () => sendStagehandPost(validRegion, suffix, body, key),
+        (response: Response) => response.status,
+        (response: Response) => response.headers.get("retry-after") ?? null,
+    );
+}
+
+function sendStagehandPost(validRegion: string, suffix: string, body: string | null, key: string): Response {
+    const headers = authHeadersForKey(key);
     // Hosted Stagehand REST defaults to v2.5.9 without `x-sdk-version`, which ignores
     // `frameId` on `/navigate` and rejects v3 `/act` payloads.
     headers.set("x-sdk-version", "3.0.0");
@@ -519,6 +535,15 @@ function stagehandPost(region: string, suffix: string, body: string | null): Res
     if (validRegion === "us-east-1") return post(STAGEHAND_US_EAST + suffix, body, headers);
     if (validRegion === "eu-central-1") return post(STAGEHAND_EU_CENTRAL + suffix, body, headers);
     return post(STAGEHAND_AP_SOUTHEAST + suffix, body, headers);
+}
+
+function browserbaseSessionGetIdempotent(suffix: string): Response {
+    const key = apiKey();
+    return retryTransient(
+        () => get(BASE + "/v1/sessions/" + suffix, authHeadersForKey(key)),
+        (response: Response) => response.status,
+        (response: Response) => response.headers.get("retry-after") ?? null,
+    );
 }
 
 function stagehandCdpExchange(region: string, key: string, sessionId: string, payload: string, timeoutMs: number): ExchangeResult {
@@ -537,7 +562,7 @@ function stagehandCdpExchange(region: string, key: string, sessionId: string, pa
 
 function endStagehandRemote(sessionId: string, region: string): void {
     const id = resourceId(sessionId, "sessionId");
-    const response = stagehandPost(region, "sessions/" + encodeComponent(id) + "/end", null);
+    const response = stagehandPostIdempotent(region, "sessions/" + encodeComponent(id) + "/end", null);
     // 404 means the browser is already gone. 409 is a conflict, not a finished close;
     // treating it as done would drop the finalizer while the browser can still be running.
     if (response.status === 404) return;
@@ -572,8 +597,7 @@ function apiKey(): string {
     return key;
 }
 
-function authHeaders(): Map<string, string> {
-    const key = apiKey();
+function authHeadersForKey(key: string): Map<string, string> {
     const headers = new Map<string, string>();
     headers.set("X-BB-API-Key", key);
     headers.set("Accept", "application/json");
