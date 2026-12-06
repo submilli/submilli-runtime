@@ -403,7 +403,8 @@ pub fn child_count(ty: &Type) -> usize {
             .len()
             .saturating_add(1)
             .saturating_add(usize::from(predicate.is_some()))
-            .saturating_add(generics.constraints.len()),
+            .saturating_add(generics.constraints.len())
+            .saturating_add(generics.defaults.len()),
         Type::Object {
             fields,
             index,
@@ -489,7 +490,14 @@ pub fn rename_capturing_binders(ty: &Type, avoid: &std::collections::BTreeSet<St
         return ty.clone();
     };
     let mut taken: std::collections::BTreeSet<String> = avoid.clone();
-    taken.extend(generics.names.iter().cloned());
+    taken.extend(
+        generics
+            .names
+            .iter()
+            .chain(generics.constraints.keys())
+            .chain(generics.defaults.keys())
+            .cloned(),
+    );
     let mut used = std::collections::BTreeSet::new();
     let mut pending = vec![ty];
     while let Some(node) = pending.pop() {
@@ -509,28 +517,23 @@ pub fn rename_capturing_binders(ty: &Type, avoid: &std::collections::BTreeSet<St
         renames.insert(name.clone(), fresh);
     }
     let rename = |name: &str| renames.get(name).cloned().map(Type::TypeVar);
+    let rename_name = |name: &String| renames.get(name).cloned().unwrap_or_else(|| name.clone());
+    let rename_map = |entries: &std::collections::BTreeMap<String, Type>| {
+        Box::new(
+            entries
+                .iter()
+                .map(|(name, ty)| (rename_name(name), substitute_type_vars(ty, &rename)))
+                .collect(),
+        )
+    };
     let body = substitute_type_vars(
         &ty.clone().with_type_parameters(Default::default()),
         &rename,
     );
     let renamed_generics = crate::GenericParameters {
-        names: generics
-            .names
-            .iter()
-            .map(|name| renames.get(name).cloned().unwrap_or_else(|| name.clone()))
-            .collect(),
-        constraints: Box::new(
-            generics
-                .constraints
-                .iter()
-                .map(|(name, bound)| {
-                    (
-                        renames.get(name).cloned().unwrap_or_else(|| name.clone()),
-                        substitute_type_vars(bound, &rename),
-                    )
-                })
-                .collect(),
-        ),
+        names: generics.names.iter().map(rename_name).collect(),
+        constraints: rename_map(&generics.constraints),
+        defaults: rename_map(&generics.defaults),
     };
     body.with_type_parameters(renamed_generics)
 }
@@ -563,6 +566,7 @@ pub fn for_each_child<'t>(ty: &'t Type, mut visit: impl FnMut(&'t Type)) {
                 visit(&predicate.asserted_type);
             }
             generics.constraints.values().for_each(&mut visit);
+            generics.defaults.values().for_each(&mut visit);
         }
         Type::Object {
             fields,
@@ -694,10 +698,16 @@ pub fn map_children<E>(
                 .iter()
                 .map(|(name, bound)| Ok((name.clone(), map(bound)?)))
                 .collect::<Result<_, E>>()?;
+            let defaults = generics
+                .defaults
+                .iter()
+                .map(|(name, default)| Ok((name.clone(), map(default)?)))
+                .collect::<Result<_, E>>()?;
             Type::Function {
                 generics: crate::GenericParameters {
                     names: generics.names.clone(),
                     constraints: Box::new(constraints),
+                    defaults: Box::new(defaults),
                 },
                 params,
                 ret,
@@ -1091,6 +1101,8 @@ struct TypeChildren<'a> {
     /// A generic function type's bounds, which come after its trailing
     /// children.
     bounds: Option<std::collections::btree_map::Values<'a, String, Type>>,
+    /// A generic function type's defaults, which come after its bounds.
+    defaults: Option<std::collections::btree_map::Values<'a, String, Type>>,
     /// A conditional type's `infer` constraints, which come after its
     /// trailing children.
     constraints: std::iter::Flatten<std::slice::Iter<'a, Option<Type>>>,
@@ -1108,6 +1120,7 @@ impl<'a> TypeChildren<'a> {
             members: [].iter(),
             fields: None,
             bounds: None,
+            defaults: None,
             constraints: [].iter().flatten(),
             trailing: [None; 4],
             more_indexes: [].iter(),
@@ -1122,6 +1135,7 @@ impl<'a> TypeChildren<'a> {
                 ..
             } => {
                 children.bounds = Some(generics.constraints.values());
+                children.defaults = Some(generics.defaults.values());
                 children.members = params.iter();
                 children.trailing[0] = Some(ret);
                 children.trailing[1] = predicate.as_ref().map(|p| &p.asserted_type);
@@ -1219,6 +1233,7 @@ impl<'a> Iterator for TypeChildren<'a> {
                 self.index_value = Some(&index.key);
                 Some(&index.value)
             })
+            .or_else(|| self.defaults.as_mut()?.next_back())
             .or_else(|| self.bounds.as_mut()?.next_back())
             .or_else(|| self.constraints.next_back())
             .or_else(|| self.trailing.iter_mut().rev().find_map(Option::take))
@@ -1453,7 +1468,14 @@ pub mod tests {
             }),
         };
         let function = Type::Function {
-            generics: Default::default(),
+            generics: crate::GenericParameters {
+                names: vec!["T".into(), "U".into()],
+                constraints: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+                defaults: Box::new(BTreeMap::from([
+                    ("T".into(), Type::StringLiteral("a".into())),
+                    ("U".into(), Type::TypeVar("T".into())),
+                ])),
+            },
             params: vec![Type::Number, object.clone()],
             ret: Box::new(Type::Void),
             predicate: Some(Box::new(crate::TypePredicate {
@@ -1599,5 +1621,94 @@ pub mod tests {
             substitute_type_vars(&wrapped_u, &|name| (name == "U").then(|| pair.clone())),
             Type::Tuple(vec![Type::String, Type::Number, Type::String, Type::Boolean].into())
         );
+    }
+
+    #[test]
+    fn generic_function_defaults_measure_free_vars_and_avoid_capture() {
+        // `Outer` appears only in `defaults`, isolating free-var collection and
+        // capture-avoidance triggering from params and return types.
+        let fn_ty = Type::Function {
+            generics: crate::GenericParameters {
+                names: vec!["T".into(), "U".into()],
+                constraints: Box::default(),
+                defaults: Box::new(BTreeMap::from([
+                    ("T".into(), Type::TypeVar("Outer".into())),
+                    ("U".into(), Type::TypeVar("T".into())),
+                ])),
+            },
+            params: vec![Type::TypeVar("T".into()), Type::TypeVar("U".into())],
+            optional: 0,
+            ret: Box::new(Type::TypeVar("U".into())),
+            predicate: None,
+            has_rest: false,
+        };
+        assert_eq!(
+            free_type_vars(&fn_ty),
+            std::collections::BTreeSet::from(["Outer".to_string()])
+        );
+        // Substituting Outer -> T must rename bound T (including in U's default)
+        // so the substituted T is not captured.
+        let substituted = substitute_type_vars(&fn_ty, &|name| {
+            (name == "Outer").then(|| Type::TypeVar("T".into()))
+        });
+        assert_eq!(
+            substituted.to_string(),
+            "<T_1 = T, U = T_1>(arg0: T_1, arg1: U) => U"
+        );
+        // Shadowing: substituting an outer `T` leaves bound `T` in `U = T` alone.
+        let shadowed = substitute_type_vars(&fn_ty, &|name| (name == "T").then_some(Type::Number));
+        assert_eq!(shadowed, fn_ty);
+        // A `T_1` used only in defaults forces `rename_capturing_binders` to pick `T_2`.
+        let collision = Type::Function {
+            generics: crate::GenericParameters {
+                names: vec!["T".into(), "U".into()],
+                constraints: Box::default(),
+                defaults: Box::new(BTreeMap::from([
+                    ("T".into(), Type::TypeVar("Outer".into())),
+                    ("U".into(), Type::TypeVar("T_1".into())),
+                ])),
+            },
+            params: vec![Type::TypeVar("T".into())],
+            optional: 0,
+            ret: Box::new(Type::TypeVar("T".into())),
+            predicate: None,
+            has_rest: false,
+        };
+        let avoided = substitute_type_vars(&collision, &|name| {
+            (name == "Outer").then(|| Type::TypeVar("T".into()))
+        });
+        assert_eq!(avoided.to_string(), "<T_2 = T, U = T_1>(arg0: T_2) => T_2");
+        // An orphaned `"T_1"` key in `defaults` also blocks `T_1`, so `T`
+        // renames to `T_2` without colliding on map collection.
+        let orphan_key = Type::Function {
+            generics: crate::GenericParameters {
+                names: vec!["T".into()],
+                constraints: Box::default(),
+                defaults: Box::new(BTreeMap::from([
+                    ("T".into(), Type::TypeVar("Outer".into())),
+                    ("T_1".into(), Type::Number),
+                ])),
+            },
+            params: vec![Type::TypeVar("T".into())],
+            optional: 0,
+            ret: Box::new(Type::TypeVar("T".into())),
+            predicate: None,
+            has_rest: false,
+        };
+        let orphan_avoided = substitute_type_vars(&orphan_key, &|name| {
+            (name == "Outer").then(|| Type::TypeVar("T".into()))
+        });
+        assert_eq!(orphan_avoided.to_string(), "<T_2 = T>(arg0: T_2) => T_2");
+        let Type::Function { generics, .. } = orphan_avoided else {
+            panic!("function type");
+        };
+        assert_eq!(
+            generics.defaults.get("T_2"),
+            Some(&Type::TypeVar("T".into()))
+        );
+        assert_eq!(generics.defaults.get("T_1"), Some(&Type::Number));
+        let extent = measure(&fn_ty, MAX_TYPE_NODES, MAX_TYPE_DEPTH).unwrap();
+        // Function + 2 params + ret + 2 defaults = 6 nodes, depth 2.
+        assert_eq!(extent, TypeExtent { nodes: 6, depth: 2 });
     }
 }

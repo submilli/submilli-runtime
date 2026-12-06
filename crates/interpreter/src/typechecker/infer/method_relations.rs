@@ -322,7 +322,9 @@ impl TypeResolver<'_> {
         let mut pending = vec![&actual_ty, &expected_ty];
         pending.extend(self.generic_constraints.values());
         pending.extend(actual.generics.constraints.values());
+        pending.extend(actual.generics.defaults.values());
         pending.extend(expected.generics.constraints.values());
+        pending.extend(expected.generics.defaults.values());
         while let Some(ty) = pending.pop() {
             if !self.limits.spend_work(1) {
                 return Err(TypeTooLarge::Work);

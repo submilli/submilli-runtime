@@ -308,6 +308,9 @@ impl<'a> TypeResolver<'a> {
         for bound in generics.constraints.values_mut() {
             *bound = substitute_or_record(bound, &outer, self.limits);
         }
+        for default in generics.defaults.values_mut() {
+            *default = substitute_or_record(default, &outer, self.limits);
+        }
         self.method_type(sig, &outer).with_type_parameters(generics)
     }
 

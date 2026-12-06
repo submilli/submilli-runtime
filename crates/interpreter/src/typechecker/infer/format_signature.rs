@@ -364,6 +364,10 @@ pub(super) fn write_generic_list(
             out.push(" extends ")?;
             write_type(out, constraint)?;
         }
+        if let Some(default) = generics.defaults.get(generic) {
+            out.push(" = ")?;
+            write_type(out, default)?;
+        }
     }
     out.push(">")
 }
@@ -449,6 +453,36 @@ mod tests {
             &TypeParamSubstitution::new(),
         );
         assert_eq!(out, "function pair<T, U>(a: T, b: U): T");
+    }
+
+    #[test]
+    fn generic_signature_renders_constraints_and_defaults() {
+        let generics = crate::GenericParameters {
+            names: vec!["T".to_string(), "U".to_string()],
+            constraints: Box::new(std::collections::BTreeMap::from([(
+                "T".to_string(),
+                Type::String,
+            )])),
+            defaults: Box::new(std::collections::BTreeMap::from([
+                ("T".to_string(), Type::StringLiteral("a".to_string())),
+                ("U".to_string(), Type::TypeVar("T".to_string())),
+            ])),
+        };
+        let rendered = format_signature(
+            SignatureKind::Function {
+                name: "f",
+                generics: &generics,
+                params: &[Param::new("x", Type::TypeVar("T".to_string()))],
+                ret: &Type::TypeVar("U".to_string()),
+                doc: None,
+                predicate: None,
+            },
+            &TypeParamSubstitution::new(),
+        );
+        assert_eq!(
+            rendered,
+            "function f<T extends string = \"a\", U = T>(x: T): U"
+        );
     }
 
     #[test]

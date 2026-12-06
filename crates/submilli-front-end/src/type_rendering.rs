@@ -511,9 +511,13 @@ fn write_node<'a>(
             if generics.is_empty() {
                 return Ok(());
             }
-            // `<T extends C, U>(`, pushed last first.
+            // `<T extends C = D, U>(`, pushed last first.
             push(frames, Frame::Text(">("))?;
             for (position, name) in generics.names.iter().enumerate().rev() {
+                if let Some(default) = generics.defaults.get(name) {
+                    push(frames, Frame::Type(default, child))?;
+                    push(frames, Frame::Text(" = "))?;
+                }
                 if let Some(bound) = generics.constraints.get(name) {
                     push(frames, Frame::Type(bound, child))?;
                     push(frames, Frame::Text(" extends "))?;
@@ -944,7 +948,12 @@ fn copied_text_bytes(ty: &Type) -> Result<usize, RenderError> {
         }
         Type::Mapped { key, .. } => add(key)?,
         Type::Function { generics, .. } => {
-            for name in &generics.names {
+            for name in generics
+                .names
+                .iter()
+                .chain(generics.constraints.keys())
+                .chain(generics.defaults.keys())
+            {
                 add(name)?;
             }
         }
@@ -1004,17 +1013,73 @@ mod tests {
         let bounded = crate::GenericParameters {
             names: vec!["T".into(), "U".into()],
             constraints: Box::new([("T".to_string(), Type::String)].into()),
+            defaults: Box::default(),
         };
         let ty = function(bounded);
         assert_eq!(
             ty.to_string(),
             "<T extends string, U>(arg0: T, arg1: U) => T"
         );
+        let defaulted = crate::GenericParameters {
+            names: vec!["T".into(), "U".into()],
+            constraints: Box::new([("T".to_string(), Type::String)].into()),
+            defaults: Box::new(
+                [
+                    ("T".to_string(), Type::StringLiteral("a".into())),
+                    ("U".to_string(), var("T")),
+                ]
+                .into(),
+            ),
+        };
+        let defaulted_ty = function(defaulted);
+        assert_eq!(
+            defaulted_ty.to_string(),
+            "<T extends string = \"a\", U = T>(arg0: T, arg1: U) => T"
+        );
+        let only_default = crate::GenericParameters {
+            names: vec!["T".into(), "U".into()],
+            constraints: Box::default(),
+            defaults: Box::new([("T".to_string(), Type::String)].into()),
+        };
+        assert_eq!(
+            function(only_default).to_string(),
+            "<T = string, U>(arg0: T, arg1: U) => T"
+        );
         let json = serde_json::to_string(&ty).expect("serializes");
+        assert!(!json.contains("defaults"), "{json}");
         assert_eq!(
             serde_json::from_str::<Type>(&json).expect("deserializes"),
             ty
         );
+        let defaulted_json = serde_json::to_string(&defaulted_ty).expect("serializes");
+        assert_eq!(
+            serde_json::from_str::<Type>(&defaulted_json).expect("deserializes"),
+            defaulted_ty
+        );
+        let huge_default = function(crate::GenericParameters {
+            names: vec!["T".into()],
+            constraints: Box::default(),
+            defaults: Box::new(
+                [(
+                    "T".to_string(),
+                    Type::StringLiteral("x".repeat(2 * 1024 * 1024)),
+                )]
+                .into(),
+            ),
+        });
+        assert!(matches!(
+            check_for_copy(&huge_default),
+            Err(RenderError::Truncated)
+        ));
+        let huge_default_key = function(crate::GenericParameters {
+            names: Vec::new(),
+            constraints: Box::default(),
+            defaults: Box::new([("x".repeat(2 * 1024 * 1024), Type::Number)].into()),
+        });
+        assert!(matches!(
+            check_for_copy(&huge_default_key),
+            Err(RenderError::Truncated)
+        ));
         let plain = Type::Function {
             generics: crate::GenericParameters::default(),
             params: vec![Type::Number],

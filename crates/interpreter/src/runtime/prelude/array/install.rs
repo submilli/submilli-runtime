@@ -1340,6 +1340,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 constraints: Box::new(std::collections::BTreeMap::from([
                                     ("D".into(), Type::Number),
                                 ])),
+                                defaults: Box::default(),
                             },
                             params: vec![Param::with_default(
                                 "depth",

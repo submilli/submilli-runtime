@@ -409,18 +409,14 @@ fn value_types(value: &ValueSymbol, visit: &mut dyn FnMut(&Type)) {
             doc: _,
         } => {
             for signature in overloads {
-                signature
-                    .generics
-                    .constraints
-                    .values()
-                    .for_each(&mut *visit);
+                generic_types(&signature.generics, visit);
                 signature.params.iter().for_each(|param| visit(&param.ty));
                 visit(&signature.ret);
                 if let Some(predicate) = &signature.predicate {
                     visit(&predicate.asserted_type);
                 }
             }
-            generics.constraints.values().for_each(&mut *visit);
+            generic_types(generics, visit);
             params.iter().for_each(|param| visit(&param.ty));
             visit(ret);
             if let Some(predicate) = type_predicate {
@@ -435,7 +431,7 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
     match &symbol.kind {
         TypeKind::Interface { generics, .. }
         | TypeKind::Class { generics, .. }
-        | TypeKind::Alias { generics, .. } => generics.constraints.values().for_each(&mut *visit),
+        | TypeKind::Alias { generics, .. } => generic_types(generics, visit),
         _ => {}
     }
     match &symbol.kind {
@@ -604,11 +600,7 @@ fn narrowing_check_types(check: &crate::FieldNarrowingCheck, visit: &mut dyn FnM
 #[doc(hidden)]
 pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
     for signature in &method.overloads {
-        signature
-            .generics
-            .constraints
-            .values()
-            .for_each(&mut *visit);
+        generic_types(&signature.generics, visit);
         signature.params.iter().for_each(|param| visit(&param.ty));
         visit(&signature.ret);
         if let Some(predicate) = &signature.predicate {
@@ -616,7 +608,7 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
         }
     }
 
-    method.generics.constraints.values().for_each(&mut *visit);
+    generic_types(&method.generics, visit);
     let MethodSig {
         overloads: _,
         optional: _,
@@ -633,6 +625,16 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
     if let Some(predicate) = predicate {
         visit(&predicate.asserted_type);
     }
+}
+
+fn generic_types(generics: &GenericParameters, visit: &mut dyn FnMut(&Type)) {
+    let GenericParameters {
+        names: _,
+        constraints,
+        defaults,
+    } = generics;
+    constraints.values().for_each(&mut *visit);
+    defaults.values().for_each(&mut *visit);
 }
 
 #[derive(Default)]
@@ -1055,12 +1057,18 @@ impl ValueKind {
     }
 }
 
-/// Ordered type parameter names and their optional upper bounds. Keeping the
-/// bounds beside the names preserves unused parameters in exported signatures.
+/// Ordered type parameter names with their optional upper bounds and defaults.
+/// Keeping bounds and defaults beside the names preserves unused parameters in
+/// exported signatures.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GenericParameters {
     pub names: Vec<String>,
     pub constraints: Box<BTreeMap<String, Type>>,
+    /// The default each type parameter declares (`<T = string>`), expressed in
+    /// the declaration's own type parameters. A later parameter's default may
+    /// name an earlier one via `Type::TypeVar`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: Box<BTreeMap<String, Type>>,
 }
 
 impl std::ops::Deref for GenericParameters {
@@ -1077,28 +1085,30 @@ impl GenericParameters {
         self.names.is_empty()
     }
 
-    /// Construct parameters known to have no bounds, such as built-in
-    /// declarations. Parsed declarations must resolve and retain their bounds.
+    /// Construct parameters known to have no bounds or defaults, such as
+    /// built-in declarations. Parsed declarations must resolve and retain
+    /// their bounds and defaults.
     pub fn unconstrained(names: Vec<String>) -> Self {
         Self {
             names,
             constraints: Box::default(),
+            defaults: Box::default(),
         }
     }
     #[doc(hidden)]
     pub fn select_names(&self, names: &[String]) -> Self {
-        Self {
-            names: names.to_vec(),
-            constraints: Box::new(
+        let select = |entries: &BTreeMap<String, Type>| {
+            Box::new(
                 names
                     .iter()
-                    .filter_map(|name| {
-                        self.constraints
-                            .get(name)
-                            .map(|bound| (name.clone(), bound.clone()))
-                    })
+                    .filter_map(|name| entries.get(name).map(|ty| (name.clone(), ty.clone())))
                     .collect(),
-            ),
+            )
+        };
+        Self {
+            names: names.to_vec(),
+            constraints: select(&self.constraints),
+            defaults: select(&self.defaults),
         }
     }
 }
@@ -1464,9 +1474,7 @@ impl MethodSig {
         &mut self,
         mut map: impl FnMut(&Type) -> Result<Type, E>,
     ) -> Result<(), E> {
-        for bound in self.generics.constraints.values_mut() {
-            *bound = map(bound)?;
-        }
+        try_map_generic_types(&mut self.generics, &mut map)?;
         for param in &mut self.params {
             param.ty = map(&param.ty)?;
         }
@@ -1475,9 +1483,7 @@ impl MethodSig {
             predicate.asserted_type = map(&predicate.asserted_type)?;
         }
         for signature in &mut self.overloads {
-            for bound in signature.generics.constraints.values_mut() {
-                *bound = map(bound)?;
-            }
+            try_map_generic_types(&mut signature.generics, &mut map)?;
             for param in &mut signature.params {
                 param.ty = map(&param.ty)?;
             }
@@ -1501,6 +1507,24 @@ impl MethodSig {
         }
         self.optional &= other.optional;
     }
+}
+
+fn try_map_generic_types<E>(
+    generics: &mut GenericParameters,
+    map: &mut impl FnMut(&Type) -> Result<Type, E>,
+) -> Result<(), E> {
+    let GenericParameters {
+        names: _,
+        constraints,
+        defaults,
+    } = generics;
+    for bound in constraints.values_mut() {
+        *bound = map(bound)?;
+    }
+    for default in defaults.values_mut() {
+        *default = map(default)?;
+    }
+    Ok(())
 }
 
 /// One accessor function on a class property. Getter and setter are independent
@@ -2071,5 +2095,172 @@ mod field_sig_tests {
         assert!(!slot(prelude.as_str(), "[[", &private));
         assert!(!slot(prelude.as_str(), "[[]]", &private));
         assert!(!slot(prelude.as_str(), "[[open", &private));
+    }
+
+    /// SUB-2641: `GenericParameters.defaults` omits itself when empty,
+    /// deserializes from older payloads without the field, round-trips with
+    /// constraints and earlier-parameter references, and flows through
+    /// `select_names`, `try_map_types`, and `check_type_limits`.
+    #[test]
+    fn generic_parameters_defaults_round_trip_and_check_limits() {
+        use std::collections::BTreeMap;
+
+        use super::{
+            Dispatch, GenericParameters, MethodOverload, PackageDeclaration, TypeKind, TypeSymbol,
+            ValueKind, ValueSymbol,
+        };
+        use crate::{FileId, Span, mangle, type_size::TypeTooLarge};
+
+        let plain = GenericParameters::unconstrained(vec!["T".into()]);
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !plain_json.contains("defaults"),
+            "empty defaults should be omitted: {plain_json}"
+        );
+        let legacy_json = r#"{"names":["T"],"constraints":{}}"#;
+        assert_eq!(
+            serde_json::from_str::<GenericParameters>(legacy_json).unwrap(),
+            plain
+        );
+
+        let with_defaults = GenericParameters {
+            names: vec!["T".into(), "U".into()],
+            constraints: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+            defaults: Box::new(BTreeMap::from([
+                ("T".into(), Type::StringLiteral("a".into())),
+                ("U".into(), Type::TypeVar("T".into())),
+            ])),
+        };
+        let json = serde_json::to_string(&with_defaults).unwrap();
+        assert!(json.contains("\"defaults\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<GenericParameters>(&json).unwrap(),
+            with_defaults
+        );
+
+        let selected = with_defaults.select_names(&["U".into()]);
+        assert_eq!(selected.names, vec!["U".to_string()]);
+        assert!(selected.constraints.is_empty());
+        assert_eq!(selected.defaults.get("U"), Some(&Type::TypeVar("T".into())));
+
+        let mut method = MethodSig {
+            overloads: vec![MethodOverload {
+                generics: with_defaults.clone(),
+                params: Vec::new(),
+                ret: Type::Void,
+                predicate: None,
+            }],
+            optional: false,
+            generics: with_defaults.clone(),
+            params: Vec::new(),
+            ret: Type::Void,
+            predicate: None,
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        method
+            .try_map_types(|ty| {
+                Ok::<_, ()>(if *ty == Type::TypeVar("T".into()) {
+                    Type::Number
+                } else {
+                    ty.clone()
+                })
+            })
+            .unwrap();
+        assert_eq!(method.generics.defaults.get("U"), Some(&Type::Number));
+        assert_eq!(
+            method.overloads[0].generics.defaults.get("U"),
+            Some(&Type::Number)
+        );
+
+        let mut deep = Type::String;
+        for _ in 0..=crate::compiler_limits::MAX_TYPE_DEPTH {
+            deep = Type::Array(Box::new(deep));
+        }
+        let oversized = GenericParameters {
+            names: vec!["T".into()],
+            constraints: Box::default(),
+            defaults: Box::new(BTreeMap::from([("T".into(), deep)])),
+        };
+        let span = Span::at(FileId(0));
+
+        let mut fn_decl = PackageDeclaration::with_package("@test/fn");
+        fn_decl.values.insert(
+            "id".into(),
+            ValueSymbol {
+                name: "id".into(),
+                mangled_name: mangle::package_symbol("@test/fn", "id"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: oversized.clone(),
+                    params: Vec::new(),
+                    ret: Type::Void,
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        assert_eq!(fn_decl.check_type_limits(), Err(TypeTooLarge::Depth));
+
+        let mut iface_decl = PackageDeclaration::with_package("@test/iface");
+        iface_decl.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/iface", "Box"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: oversized.clone(),
+                    methods: BTreeMap::new(),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+        assert_eq!(iface_decl.check_type_limits(), Err(TypeTooLarge::Depth));
+
+        let mut method_decl = PackageDeclaration::with_package("@test/method");
+        method_decl.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/method", "Box"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters::default(),
+                    methods: BTreeMap::from([(
+                        "m".into(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: oversized,
+                            params: Vec::new(),
+                            ret: Type::Void,
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: None,
+                        },
+                    )]),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+        assert_eq!(method_decl.check_type_limits(), Err(TypeTooLarge::Depth));
     }
 }
