@@ -455,6 +455,7 @@ pub(crate) fn static_export_entries(
         statics,
         static_visibility,
         static_fields,
+        static_accessors,
         ..
     } = kind
     else {
@@ -482,6 +483,17 @@ pub(crate) fn static_export_entries(
             public_name: key.clone(),
             target: key,
             kind: ExportKind::Global,
+            span,
+        });
+    }
+    for sa in static_accessors {
+        if sa.accessor.private_name() || sa.visibility == crate::Visibility::Private {
+            continue;
+        }
+        out.push(ExportEntry {
+            public_name: sa.function.clone(),
+            target: sa.function.clone(),
+            kind: ExportKind::Function,
             span,
         });
     }

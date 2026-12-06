@@ -69,7 +69,8 @@ pub use mangle::MangledName;
 pub use package_declaration::{
     AccessorSig, ClassExtends, DefaultValue, Dispatch, EnumVariantValue, FieldSig,
     GenericParameters, MethodOverload, MethodSig, NamespaceSymbol, PackageDeclaration, Param,
-    PropertySig, RuntimeFunction, TypeKind, TypeSymbol, ValueKind, ValueSymbol, VirtualDispatch,
+    PropertySig, RuntimeFunction, StaticAccessorSig, TypeKind, TypeSymbol, ValueKind, ValueSymbol,
+    VirtualDispatch,
 };
 pub use shape::Shape;
 pub use source::{ModulePath, SourceFile, Sources};

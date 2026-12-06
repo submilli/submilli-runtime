@@ -1841,6 +1841,7 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,

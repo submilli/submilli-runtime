@@ -92,7 +92,7 @@ pub(crate) fn is_host_package(name: &str) -> bool {
 /// A host package's `void` function returns no Wasm value, so each call site
 /// pushes `undefined` itself; a guest `void` function returns `undefined`.
 /// `owner` is a package name, or a mangled symbol, which begins with one.
-fn is_resultless(owner: &str, ret: &Type) -> bool {
+pub(crate) fn is_resultless(owner: &str, ret: &Type) -> bool {
     ret.is_void() && is_host_package(owner)
 }
 

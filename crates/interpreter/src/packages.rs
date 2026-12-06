@@ -722,6 +722,7 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
         statics,
         static_visibility,
         static_fields,
+        static_accessors,
         ..
     } = kind
     else {
@@ -736,6 +737,22 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
         let ro = if field.readonly { "readonly " } else { "" };
         let name = member_name(&name);
         let _ = writeln!(body, "  static {ro}{name}: {};", field.ty);
+    } else if let Some(name) = resolve_ignore_case(
+        static_accessors
+            .iter()
+            .filter(|sa| member_modifier(sa.visibility, sa.accessor.private_name()).is_some())
+            .map(|sa| sa.accessor.name()),
+        member,
+    ) {
+        render_class_static_accessors(
+            &mut body,
+            static_accessors
+                .iter()
+                .filter(|sa| sa.accessor.name() == name),
+            "  ",
+            DocAudience::Author,
+            ToString::to_string,
+        );
     } else if let Some(name) = resolve_ignore_case(statics.keys(), member)
         .filter(|n| static_visibility.get(n) != Some(&crate::Visibility::Private))
     {
@@ -786,53 +803,65 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
 /// Members an agent can name on `type_name`, including its `*Constructor` side.
 fn type_member_names(types: &BTreeMap<String, TypeSymbol>, type_name: &str) -> Vec<String> {
     let ctor = format!("{type_name}Constructor");
-    let mut names: Vec<String> =
-        [type_name, ctor.as_str()]
-            .iter()
-            .filter_map(|owner| types.get(*owner))
-            .flat_map(|sym| match &sym.kind {
-                TypeKind::Interface {
-                    methods,
-                    properties,
-                    ..
-                } => properties
-                    .keys()
-                    .chain(methods.keys())
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                // Private members are not part of the surface an agent can call, so
-                // naming them here would offer a repair the typechecker rejects.
-                TypeKind::Class {
-                    fields,
-                    methods,
-                    method_visibility,
-                    statics,
-                    static_visibility,
-                    static_fields,
-                    ..
-                } => {
-                    static_fields
+    let mut names: Vec<String> = [type_name, ctor.as_str()]
+        .iter()
+        .filter_map(|owner| types.get(*owner))
+        .flat_map(|sym| match &sym.kind {
+            TypeKind::Interface {
+                methods,
+                properties,
+                ..
+            } => properties
+                .keys()
+                .chain(methods.keys())
+                .cloned()
+                .collect::<Vec<_>>(),
+            // Private members are not part of the surface an agent can call, so
+            // naming them here would offer a repair the typechecker rejects.
+            TypeKind::Class {
+                fields,
+                methods,
+                method_visibility,
+                statics,
+                static_visibility,
+                static_fields,
+                static_accessors,
+                ..
+            } => static_fields
+                .iter()
+                .filter(|(_, f)| f.visibility != crate::Visibility::Private)
+                .map(|(n, _)| n.as_str())
+                .chain(
+                    static_accessors
+                        .iter()
+                        .filter(|sa| {
+                            member_modifier(sa.visibility, sa.accessor.private_name()).is_some()
+                        })
+                        .map(|sa| sa.accessor.name()),
+                )
+                .chain(
+                    statics
+                        .keys()
+                        .filter(|n| static_visibility.get(*n) != Some(&crate::Visibility::Private))
+                        .map(String::as_str),
+                )
+                .chain(
+                    fields
                         .iter()
                         .filter(|(_, f)| f.visibility != crate::Visibility::Private)
-                        .map(|(n, _)| n)
-                        .chain(statics.keys().filter(|n| {
-                            static_visibility.get(*n) != Some(&crate::Visibility::Private)
-                        }))
-                        .chain(
-                            fields
-                                .iter()
-                                .filter(|(_, f)| f.visibility != crate::Visibility::Private)
-                                .map(|(n, _)| n),
-                        )
-                        .chain(methods.keys().filter(|n| {
-                            method_visibility.get(*n) != Some(&crate::Visibility::Private)
-                        }))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                }
-                _ => Vec::new(),
-            })
-            .collect();
+                        .map(|(n, _)| n.as_str()),
+                )
+                .chain(
+                    methods
+                        .keys()
+                        .filter(|n| method_visibility.get(*n) != Some(&crate::Visibility::Private))
+                        .map(String::as_str),
+                )
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
     names.sort();
     names.dedup();
     names
@@ -1078,14 +1107,15 @@ fn builtin_package_declaration() -> PackageDeclaration {
 
 /// Find the key that matches `name` case-insensitively, preferring an exact
 /// match so canonical casing always wins when both exist.
-fn resolve_ignore_case<'a>(keys: impl Iterator<Item = &'a String>, name: &str) -> Option<String> {
+fn resolve_ignore_case<S: AsRef<str>>(keys: impl Iterator<Item = S>, name: &str) -> Option<String> {
     let mut fallback = None;
     for key in keys {
+        let key = key.as_ref();
         if key == name {
-            return Some(key.clone());
+            return Some(key.to_string());
         }
         if fallback.is_none() && key.eq_ignore_ascii_case(name) {
-            fallback = Some(key.clone());
+            fallback = Some(key.to_string());
         }
     }
     fallback
@@ -1617,6 +1647,7 @@ fn public_surface(symbol: &TypeSymbol) -> TypeSymbol {
         statics,
         static_visibility,
         static_fields,
+        static_accessors,
         ..
     } = &mut symbol.kind
     {
@@ -1629,6 +1660,9 @@ fn public_surface(symbol: &TypeSymbol) -> TypeSymbol {
         accessors.retain(|accessor| {
             !accessor.private_name()
                 && is_public(fields.get(accessor.name()).map(|f| &f.visibility))
+        });
+        static_accessors.retain(|accessor| {
+            !accessor.accessor.private_name() && is_public(Some(&accessor.visibility))
         });
         fields.retain(|_, field| is_public(Some(&field.visibility)));
         static_fields.retain(|_, field| is_public(Some(&field.visibility)));
@@ -2123,6 +2157,7 @@ fn render_ts_type(
             statics,
             static_visibility,
             static_fields,
+            static_accessors,
             accessors,
             constructor,
             constructor_visibility,
@@ -2157,6 +2192,13 @@ fn render_ts_type(
                     ts_type(&field.ty)
                 );
             }
+            render_class_static_accessors(
+                out,
+                static_accessors,
+                &inner,
+                DocAudience::Author,
+                ts_type,
+            );
             for (mname, m) in statics {
                 let visibility = static_visibility.get(mname).copied().unwrap_or_default();
                 let Some(modifier) = member_modifier(visibility, m.private_name) else {
@@ -2246,6 +2288,63 @@ fn exported_member_modifier(visibility: crate::Visibility) -> Option<&'static st
         crate::Visibility::Public => Some(""),
         crate::Visibility::Private => None,
         crate::Visibility::Protected => Some("protected "),
+    }
+}
+
+/// Render a class's static accessors (`static get`/`static set`) for the
+/// public surface (docs / `.d.ts`). Each half retains its `get`/`set` form,
+/// matching `tsc --declaration` so subclass overrides check cleanly and each
+/// half keeps its own documentation and visibility.
+fn render_class_static_accessors<'a>(
+    out: &mut String,
+    static_accessors: impl IntoIterator<Item = &'a crate::StaticAccessorSig>,
+    inner: &str,
+    audience: DocAudience,
+    fmt_ty: impl Fn(&Type) -> String,
+) {
+    use crate::AccessorSig;
+    type GetterEntry<'a> = (&'static str, &'a Option<DocComment>, &'a Type);
+    type SetterEntry<'a> = (&'static str, &'a Option<DocComment>, &'a Param);
+    let mut by_name: BTreeMap<&'a str, (Option<GetterEntry<'a>>, Option<SetterEntry<'a>>)> =
+        BTreeMap::new();
+    for entry in static_accessors {
+        let Some(modifier) = member_modifier(entry.visibility, entry.accessor.private_name())
+        else {
+            continue;
+        };
+        let slot = by_name.entry(entry.accessor.name()).or_insert((None, None));
+        match &entry.accessor {
+            AccessorSig::Getter { ret_ty, .. } => slot.0 = Some((modifier, &entry.doc, ret_ty)),
+            AccessorSig::Setter { param, .. } => slot.1 = Some((modifier, &entry.doc, param)),
+        }
+    }
+    for (name, (getter, setter)) in by_name {
+        let name = member_name(name);
+        if let Some((modifier, doc, ret_ty)) = getter {
+            push_doc_for(out, doc, inner, audience);
+            let _ = writeln!(
+                out,
+                "{inner}{modifier}static get {name}(): {};",
+                fmt_ty(ret_ty)
+            );
+        }
+        if let Some((modifier, doc, param)) = setter {
+            push_doc_for(out, doc, inner, audience);
+            let display_names = parameter_display_names(std::slice::from_ref(param), doc.as_ref());
+            let raw_name = display_names
+                .first()
+                .map_or(param.name.as_str(), String::as_str);
+            let param_name = if valid_parameter_name(raw_name) {
+                raw_name
+            } else {
+                "value"
+            };
+            let _ = writeln!(
+                out,
+                "{inner}{modifier}static set {name}({param_name}: {});",
+                fmt_ty(&param.ty)
+            );
+        }
     }
 }
 
@@ -2862,6 +2961,7 @@ fn render_type_for(
             statics,
             static_visibility,
             static_fields,
+            static_accessors,
             accessors,
             constructor,
             constructor_visibility,
@@ -2881,6 +2981,13 @@ fn render_type_for(
                 let fname = member_name(fname);
                 let _ = writeln!(out, "{inner}{modifier}static {ro}{fname}: {};", field.ty);
             }
+            render_class_static_accessors(
+                out,
+                static_accessors,
+                &inner,
+                audience,
+                ToString::to_string,
+            );
             for (mname, m) in statics {
                 let visibility = static_visibility.get(mname).copied().unwrap_or_default();
                 let Some(modifier) = member_modifier(visibility, m.private_name) else {
@@ -3909,6 +4016,7 @@ mod tests {
                 let TypeKind::Class {
                     fields,
                     accessors,
+                    static_accessors,
                     methods,
                     ..
                 } = &symbol.kind
@@ -3930,6 +4038,7 @@ mod tests {
                     .keys()
                     .map(String::as_str)
                     .chain(accessors.iter().map(crate::AccessorSig::name))
+                    .chain(static_accessors.iter().map(|sa| sa.accessor.name()))
                 {
                     assert!(
                         !is_internal_slot_name(name),
@@ -4249,6 +4358,7 @@ mod tests {
                 statics: BTreeMap::new(),
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
                 extends,
                 implements: Vec::new(),
                 doc: None,
@@ -5712,6 +5822,7 @@ mod tests {
                     statics: BTreeMap::from([("isLeafValue".into(), static_guard)]),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
@@ -5769,6 +5880,7 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
@@ -5854,6 +5966,7 @@ mod tests {
                 statics: BTreeMap::new(),
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
                 extends,
                 implements: Vec::new(),
                 doc: None,
@@ -6089,6 +6202,7 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
@@ -6174,6 +6288,7 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
@@ -6303,6 +6418,7 @@ mod tests {
                     statics,
                     static_visibility,
                     static_fields,
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
@@ -6567,6 +6683,7 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
@@ -6661,5 +6778,285 @@ mod tests {
                 "{rendered}"
             );
         }
+    }
+
+    #[test]
+    fn class_declarations_render_static_accessors_across_surfaces() {
+        use crate::{AccessorSig, Param, StaticAccessorSig, Visibility, mangle};
+
+        let span = Span::at(FileId(0));
+        let mut dep = PackageDeclaration::with_package("@test/dep");
+        let external_mangled = mangle::package_symbol("@test/dep", "External");
+        let secret_mangled = mangle::package_symbol("@test/dep", "Secret");
+        for (name, mangled) in [("External", &external_mangled), ("Secret", &secret_mangled)] {
+            dep.types.insert(
+                name.into(),
+                TypeSymbol {
+                    name: name.into(),
+                    mangled_name: mangled.clone(),
+                    declaration_span: span,
+                    kind: TypeKind::Interface {
+                        extends: Vec::new(),
+                        generics: Default::default(),
+                        methods: BTreeMap::new(),
+                        call: None,
+                        construct: None,
+                        properties: BTreeMap::new(),
+                        index: None,
+                        more_indexes: Vec::new(),
+                        dispatch: crate::Dispatch::VTable,
+                        doc: None,
+                    },
+                },
+            );
+        }
+        let external_ty = Type::InterfaceRef {
+            mangled: external_mangled,
+            package: crate::Package("@test/dep".into()),
+            name: "External".into(),
+            args: Vec::new(),
+        };
+        let secret_ty = Type::InterfaceRef {
+            mangled: secret_mangled,
+            package: crate::Package("@test/dep".into()),
+            name: "Secret".into(),
+            args: Vec::new(),
+        };
+        let fn_name =
+            |suffix: &str| mangle::package_symbol("@test/boxes", &format!("Box#static#{suffix}"));
+        let static_accessors = vec![
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "count".into(),
+                    param: Param::new("v", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("count#<set>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "count".into(),
+                    ret_ty: Type::Number,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("count#<get>"),
+                visibility: Visibility::Public,
+                doc: crate::doc_comment::doc(FileId(0), "/** Total instances. */"),
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "size".into(),
+                    ret_ty: external_ty,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("size#<get>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "label".into(),
+                    ret_ty: Type::String,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("label#<get>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "label".into(),
+                    param: Param::new("n", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("label#<set>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "onlySet".into(),
+                    param: Param::anon(Type::Boolean),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("onlySet#<set>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "cfg".into(),
+                    param: Param::new("#pattern_p_0", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("cfg#<set>"),
+                visibility: Visibility::Public,
+                doc: crate::doc_comment::doc(FileId(0), "/** @param cfg The config. */"),
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "pair".into(),
+                    param: Param::new("#pattern_p_0", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("pair#<set>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "prot".into(),
+                    ret_ty: Type::Number,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("prot#<get>"),
+                visibility: Visibility::Protected,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "prot".into(),
+                    param: Param::new("v", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("prot#<set>"),
+                visibility: Visibility::Protected,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "hidden".into(),
+                    ret_ty: secret_ty.clone(),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("hidden#<get>"),
+                visibility: Visibility::Private,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "#brand".into(),
+                    ret_ty: secret_ty,
+                    private_name: true,
+                    abstract_member: false,
+                },
+                function: fn_name("#brand#<get>"),
+                visibility: Visibility::Private,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "weird key".into(),
+                    ret_ty: Type::Number,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("weird key#<get>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+        ];
+
+        let mut defs = PackageDeclaration::with_package("@test/boxes");
+        defs.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/boxes", "Box"),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors,
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+
+        let docs = render_declarations(&defs);
+        let d_ts = render_packages_d_ts(&[&defs], &[&dep]);
+        assert!(
+            d_ts.contains("import type { External } from \"@test/dep\";"),
+            "{d_ts}"
+        );
+        assert!(
+            !d_ts.contains("Secret"),
+            "private accessor leaked Secret: {d_ts}"
+        );
+        assert!(d_ts.contains("#private;"), "{d_ts}");
+
+        for rendered in [&docs, &d_ts] {
+            for expected in [
+                "Total instances.",
+                "static get count(): number;",
+                "static set count(v: number);",
+                "static set cfg(cfg: number);",
+                "static get label(): string;",
+                "static set label(n: number);",
+                "static set onlySet(arg0: boolean);",
+                "static set pair(arg0: number);",
+                "protected static get prot(): number;",
+                "protected static set prot(v: number);",
+                "static get size(): External;",
+                "static get \"weird key\"(): number;",
+            ] {
+                assert!(
+                    rendered.contains(expected),
+                    "missing `{expected}` in:\n{rendered}"
+                );
+            }
+            assert!(!rendered.contains("hidden"), "{rendered}");
+            assert!(!rendered.contains("#brand"), "{rendered}");
+            assert!(!rendered.contains("#pattern_p_0"), "{rendered}");
+            // Getter always renders before setter even when setter appeared first in the Vec.
+            let get_pos = rendered.find("static get count(): number;").unwrap();
+            let set_pos = rendered.find("static set count(v: number);").unwrap();
+            assert!(get_pos < set_pos, "{rendered}");
+        }
+
+        // Single-member lookup and member listing see public/protected static accessors only.
+        let members = type_member_names(&defs.types, "Box");
+        for expected in ["count", "label", "onlySet", "prot", "size", "weird key"] {
+            assert!(members.contains(&expected.to_string()), "{members:?}");
+        }
+        assert!(!members.contains(&"hidden".to_string()), "{members:?}");
+        assert!(!members.contains(&"#brand".to_string()), "{members:?}");
+
+        let box_kind = &defs.types["Box"].kind;
+        let count_doc = render_class_member("Box", box_kind, "COUNT").unwrap();
+        assert!(
+            count_doc.contains("static get count(): number;"),
+            "{count_doc}"
+        );
+        assert!(
+            count_doc.contains("static set count(v: number);"),
+            "{count_doc}"
+        );
+        assert!(render_class_member("Box", box_kind, "hidden").is_none());
+        assert!(render_class_member("Box", box_kind, "#brand").is_none());
     }
 }

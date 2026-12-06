@@ -516,6 +516,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 statics: BTreeMap::from([("groupBy".to_string(), group_by)]),
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
                 extends: None,
                 implements: Vec::new(),
                 doc: doc(

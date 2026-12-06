@@ -2590,6 +2590,7 @@ fn into_class(symbol: crate::TypeSymbol, constructor: Vec<Param>) -> crate::Type
             statics: BTreeMap::new(),
             static_visibility: BTreeMap::new(),
             static_fields: BTreeMap::new(),
+            static_accessors: Vec::new(),
             extends: None,
             implements: Vec::new(),
             doc,

@@ -9329,3 +9329,739 @@ fn this_type_predicates_survive_codegen_and_package_declaration() {
     // Node: `42|-1|true`.
     assert_eq!(output, "42|-1|true");
 }
+
+/// Maps placeholder static-method mangled names (`<Class>#static#sa_get_<p>` /
+/// `sa_set_<p>`) onto the static-accessor function names ts-rust emits
+/// (`<Class>#static#<p>#<get>` / `#<set>`).
+fn remap_static_accessor_mangled(
+    mangled: &submilli_engine::MangledName,
+) -> Option<submilli_engine::MangledName> {
+    let raw = mangled.as_str();
+    let (pkg, rest) = raw.split_once('#')?;
+    let (class, member) = rest.rsplit_once("#static#")?;
+    if let Some(prop) = member.strip_prefix("sa_get_") {
+        return Some(submilli_engine::mangle::package_symbol(
+            pkg,
+            &format!("{class}#static#{prop}#<get>"),
+        ));
+    }
+    if let Some(prop) = member.strip_prefix("sa_set_") {
+        return Some(submilli_engine::mangle::package_symbol(
+            pkg,
+            &format!("{class}#static#{prop}#<set>"),
+        ));
+    }
+    None
+}
+
+/// A fake front end standing in for ts-rust when compiling a package whose
+/// exported classes declare `static get`/`static set` accessors.
+struct StaticAccessorsFrontEnd;
+
+impl submilli_engine::FrontEnd for StaticAccessorsFrontEnd {
+    fn parse_script(&self, source: String, file: FileId) -> Box<dyn submilli_engine::ParsedScript> {
+        submilli_engine::EngineFrontEnd.parse_script(source, file)
+    }
+
+    fn check_package(
+        &self,
+        request: &submilli_engine::PackageRequest<'_>,
+    ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+        let mut checked = submilli_engine::EngineFrontEnd.check_package(request)?;
+        for function in &mut checked.typed_ast.functions {
+            if let Some(renamed) = remap_static_accessor_mangled(&function.mangled_name) {
+                function.mangled_name = renamed;
+            }
+        }
+        for export in &mut checked.typed_ast.exports {
+            if let Some(renamed) = remap_static_accessor_mangled(&export.target) {
+                export.target = renamed.clone();
+                export.public_name = renamed;
+            }
+        }
+        for id in checked.typed_ast.expr_ids().unwrap() {
+            if let TypedExprKind::Call { mangled, .. } =
+                &mut checked.typed_ast.try_expr_mut(id).unwrap().kind
+                && let Some(renamed) = remap_static_accessor_mangled(mangled)
+            {
+                *mangled = renamed;
+            }
+        }
+        let transform_class = |symbol: &mut submilli_engine::TypeSymbol| {
+            let submilli_engine::TypeKind::Class {
+                statics,
+                static_visibility,
+                static_accessors,
+                ..
+            } = &mut symbol.kind
+            else {
+                return;
+            };
+            let keys: Vec<String> = statics
+                .keys()
+                .filter(|name| name.starts_with("sa_get_") || name.starts_with("sa_set_"))
+                .cloned()
+                .collect();
+            for key in keys {
+                let sig = statics.remove(&key).unwrap();
+                let mut visibility = static_visibility
+                    .remove(&key)
+                    .unwrap_or(submilli_engine::Visibility::Public);
+                let function = remap_static_accessor_mangled(
+                    &submilli_engine::mangle::static_member(&symbol.mangled_name, &key),
+                )
+                .unwrap();
+                let (accessor, is_brand) = if let Some(prop) = key.strip_prefix("sa_get_") {
+                    let is_brand = prop == "brand";
+                    let prop_name = if is_brand {
+                        "#brand".to_string()
+                    } else {
+                        prop.to_string()
+                    };
+                    if prop == "prot" {
+                        visibility = submilli_engine::Visibility::Protected;
+                    }
+                    // For `widened`, advertise a narrower authored type (`number`) while
+                    // the producer function returns `number | string` in `runtime_functions`.
+                    let ret_ty = if prop == "widened" {
+                        submilli_engine::Type::Number
+                    } else {
+                        sig.ret
+                    };
+                    (
+                        submilli_engine::AccessorSig::Getter {
+                            name: prop_name,
+                            ret_ty,
+                            private_name: is_brand,
+                            abstract_member: false,
+                        },
+                        is_brand,
+                    )
+                } else {
+                    let prop = key.strip_prefix("sa_set_").unwrap();
+                    let mut param = sig.params.into_iter().next().unwrap();
+                    // For `widened_in`, advertise a narrower authored parameter type
+                    // (`number`) while the producer function takes `number | string`
+                    // in `runtime_functions`.
+                    if prop == "widened_in" {
+                        param.ty = submilli_engine::Type::Number;
+                    }
+                    (
+                        submilli_engine::AccessorSig::Setter {
+                            name: prop.to_string(),
+                            param,
+                            private_name: false,
+                            abstract_member: false,
+                        },
+                        false,
+                    )
+                };
+                if is_brand {
+                    visibility = submilli_engine::Visibility::Private;
+                }
+                static_accessors.push(submilli_engine::StaticAccessorSig {
+                    accessor,
+                    function,
+                    visibility,
+                    doc: sig.doc,
+                });
+            }
+        };
+        for symbol in checked.declaration.types.values_mut() {
+            transform_class(symbol);
+        }
+        for module in checked.typed_ast.internal_modules.values_mut() {
+            for symbol in module.types.values_mut() {
+                transform_class(symbol);
+            }
+        }
+        checked.declaration.refresh_shapes();
+        Ok(checked)
+    }
+}
+
+/// SUB-2643: a package class's `static_accessors` cross the package boundary:
+/// codegen imports their functions, collects their shapes/classes/closures,
+/// marks classes used only through static accessors reachable, applies
+/// `runtime_functions` widening, and skips private / `#private` halves.
+#[test]
+fn static_accessors_cross_a_package_boundary() {
+    let package_source = r#"
+        export class Payload {
+            value: number;
+            constructor(value: number) {
+                this.value = value;
+            }
+        }
+
+        export class Box {
+            private static _count: number = 3;
+            private static _tag: string = "init";
+
+            static sa_get_size(): number {
+                return Box._count;
+            }
+            static sa_set_size(v: number): void {
+                Box._count = v;
+            }
+            static sa_get_label(): string {
+                return Box._tag + ":" + String(Box._count);
+            }
+            static sa_set_label(v: number): void {
+                Box._tag = "n" + String(v);
+            }
+            static sa_get_meta(): { count: number; tag: string } {
+                return { count: Box._count, tag: Box._tag };
+            }
+            static sa_set_meta(m: { count: number; tag: string }): void {
+                Box._count = m.count;
+                Box._tag = m.tag;
+            }
+            static sa_get_handler(): (x: number) => number {
+                return (x: number) => x + Box._count;
+            }
+            static sa_get_instance(): Payload {
+                return new Payload(Box._count * 10);
+            }
+            static sa_get_prot(): number {
+                return Box._count + 100;
+            }
+            private static sa_get_hidden(): number {
+                return 999;
+            }
+            private static sa_get_brand(): number {
+                return 888;
+            }
+            static sa_get_widened(): number | string {
+                return Box._count;
+            }
+            static sa_set_widened_in(v: number | string): void {
+                if (typeof v === "number") {
+                    Box._count = v;
+                }
+            }
+            static sa_get_noop(): void {}
+        }
+
+        export class Solo {
+            static sa_get_magic(): number {
+                return 42;
+            }
+        }
+    "#;
+
+    let compile_pkg = |front_end: &dyn submilli_engine::FrontEnd| {
+        let modules = [submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source: package_source,
+        }];
+        let stdlib = submilli_engine::Stdlib::core().package_declarations();
+        let stdlib: Vec<_> = stdlib.iter().collect();
+        let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+        let package_modules = submilli_engine::compile::package_modules(&sources);
+        let runtime = submilli_engine::runtime_declarations();
+        let config = std::collections::BTreeMap::new();
+        submilli_engine::compile::compile_package_request(
+            front_end,
+            &submilli_engine::PackageRequest {
+                name: "@test/static-acc",
+                root_module: &submilli_engine::ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib,
+                dependencies: &[],
+                transitive: &[],
+                config: Some(&config),
+                surface: submilli_engine::PackageSurface::Public,
+            },
+        )
+        .expect("compile static-accessors package")
+    };
+
+    // Compile the real package with `static_accessors`, plus a placeholder declaration
+    // so the engine typechecker can check the consumer's placeholder calls before rewrite.
+    let package = compile_pkg(&StaticAccessorsFrontEnd);
+    let placeholder_declaration = compile_pkg(&submilli_engine::EngineFrontEnd).declaration;
+
+    // Sanity-check that the compiled package really has NO `sa_*` left in `statics`
+    // and carries them exclusively in `static_accessors`.
+    let submilli_engine::TypeKind::Class {
+        statics,
+        static_accessors,
+        ..
+    } = &package.declaration.types["Box"].kind
+    else {
+        panic!("Box is a class");
+    };
+    assert!(statics.is_empty(), "expected empty statics: {statics:?}");
+    assert_eq!(static_accessors.len(), 14);
+
+    let consumer_source = r#"
+        import { Box, Solo } from "@test/static-acc";
+
+        function main(): string {
+            const initial = Box.sa_get_size();
+            Box.sa_set_size(7);
+            const updated = Box.sa_get_size();
+            Box.sa_set_label(9);
+            const label = Box.sa_get_label();
+            const meta = Box.sa_get_meta();
+            Box.sa_set_meta({ count: 8, tag: "set" });
+            const metaAfter = Box.sa_get_meta();
+            Box.sa_set_widened_in(7);
+            Box.sa_set_label(9);
+            Box.sa_get_noop();
+            const handler = Box.sa_get_handler();
+            const payload = Box.sa_get_instance();
+            const prot = Box.sa_get_prot();
+            const widened = Box.sa_get_widened();
+            const magic = Solo.sa_get_magic();
+            return [
+                String(initial),
+                String(updated),
+                label,
+                meta.tag + "=" + String(meta.count),
+                metaAfter.tag + "=" + String(metaAfter.count),
+                String(handler(5)),
+                String(payload.value),
+                String(prot),
+                String(widened),
+                String(magic),
+            ].join("|");
+        }
+    "#;
+
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib: Vec<_> = stdlib.iter().collect();
+            let dependencies = [&placeholder_declaration];
+            let mut request = submilli_engine::script_request(&stdlib);
+            request.dependencies = &dependencies;
+            let checked = submilli_engine::FrontEnd::parse_script(
+                &submilli_engine::EngineFrontEnd,
+                consumer_source.to_string(),
+                FileId(0),
+            )
+            .check(&request)
+            .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+
+            // Rewrite consumer calls to the static-accessor function names.
+            let mut ast = checked.typed_ast;
+            let mut rewritten = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                if let TypedExprKind::Call { mangled, .. } = &mut ast.try_expr_mut(id).unwrap().kind
+                    && let Some(renamed) = remap_static_accessor_mangled(mangled)
+                {
+                    *mangled = renamed;
+                    rewritten += 1;
+                }
+            }
+            assert_eq!(rewritten, 16);
+
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let all_deps: Vec<_> = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(std::iter::once(&package.declaration))
+                .collect();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                consumer_source,
+                "static-accessors.ts",
+                FileId(0),
+                &ast,
+                &all_deps,
+            )
+            .unwrap();
+
+            let cfg = RuntimeConfig::default();
+            let engine = cfg.engine().unwrap();
+            let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+            data.install_type_info(generated.type_info);
+            let mut store = cfg.store_async(&engine, data).unwrap();
+            let mut linker = wasmtime::Linker::new(&engine);
+            let package_module = wasmtime::Module::new(&engine, &package.wasm).unwrap();
+            pollster::block_on(async {
+                submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                submilli_engine::runtime::install_package_modules_async(
+                    &mut linker,
+                    &mut store,
+                    &[submilli_engine::runtime::LinkedPackageModule {
+                        module: &package_module,
+                        declaration: &package.declaration,
+                        type_info: &package.type_info,
+                    }],
+                )
+                .await
+                .unwrap();
+                let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let inst = submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                    .await
+                    .unwrap();
+                submilli_engine::dispatch_main_async(&mut store, &inst)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    assert_eq!(output, "3|7|n9:7|n9=7|set=8|12|70|107|7|42");
+}
+
+/// SUB-2643: `PackageSurface::WithTests` exports internal classes' static
+/// accessors, `compile_capabilities` derives capabilities from calls to
+/// dependency static accessors, `exported_signature_types` checks public (not
+/// private) static accessors, and `init_guard` checks TDZ on local static
+/// accessor calls before class initialization.
+#[test]
+fn static_accessors_test_exports_capabilities_and_tdz() {
+    struct CapRewriteFrontEnd<'a>(&'a submilli_engine::PackageDeclaration);
+    impl submilli_engine::FrontEnd for CapRewriteFrontEnd<'_> {
+        fn parse_script(
+            &self,
+            source: String,
+            file: FileId,
+        ) -> Box<dyn submilli_engine::ParsedScript> {
+            submilli_engine::EngineFrontEnd.parse_script(source, file)
+        }
+        fn check_package(
+            &self,
+            request: &submilli_engine::PackageRequest<'_>,
+        ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+            let deps = [self.0];
+            let req = submilli_engine::PackageRequest {
+                dependencies: &deps,
+                ..*request
+            };
+            let mut checked = submilli_engine::EngineFrontEnd.check_package(&req)?;
+            for id in checked.typed_ast.expr_ids().unwrap() {
+                if let TypedExprKind::Call { mangled, .. } =
+                    &mut checked.typed_ast.try_expr_mut(id).unwrap().kind
+                    && let Some(renamed) = remap_static_accessor_mangled(mangled)
+                {
+                    *mangled = renamed;
+                }
+            }
+            Ok(checked)
+        }
+    }
+
+    // 1. PackageSurface::WithTests exports an internal module class's static accessor.
+    let modules = [
+        submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("internal"),
+            source: r#"
+                export class Helper {
+                    static sa_get_num(): number { return 11; }
+                }
+            "#,
+        },
+        submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source: r#"
+                import { Helper } from "./internal";
+                export function read(): number { return Helper.sa_get_num(); }
+            "#,
+        },
+    ];
+    let stdlib = submilli_engine::Stdlib::core().package_declarations();
+    let stdlib: Vec<_> = stdlib.iter().collect();
+    let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+    let package_modules = submilli_engine::compile::package_modules(&sources);
+    let runtime = submilli_engine::runtime_declarations();
+    let config = std::collections::BTreeMap::new();
+    let with_tests = submilli_engine::compile::compile_package_request(
+        &StaticAccessorsFrontEnd,
+        &submilli_engine::PackageRequest {
+            name: "@test/internal-sa",
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &package_modules,
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib,
+            dependencies: &[],
+            transitive: &[],
+            config: Some(&config),
+            surface: submilli_engine::PackageSurface::WithTestModules,
+        },
+    )
+    .expect("compile package with tests");
+    // Ensure the internal module's static accessor function is exported in Wasm.
+    let engine = RuntimeConfig::default().engine().unwrap();
+    let module = wasmtime::Module::new(&engine, &with_tests.wasm).unwrap();
+    assert!(
+        module
+            .exports()
+            .any(|export| export.name().ends_with("Helper#static#num#<get>")),
+        "missing internal static accessor test export: {:?}",
+        module.exports().map(|e| e.name()).collect::<Vec<_>>()
+    );
+
+    // 2. `compile_capabilities` derives capability requirements from static getter + setter calls.
+    let mut cap_dep = submilli_engine::PackageDeclaration::with_package("@test/cap-sa");
+    let store_mangled = submilli_engine::mangle::package_symbol("@test/cap-sa", "Store");
+    let get_fn = submilli_engine::mangle::extend(&store_mangled, "static#current#<get>");
+    let set_fn = submilli_engine::mangle::extend(&store_mangled, "static#target#<set>");
+    cap_dep.types.insert(
+        "Store".into(),
+        submilli_engine::TypeSymbol {
+            name: "Store".into(),
+            mangled_name: store_mangled.clone(),
+            declaration_span: submilli_engine::Span::at(FileId(0)),
+            kind: submilli_engine::TypeKind::Class {
+                generics: Default::default(),
+                fields: std::collections::BTreeMap::new(),
+                narrowing_checks: std::collections::BTreeMap::new(),
+                methods: std::collections::BTreeMap::new(),
+                method_visibility: std::collections::BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: submilli_engine::Visibility::Public,
+                statics: std::collections::BTreeMap::new(),
+                static_visibility: std::collections::BTreeMap::new(),
+                static_fields: std::collections::BTreeMap::new(),
+                static_accessors: vec![
+                    submilli_engine::StaticAccessorSig {
+                        accessor: submilli_engine::AccessorSig::Getter {
+                            name: "current".into(),
+                            ret_ty: submilli_engine::Type::String,
+                            private_name: false,
+                            abstract_member: false,
+                        },
+                        function: get_fn.clone(),
+                        visibility: submilli_engine::Visibility::Public,
+                        doc: submilli_engine::doc_comment::doc(
+                            FileId(0),
+                            "/** @capability store.read */",
+                        ),
+                    },
+                    submilli_engine::StaticAccessorSig {
+                        accessor: submilli_engine::AccessorSig::Setter {
+                            name: "target".into(),
+                            param: submilli_engine::Param::new(
+                                "target",
+                                submilli_engine::Type::String,
+                            ),
+                            private_name: false,
+                            abstract_member: false,
+                        },
+                        function: set_fn.clone(),
+                        visibility: submilli_engine::Visibility::Public,
+                        doc: submilli_engine::doc_comment::doc(
+                            FileId(0),
+                            "/** @capability store.write { target } */",
+                        ),
+                    },
+                ],
+                extends: None,
+                implements: Vec::new(),
+                doc: None,
+            },
+        },
+    );
+    // Build a consumer TypedAst with calls to `get_fn` and `set_fn`.
+    let mut cap_placeholder = cap_dep.clone();
+    if let submilli_engine::TypeKind::Class {
+        statics,
+        static_visibility,
+        ..
+    } = &mut cap_placeholder.types.get_mut("Store").unwrap().kind
+    {
+        statics.insert(
+            "sa_get_current".into(),
+            submilli_engine::MethodSig {
+                overloads: Vec::new(),
+                optional: false,
+                generics: Default::default(),
+                params: Vec::new(),
+                ret: submilli_engine::Type::String,
+                predicate: None,
+                private_name: false,
+                abstract_member: false,
+                doc: None,
+            },
+        );
+        static_visibility.insert("sa_get_current".into(), submilli_engine::Visibility::Public);
+        statics.insert(
+            "sa_set_target".into(),
+            submilli_engine::MethodSig {
+                overloads: Vec::new(),
+                optional: false,
+                generics: Default::default(),
+                params: vec![submilli_engine::Param::new(
+                    "target",
+                    submilli_engine::Type::String,
+                )],
+                ret: submilli_engine::Type::Void,
+                predicate: None,
+                private_name: false,
+                abstract_member: false,
+                doc: None,
+            },
+        );
+        static_visibility.insert("sa_set_target".into(), submilli_engine::Visibility::Public);
+    }
+    let cap_script = r#"
+        import { Store } from "@test/cap-sa";
+        export function run(): string {
+            Store.sa_set_target("prod");
+            return Store.sa_get_current();
+        }
+    "#;
+    let cap_modules = [submilli_engine::compile::PackageSourceModule {
+        path: submilli_engine::ModulePath::from("lib"),
+        source: cap_script,
+    }];
+    let cap_sources = submilli_engine::compile::package_sources(&cap_modules).unwrap();
+    let cap_pkg_modules = submilli_engine::compile::package_modules(&cap_sources);
+    let cap_deps = [&cap_dep];
+    let compiled_cap = submilli_engine::compile::compile_package_request(
+        &CapRewriteFrontEnd(&cap_placeholder),
+        &submilli_engine::PackageRequest {
+            name: "@test/cap-consumer",
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &cap_pkg_modules,
+            sources: &cap_sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib,
+            dependencies: &cap_deps,
+            transitive: &[],
+            config: Some(&config),
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .expect("compile capability consumer");
+    let req_caps: Vec<_> = compiled_cap
+        .required_capabilities
+        .iter()
+        .map(|c| (c.capability.as_str(), c.filter.as_deref()))
+        .collect();
+    assert!(
+        req_caps.contains(&("store.read", None)),
+        "missing store.read in {req_caps:?}"
+    );
+    assert!(
+        req_caps.contains(&("store.write", Some("target == \"prod\""))),
+        "missing store.write filter in {req_caps:?}"
+    );
+
+    // 3. `exported_signature_types` diagnoses public static getters and setters
+    //    leaking private types, while allowing private and `#private` static accessors.
+    let leak_modules = [submilli_engine::compile::PackageSourceModule {
+        path: submilli_engine::ModulePath::from("lib"),
+        source: r#"
+            interface PubGetLeak { a: number; }
+            interface PubSetLeak { b: number; }
+            interface PrivOnly { c: number; }
+            interface BrandOnly { d: number; }
+            export class Leaky {
+                static sa_get_pub(): PubGetLeak { return { a: 1 }; }
+                static sa_set_pub(_v: PubSetLeak): void {}
+                private static sa_get_priv(): PrivOnly { return { c: 2 }; }
+                private static sa_get_brand(): BrandOnly { return { d: 3 }; }
+            }
+        "#,
+    }];
+    let leak_sources = submilli_engine::compile::package_sources(&leak_modules).unwrap();
+    let leak_pkg_modules = submilli_engine::compile::package_modules(&leak_sources);
+    let leak_err = submilli_engine::compile::compile_package_request(
+        &StaticAccessorsFrontEnd,
+        &submilli_engine::PackageRequest {
+            name: "@test/leak-sa",
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &leak_pkg_modules,
+            sources: &leak_sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib,
+            dependencies: &[],
+            transitive: &[],
+            config: Some(&config),
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .expect_err("public static accessors leaking private types must be rejected");
+    assert!(
+        leak_err
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("uses private type `PubGetLeak`")),
+        "{:?}",
+        leak_err.diagnostics
+    );
+    assert!(
+        leak_err
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("uses private type `PubSetLeak`")),
+        "{:?}",
+        leak_err.diagnostics
+    );
+    assert!(
+        !leak_err
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("PrivOnly") || d.message.contains("BrandOnly")),
+        "private/#private static accessor types should not be diagnosed: {:?}",
+        leak_err.diagnostics
+    );
+
+    // 4. Local static accessor respects class TDZ before `class Late` initializes.
+    let tdz_source = r#"
+        function readEarly(): number {
+            return Late.sa_get_val();
+        }
+        let outcome = "no-throw";
+        try {
+            readEarly();
+        } catch (e) {
+            if (e instanceof Error) {
+                outcome = e.name + ":" + e.message;
+            }
+        }
+        class Late {
+            static sa_get_val(): number { return 5; }
+        }
+        function main(): string {
+            return outcome + "|" + String(Late.sa_get_val());
+        }
+    "#;
+    let tdz_output = run(tdz_source, |ast| {
+        for function in &mut ast.functions {
+            if let Some(renamed) = remap_static_accessor_mangled(&function.mangled_name) {
+                function.mangled_name = renamed;
+            }
+        }
+        for decl in &mut ast.types {
+            if let submilli_engine::TypedTypeDecl::Class(class) = decl {
+                class.static_methods.remove("sa_get_val");
+            }
+        }
+        for id in ast.expr_ids().unwrap() {
+            if let TypedExprKind::Call { mangled, .. } = &mut ast.try_expr_mut(id).unwrap().kind
+                && let Some(renamed) = remap_static_accessor_mangled(mangled)
+            {
+                *mangled = renamed;
+            }
+        }
+    });
+    assert_eq!(
+        tdz_output,
+        "ReferenceError:Cannot access 'Late' before initialization|5"
+    );
+}
