@@ -9052,3 +9052,280 @@ fn a_member_named_like_a_private_names_key_is_refused() {
         "{failure}"
     );
 }
+
+#[test]
+fn this_type_predicates_survive_codegen_and_package_declaration() {
+    use submilli_engine::{PredicateKind, PredicateSubject, TypeKind, TypePredicate};
+
+    // Compile a package exporting `Node` and `Leaf extends Node`, then stamp
+    // `PredicateSubject::This` predicates onto `Node`'s exported methods as an
+    // external front end (ts-rust) does.
+    let pkg_source = r#"
+        /** Base tree node. */
+        export class Node {
+            kind: string;
+            constructor(kind: string) {
+                this.kind = kind;
+            }
+            /** Returns whether this node is a leaf. */
+            isLeaf(): boolean {
+                return this.kind === "leaf";
+            }
+            /** Returns whether this node is a leaf matching `expected`. */
+            isLeafKind(expected: string): boolean {
+                return this.kind === expected;
+            }
+            /** Throws unless this node is a leaf. */
+            assertLeaf(): void {
+                if (this.kind !== "leaf") {
+                    throw new Error("not a leaf");
+                }
+            }
+            /** Throws unless this node is a leaf matching `expected`. */
+            assertLeafKind(expected: string): void {
+                if (this.kind !== expected) {
+                    throw new Error("wrong kind");
+                }
+            }
+            /** Throws unless this node has a non-empty kind. */
+            assertTruthy(): void {
+                if (this.kind.length === 0) {
+                    throw new Error("empty");
+                }
+            }
+        }
+
+        /** Leaf node with a numeric value. */
+        export class Leaf extends Node {
+            value: number;
+            constructor(value: number) {
+                super("leaf");
+                this.value = value;
+            }
+        }
+    "#;
+    let modules = [submilli_engine::compile::PackageSourceModule {
+        path: submilli_engine::ModulePath::from("lib"),
+        source: pkg_source,
+    }];
+    let stdlib = submilli_engine::Stdlib::core().package_declarations();
+    let stdlib_refs: Vec<_> = stdlib.iter().collect();
+    let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+    let package_modules = submilli_engine::compile::package_modules(&sources);
+    let runtime = submilli_engine::runtime_declarations();
+    let config = std::collections::BTreeMap::new();
+    let mut package = submilli_engine::compile::compile_package_request(
+        &submilli_engine::EngineFrontEnd,
+        &submilli_engine::PackageRequest {
+            name: "@test/tree",
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &package_modules,
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib_refs,
+            dependencies: &[],
+            transitive: &[],
+            config: Some(&config),
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .expect("compile tree package");
+
+    let leaf_ty = Type::ClassRef {
+        mangled: submilli_engine::mangle::package_symbol("@test/tree", "Leaf"),
+        package: submilli_engine::Package("@test/tree".into()),
+        name: "Leaf".into(),
+        args: Vec::new(),
+    };
+    let is_leaf_pred = TypePredicate {
+        parameter_index: 0,
+        asserted_type: leaf_ty.clone(),
+        kind: PredicateKind::Guard,
+        subject: PredicateSubject::This,
+    };
+    let assert_leaf_pred = TypePredicate {
+        parameter_index: 0,
+        asserted_type: leaf_ty.clone(),
+        kind: PredicateKind::Asserts,
+        subject: PredicateSubject::This,
+    };
+    let assert_truthy_pred = TypePredicate {
+        parameter_index: 0,
+        asserted_type: Type::Unknown,
+        kind: PredicateKind::AssertsTruthy,
+        subject: PredicateSubject::This,
+    };
+    let TypeKind::Class { methods, .. } =
+        &mut package.declaration.types.get_mut("Node").unwrap().kind
+    else {
+        panic!("expected Node class");
+    };
+    methods.get_mut("isLeaf").unwrap().predicate = Some(is_leaf_pred.clone());
+    methods.get_mut("isLeafKind").unwrap().predicate = Some(is_leaf_pred.clone());
+    methods.get_mut("assertLeaf").unwrap().predicate = Some(assert_leaf_pred.clone());
+    methods.get_mut("assertLeafKind").unwrap().predicate = Some(assert_leaf_pred.clone());
+    methods.get_mut("assertTruthy").unwrap().predicate = Some(assert_truthy_pred.clone());
+    package.declaration.check_type_limits().unwrap();
+
+    // PackageDeclaration JSON roundtrip preserves `PredicateSubject::This`.
+    let json = serde_json::to_string(&package.declaration).unwrap();
+    assert!(json.contains(r#""subject":"This""#), "{json}");
+    let decoded: submilli_engine::PackageDeclaration = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, package.declaration);
+
+    // Both `.d.ts` and docs renderers emit `this is Leaf` / `asserts this is Leaf` / `asserts this`.
+    let d_ts = submilli_engine::packages::render_packages_d_ts(&[&decoded], &[]);
+    assert!(d_ts.contains("isLeaf(): this is Leaf;"), "{d_ts}");
+    assert!(
+        d_ts.contains("isLeafKind(expected: string): this is Leaf;"),
+        "{d_ts}"
+    );
+    assert!(
+        d_ts.contains("assertLeaf(): asserts this is Leaf;"),
+        "{d_ts}"
+    );
+    assert!(d_ts.contains("assertTruthy(): asserts this;"), "{d_ts}");
+    let docs = submilli_engine::packages::render_declarations(&decoded);
+    assert!(docs.contains("isLeaf(): this is Leaf;"), "{docs}");
+    assert!(
+        docs.contains("isLeafKind(expected: string): this is Leaf;"),
+        "{docs}"
+    );
+    assert!(
+        docs.contains("assertLeaf(): asserts this is Leaf;"),
+        "{docs}"
+    );
+    assert!(docs.contains("assertTruthy(): asserts this;"), "{docs}");
+
+    // Compile and run a consumer script whose faked `TypedAst` carries
+    // `PredicateSubject::This` on `MethodCall.type_predicate`. Calling
+    // `isLeafKind(tag)` also checks that a `this` predicate on a method with
+    // parameters does not mis-narrow parameter 0 (`tag`) as `Leaf`.
+    let consumer = r#"
+        import { Node, Leaf } from "@test/tree";
+        function readValue(n: Node, tag: string): number {
+            if (n.isLeafKind(tag) && tag.length > 0 && n.isLeaf() && n instanceof Leaf) {
+                return n.value;
+            }
+            return -1;
+        }
+        function main(): string {
+            const leaf: Node = new Leaf(42);
+            const branch: Node = new Node("branch");
+            const tag: string = "leaf";
+            leaf.assertTruthy();
+            leaf.assertLeaf();
+            leaf.assertLeafKind(tag);
+            let threw = false;
+            try {
+                branch.assertLeaf();
+            } catch (_e) {
+                threw = true;
+            }
+            return [
+                String(readValue(leaf, tag)),
+                String(readValue(branch, tag)),
+                String(threw),
+            ].join("|");
+        }
+    "#;
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib_refs: Vec<_> = stdlib.iter().collect();
+            let deps = [&decoded];
+            let mut request = submilli_engine::script_request(&stdlib_refs);
+            request.dependencies = &deps;
+            let checked = submilli_engine::FrontEnd::parse_script(
+                &submilli_engine::EngineFrontEnd,
+                consumer.to_string(),
+                FileId(0),
+            )
+            .check(&request)
+            .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let mut ast = checked.typed_ast;
+            let mut stamped = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                if let TypedExprKind::MethodCall {
+                    member: submilli_engine::Member::Named(name),
+                    type_predicate,
+                    ..
+                } = &mut ast.try_expr_mut(id).unwrap().kind
+                {
+                    match name.name.as_str() {
+                        "isLeaf" | "isLeafKind" => {
+                            *type_predicate = Some(Box::new(is_leaf_pred.clone()));
+                            stamped += 1;
+                        }
+                        "assertLeaf" | "assertLeafKind" => {
+                            *type_predicate = Some(Box::new(assert_leaf_pred.clone()));
+                            stamped += 1;
+                        }
+                        "assertTruthy" => {
+                            *type_predicate = Some(Box::new(assert_truthy_pred.clone()));
+                            stamped += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(stamped, 6);
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let all_deps: Vec<_> = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(std::iter::once(&decoded))
+                .collect();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                consumer,
+                "this-predicate.ts",
+                FileId(0),
+                &ast,
+                &all_deps,
+            )
+            .unwrap();
+            let cfg = RuntimeConfig::default();
+            let engine = cfg.engine().unwrap();
+            let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+            data.install_type_info(generated.type_info);
+            let mut store = cfg.store_async(&engine, data).unwrap();
+            let mut linker = wasmtime::Linker::new(&engine);
+            let package_module = wasmtime::Module::new(&engine, &package.wasm).unwrap();
+            pollster::block_on(async {
+                submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                submilli_engine::runtime::install_package_modules_async(
+                    &mut linker,
+                    &mut store,
+                    &[submilli_engine::runtime::LinkedPackageModule {
+                        module: &package_module,
+                        declaration: &decoded,
+                        type_info: &package.type_info,
+                    }],
+                )
+                .await
+                .unwrap();
+                let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let inst = submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                    .await
+                    .unwrap();
+                submilli_engine::dispatch_main_async(&mut store, &inst)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    // Node: `42|-1|true`.
+    assert_eq!(output, "42|-1|true");
+}

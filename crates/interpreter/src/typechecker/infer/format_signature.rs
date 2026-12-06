@@ -135,10 +135,11 @@ pub(super) fn validate_predicate(
     predicate: Option<&crate::TypePredicate>,
 ) -> Result<(), RenderError> {
     if predicate.is_some_and(|predicate| {
-        usize::try_from(predicate.parameter_index)
-            .ok()
-            .and_then(|index| params.get(index))
-            .is_none()
+        predicate.subject.is_parameter()
+            && usize::try_from(predicate.parameter_index)
+                .ok()
+                .and_then(|index| params.get(index))
+                .is_none()
     }) {
         return Err(RenderError::InvalidMetadata(
             "predicate parameter is absent",
@@ -267,23 +268,27 @@ fn write_return(
     limits: &CopyBudget,
 ) -> Result<(), RenderError> {
     if let Some(predicate) = predicate {
-        let param =
-            params
+        let subject = match predicate.subject {
+            crate::PredicateSubject::Parameter => params
                 .get(predicate.parameter_index as usize)
                 .ok_or(RenderError::InvalidMetadata(
                     "predicate parameter is absent",
-                ))?;
+                ))?
+                .name
+                .as_str(),
+            crate::PredicateSubject::This => "this",
+        };
         let asserted = match predicate.kind {
             crate::PredicateKind::Guard => {
-                out.format(format_args!("{} is ", param.name))?;
+                out.format(format_args!("{subject} is "))?;
                 &predicate.asserted_type
             }
             crate::PredicateKind::Asserts => {
-                out.format(format_args!("asserts {} is ", param.name))?;
+                out.format(format_args!("asserts {subject} is "))?;
                 &predicate.asserted_type
             }
             crate::PredicateKind::AssertsTruthy => {
-                return out.format(format_args!("asserts {}", param.name));
+                return out.format(format_args!("asserts {subject}"));
             }
         };
         return write_type(out, &substituted(asserted, sub, limits)?);
@@ -385,6 +390,7 @@ mod tests {
             parameter_index: 9,
             asserted_type: Type::String,
             kind: crate::PredicateKind::Guard,
+            subject: crate::PredicateSubject::Parameter,
         };
         let name = "f".repeat(100_000);
         let result = super::format_signature(
@@ -415,6 +421,94 @@ mod tests {
             &TypeParamSubstitution::new(),
         );
         assert_eq!(out, "function main(): void");
+    }
+
+    #[test]
+    fn formats_this_predicate_signatures_with_no_params() {
+        let guard = crate::TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+            kind: crate::PredicateKind::Guard,
+            subject: crate::PredicateSubject::This,
+        };
+        let asserts = crate::TypePredicate {
+            parameter_index: 4,
+            asserted_type: Type::String,
+            kind: crate::PredicateKind::Asserts,
+            subject: crate::PredicateSubject::This,
+        };
+        let truthy = crate::TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::Unknown,
+            kind: crate::PredicateKind::AssertsTruthy,
+            subject: crate::PredicateSubject::This,
+        };
+        let render = |name: &str, ret: &Type, predicate: &crate::TypePredicate| {
+            format_signature(
+                SignatureKind::Function {
+                    name,
+                    generics: &Default::default(),
+                    params: &[],
+                    ret,
+                    doc: None,
+                    predicate: Some(predicate),
+                },
+                &TypeParamSubstitution::new(),
+            )
+        };
+        assert_eq!(
+            render("isText", &Type::Boolean, &guard),
+            "function isText(): this is string"
+        );
+        assert_eq!(
+            render("assertText", &Type::Void, &asserts),
+            "function assertText(): asserts this is string"
+        );
+        assert_eq!(
+            render("assertTruthy", &Type::Void, &truthy),
+            "function assertTruthy(): asserts this"
+        );
+
+        let generic_guard = crate::TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::ClassRef {
+                mangled: crate::mangle::package_symbol("main", "Leaf"),
+                package: crate::Package("main".into()),
+                name: "Leaf".into(),
+                args: vec![Type::TypeVar("T".into())],
+            },
+            kind: crate::PredicateKind::Guard,
+            subject: crate::PredicateSubject::This,
+        };
+        let sig = crate::MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: Type::Boolean,
+            predicate: Some(generic_guard),
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        let receiver = Type::ClassRef {
+            mangled: crate::mangle::package_symbol("main", "Node"),
+            package: crate::Package("main".into()),
+            name: "Node".into(),
+            args: vec![Type::Number],
+        };
+        let sub = TypeParamSubstitution::from_pairs(&["T".to_string()], &[Type::Number]);
+        assert_eq!(
+            format_signature(
+                SignatureKind::Method {
+                    receiver_ty: &receiver,
+                    member: crate::MemberKey::Named("isLeaf"),
+                    sig: &sig,
+                },
+                &sub,
+            ),
+            "Node<number>.isLeaf(): this is Leaf<number>"
+        );
     }
 
     #[test]

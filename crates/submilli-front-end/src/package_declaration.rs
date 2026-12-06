@@ -654,21 +654,13 @@ impl PackageShapeCollector {
                 ..
             } => {
                 for signature in overloads {
-                    for param in &signature.params {
-                        self.collect_type(&param.ty);
-                    }
-                    self.collect_type(&signature.ret);
-                    if let Some(predicate) = &signature.predicate {
-                        self.collect_type(&predicate.asserted_type);
-                    }
+                    self.collect_signature(
+                        &signature.params,
+                        &signature.ret,
+                        signature.predicate.as_ref(),
+                    );
                 }
-                for param in params {
-                    self.collect_type(&param.ty);
-                }
-                self.collect_type(ret);
-                if let Some(predicate) = type_predicate {
-                    self.collect_type(&predicate.asserted_type);
-                }
+                self.collect_signature(params, ret, type_predicate.as_ref());
             }
             ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => self.collect_type(ty),
         }
@@ -693,15 +685,7 @@ impl PackageShapeCollector {
                     self.collect_type(&index.value);
                 }
                 for method in methods.values().chain(call).chain(construct) {
-                    for method in method.signatures() {
-                        for param in &method.params {
-                            self.collect_type(&param.ty);
-                        }
-                        self.collect_type(&method.ret);
-                        if let Some(predicate) = &method.predicate {
-                            self.collect_type(&predicate.asserted_type);
-                        }
-                    }
+                    self.collect_method(method);
                 }
                 for property in properties.values() {
                     self.collect_type(&property.ty);
@@ -710,20 +694,17 @@ impl PackageShapeCollector {
             TypeKind::Class {
                 fields,
                 methods,
+                statics,
+                static_fields,
                 accessors,
                 constructor,
                 ..
             } => {
-                for field in fields.values() {
+                for field in fields.values().chain(static_fields.values()) {
                     self.collect_type(&field.ty);
                 }
-                for method in methods.values() {
-                    for method in method.signatures() {
-                        for param in &method.params {
-                            self.collect_type(&param.ty);
-                        }
-                        self.collect_type(&method.ret);
-                    }
+                for method in methods.values().chain(statics.values()) {
+                    self.collect_method(method);
                 }
                 for acc in accessors {
                     match acc {
@@ -749,6 +730,31 @@ impl PackageShapeCollector {
         }
         for child in namespace.namespaces.values() {
             self.collect_namespace(child);
+        }
+    }
+
+    fn collect_method(&mut self, method: &MethodSig) {
+        for signature in method.signatures() {
+            self.collect_signature(
+                &signature.params,
+                &signature.ret,
+                signature.predicate.as_ref(),
+            );
+        }
+    }
+
+    fn collect_signature(
+        &mut self,
+        params: &[Param],
+        ret: &Type,
+        predicate: Option<&crate::TypePredicate>,
+    ) {
+        for param in params {
+            self.collect_type(&param.ty);
+        }
+        self.collect_type(ret);
+        if let Some(predicate) = predicate {
+            self.collect_type(&predicate.asserted_type);
         }
     }
 
@@ -781,11 +787,19 @@ impl PackageShapeCollector {
                     self.collect_type(member);
                 }
             }
-            Type::Function { params, ret, .. } => {
+            Type::Function {
+                params,
+                ret,
+                predicate,
+                ..
+            } => {
                 for param in params {
                     self.collect_type(param);
                 }
                 self.collect_type(ret);
+                if let Some(predicate) = predicate {
+                    self.collect_type(&predicate.asserted_type);
+                }
             }
             Type::InterfaceRef { args, .. }
             | Type::ClassRef { args, .. }
@@ -1363,8 +1377,9 @@ pub struct MethodSig {
     pub generics: GenericParameters,
     pub params: Vec<Param>,
     pub ret: Type,
-    /// Guard or assertion predicate (`x is T`, `asserts x is T`, `asserts x`);
-    /// `None` for ordinary methods.
+    /// Guard or assertion predicate (`x is T`, `this is T`, `asserts x is T`,
+    /// `asserts x`, `asserts this is T`, `asserts this`); `None` for ordinary
+    /// methods.
     pub predicate: Option<crate::TypePredicate>,
     /// A class's private method or static (`#m()`, `static #m()`); never
     /// set on an interface's method. See [`crate::TypedClassDecl`].
@@ -2262,5 +2277,92 @@ mod field_sig_tests {
             },
         );
         assert_eq!(method_decl.check_type_limits(), Err(TypeTooLarge::Depth));
+    }
+
+    #[test]
+    fn collect_shapes_walks_class_method_predicate_asserted_type() {
+        use super::{PackageDeclaration, TypeKind, TypeSymbol};
+        use std::collections::BTreeMap;
+        let obj = |field: &str| Type::Object {
+            fields: BTreeMap::from([(field.into(), crate::ObjectField::required(Type::Number))]),
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        let pred_method = |field: &str| MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: Type::Boolean,
+            predicate: Some(crate::TypePredicate {
+                parameter_index: 0,
+                asserted_type: obj(field),
+                kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::This,
+            }),
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        let mut defs = PackageDeclaration::with_package("@test/tree");
+        defs.types.insert(
+            "Node".into(),
+            TypeSymbol {
+                name: "Node".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
+                declaration_span: crate::Span::new(crate::FileId(0), 0, 0).unwrap(),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::from([(
+                        "propFn".into(),
+                        FieldSig {
+                            ty: Type::Function {
+                                generics: Default::default(),
+                                params: Vec::new(),
+                                ret: Box::new(Type::Boolean),
+                                predicate: Some(Box::new(crate::TypePredicate {
+                                    parameter_index: 0,
+                                    asserted_type: obj("fromFn"),
+                                    kind: crate::PredicateKind::Guard,
+                                    subject: crate::PredicateSubject::This,
+                                })),
+                                has_rest: false,
+                                optional: 0,
+                            },
+                            visibility: crate::Visibility::Public,
+                            readonly: false,
+                            optional: false,
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            private_name: false,
+                            doc: None,
+                        },
+                    )]),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::from([("isLeaf".into(), pred_method("value"))]),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: crate::Visibility::Public,
+                    statics: BTreeMap::from([("isStatic".into(), pred_method("fromStatic"))]),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+        let shapes = defs.collect_shapes();
+        for expected in ["value", "fromStatic", "fromFn"] {
+            assert!(
+                shapes.iter().any(|shape| matches!(
+                    shape,
+                    crate::Shape::Object { fields, .. } if fields.contains_key(expected)
+                )),
+                "expected asserted object shape `{expected}` in {shapes:?}"
+            );
+        }
     }
 }

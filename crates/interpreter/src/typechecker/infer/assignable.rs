@@ -1543,7 +1543,8 @@ pub(super) fn assignable_rec(
             let predicate_ok = match (predicate_a, predicate_e) {
                 (Some(a), Some(e)) => {
                     a.kind == e.kind
-                        && a.parameter_index == e.parameter_index
+                        && a.subject == e.subject
+                        && (a.subject.is_this() || a.parameter_index == e.parameter_index)
                         && assignable_rec(&a.asserted_type, &e.asserted_type, types, seen)
                 }
                 (Some(_), None) => true,
@@ -3359,6 +3360,7 @@ mod tests {
                 parameter_index: 0,
                 asserted_type: Type::String,
                 kind,
+                subject: crate::PredicateSubject::Parameter,
             })),
             has_rest: false,
             optional: 0,
@@ -3385,6 +3387,70 @@ mod tests {
             &fn_ty(vec![Type::Unknown], Type::Void),
             &asserts
         ));
+    }
+
+    #[test]
+    fn this_predicates_are_distinct_from_parameter_predicates() {
+        use crate::{PredicateKind, PredicateSubject};
+        let make =
+            |subject: PredicateSubject, parameter_index: u32, asserted_type: Type| Type::Function {
+                generics: Default::default(),
+                params: vec![Type::Unknown],
+                ret: Box::new(Type::Boolean),
+                predicate: Some(Box::new(crate::TypePredicate {
+                    parameter_index,
+                    asserted_type,
+                    kind: PredicateKind::Guard,
+                    subject,
+                })),
+                has_rest: false,
+                optional: 0,
+            };
+        let param_pred = make(PredicateSubject::Parameter, 0, Type::String);
+        let this_pred = make(PredicateSubject::This, 0, Type::String);
+        let this_pred_other_idx = make(PredicateSubject::This, 5, Type::String);
+        let this_pred_wider = make(
+            PredicateSubject::This,
+            0,
+            Type::union(vec![Type::String, Type::Number]),
+        );
+
+        assert!(assignable(&this_pred, &this_pred));
+        assert!(assignable(&this_pred, &this_pred_other_idx));
+        assert!(assignable(&this_pred, &this_pred_wider));
+        assert!(!assignable(&this_pred_wider, &this_pred));
+        assert!(!assignable(&this_pred, &param_pred));
+        assert!(!assignable(&param_pred, &this_pred));
+        assert!(assignable(
+            &this_pred,
+            &fn_ty(vec![Type::Unknown], Type::Boolean)
+        ));
+        assert!(!assignable(
+            &fn_ty(vec![Type::Unknown], Type::Boolean),
+            &this_pred
+        ));
+
+        let make_assert = |kind: PredicateKind, asserted_type: Type| Type::Function {
+            generics: Default::default(),
+            params: vec![],
+            ret: Box::new(Type::Void),
+            predicate: Some(Box::new(crate::TypePredicate {
+                parameter_index: 0,
+                asserted_type,
+                kind,
+                subject: PredicateSubject::This,
+            })),
+            has_rest: false,
+            optional: 0,
+        };
+        let asserts_this = make_assert(PredicateKind::Asserts, Type::String);
+        let asserts_truthy = make_assert(PredicateKind::AssertsTruthy, Type::Unknown);
+        assert!(assignable(&asserts_this, &asserts_this));
+        assert!(assignable(&asserts_truthy, &asserts_truthy));
+        assert!(!assignable(&asserts_this, &asserts_truthy));
+        assert!(!assignable(&asserts_truthy, &asserts_this));
+        assert!(assignable(&asserts_this, &fn_ty(vec![], Type::Void)));
+        assert!(!assignable(&fn_ty(vec![], Type::Void), &asserts_this));
     }
 
     #[test]

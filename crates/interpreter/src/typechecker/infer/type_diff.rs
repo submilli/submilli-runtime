@@ -273,7 +273,6 @@ pub(super) fn guard_loss_note(got: &Type) -> Result<Option<String>, RenderError>
     else {
         return Ok(None);
     };
-    let index = predicate.parameter_index;
     let (described, called) = if predicate.kind.is_guard() {
         ("a type guard", "guard")
     } else {
@@ -284,7 +283,14 @@ pub(super) fn guard_loss_note(got: &Type) -> Result<Option<String>, RenderError>
         if predicate.kind.is_assertion() {
             out.push("asserts ")?;
         }
-        out.format(format_args!("arg{index}"))?;
+        match predicate.subject {
+            crate::PredicateSubject::Parameter => {
+                out.format(format_args!("arg{}", predicate.parameter_index))?;
+            }
+            crate::PredicateSubject::This => {
+                out.push("this")?;
+            }
+        }
         if predicate.kind != crate::PredicateKind::AssertsTruthy {
             out.push(" is ")?;
             write_type(out, &predicate.asserted_type)?;
@@ -708,5 +714,38 @@ mod tests {
             },
         );
         insta::assert_snapshot!(out.unwrap());
+    }
+
+    #[test]
+    fn guard_loss_note_renders_this_predicates() {
+        let fn_ty = |kind: crate::PredicateKind, asserted_type: Type| Type::Function {
+            generics: Default::default(),
+            params: vec![],
+            ret: Box::new(kind.return_type()),
+            predicate: Some(Box::new(crate::TypePredicate {
+                parameter_index: 0,
+                asserted_type,
+                kind,
+                subject: crate::PredicateSubject::This,
+            })),
+            has_rest: false,
+            optional: 0,
+        };
+        let guard_note = guard_loss_note(&fn_ty(crate::PredicateKind::Guard, Type::String))
+            .unwrap()
+            .unwrap();
+        assert!(guard_note.contains("(`this is string`)"), "{guard_note}");
+        let asserts_note = guard_loss_note(&fn_ty(crate::PredicateKind::Asserts, Type::String))
+            .unwrap()
+            .unwrap();
+        assert!(
+            asserts_note.contains("(`asserts this is string`)"),
+            "{asserts_note}"
+        );
+        let truthy_note =
+            guard_loss_note(&fn_ty(crate::PredicateKind::AssertsTruthy, Type::Unknown))
+                .unwrap()
+                .unwrap();
+        assert!(truthy_note.contains("(`asserts this`)"), "{truthy_note}");
     }
 }

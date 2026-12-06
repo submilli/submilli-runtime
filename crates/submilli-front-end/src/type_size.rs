@@ -690,6 +690,7 @@ pub fn map_children<E>(
                     parameter_index: predicate.parameter_index,
                     asserted_type: map(&predicate.asserted_type)?,
                     kind: predicate.kind,
+                    subject: predicate.subject,
                 })),
                 None => None,
             };
@@ -1482,6 +1483,7 @@ pub mod tests {
                 parameter_index: 0,
                 asserted_type: Type::Number,
                 kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::Parameter,
             })),
             has_rest: true,
             optional: 0,
@@ -1710,5 +1712,34 @@ pub mod tests {
         let extent = measure(&fn_ty, MAX_TYPE_NODES, MAX_TYPE_DEPTH).unwrap();
         // Function + 2 params + ret + 2 defaults = 6 nodes, depth 2.
         assert_eq!(extent, TypeExtent { nodes: 6, depth: 2 });
+    }
+
+    #[test]
+    fn substitute_type_vars_preserves_this_predicate_subject() {
+        let func = Type::Function {
+            generics: Default::default(),
+            params: vec![],
+            ret: Box::new(Type::Boolean),
+            predicate: Some(Box::new(crate::TypePredicate {
+                parameter_index: 0,
+                asserted_type: Type::TypeVar("T".into()),
+                kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::This,
+            })),
+            has_rest: false,
+            optional: 0,
+        };
+        let substituted =
+            substitute_type_vars(&func, &|name| (name == "T").then_some(Type::String));
+        let Type::Function {
+            predicate: Some(predicate),
+            ..
+        } = substituted
+        else {
+            panic!("expected function with predicate");
+        };
+        assert_eq!(predicate.subject, crate::PredicateSubject::This);
+        assert_eq!(predicate.asserted_type, Type::String);
+        assert_eq!(predicate.kind, crate::PredicateKind::Guard);
     }
 }

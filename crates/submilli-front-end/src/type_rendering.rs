@@ -866,13 +866,15 @@ fn validate_predicate(
     params: &[Type],
     ret: &Type,
 ) -> Result<(), RenderError> {
-    let parameter_present = usize::try_from(predicate.parameter_index)
-        .ok()
-        .is_some_and(|index| index < params.len());
-    if !parameter_present {
-        return Err(RenderError::InvalidMetadata(
-            "predicate parameter is absent",
-        ));
+    if predicate.subject.is_parameter() {
+        let parameter_present = usize::try_from(predicate.parameter_index)
+            .ok()
+            .is_some_and(|index| index < params.len());
+        if !parameter_present {
+            return Err(RenderError::InvalidMetadata(
+                "predicate parameter is absent",
+            ));
+        }
     }
     if predicate.kind.is_assertion() && !ret.is_void() {
         return Err(RenderError::InvalidMetadata(
@@ -1356,5 +1358,118 @@ mod tests {
             trailing_opt.to_string(),
             "[string, (number | undefined)?, ...U]"
         );
+    }
+
+    #[test]
+    fn copy_preflight_validates_this_predicates_without_requiring_parameters() {
+        let fn_with =
+            |params: Vec<Type>, ret: Type, predicate: crate::TypePredicate| Type::Function {
+                generics: Default::default(),
+                params,
+                optional: 0,
+                ret: Box::new(ret),
+                predicate: Some(Box::new(predicate)),
+                has_rest: false,
+            };
+        // `isLeaf(): this is string` (and non-zero `parameter_index` is ignored).
+        assert!(
+            check_for_copy(&fn_with(
+                vec![],
+                Type::Boolean,
+                crate::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: Type::String,
+                    kind: crate::PredicateKind::Guard,
+                    subject: crate::PredicateSubject::This,
+                },
+            ))
+            .is_ok()
+        );
+        assert!(
+            check_for_copy(&fn_with(
+                vec![],
+                Type::Boolean,
+                crate::TypePredicate {
+                    parameter_index: 7,
+                    asserted_type: Type::String,
+                    kind: crate::PredicateKind::Guard,
+                    subject: crate::PredicateSubject::This,
+                },
+            ))
+            .is_ok()
+        );
+        // `assertLeaf(): asserts this is string` and `assertTruthy(): asserts this`.
+        assert!(
+            check_for_copy(&fn_with(
+                vec![],
+                Type::Void,
+                crate::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: Type::String,
+                    kind: crate::PredicateKind::Asserts,
+                    subject: crate::PredicateSubject::This,
+                },
+            ))
+            .is_ok()
+        );
+        assert!(
+            check_for_copy(&fn_with(
+                vec![],
+                Type::Void,
+                crate::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: Type::Unknown,
+                    kind: crate::PredicateKind::AssertsTruthy,
+                    subject: crate::PredicateSubject::This,
+                },
+            ))
+            .is_ok()
+        );
+        // Assertion invariants still hold for `This`, and parameter bounds still hold for `Parameter`.
+        assert!(matches!(
+            check_for_copy(&fn_with(
+                vec![],
+                Type::Boolean,
+                crate::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: Type::String,
+                    kind: crate::PredicateKind::Asserts,
+                    subject: crate::PredicateSubject::This,
+                },
+            )),
+            Err(RenderError::InvalidMetadata(
+                "assertion does not return void"
+            ))
+        ));
+        assert!(matches!(
+            check_for_copy(&fn_with(
+                vec![],
+                Type::Void,
+                crate::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: Type::String,
+                    kind: crate::PredicateKind::AssertsTruthy,
+                    subject: crate::PredicateSubject::This,
+                },
+            )),
+            Err(RenderError::InvalidMetadata(
+                "truthy assertion asserts a type"
+            ))
+        ));
+        assert!(matches!(
+            check_for_copy(&fn_with(
+                vec![],
+                Type::Boolean,
+                crate::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: Type::String,
+                    kind: crate::PredicateKind::Guard,
+                    subject: crate::PredicateSubject::Parameter,
+                },
+            )),
+            Err(RenderError::InvalidMetadata(
+                "predicate parameter is absent"
+            ))
+        ));
     }
 }
