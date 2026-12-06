@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "e98e398c25bb74325bf94379601770dc05a7e40bb960a576d60a6ea4128e9987"
+  contentHash: "c75c712bd5cf2d248f093944b25a6642a30c038f806da080dd30932404777158"
   confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
@@ -211,7 +211,7 @@ submilli blueprint capability add fs.stat
 Each operation needs its own rule and no other. `git.clone` creates and
 fills `/repo` with no `fs` rule and no `git.open` rule. The example stages
 with `add`, so it also needs `git.write` for `/repo`. Opening an existing
-repository needs `git.open`, and inspection needs `git.read`; neither comes
+repository needs `git.open`, and inspection needs `git.read`. Neither comes
 with `git.clone` or `git.commit`. A repository value does not carry the
 grant: the caller whose code runs the method is checked again. `fs.stat` is
 left unfiltered because the workspace tools look for ignore files up to
