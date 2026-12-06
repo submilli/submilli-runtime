@@ -2993,9 +2993,17 @@ fn format_generics(
             "<{}>",
             generics
                 .iter()
-                .map(|name| match generics.constraints.get(name) {
-                    Some(constraint) => format!("{name} extends {}", format_type(constraint)),
-                    None => name.clone(),
+                .map(|name| {
+                    let mut out = name.clone();
+                    if let Some(constraint) = generics.constraints.get(name) {
+                        out.push_str(" extends ");
+                        out.push_str(&format_type(constraint));
+                    }
+                    if let Some(default) = generics.defaults.get(name) {
+                        out.push_str(" = ");
+                        out.push_str(&format_type(default));
+                    }
+                    out
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -6128,6 +6136,264 @@ mod tests {
                     "{source_name} in {rendered}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn generic_type_parameter_defaults_render_in_declarations_and_d_ts() {
+        use crate::{
+            Dispatch, FieldSig, FileId, GenericParameters, MethodSig, Package, Param, PropertySig,
+            Span, TypeKind, TypeSymbol, ValueKind, ValueSymbol, Visibility, mangle,
+        };
+
+        let span = Span::at(FileId(0));
+        let mut dep = PackageDeclaration::with_package("@test/dep");
+        let item_mangled = mangle::package_symbol("@test/dep", "Item");
+        dep.types.insert(
+            "Item".into(),
+            TypeSymbol {
+                name: "Item".into(),
+                mangled_name: item_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters::default(),
+                    methods: BTreeMap::new(),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::from([(
+                        "id".into(),
+                        PropertySig {
+                            ty: Type::String,
+                            readonly: false,
+                            optional: false,
+                            intrinsic: false,
+                            doc: None,
+                        },
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+        let item_ref = Type::interface_ref(
+            Package("@test/dep".into()),
+            "Item",
+            item_mangled,
+            Vec::new(),
+        );
+
+        let mut defs = PackageDeclaration::with_package("@test/defaults");
+        defs.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "Box"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters {
+                        names: vec!["T".into()],
+                        constraints: Box::default(),
+                        defaults: Box::new(BTreeMap::from([("T".into(), item_ref)])),
+                    },
+                    methods: BTreeMap::new(),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::from([(
+                        "value".into(),
+                        PropertySig {
+                            ty: Type::TypeVar("T".into()),
+                            readonly: false,
+                            optional: false,
+                            intrinsic: false,
+                            doc: None,
+                        },
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+        defs.types.insert(
+            "Pair".into(),
+            TypeSymbol {
+                name: "Pair".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "Pair"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters {
+                        names: vec!["T".into(), "U".into()],
+                        constraints: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+                        defaults: Box::new(BTreeMap::from([
+                            ("T".into(), Type::StringLiteral("a".into())),
+                            ("U".into(), Type::TypeVar("T".into())),
+                        ])),
+                    },
+                    methods: BTreeMap::from([(
+                        "swap".into(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: GenericParameters {
+                                names: vec!["V".into()],
+                                constraints: Box::default(),
+                                defaults: Box::new(BTreeMap::from([(
+                                    "V".into(),
+                                    Type::TypeVar("U".into()),
+                                )])),
+                            },
+                            params: vec![Param::new("v", Type::TypeVar("V".into()))],
+                            ret: Type::TypeVar("V".into()),
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: None,
+                        },
+                    )]),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+        defs.types.insert(
+            "Cell".into(),
+            TypeSymbol {
+                name: "Cell".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "Cell"),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: GenericParameters {
+                        names: vec!["T".into()],
+                        constraints: Box::default(),
+                        defaults: Box::new(BTreeMap::from([("T".into(), Type::Boolean)])),
+                    },
+                    fields: BTreeMap::from([(
+                        "value".into(),
+                        FieldSig {
+                            ty: Type::TypeVar("T".into()),
+                            visibility: Visibility::Public,
+                            readonly: false,
+                            optional: false,
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            private_name: false,
+                            doc: None,
+                        },
+                    )]),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: vec![Param::new("value", Type::TypeVar("T".into()))],
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+        defs.types.insert(
+            "Alias".into(),
+            TypeSymbol {
+                name: "Alias".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "Alias"),
+                declaration_span: span,
+                kind: TypeKind::Alias {
+                    generics: GenericParameters {
+                        names: vec!["T".into()],
+                        constraints: Box::default(),
+                        defaults: Box::new(BTreeMap::from([("T".into(), Type::Number)])),
+                    },
+                    ty: Type::Array(Box::new(Type::TypeVar("T".into()))),
+                    doc: None,
+                },
+            },
+        );
+        defs.values.insert(
+            "id".into(),
+            ValueSymbol {
+                name: "id".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "id"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters {
+                        names: vec!["T".into()],
+                        constraints: Box::default(),
+                        defaults: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+                    },
+                    params: vec![Param::new("x", Type::TypeVar("T".into()))],
+                    ret: Type::TypeVar("T".into()),
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        defs.values.insert(
+            "fnVal".into(),
+            ValueSymbol {
+                name: "fnVal".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "fnVal"),
+                declaration_span: span,
+                kind: ValueKind::Const {
+                    ty: Type::Function {
+                        generics: GenericParameters {
+                            names: vec!["T".into()],
+                            constraints: Box::default(),
+                            defaults: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+                        },
+                        params: vec![Type::TypeVar("T".into())],
+                        optional: 0,
+                        ret: Box::new(Type::TypeVar("T".into())),
+                        predicate: None,
+                        has_rest: false,
+                    },
+                    doc: None,
+                },
+            },
+        );
+
+        let docs = render_declarations(&defs);
+        let d_ts = render_packages_d_ts(&[&defs], &[&dep]);
+        assert!(
+            d_ts.contains("import type { Item } from \"@test/dep\";"),
+            "{d_ts}"
+        );
+        for rendered in [&docs, &d_ts] {
+            assert!(rendered.contains("interface Box<T = Item>"), "{rendered}");
+            assert!(
+                rendered.contains("interface Pair<T extends string = \"a\", U = T>"),
+                "{rendered}"
+            );
+            assert!(rendered.contains("swap<V = U>(v: V): V;"), "{rendered}");
+            assert!(rendered.contains("class Cell<T = boolean>"), "{rendered}");
+            assert!(
+                rendered.contains("type Alias<T = number> = T[];"),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains("function id<T = string>(x: T): T;"),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains("const fnVal: <T = string>(arg0: T) => T;"),
+                "{rendered}"
+            );
         }
     }
 }

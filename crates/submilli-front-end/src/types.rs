@@ -1715,9 +1715,9 @@ impl Type {
     /// This function type with `generics` as its own type parameters; any
     /// other type unchanged.
     /// This function type with its own type parameters renamed by position
-    /// (`$0`, `$1`, …) in their bounds, its parameters, its return type and
-    /// its predicate, so two generic function types that differ only in
-    /// those names are equal. Any other type is returned as it is.
+    /// (`$0`, `$1`, …) in their bounds, defaults, its parameters, its return
+    /// type and its predicate, so two generic function types that differ only
+    /// in those names are equal. Any other type is returned as it is.
     pub fn with_positional_type_parameters(&self) -> Type {
         let Type::Function {
             generics,
@@ -1745,22 +1745,21 @@ impl Type {
         let rename = |ty: &Type| {
             crate::type_size::substitute_type_vars(ty, &|name| renames.get(name).cloned())
         };
+        let mut constraints = BTreeMap::new();
+        let mut defaults = BTreeMap::new();
+        for (name, renamed) in generics.names.iter().zip(&positional) {
+            if let Some(bound) = generics.constraints.get(name) {
+                constraints.insert(renamed.clone(), rename(bound));
+            }
+            if let Some(default) = generics.defaults.get(name) {
+                defaults.insert(renamed.clone(), rename(default));
+            }
+        }
         Type::Function {
             generics: crate::GenericParameters {
-                constraints: Box::new(
-                    generics
-                        .names
-                        .iter()
-                        .zip(&positional)
-                        .filter_map(|(name, renamed)| {
-                            generics
-                                .constraints
-                                .get(name)
-                                .map(|bound| (renamed.clone(), rename(bound)))
-                        })
-                        .collect(),
-                ),
                 names: positional,
+                constraints: Box::new(constraints),
+                defaults: Box::new(defaults),
             },
             params: params.iter().map(rename).collect(),
             optional: *optional,
@@ -3405,5 +3404,38 @@ mod tests {
     fn generic_alias_display_multiple_args() {
         let ty = user_alias_args("Pair", vec![Type::String, Type::Number], Type::Number);
         assert_eq!(ty.to_string(), "Pair<string, number>");
+    }
+
+    #[test]
+    fn with_positional_type_parameters_renames_defaults() {
+        use std::collections::BTreeMap;
+
+        let make = |a: &str, b: &str, with_default: bool| Type::Function {
+            generics: crate::GenericParameters {
+                names: vec![a.into(), b.into()],
+                constraints: Box::new(BTreeMap::from([(a.into(), Type::String)])),
+                defaults: Box::new(if with_default {
+                    BTreeMap::from([
+                        (a.into(), Type::StringLiteral("x".into())),
+                        (b.into(), Type::TypeVar(a.into())),
+                    ])
+                } else {
+                    BTreeMap::new()
+                }),
+            },
+            params: vec![Type::TypeVar(a.into()), Type::TypeVar(b.into())],
+            optional: 0,
+            ret: Box::new(Type::TypeVar(b.into())),
+            predicate: None,
+            has_rest: false,
+        };
+        assert_eq!(
+            make("T", "U", true).with_positional_type_parameters(),
+            make("A", "B", true).with_positional_type_parameters(),
+        );
+        assert_ne!(
+            make("T", "U", true).with_positional_type_parameters(),
+            make("T", "U", false).with_positional_type_parameters(),
+        );
     }
 }

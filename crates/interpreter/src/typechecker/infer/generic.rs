@@ -289,6 +289,13 @@ pub(super) fn erase_generic_params(ty: &Type) -> Type {
                         .map(|(name, bound)| (name.clone(), erase_generic_params(bound)))
                         .collect(),
                 ),
+                defaults: Box::new(
+                    generics
+                        .defaults
+                        .iter()
+                        .map(|(name, default)| (name.clone(), erase_generic_params(default)))
+                        .collect(),
+                ),
             },
             params: params.iter().map(erase_generic_params).collect(),
             ret: Box::new(erase_generic_params(ret)),
@@ -2441,6 +2448,7 @@ impl Inferer<'_> {
                         let parameters = crate::GenericParameters {
                             names: inferred_generics.to_vec(),
                             constraints: Box::new(constraints.clone()),
+                            defaults: Box::default(),
                         };
                         let mut defaults = sub.clone();
                         self.bind_constraint_defaults(

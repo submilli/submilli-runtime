@@ -179,6 +179,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     generics: GenericParameters {
                         names,
                         constraints: Box::new(constraints(declaration.utility)),
+                        defaults: Box::default(),
                     },
                     ty,
                     doc: doc(declaration.doc),

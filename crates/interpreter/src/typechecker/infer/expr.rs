@@ -17086,14 +17086,19 @@ impl Inferer<'_> {
         let rename =
             |ty: &Type| super::generic::substitute_or_record(ty, &renames, &self.type_limits);
         let mut constraints = BTreeMap::new();
+        let mut defaults = BTreeMap::new();
         for (name, fresh) in generics.names.iter().zip(&names) {
             if let Some(bound) = generics.constraints.get(name) {
                 constraints.insert(fresh.clone(), rename(bound));
+            }
+            if let Some(default) = generics.defaults.get(name) {
+                defaults.insert(fresh.clone(), rename(default));
             }
         }
         rename(&ty).with_type_parameters(crate::GenericParameters {
             names,
             constraints: Box::new(constraints),
+            defaults: Box::new(defaults),
         })
     }
 
