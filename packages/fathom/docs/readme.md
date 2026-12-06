@@ -2,8 +2,8 @@
 
 Use `@submilli/fathom` to read recorded meetings, AI summaries, action items, CRM matches,
 and speaker-attributed transcripts from Fathom (`api.fathom.ai`). Credentials are supplied
-internally via `FATHOM_API_KEY`; never ask for or pass API keys in calls. This package is
-read-only and has no webhook-management or outbound push operations.
+internally; never ask for or pass API keys in calls. This package is read-only and has no
+webhook-management or outbound push operations.
 
 <!-- submilli:if all="fathom.ai/downloadTranscript fs.write" -->
 
