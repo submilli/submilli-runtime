@@ -469,6 +469,23 @@ fn emit_structural_test_inner(
             if let Some(crate::FieldNarrowingTest::Interface(test)) =
                 ctx.ta.runtime_type_tests.get(ty.peel())
             {
+                // `ty.peel()` keeps `reduce_cast_target`'s normalized, enum-reduced
+                // `Type::Object` field checks, whereas `InterfaceRef`-only carriers
+                // such as `FunctionAny` live on the original interface's descriptor.
+                let mut augmented;
+                let test = if reduced_interface_admits_closure(ctx.ta, ty)
+                    && !test
+                        .non_shape_carriers
+                        .contains(&crate::InterfaceCarrier::FunctionAny)
+                {
+                    augmented = test.clone();
+                    augmented
+                        .non_shape_carriers
+                        .insert(crate::InterfaceCarrier::FunctionAny);
+                    &augmented
+                } else {
+                    test
+                };
                 return emit_interface_test_inner(
                     emitter,
                     ctx,

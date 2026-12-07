@@ -7250,10 +7250,7 @@ fn emit_method_call_with_receiver_on_stack(
         }
         return Ok(());
     }
-    if args.is_empty()
-        && matches!(call_ret_ty.lowered(), Type::String)
-        && let Some(slot) = vtable_slot_for_method(method)
-    {
+    if let Some(slot) = vtable_slot_for_method(method) {
         if matches!(recv_ty.lowered(), Type::ClassRef { .. })
             && ctx.symbols.field_name_string_global_idx(method).is_some()
             && ctx
@@ -7276,6 +7273,7 @@ fn emit_method_call_with_receiver_on_stack(
             return Ok(());
         }
         emit_vtable_dispatch_on_object_stack(emitter, ctx, slot);
+        cast::emit_coerce_to_slot(emitter, ctx, &Type::String, call_ret_ty)?;
         return Ok(());
     }
     // shape-based dispatch for user-declared interface

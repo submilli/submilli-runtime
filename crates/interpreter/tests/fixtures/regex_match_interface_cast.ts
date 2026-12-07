@@ -36,6 +36,15 @@ interface SubTagged extends BaseTagged {
     id: number;
 }
 
+interface Pair {
+    a: number;
+    b: string;
+}
+
+interface KeyOfBox<T> {
+    key: keyof T;
+}
+
 function isHit(value: unknown): value is Hit {
     return typeof value === "object" && value !== null;
 }
@@ -159,4 +168,17 @@ function main(): void {
     const taggedVal: SubTagged = { id: 3, tag: () => "hi" };
     assert(describeTagged(taggedVal) === "hi", "inherited interface method narrows in union");
     assert(describeTagged({ label: "plain" }) === "plain", "other union arm narrows cleanly");
+
+    // Generic data-only interface with normalized type-operator field (`keyof T`) keeps
+    // runtime validation of the normalized `Type::Object` shape instead of bypassing it.
+    const okKey = ({ key: "a" } as unknown) as KeyOfBox<Pair>;
+    assert(okKey.key === "a", "normalized keyof field cast accepts valid key");
+    let badKeyRejected = false;
+    try {
+        const badKey = ({ key: 12345 } as unknown) as KeyOfBox<Pair>;
+        assert(badKey.key === "a", "unreachable");
+    } catch (e: TypeError) {
+        badKeyRejected = true;
+    }
+    assert(badKeyRejected, "normalized keyof field cast rejects invalid value");
 }

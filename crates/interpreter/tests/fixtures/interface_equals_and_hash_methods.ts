@@ -49,6 +49,24 @@ function optEquals(e: Eq | null, s: string): boolean | undefined {
     return e?.equals(s);
 }
 
+class FieldToString {
+    label: string;
+    constructor(label: string) {
+        this.label = label;
+    }
+    toString(): string {
+        return this.label;
+    }
+}
+
+function optPlainToString(value: Plain | null | undefined): string | undefined {
+    return value?.toString?.();
+}
+
+function optStdToString(value: StdToString | null | undefined): string | undefined {
+    return value?.toString?.();
+}
+
 function main(): void {
     const objEq: Eq = { equals: (o: string) => o === "a" };
     assert(objEq.equals("a") === true, "object literal equals match");
@@ -93,4 +111,14 @@ function main(): void {
     const fieldEq: Eq = new FieldFnEq("own");
     assert(fieldEq.equals("own") === true, "class own-field equals match");
     assert(fieldEq.equals("no") === false, "class own-field equals mismatch");
+
+    // Universal `toString` on interfaces stays on vtable slot 0 even when another
+    // class's `toString` widens `Place::Method("toString")` or optional chaining
+    // widens the return to `string | undefined`.
+    const widened = new FieldToString("widened");
+    assert(widened.toString() === "widened", "field-reading class toString works");
+    assert(optPlainToString(plain) === "[object Object]", "optional chain plain interface toString works");
+    assert(optPlainToString(null) === undefined, "optional chain plain interface toString on null");
+    assert(optStdToString(stdStr) === "custom", "optional chain declared interface toString works");
+    assert(optStdToString(null) === undefined, "optional chain declared interface toString on null");
 }
