@@ -2027,6 +2027,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::VTable,
                 doc: doc("/** Universal base type for every object shape. */"),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -2160,6 +2161,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `Object` — the enumeration statics (`keys`/`values`/`entries`/`hasOwn`), `assign`, `fromEntries`, `groupBy` and `is`. Accessed via the global `Object` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
 

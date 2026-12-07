@@ -560,6 +560,7 @@ impl<'a> Inferer<'a> {
                 implements: implements_mangled,
                 doc,
             },
+            type_only: false,
         };
         self.types
             .insert(name.name.clone(), self.package_name.to_string(), symbol);

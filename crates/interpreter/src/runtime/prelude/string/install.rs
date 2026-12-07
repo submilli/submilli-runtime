@@ -2207,6 +2207,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::Direct,
                 doc: doc("/** The UTF-16 string type. */"),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -2271,6 +2272,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `string`. Accessed via the global `String` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(

@@ -154,51 +154,46 @@ fn providers(declaration: &PackageDeclaration) -> Vec<Provider<'_>> {
         doc.as_ref().map(|doc| Provider { params, doc })
     });
     let mut providers: Vec<_> = functions.collect();
+    let by_mangled = interpreter::packages::type_symbols_by_mangled(declaration, true);
     for class in declaration.types.values() {
-        let TypeKind::Class {
-            statics,
-            static_visibility,
-            static_accessors,
-            ..
-        } = &class.kind
-        else {
+        if !matches!(class.kind, TypeKind::Class { .. }) {
             continue;
-        };
-        providers.extend(public_members(statics, static_visibility));
-        providers.extend(public_static_accessors(static_accessors));
+        }
+        if !class.type_only {
+            providers.extend(static_members(class, &by_mangled));
+        }
         providers.extend(instance_methods(declaration, &class.mangled_name));
     }
     providers
 }
 
-fn public_static_accessors(
-    accessors: &[interpreter::StaticAccessorSig],
-) -> impl Iterator<Item = Provider<'_>> {
-    accessors
-        .iter()
-        .filter(|sa| !sa.accessor.private_name() && sa.visibility != Visibility::Private)
-        .filter_map(|sa| {
-            let params: &[Param] = match &sa.accessor {
-                interpreter::AccessorSig::Getter { .. } => &[],
-                interpreter::AccessorSig::Setter { param, .. } => std::slice::from_ref(param),
-            };
-            sa.doc.as_ref().map(|doc| Provider { params, doc })
-        })
-}
-
-fn public_members<'a>(
-    members: &'a BTreeMap<String, MethodSig>,
-    visibility: &'a BTreeMap<String, Visibility>,
-) -> impl Iterator<Item = Provider<'a>> {
-    members
-        .iter()
-        .filter(|(name, _)| visibility.get(*name) != Some(&Visibility::Private))
-        .filter_map(|(_, method)| {
-            method.doc.as_ref().map(|doc| Provider {
-                params: &method.params,
-                doc,
-            })
-        })
+/// The public/protected static methods and static accessors of `class` and of
+/// each ancestor this package declares, nearest first, skipping shadowed members.
+fn static_members<'a>(
+    class: &'a interpreter::TypeSymbol,
+    by_mangled: &BTreeMap<&'a str, &'a interpreter::TypeSymbol>,
+) -> Vec<Provider<'a>> {
+    let mut providers = Vec::new();
+    interpreter::packages::walk_unshadowed_statics(class, by_mangled, |_, member| match member {
+        interpreter::packages::StaticMember::Method(_, method) => {
+            if let Some(doc) = method.doc.as_ref() {
+                providers.push(Provider {
+                    params: &method.params,
+                    doc,
+                });
+            }
+        }
+        interpreter::packages::StaticMember::Accessor(sa) => {
+            if let Some(doc) = sa.doc.as_ref() {
+                let params: &[Param] = match &sa.accessor {
+                    interpreter::AccessorSig::Getter { .. } => &[],
+                    interpreter::AccessorSig::Setter { param, .. } => std::slice::from_ref(param),
+                };
+                providers.push(Provider { params, doc });
+            }
+        }
+    });
+    providers
 }
 
 /// The public instance methods of `class` and of each ancestor this package
@@ -231,6 +226,21 @@ fn instance_methods<'a>(
             .and_then(|extends| declaration.type_symbol(&extends.parent));
     }
     providers
+}
+
+fn public_members<'a>(
+    members: &'a BTreeMap<String, MethodSig>,
+    visibility: &'a BTreeMap<String, Visibility>,
+) -> impl Iterator<Item = Provider<'a>> {
+    members
+        .iter()
+        .filter(|(name, _)| visibility.get(*name) != Some(&Visibility::Private))
+        .filter_map(|(_, method)| {
+            method.doc.as_ref().map(|doc| Provider {
+                params: &method.params,
+                doc,
+            })
+        })
 }
 
 fn binding_description(
@@ -567,6 +577,7 @@ mod tests {
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -578,5 +589,193 @@ mod tests {
             .collect();
         assert_eq!(names, ["store.read", "store.write"]);
         assert_eq!(schema.provides[1].fields["target"].ty, "string");
+    }
+
+    #[test]
+    fn type_only_class_omits_statics_from_provided_capabilities_but_keeps_instance_methods() {
+        use interpreter::{GenericParameters, TypeSymbol};
+
+        let mut declaration = PackageDeclaration::with_package("@acme/sdk");
+        let handle_mangled = mangle::package_symbol("@acme/sdk", "Handle");
+        declaration.types.insert(
+            "Handle".to_string(),
+            TypeSymbol {
+                name: "Handle".to_string(),
+                mangled_name: handle_mangled.clone(),
+                declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
+                kind: TypeKind::Class {
+                    generics: GenericParameters::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::from([(
+                        "read".to_string(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: GenericParameters::default(),
+                            params: Vec::new(),
+                            ret: Type::String,
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: doc(FileId(0), "/** @capability acme.test/instance_read */"),
+                        },
+                    )]),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::from([(
+                        "open".to_string(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: GenericParameters::default(),
+                            params: Vec::new(),
+                            ret: Type::Void,
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: doc(FileId(0), "/** @capability acme.test/static_only */"),
+                        },
+                    )]),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: vec![
+                        interpreter::StaticAccessorSig {
+                            accessor: interpreter::AccessorSig::Getter {
+                                name: "current".to_string(),
+                                ret_ty: Type::String,
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(&handle_mangled, "static#current#<get>"),
+                            visibility: Visibility::Public,
+                            doc: doc(FileId(0), "/** @capability acme.test/static_accessor */"),
+                        },
+                        interpreter::StaticAccessorSig {
+                            accessor: interpreter::AccessorSig::Setter {
+                                name: "target".to_string(),
+                                param: Param::new("target", Type::String),
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(&handle_mangled, "static#target#<set>"),
+                            visibility: Visibility::Protected,
+                            doc: doc(FileId(0), "/** @capability acme.test/static_protected */"),
+                        },
+                        interpreter::StaticAccessorSig {
+                            accessor: interpreter::AccessorSig::Getter {
+                                name: "secret".to_string(),
+                                ret_ty: Type::String,
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(&handle_mangled, "static#secret#<get>"),
+                            visibility: Visibility::Private,
+                            doc: doc(FileId(0), "/** @capability acme.test/static_private */"),
+                        },
+                    ],
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+
+        let schema = derive_capability_schema(&declaration, &[], &[]);
+        let names: Vec<&str> = schema
+            .provides
+            .iter()
+            .map(|cap| cap.name.as_str())
+            .collect();
+        assert_eq!(names, ["acme.test/instance_read"]);
+
+        // A value-exported subclass of a type-only base exposes inherited unshadowed
+        // public/protected static methods and static accessors, but not private or shadowed ones.
+        let sub_mangled = mangle::package_symbol("@acme/sdk", "SubHandle");
+        declaration.types.insert(
+            "SubHandle".to_string(),
+            TypeSymbol {
+                name: "SubHandle".to_string(),
+                mangled_name: sub_mangled,
+                declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
+                kind: TypeKind::Class {
+                    generics: GenericParameters::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::from([(
+                        "open".to_string(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: GenericParameters::default(),
+                            params: Vec::new(),
+                            ret: Type::Void,
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: None,
+                        },
+                    )]),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: Some(interpreter::ClassExtends::plain(handle_mangled)),
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        let inherited = derive_capability_schema(&declaration, &[], &[]);
+        let inherited_names: Vec<&str> = inherited
+            .provides
+            .iter()
+            .map(|cap| cap.name.as_str())
+            .collect();
+        assert_eq!(
+            inherited_names,
+            [
+                "acme.test/instance_read",
+                "acme.test/static_accessor",
+                "acme.test/static_protected",
+            ]
+        );
+
+        // Declaring only `static get target()` on `SubHandle` shadows `Handle`'s
+        // `static set target(v)` (matching JS/TS property descriptor inheritance).
+        if let TypeKind::Class {
+            static_accessors, ..
+        } = &mut declaration.types.get_mut("SubHandle").unwrap().kind
+        {
+            static_accessors.push(interpreter::StaticAccessorSig {
+                accessor: interpreter::AccessorSig::Getter {
+                    name: "target".to_string(),
+                    ret_ty: Type::String,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: mangle::package_symbol("@acme/sdk", "SubHandle#static#target#<get>"),
+                visibility: Visibility::Public,
+                doc: None,
+            });
+        }
+        let shadowed = derive_capability_schema(&declaration, &[], &[]);
+        let shadowed_names: Vec<&str> = shadowed
+            .provides
+            .iter()
+            .map(|cap| cap.name.as_str())
+            .collect();
+        assert_eq!(
+            shadowed_names,
+            ["acme.test/instance_read", "acme.test/static_accessor"]
+        );
     }
 }

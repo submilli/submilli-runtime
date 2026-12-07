@@ -43,6 +43,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/** HTTP header bag: `Map<string, string>` with names lowercased on the wire. Future slice may add case-insensitive lookup. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -329,6 +330,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
                     "/** Result of an HTTP call — status, headers, body, and the final URL after any redirects. Constructed only by the verb-form helpers; user code reads fields via property access and calls `json<T>()`, `throwForStatus()` and `toString()`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -384,6 +386,7 @@ fn insert_download_options_interface(defs: &mut PackageDeclaration) {
                     "/** Options bag for [`download`]. All fields optional. Pass `undefined` (or omit the param) to take every default. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -462,6 +465,7 @@ fn insert_download_result_interface(defs: &mut PackageDeclaration) {
                     "/** Result of [`download`] — what was written, where, and the response metadata. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

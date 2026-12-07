@@ -2834,6 +2834,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A point in time, to nanosecond precision. Independent of any calendar or time zone — see `ZonedDateTime` for wall-clock fields. */",
                 ),
             },
+            type_only: false,
         },
     );
     temporal.types.insert(
@@ -2915,6 +2916,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `Temporal.Instant`. Accessed via the global `Temporal.Instant` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
     temporal.values.insert(
@@ -2972,6 +2974,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Fields bag for `Temporal.Duration.from({...})`. Every field is optional and defaults to 0. */",
                 ),
             },
+            type_only: false,
         },
     );
     // Partial all-optional fields bags for `with(...)` on each Plain*/ZonedDateTime
@@ -2999,6 +3002,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/** Partial fields bag for `with(...)`. Every field is optional. */",
                         ),
                     },
+                    type_only: false,
                 },
             );
         };
@@ -3073,6 +3077,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         dispatch: Dispatch::VTable,
                         doc: doc("/** The field that completes this value into a `PlainDate`. */"),
                     },
+                    type_only: false,
                 },
             );
         };
@@ -3128,6 +3133,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     dispatch: Dispatch::VTable,
                     doc: doc("/** Options for `PlainDate.toZonedDateTime`. */"),
                 },
+                type_only: false,
             },
         );
     }
@@ -3163,6 +3169,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             dispatch: Dispatch::VTable,
             doc: doc(doc_text),
         },
+        type_only: false,
     };
     temporal.types.insert(
         "InstantRoundOptions".to_string(),
@@ -3484,6 +3491,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A span of time, expressed as separate calendar (`years`/`months`/`weeks`/`days`) and time (`hours`/…/`nanoseconds`) unit slots. Field reads return the literal slot value — use `total(unit)` for the computed total. */",
                 ),
             },
+            type_only: false,
         },
     );
     temporal.types.insert(
@@ -3549,6 +3557,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `Temporal.Duration`. Accessed via the global `Temporal.Duration` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
     temporal.values.insert(
@@ -3906,6 +3915,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** An Instant paired with an IANA time zone. Wall-clock fields (`year`/`month`/…/`dayOfWeek`) are computed in the tz. Arithmetic is DST-aware. */",
                 ),
             },
+            type_only: false,
         },
     );
     temporal.types.insert(
@@ -3957,6 +3967,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::Static,
                 doc: doc("/** Constructor object for `Temporal.ZonedDateTime`. */"),
             },
+            type_only: false,
         },
     );
     temporal.values.insert(

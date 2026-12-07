@@ -184,6 +184,7 @@ impl PackageDeclaration {
                             ty: alias.ty.clone(),
                             doc: alias.doc.clone(),
                         },
+                        type_only: false,
                     });
             }
         }
@@ -1179,6 +1180,13 @@ pub struct TypeSymbol {
     pub mangled_name: crate::MangledName,
     pub declaration_span: Span,
     pub kind: TypeKind,
+    /// Exported as a type alone (`export type { C }`, `export { type C }`,
+    /// `export type * from …`). Meaningful for value-bearing types (`Class`,
+    /// `NumberEnum`, `StringEnum`): consumers may use the type (`let x: C`,
+    /// `typeof C`), but cannot use its value (`new C()`, `C.s`, `E.A`,
+    /// `x instanceof C`, `class D extends C`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub type_only: bool,
 }
 
 // `Interface` carries an optional `DocComment` which makes
@@ -1829,6 +1837,7 @@ mod type_limit_checks {
                 ty,
                 doc: None,
             },
+            type_only: false,
         }
     }
 
@@ -2311,6 +2320,7 @@ mod field_sig_tests {
                     dispatch: Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         assert_eq!(iface_decl.check_type_limits(), Err(TypeTooLarge::Depth));
@@ -2347,6 +2357,7 @@ mod field_sig_tests {
                     dispatch: Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         assert_eq!(method_decl.check_type_limits(), Err(TypeTooLarge::Depth));
@@ -2426,6 +2437,7 @@ mod field_sig_tests {
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let shapes = defs.collect_shapes();
@@ -2557,6 +2569,7 @@ mod field_sig_tests {
                 mangled_name: mangle::package_symbol("@test/box", "Box"),
                 declaration_span: span,
                 kind: with_static_accessors,
+                type_only: false,
             },
         );
         assert_eq!(decl.check_type_limits(), Ok(()));
@@ -2646,9 +2659,92 @@ mod field_sig_tests {
                         implements: Vec::new(),
                         doc: None,
                     },
+                    type_only: false,
                 },
             );
             assert_eq!(oversized_decl.check_type_limits(), Err(TypeTooLarge::Depth));
+        }
+    }
+
+    /// SUB-2644: `TypeSymbol.type_only` omits itself when `false`, defaults to
+    /// `false` on older serialized payloads without the field, and round-trips
+    /// when `true`.
+    #[test]
+    fn type_symbol_type_only_defaults_and_round_trips() {
+        use std::collections::BTreeMap;
+
+        use super::{GenericParameters, TypeKind, TypeSymbol};
+        use crate::{FileId, Span, Visibility, mangle};
+
+        let span = Span::at(FileId(0));
+        let class_sym = TypeSymbol {
+            name: "C".into(),
+            mangled_name: mangle::package_symbol("@test/pkg", "C"),
+            declaration_span: span,
+            kind: TypeKind::Class {
+                generics: GenericParameters::default(),
+                fields: BTreeMap::new(),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::new(),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: Visibility::Public,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
+                extends: None,
+                implements: Vec::new(),
+                doc: None,
+            },
+            type_only: false,
+        };
+        let num_enum_sym = TypeSymbol {
+            name: "E".into(),
+            mangled_name: mangle::package_symbol("@test/pkg", "E"),
+            declaration_span: span,
+            kind: TypeKind::NumberEnum {
+                variants: vec![("A".into(), 0.0)],
+                doc: None,
+            },
+            type_only: false,
+        };
+        let str_enum_sym = TypeSymbol {
+            name: "S".into(),
+            mangled_name: mangle::package_symbol("@test/pkg", "S"),
+            declaration_span: span,
+            kind: TypeKind::StringEnum {
+                variants: vec![("A".into(), "a".into())],
+                doc: None,
+            },
+            type_only: false,
+        };
+
+        for value_sym in [class_sym, num_enum_sym, str_enum_sym] {
+            let plain_json = serde_json::to_string(&value_sym).unwrap();
+            assert!(
+                !plain_json.contains("type_only"),
+                "false type_only should be omitted from JSON: {plain_json}"
+            );
+            assert_eq!(
+                serde_json::from_str::<TypeSymbol>(&plain_json).unwrap(),
+                value_sym
+            );
+
+            let type_only_sym = TypeSymbol {
+                type_only: true,
+                ..value_sym
+            };
+            let type_only_json = serde_json::to_string(&type_only_sym).unwrap();
+            assert!(
+                type_only_json.contains(r#""type_only":true"#),
+                "true type_only should serialize: {type_only_json}"
+            );
+            assert_eq!(
+                serde_json::from_str::<TypeSymbol>(&type_only_json).unwrap(),
+                type_only_sym
+            );
         }
     }
 }

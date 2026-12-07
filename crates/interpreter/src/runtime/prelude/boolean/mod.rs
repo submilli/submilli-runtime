@@ -150,6 +150,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::Direct,
                 doc: doc("/** The boolean type — `true` or `false`. */"),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -182,6 +183,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `boolean`. Accessed via the global `Boolean` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(

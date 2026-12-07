@@ -223,6 +223,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::VTable,
                 doc: doc("/** Diagnostic console — `console.log` writes to stdout. */"),
             },
+            type_only: false,
         },
     );
 

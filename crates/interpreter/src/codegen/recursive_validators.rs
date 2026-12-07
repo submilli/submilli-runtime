@@ -1257,6 +1257,7 @@ mod inheritance_tests {
                     dispatch: crate::Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let imported =
