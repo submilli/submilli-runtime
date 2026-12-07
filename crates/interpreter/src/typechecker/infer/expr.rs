@@ -11256,6 +11256,17 @@ impl Inferer<'_> {
         expected: Option<&Type>,
         keeps_returned_literals: bool,
     ) -> Result<(ExprId, Type), CompilerFailure> {
+        if !matches!(
+            self.ast
+                .try_expr(function)
+                .map_err(super::arena_failure)?
+                .kind,
+            ExprKind::Arrow { .. }
+        ) {
+            return Err(super::inference_failure(
+                "function expression wraps its function body",
+            ));
+        }
         let previous_hint = self.object_this_hint.take();
         // With neither a `this` annotation nor an object literal to bind it,
         // `this` has no receiver to name, so a use is rejected as it is
