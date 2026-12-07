@@ -15,7 +15,11 @@ execute an observed action with `session.replay(action)`, not `session.act(actio
 A denial means the operation is forbidden, not that the call was malformed.
 `BrowserbaseError` with code `quota_exceeded` means the plan allowance is used
 up, including the free Model Gateway token allowance. It does not mean the
-credential is invalid.
+credential is invalid. Read-only and idempotent HTTP calls (`extract`,
+`observe`, `goto`, `end`, `liveView`, and liveness checks inside `current`)
+retry transient HTTP 502, 503, and 504 responses up to twice when no positive
+`Retry-After` delay is requested. Mutating calls (`act`, `replay`, `open`,
+`openTab`, `closeTab`) and HTTP 429 rate limits never retry automatically.
 
 <!-- submilli:if capability="browserbase.com/stagehand" -->
 

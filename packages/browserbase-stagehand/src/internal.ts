@@ -80,7 +80,14 @@ export interface NamedVariable {
     description?: string;
 }
 
-/** API or validation failure. Local failures use status 0. No automatic retries. */
+/**
+ * API or validation failure. Local failures use status 0.
+ * Read-only and idempotent HTTP calls (`extract`, `observe`, `goto`, `end`,
+ * `liveView`, and liveness checks inside `current`) retry transient HTTP
+ * 502/503/504 responses up to twice when no positive `Retry-After` header is
+ * present. Mutating calls (`act`, `replay`, `open`, `openTab`, `closeTab`)
+ * and HTTP 429 rate limits are never retried automatically.
+ */
 export class BrowserbaseError extends Error {
     code: string;
     status: number;
@@ -279,6 +286,75 @@ export function browserbaseHttpError(status: number, retryAfter: string | null =
         message = "Browserbase rate limit exceeded; retry later";
     }
     return new BrowserbaseError(code, message, status, retryAfter);
+}
+
+/** Maximum automatic retries for transient 502/503/504 responses on read-only or idempotent calls. */
+export const MAX_TRANSIENT_RETRIES = 2;
+
+/**
+ * Whether an HTTP status indicates a transient gateway or upstream outage
+ * safe to retry on read-only or idempotent requests.
+ * @param status HTTP status code.
+ * @returns True for 502, 503, and 504.
+ */
+export function isTransientHttpStatus(status: number): boolean {
+    return status === 502 || status === 503 || status === 504;
+}
+
+/**
+ * Whether a `Retry-After` header asks the caller to wait before retrying.
+ * Because the runtime has no sleep primitive, any positive delay or HTTP-date
+ * stops immediate retries so the caller receives `BrowserbaseError.retryAfter`.
+ * @param retryAfter Raw `Retry-After` header, or null when absent.
+ * @returns True when the header requests a positive wait or is non-numeric (such as an HTTP-date).
+ */
+export function hasPositiveRetryAfter(retryAfter: string | null): boolean {
+    if (retryAfter === null) return false;
+    const trimmed = retryAfter.trim();
+    if (trimmed.length === 0) return false;
+    if (/^[0-9]+$/.test(trimmed)) {
+        return parseInt(trimmed, 10) > 0;
+    }
+    return true;
+}
+
+/**
+ * Whether a failed read-only or idempotent HTTP response should be retried immediately.
+ * Retries only HTTP 502, 503, and 504 when the server did not request a positive wait.
+ * Never retries 4xx (including 429 rate limits) or HTTP 500.
+ * @param status HTTP status code.
+ * @param retryAfter Raw `Retry-After` header, or null.
+ * @returns True when another immediate attempt is safe.
+ */
+export function shouldRetryTransient(status: number, retryAfter: string | null): boolean {
+    return isTransientHttpStatus(status) && !hasPositiveRetryAfter(retryAfter);
+}
+
+/**
+ * Retry a read-only or idempotent HTTP call on transient 502/503/504 responses,
+ * bounded to `maxRetries` retries (`maxRetries + 1` total attempts).
+ * Stops immediately on any non-transient status or when `Retry-After` requests a wait.
+ * @param send Executes one HTTP attempt and returns its response.
+ * @param statusOf Reads the HTTP status code from a response.
+ * @param retryAfterOf Reads the `Retry-After` header from a response, or null.
+ * @param maxRetries Maximum retry attempts after the first failure, 0–10. Default `MAX_TRANSIENT_RETRIES`.
+ * @returns The first non-retryable response, or the final response once retries are exhausted.
+ */
+export function retryTransient<T>(
+    send: () => T,
+    statusOf: (response: T) => number,
+    retryAfterOf: (response: T) => string | null,
+    maxRetries: number = MAX_TRANSIENT_RETRIES,
+): T {
+    integerRange(maxRetries, 0, 10, "maxRetries");
+    let attempt = 0;
+    while (true) {
+        const response = send();
+        if (attempt >= maxRetries || !shouldRetryTransient(statusOf(response), retryAfterOf(response))) {
+            return response;
+        }
+        attempt = attempt + 1;
+    }
 }
 
 function sessionFrom(item: ApiSession): Session {

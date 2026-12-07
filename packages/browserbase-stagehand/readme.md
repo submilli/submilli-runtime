@@ -96,10 +96,27 @@ needs `stagehand.start`. A non-default region uses its own Stagehand host
 host. `session.liveView` needs `browserbase.com/liveView` and returns the watch
 link. The CDP URL is dropped because it embeds a signing key.
 
+## Retries
+
+Read-only and idempotent HTTP calls (`extract`, `observe`, `goto`, `end`
+including session finalizers, `liveView`, and session liveness checks inside
+`current`) retry transient HTTP `502`, `503`, and `504` responses up to 2 times
+(3 total attempts) when the server does not send a positive `Retry-After`
+header. Because the runtime has no sleep primitive, a `502`/`503`/`504`
+carrying a positive `Retry-After` header (or HTTP-date) and HTTP `429` rate
+limits stop immediately and throw `BrowserbaseError` with `retryAfter`
+preserved.
+
+Mutating calls (`act`, `replay`, `open`, `openTab`, and `closeTab`) are
+strictly single-shot with zero automatic retries, so a gateway error after a
+state-changing click or session start cannot double-submit a write or leak
+duplicate browser sessions.
+
 ## Development
 
 From the repository root:
 
 ```bash
 submilli build test -p @submilli/browserbase-stagehand --skip-network
+node --test packages/browserbase-stagehand/scripts/contract.test.mjs
 ```
