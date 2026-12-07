@@ -10,7 +10,7 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "5de6cefaee898d0852d7c3533c4a806a0b5a0528684f1aad9ece4ca1c133de79"
+  contentHash: "47109e09094bf2adc63691b00ff15e640657e5bb1416201e7bed0b0699fb24ca"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
@@ -21,6 +21,9 @@ Submilli Agents governs agents running inside Submilli workspaces. Teams that al
 ## Trust boundaries and WebAssembly isolation
 
 Each TypeScript program an agent writes compiles to WebAssembly and executes inside its own sandbox with its own virtual filesystem, WebAssembly fuel cap, memory cap, and wall-clock limit. Sandboxed programs have no raw network sockets, no shell, and no host filesystem path access. By default, outbound runtime HTTP blocks private, loopback, link-local, and plain HTTP addresses (`private_network = false`, `insecure_http = false`).
+
+<img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-trust-boundary-dark.svg" alt="Submilli Agents trust boundary: untrusted emails, uploads, and webhooks enter the workspace; the agent's model writes synchronous TypeScript executed in an isolated WebAssembly sandbox; every gated call passes policy rules, sealed XChaCha20-Poly1305 vault and auth proxy, approvals queue, and audit records outside the model." />
+<img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-trust-boundary-light.svg" alt="Submilli Agents trust boundary: untrusted emails, uploads, and webhooks enter the workspace; the agent's model writes synchronous TypeScript executed in an isolated WebAssembly sandbox; every gated call passes policy rules, sealed XChaCha20-Poly1305 vault and auth proxy, approvals queue, and audit records outside the model." />
 
 ```text
 Submilli Agents workspace            Runtime boundary                              External systems

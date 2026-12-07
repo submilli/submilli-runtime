@@ -985,6 +985,22 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 	font-size: 0.84375rem;
 }
 
+/* Dual-theme architecture diagrams */
+.doc-diagram {
+	display: block;
+	width: 100%;
+	height: auto;
+	margin: 1.5rem 0;
+	border-radius: 12px;
+	border: 1px solid var(--sl-color-hairline);
+}
+:root[data-theme='light'] .doc-diagram-dark {
+	display: none;
+}
+:root:not([data-theme='light']) .doc-diagram-light {
+	display: none;
+}
+
 /* ------------------------------------------------------------------ */
 /* Print                                                               */
 /* ------------------------------------------------------------------ */

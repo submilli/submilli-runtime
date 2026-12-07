@@ -10,7 +10,7 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "5b7a5a5ac2932ada18dcee213acd7dd157d5222452deb560c88fa2733a44fcdf"
+  contentHash: "8fd3f02a5b4979beac6ef8ddb0f35241710c592d88cfe8f878d6ef9dbe0643bc"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
@@ -21,6 +21,9 @@ Code mode already cuts model round trips before any learning happens because the
 Submilli Agents puts a learning loop on top of that runtime. Computers keep hot data in L1 cache instead of fetching from disk each time. Here, the closest tier is tested TypeScript code. Once real runs show a pattern that keeps repeating, learners capture facts in `Memory`, write instructions in a `Skill`, and extract stable TypeScript into a `Function` so future triggers run that code directly.
 
 ## Three stages from exploration to active code
+
+<img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-learning-loop-dark.svg" alt="Submilli Agents learning loop: matching trigger runs execute an approved active Function directly as code without calling the agent's model; new cases, errors, or escalations fall back to the agent's model, then a learner proposes a Function for admin review and trial graduation." />
+<img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-learning-loop-light.svg" alt="Submilli Agents learning loop: matching trigger runs execute an approved active Function directly as code without calling the agent's model; new cases, errors, or escalations fall back to the agent's model, then a learner proposes a Function for admin review and trial graduation." />
 
 A repeating task shifts across three stages without changing the agent's permission boundaries:
 

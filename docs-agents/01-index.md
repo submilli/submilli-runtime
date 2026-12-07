@@ -28,7 +28,7 @@ nextSteps:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "0195537ff3fe6d8138c895480ef48de4b9c58fb538a3c582cd1c5bc4c126b49f"
+  contentHash: "f9449f1896aa849d98c9852426b3b66333d3e6d79b5fb9301416c9a9a010d830"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
@@ -39,6 +39,9 @@ After sessions finish, learner agents look at what worked and extract repeatable
 ## Inside a workspace
 
 An installation of Submilli Agents is called a workspace. Hosted workspaces live under a dedicated path such as `https://agents.submilli.ai/w/pied-piper/`, and teams on Enterprise can also deploy a workspace inside their own cloud account.
+
+<img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-topology-dark.svg" alt="Submilli Agents workspace topology: inbound channels, triggers, and Workspace MCP feed governed Spaces with Agents, Functions, Learners, and approvals, connecting outbound to Packages, MCP servers, internal APIs, Volumes, and Git Memory." />
+<img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-topology-light.svg" alt="Submilli Agents workspace topology: inbound channels, triggers, and Workspace MCP feed governed Spaces with Agents, Functions, Learners, and approvals, connecting outbound to Packages, MCP servers, internal APIs, Volumes, and Git Memory." />
 
 ### Spaces and declarative YAML
 
@@ -76,6 +79,9 @@ Each program an agent writes compiles to WebAssembly and runs inside a sandbox w
 Stored secrets and OAuth tokens are sealed with XChaCha20-Poly1305. Model-written code in `main` cannot call `secrets.get` and authenticates outbound HTTPS requests through `auth_proxy` rules instead. Attached Packages read declared secrets via `secrets.get` under their own rules and do not receive `auth_proxy` headers. Ephemeral `session` secrets use a per-session data key that is erased when the session closes. Read [Security architecture](/docs/agents/security/) for the full boundary and single-node durability model.
 
 ## Submilli Agents vs. open-source Submilli Runtime
+
+<img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/two-products-foundation-dark.svg" alt="Two products built on one execution foundation: Submilli Agents embeds open-source Submilli Runtime and adds Console, Space Map, Approvals, Channels, Workspace MCP, and the learning loop." />
+<img class="doc-diagram doc-diagram-light" src="/docs/diagrams/two-products-foundation-light.svg" alt="Two products built on one execution foundation: Submilli Agents embeds open-source Submilli Runtime and adds Console, Space Map, Approvals, Channels, Workspace MCP, and the learning loop." />
 
 Submilli Agents embeds open-source [Submilli Runtime](/docs/runtime/) in the same server binary. Both execute agent-written TypeScript in a WebAssembly sandbox under the same semantic permission evaluator. Choose the product that matches how you run your agents.
 
