@@ -120,9 +120,20 @@ function main(): void {
     const oh = optCap as Hit;
     assert(oh.index === 0 && oh.input === "b", "unmatched optional capture satisfies Hit");
 
-    // Anonymous object literal cast, nullable union cast, Pick-extended interface, and type guard.
+    // Anonymous object literal cast (including weak-type positive/negative cases),
+    // nullable union cast, Pick-extended interface, and type guard.
     const anon = u as { index: number; input: string };
     assert(anon.index === 1 && anon.input === "abc", "anonymous object literal cast works");
+    const weakMatch = u as { index?: number };
+    assert(weakMatch.index === 1, "weak object cast sharing regex member accepts regex match array");
+    let weakRejected = false;
+    try {
+        const badWeak = u as { extra?: number };
+        assert(badWeak.extra === 0, "unreachable");
+    } catch (e: TypeError) {
+        weakRejected = true;
+    }
+    assert(weakRejected, "unrelated weak object cast rejects regex match array");
     const someHit = u as Hit | null;
     assert(someHit !== null && someHit.index === 1, "nullable union cast accepts exec result");
     const nullHit = (null as unknown) as Hit | null;

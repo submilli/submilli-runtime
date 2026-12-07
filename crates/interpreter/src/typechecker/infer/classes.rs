@@ -1947,21 +1947,90 @@ impl<'a> Inferer<'a> {
             members,
         ));
         if !carriers.contains(&crate::InterfaceCarrier::ArrayAny) {
-            if super::assignable(
-                &Type::prelude_interface("RegExpMatchArray".to_string(), Vec::new()),
-                target,
-                self.resolver(),
-            ) {
-                carriers.insert(crate::InterfaceCarrier::RegExpMatchArray);
-            } else if super::assignable(
-                &Type::prelude_interface("RegExpExecArray".to_string(), Vec::new()),
-                target,
-                self.resolver(),
-            ) {
-                carriers.insert(crate::InterfaceCarrier::RegExpMatch);
+            for (carrier_name, carrier) in [
+                (
+                    "RegExpMatchArray",
+                    crate::InterfaceCarrier::RegExpMatchArray,
+                ),
+                ("RegExpExecArray", crate::InterfaceCarrier::RegExpMatch),
+            ] {
+                if self.interface_carrier_member_names_fit(carrier_name, target, members)
+                    && super::assignable(
+                        &Type::prelude_interface(carrier_name, Vec::new()),
+                        target,
+                        self.resolver(),
+                    )
+                {
+                    carriers.insert(carrier);
+                    break;
+                }
             }
         }
         carriers
+    }
+
+    /// Cheap member-name pre-filter for non-generic prelude interface carriers
+    /// (such as `RegExpMatchArray` and `RegExpExecArray`) before invoking full
+    /// structural assignability. Avoids instantiating inherited generic bases
+    /// like `Array<string>` for unrelated interfaces in diamond graphs.
+    /// Returns `true` conservatively when a declaration or non-`InterfaceRef`
+    /// base cannot be inspected.
+    fn interface_carrier_member_names_fit(
+        &self,
+        carrier_name: &str,
+        target: &Type,
+        target_members: &std::collections::BTreeMap<String, crate::ObjectField>,
+    ) -> bool {
+        if target_members.is_empty() {
+            return true;
+        }
+        let resolver = self.resolver();
+        let root_mangled = crate::mangle::prelude(carrier_name);
+        let mut carrier_members = std::collections::BTreeSet::new();
+        let mut has_signature = false;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![(&root_mangled, carrier_name)];
+        while let Some((mangled, name)) = stack.pop() {
+            if !seen.insert(mangled) {
+                continue;
+            }
+            let Some(symbol) = resolver.lookup(mangled, name) else {
+                return true;
+            };
+            let TypeKind::Interface {
+                extends,
+                properties,
+                methods,
+                call,
+                construct,
+                ..
+            } = &symbol.kind
+            else {
+                return true;
+            };
+            has_signature |= call.is_some() || construct.is_some();
+            carrier_members.extend(properties.keys().map(String::as_str));
+            carrier_members.extend(methods.keys().map(String::as_str));
+            for base in extends {
+                if let Type::InterfaceRef {
+                    mangled: base_mangled,
+                    name: base_name,
+                    ..
+                } = base.peel()
+                {
+                    stack.push((base_mangled, base_name.as_str()));
+                } else {
+                    return true;
+                }
+            }
+        }
+        let apply_weak_check = !has_signature && !resolver.has_index_signature(target);
+        member_names_fit(
+            target_members,
+            !carrier_members.is_empty(),
+            apply_weak_check,
+            |member| carrier_members.contains(member),
+        )
     }
 
     /// How the instantiations of a collection carrier relate to `target`, where
@@ -2005,14 +2074,9 @@ impl<'a> Inferer<'a> {
         let Some(form) = form else {
             return CarrierFit::TryEach;
         };
-        if target_members
-            .iter()
-            .any(|(member, field)| !field.optional && !form.contains_key(member))
-        {
-            return CarrierFit::None;
-        }
-        let weak = !target_members.is_empty() && target_members.values().all(|f| f.optional);
-        if weak && !form.is_empty() && !target_members.keys().any(|k| form.contains_key(k)) {
+        if !member_names_fit(target_members, !form.is_empty(), true, |member| {
+            form.contains_key(member)
+        }) {
             return CarrierFit::None;
         }
         // An index signature of `unknown` admits every member of every
@@ -4728,6 +4792,29 @@ impl CarrierFit {
             }
         }
     }
+}
+
+fn member_names_fit(
+    target_members: &std::collections::BTreeMap<String, crate::ObjectField>,
+    carrier_non_empty: bool,
+    apply_weak_check: bool,
+    mut has_member: impl FnMut(&str) -> bool,
+) -> bool {
+    if target_members
+        .iter()
+        .any(|(member, field)| !field.optional && !has_member(member))
+    {
+        return false;
+    }
+    if apply_weak_check
+        && carrier_non_empty
+        && !target_members.is_empty()
+        && target_members.values().all(|field| field.optional)
+        && !target_members.keys().any(|member| has_member(member))
+    {
+        return false;
+    }
+    true
 }
 
 fn runtime_carrier_candidates(
