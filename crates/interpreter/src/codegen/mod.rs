@@ -174,6 +174,167 @@ fn record_function_value_tags(defs: &PackageDeclaration, symbols: &mut SymbolTab
     walk(&defs.values, &defs.namespaces, defs, symbols);
 }
 
+/// Merges a `ValueKind::Function`'s primary signature and overloads into the
+/// single Wasm ABI parameter list and return type its import and closure
+/// adapter share.
+pub(crate) fn function_value_abi(
+    params: &[crate::Param],
+    ret: &crate::Type,
+    overloads: &[crate::MethodOverload],
+) -> (Vec<crate::Param>, crate::Type) {
+    if overloads.is_empty() {
+        return (params.to_vec(), ret.clone());
+    }
+    let mut all_params: Vec<&[crate::Param]> =
+        Vec::with_capacity(1usize.saturating_add(overloads.len()));
+    all_params.push(params);
+    all_params.extend(overloads.iter().map(|sig| sig.params.as_slice()));
+    let max_len = all_params.iter().map(|ps| ps.len()).max().unwrap_or(0);
+    let any_overload_has_rest = all_params
+        .iter()
+        .any(|ps| ps.iter().any(|param| param.rest));
+    let mut merged_params = Vec::with_capacity(max_len);
+    for index in 0..max_len {
+        let is_rest = index + 1 == max_len && any_overload_has_rest;
+        let mut tys = Vec::new();
+        let mut first_param = None;
+        let mut all_defaults_match = true;
+        let mut shared_default: Option<&Option<crate::DefaultValue>> = None;
+        let mut any_optional = false;
+        for sig_params in &all_params {
+            if let Some((rest_idx, rest_param)) =
+                sig_params.iter().enumerate().find(|(_, p)| p.rest)
+                && index >= rest_idx
+            {
+                first_param.get_or_insert(rest_param);
+                let elem_ty = rest_element_type(&rest_param.ty);
+                tys.push(elem_ty);
+                if !is_rest {
+                    tys.push(crate::Type::Undefined);
+                    any_optional = true;
+                }
+                all_defaults_match = false;
+            } else if let Some(param) = sig_params.get(index) {
+                first_param.get_or_insert(param);
+                tys.push(param.ty.clone());
+                if !is_rest {
+                    any_optional |= param.is_omittable();
+                    match shared_default {
+                        None => shared_default = Some(&param.default),
+                        Some(prev) if *prev != param.default => {
+                            all_defaults_match = false;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            } else if !is_rest {
+                tys.push(crate::Type::Undefined);
+                any_optional = true;
+                all_defaults_match = false;
+            }
+        }
+        let template = first_param.expect("index < max_len");
+        let merged_ty = if is_rest {
+            crate::Type::Array(Box::new(crate::Type::union(tys)))
+        } else {
+            crate::Type::union(tys)
+        };
+        merged_params.push(crate::Param {
+            name: template.name.clone(),
+            ty: merged_ty,
+            default: if !is_rest && all_defaults_match {
+                shared_default.and_then(Clone::clone)
+            } else {
+                None
+            },
+            optional: !is_rest && any_optional,
+            rest: is_rest,
+        });
+    }
+    let mut ret_tys = Vec::with_capacity(1usize.saturating_add(overloads.len()));
+    ret_tys.push(ret.clone());
+    ret_tys.extend(overloads.iter().map(|sig| sig.ret.clone()));
+    (merged_params, crate::Type::union(ret_tys))
+}
+
+fn rest_element_type(ty: &crate::Type) -> crate::Type {
+    match ty.peel() {
+        crate::Type::Array(elem) => (**elem).clone(),
+        _ => crate::Type::Unknown,
+    }
+}
+
+/// The maximal generic parameter list across a `ValueKind::Function`'s primary
+/// signature and its overloads, so untyped calls through an adapter allocate
+/// enough poisoned descriptor slots even when the primary overload is
+/// non-generic (or declares fewer type parameters than a later overload).
+pub(crate) fn merged_function_generics(
+    generics: &crate::GenericParameters,
+    overloads: &[crate::MethodOverload],
+) -> crate::GenericParameters {
+    std::iter::once(generics)
+        .chain(overloads.iter().map(|sig| &sig.generics))
+        .max_by_key(|params| params.names.len())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Ensures `generics` has at least `min_count` slots so a compiled
+/// implementation declaring more type parameters than its public overloads
+/// still receives enough poisoned descriptors on untyped or partially-typed
+/// calls through its closure adapter.
+pub(crate) fn pad_function_generics(
+    mut generics: crate::GenericParameters,
+    min_count: usize,
+) -> Result<crate::GenericParameters, crate::compiler_error::CompilerFailure> {
+    if min_count > crate::compiler_limits::MAX_FUNCTION_PARAMS {
+        return Err(crate::compiler_error::CompilerFailure::Limit {
+            stage: crate::compiler_error::CompilerStage::Codegen,
+            span: None,
+            message: format!(
+                "runtime function declares {min_count} generic type parameters; the maximum is {}",
+                crate::compiler_limits::MAX_FUNCTION_PARAMS,
+            ),
+            help: vec!["reduce the number of generic type parameters on this function".into()],
+        });
+    }
+    for index in generics.names.len()..min_count {
+        generics.names.push(format!("$T{index}"));
+    }
+    Ok(generics)
+}
+
+/// The `Type::Function` describing the single closure adapter of a package
+/// function (including an overloaded one, whose adapter matches its merged
+/// Wasm import ABI).
+pub(crate) fn adapter_function_type(
+    params: &[crate::Param],
+    ret: &crate::Type,
+    generics: &crate::GenericParameters,
+    overloads: &[crate::MethodOverload],
+    min_generic_count: usize,
+) -> Result<crate::Type, crate::compiler_error::CompilerFailure> {
+    let (abi_params, abi_ret) = function_value_abi(params, ret, overloads);
+    let has_rest = abi_params.last().is_some_and(|param| param.rest);
+    let optional = abi_params
+        .iter()
+        .rev()
+        .skip(usize::from(has_rest))
+        .take_while(|param| param.is_omittable())
+        .count();
+    Ok(crate::Type::Function {
+        generics: pad_function_generics(
+            merged_function_generics(generics, overloads),
+            min_generic_count,
+        )?,
+        params: abi_params.into_iter().map(|param| param.ty).collect(),
+        optional,
+        ret: Box::new(abi_ret),
+        predicate: None,
+        has_rest,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn import_value_symbol(
     name: &str,
@@ -200,64 +361,7 @@ fn import_value_symbol(
             crate::codegen::next_index(next_type_idx)?;
             // An overloaded function shares one Wasm import whose parameter and
             // return slots widen to the union across every declared signature.
-            let (abi_params, abi_ret): (Vec<crate::Param>, crate::Type) = if overloads.is_empty() {
-                (params.clone(), ret.clone())
-            } else {
-                let mut all_params: Vec<&[crate::Param]> =
-                    Vec::with_capacity(1usize.saturating_add(overloads.len()));
-                all_params.push(params.as_slice());
-                all_params.extend(overloads.iter().map(|sig| sig.params.as_slice()));
-                let max_len = all_params.iter().map(|ps| ps.len()).max().unwrap_or(0);
-                let mut merged_params = Vec::with_capacity(max_len);
-                for index in 0..max_len {
-                    let mut tys = Vec::new();
-                    let mut first_param = None;
-                    let mut all_defaults_match = true;
-                    let mut shared_default: Option<&Option<crate::DefaultValue>> = None;
-                    let mut any_optional = false;
-                    for sig_params in &all_params {
-                        if let Some(param) = sig_params.get(index) {
-                            if first_param.is_none() {
-                                first_param = Some(param);
-                            }
-                            tys.push(param.ty.clone());
-                            any_optional |= param.is_omittable();
-                            match shared_default {
-                                None => shared_default = Some(&param.default),
-                                Some(prev) if *prev != param.default => {
-                                    all_defaults_match = false;
-                                }
-                                Some(_) => {}
-                            }
-                        } else {
-                            tys.push(crate::Type::Undefined);
-                            any_optional = true;
-                            all_defaults_match = false;
-                        }
-                    }
-                    let template = first_param.expect("index < max_len");
-                    let merged_ty = if tys.len() == 1 {
-                        tys.into_iter().next().unwrap()
-                    } else {
-                        crate::Type::union(tys)
-                    };
-                    merged_params.push(crate::Param {
-                        name: template.name.clone(),
-                        ty: merged_ty,
-                        default: if all_defaults_match {
-                            shared_default.and_then(Clone::clone)
-                        } else {
-                            None
-                        },
-                        optional: any_optional,
-                        rest: false,
-                    });
-                }
-                let mut ret_tys = Vec::with_capacity(1usize.saturating_add(overloads.len()));
-                ret_tys.push(ret.clone());
-                ret_tys.extend(overloads.iter().map(|sig| sig.ret.clone()));
-                (merged_params, crate::Type::union(ret_tys))
-            };
+            let (abi_params, abi_ret) = function_value_abi(params, ret, overloads);
             // `submilli:json` is the last host package on the raw ABI: its host
             // fns take/return `$rawString` (codegen re-wraps at the boundary).
             // Every other host package speaks the real `$string`/`$Array` ABI,
@@ -1661,16 +1765,22 @@ fn codegen_inner(
     for meta in &adapter_metas {
         let func_idx = next_func_idx;
         crate::codegen::next_index(&mut next_func_idx)?;
-        symbols.record_adapter_func_idx(meta.mangled.clone(), func_idx);
+        symbols.record_adapter(
+            meta.mangled.clone(),
+            symbol_table::FunctionAdapter {
+                func_idx,
+                closure: closures::classify(&meta.signature)?,
+                has_rest: closure_coercions::is_rest_function(&meta.signature),
+            },
+        );
         // A class read as a value constructs through this adapter, which a
         // dynamic `new` reaches; it applies the constructor's defaults.
-        if let Some(construct) = &meta.constructs {
-            symbols.record_class_value_signature(construct.class.clone(), meta.signature.clone());
-            if let Some(metadata) = construct.argument_metadata.clone() {
-                symbols
-                    .function_argument_metadata
-                    .insert(meta.mangled.clone(), metadata);
-            }
+        if let Some(construct) = &meta.constructs
+            && let Some(metadata) = construct.argument_metadata.clone()
+        {
+            symbols
+                .function_argument_metadata
+                .insert(meta.mangled.clone(), metadata);
         }
     }
 
@@ -2202,10 +2312,10 @@ fn codegen_inner(
         declared.push(idx);
     }
     for meta in &adapter_metas {
-        let idx = symbols
-            .adapter_func_idx(&meta.mangled)
+        let adapter = symbols
+            .adapter(&meta.mangled)
             .ok_or_else(|| crate::codegen::internal_failure("adapter func index allocated"))?;
-        declared.push(idx);
+        declared.push(adapter.func_idx);
     }
     declared.extend(
         closure_coercion_targets
@@ -2464,19 +2574,7 @@ fn record_authored_param_types(
         if defs.runtime_functions.is_empty() {
             continue;
         }
-        for value in defs.values.values() {
-            if let ValueKind::Function {
-                params, overloads, ..
-            } = &value.kind
-                && overloads.is_empty()
-                && defs.runtime_functions.contains_key(&value.mangled_name)
-            {
-                symbols.record_authored_fn_param_types(
-                    value.mangled_name.clone(),
-                    params.iter().map(|p| p.ty.clone()).collect(),
-                );
-            }
-        }
+        record_authored_value_param_types(&defs.values, &defs.namespaces, defs, symbols);
         for symbol in defs.types.values().chain(defs.runtime_types.values()) {
             let TypeKind::Class { methods, .. } = &symbol.kind else {
                 continue;
@@ -2493,6 +2591,57 @@ fn record_authored_param_types(
         }
     }
     Ok(())
+}
+
+fn record_authored_value_param_types(
+    values: &BTreeMap<String, crate::ValueSymbol>,
+    namespaces: &BTreeMap<String, crate::NamespaceSymbol>,
+    defs: &PackageDeclaration,
+    symbols: &mut SymbolTable,
+) {
+    for value in values.values() {
+        if let ValueKind::Function {
+            params,
+            ret,
+            overloads,
+            ..
+        } = &value.kind
+            && let Some(runtime_sig) = defs.runtime_functions.get(&value.mangled_name)
+        {
+            let authored = if overloads.is_empty() {
+                params.iter().map(|p| p.ty.clone()).collect()
+            } else {
+                let (abi_params, _) = function_value_abi(params, ret, overloads);
+                let runtime_len = runtime_sig.params.len();
+                runtime_sig
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(index, runtime_ty)| match abi_params.get(index) {
+                        // When an overload-merged rest slot maps to a non-rest
+                        // parameter in the compiled implementation (mirroring
+                        // `lower_overloaded_params`), the physical slot takes a
+                        // single optional element rather than a packed array.
+                        Some(param)
+                            if param.rest
+                                && !(runtime_sig.has_rest && index + 1 == runtime_len) =>
+                        {
+                            crate::Type::union(vec![
+                                rest_element_type(&param.ty),
+                                crate::Type::Undefined,
+                            ])
+                        }
+                        Some(param) => param.ty.clone(),
+                        None => runtime_ty.clone(),
+                    })
+                    .collect()
+            };
+            symbols.record_authored_fn_param_types(value.mangled_name.clone(), authored);
+        }
+    }
+    for namespace in namespaces.values() {
+        record_authored_value_param_types(&namespace.values, &namespace.namespaces, defs, symbols);
+    }
 }
 
 /// Backtrace names for functions without a source name: the start function,

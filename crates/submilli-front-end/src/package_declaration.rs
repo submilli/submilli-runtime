@@ -87,6 +87,21 @@ pub struct PackageDeclaration {
 pub struct RuntimeFunction {
     pub params: Vec<Type>,
     pub ret: Type,
+    /// Whether the compiled implementation's trailing parameter is a rest
+    /// parameter. Used when lowering an overloaded declaration whose
+    /// implementation arity differs from the overloads' maximum arity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_rest: bool,
+    /// Number of runtime generic type parameters the compiled implementation
+    /// expects in its trailing `$types` array. Used when lowering an overloaded
+    /// declaration whose implementation declares more type parameters than its
+    /// public overloads.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generic_count: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 impl PackageDeclaration {
@@ -262,6 +277,13 @@ impl PackageDeclaration {
     /// and every recursive walk over its types trusts those limits.
     pub fn check_type_limits(&self) -> Result<(), crate::type_size::TypeTooLarge> {
         check_namespace_limits(&self.namespaces)?;
+        if self
+            .runtime_functions
+            .values()
+            .any(|runtime| runtime.generic_count > crate::compiler_limits::MAX_FUNCTION_PARAMS)
+        {
+            return Err(crate::type_size::TypeTooLarge::Nodes);
+        }
         let mut result = Ok(());
         self.for_each_type(&mut |ty| {
             if result.is_ok() {
@@ -288,7 +310,13 @@ impl PackageDeclaration {
             namespaces,
             closure_caches: _,
         } = self;
-        for RuntimeFunction { params, ret } in runtime_functions.values() {
+        for RuntimeFunction {
+            params,
+            ret,
+            has_rest: _,
+            generic_count: _,
+        } in runtime_functions.values()
+        {
             params.iter().for_each(&mut *visit);
             visit(ret);
         }
@@ -1866,12 +1894,27 @@ mod type_limit_checks {
                 RuntimeFunction {
                     params: vec![nested(MAX_TYPE_DEPTH)],
                     ret: Type::Void,
+                    has_rest: false,
+                    generic_count: 0,
                 },
             );
             declaration
                 .runtime_types
                 .insert("Deep".into(), alias(nested(MAX_TYPE_DEPTH)));
             assert_eq!(declaration.check_type_limits(), Ok(()));
+            declaration.runtime_functions.insert(
+                crate::mangle::prelude("too_many_generics"),
+                RuntimeFunction {
+                    params: vec![],
+                    ret: Type::Void,
+                    has_rest: false,
+                    generic_count: crate::compiler_limits::MAX_FUNCTION_PARAMS + 1,
+                },
+            );
+            assert_eq!(declaration.check_type_limits(), Err(TypeTooLarge::Nodes));
+            declaration
+                .runtime_functions
+                .remove(&crate::mangle::prelude("too_many_generics"));
             declaration
                 .runtime_globals
                 .insert(crate::mangle::prelude("g"), nested(MAX_TYPE_DEPTH + 1));

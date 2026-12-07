@@ -41,11 +41,13 @@ use super::symbol_table::SymbolTable;
 use super::{CodegenCtx, runtime_descriptors};
 use crate::{ExprId, Type};
 
-/// Whether `ta` or any class in `dependencies` binds type arguments in a
+/// Whether `ta` or any dependency may bind or forward type arguments in a
 /// closure environment: a generic closure, a generic class method's payload
-/// closure, a call or instantiation that passes type arguments to one, or a
-/// generic function read as a value. Only such a module declares the generic
-/// wrapper and its helper.
+/// closure, a call or instantiation that passes type arguments to one, a
+/// generic function read as a value, or a coercion adapter wrapping an opaque
+/// generic/overloaded function value received from another package (which must
+/// carry `$generic_environment` so downstream callers' `$types` forward).
+/// Only such a module declares the generic wrapper and its helper.
 pub(super) fn binds_type_arguments(
     ta: &crate::TypedAst,
     dependencies: &[&crate::PackageDeclaration],
@@ -87,24 +89,62 @@ pub(super) fn binds_type_arguments(
             ))
     }) || dependency_classes.iter().any(|(mangled, class)| {
         class.declares_generic_method && !crate::mangle::is_prelude_symbol(mangled)
+    }) || dependencies.iter().any(|declaration| {
+        // Non-host dependency generic functions may reach this module as values
+        // and be wrapped in coercion adapters that must forward `$types`.
+        declaration
+            .runtime_generics
+            .iter()
+            .any(|mangled| !crate::codegen::is_host_package(mangled.as_str()))
+    }) || ta.functions.iter().any(|function| {
+        has_generic_function(&function.return_type)
+            || function
+                .params
+                .iter()
+                .any(|param| has_generic_function(&param.ty))
     }) {
         return Ok(true);
     }
     for id in ta.expr_ids().map_err(crate::codegen::arena_failure)? {
         let expr = ta.try_expr(id).map_err(crate::codegen::arena_failure)?;
+        // A module with no local `FunctionRef`, `InstantiateFunction`, or
+        // generic call can still narrow or coerce an opaque generic/overloaded
+        // function value; its coercion adapters need `$generic_environment`.
+        if has_generic_function(&expr.ty)
+            || has_generic_function(ta.source_type(id).map_err(crate::codegen::arena_failure)?)
+        {
+            return Ok(true);
+        }
         let binds = match &expr.kind {
             TypedExprKind::Closure { generics, .. } => !generics.is_empty(),
             TypedExprKind::CallClosure { type_args, .. } => !type_args.is_empty(),
             TypedExprKind::GenericMethodCall {
-                iface, type_args, ..
-            } => !type_args.is_empty() && !crate::codegen::is_host_package(iface.as_str()),
+                iface,
+                member,
+                type_args,
+                ..
+            } => call_binds_type_arguments(iface, member, type_args),
             TypedExprKind::SuperMethodCall { type_args, .. } => !type_args.is_empty(),
             TypedExprKind::OptionalChain { parts, .. } => parts.iter().any(|part| {
-                matches!(part, crate::TypedChainPart::MethodCall { iface, type_args, .. }
-                    if !type_args.is_empty() && !crate::codegen::is_host_package(iface.as_str()))
+                matches!(
+                    part,
+                    crate::TypedChainPart::MethodCall {
+                        iface,
+                        member,
+                        type_args,
+                        ..
+                    } if call_binds_type_arguments(iface, member, type_args)
+                )
             }),
             TypedExprKind::InstantiateFunction { .. } => true,
-            TypedExprKind::FunctionRef { .. } => expr.ty.is_generic_function(),
+            TypedExprKind::FunctionRef { mangled, .. } => {
+                ta.functions
+                    .iter()
+                    .any(|f| &f.mangled_name == mangled && !f.generics.is_empty())
+                    || dependencies
+                        .iter()
+                        .any(|dep| dep.runtime_generics.contains(mangled))
+            }
             _ => false,
         };
         if binds {
@@ -112,6 +152,27 @@ pub(super) fn binds_type_arguments(
         }
     }
     Ok(false)
+}
+
+fn call_binds_type_arguments(
+    iface: &crate::MangledName,
+    member: &crate::Member,
+    type_args: &[Type],
+) -> bool {
+    // Call-signature dispatch uses `submilli:prelude#Object` (a host package
+    // name) even when invoking a user/package generic closure at runtime.
+    !type_args.is_empty()
+        && (member.is_call_signature() || !crate::codegen::is_host_package(iface.as_str()))
+}
+
+fn has_generic_function(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Function { generics, .. } => !generics.is_empty(),
+        Type::Intersection(members) | Type::Union(members) => {
+            members.iter().any(has_generic_function)
+        }
+        _ => false,
+    }
 }
 
 /// Whether a class whose parent is `parent` inherits a generic method from a
@@ -369,17 +430,28 @@ pub(super) fn emit_split(
 }
 
 /// Returns a local holding the descriptors of `names` from the nullable
-/// descriptors in `bound`: those, or poisoned ones when `bound` is null (a
-/// generic function reached without its type arguments).
+/// descriptors in `bound`: those, or poisoned ones for any missing slot (a
+/// generic function reached without type arguments, or an overloaded generic
+/// function called through an overload with fewer type parameters than its
+/// implementation).
 pub(super) fn emit_known_types(
     emitter: &mut FunctionEmitter<'_>,
     ctx: &CodegenCtx<'_>,
     names: &[String],
     bound: u32,
 ) -> Result<u32, crate::compiler_error::CompilerFailure> {
-    let object_fields = intrinsics(ctx.symbols)?.object_fields;
+    let intr = intrinsics(ctx.symbols)?;
+    let object_fields = intr.object_fields;
+    let object_null = ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(intr.object),
+    });
     let environment = runtime_descriptors::environment_type(ctx.symbols)?;
+    let expected = crate::codegen::wasm_u32(names.len())?;
+    let expected_i32 = i32::try_from(expected)
+        .map_err(|_| crate::codegen::internal_failure("generic parameter count overflow"))?;
     let types = emitter.add_anonymous_local(environment)?;
+    let non_null = emitter.add_anonymous_local(environment)?;
     emitter.instruction(Instruction::LocalGet(bound));
     emitter.instruction(Instruction::RefIsNull);
     emitter.emit_if(BlockType::Result(environment));
@@ -388,11 +460,38 @@ pub(super) fn emit_known_types(
     }
     emitter.instruction(Instruction::ArrayNewFixed {
         array_type_index: object_fields,
-        array_size: crate::codegen::wasm_u32(names.len())?,
+        array_size: expected,
     });
     emitter.emit_else();
     emitter.instruction(Instruction::LocalGet(bound));
     emitter.instruction(Instruction::RefAsNonNull);
+    emitter.instruction(Instruction::LocalTee(non_null));
+    emitter.instruction(Instruction::ArrayLen);
+    emitter.instruction(Instruction::I32Const(expected_i32));
+    emitter.instruction(Instruction::I32GeU);
+    emitter.emit_if(BlockType::Result(environment));
+    emitter.instruction(Instruction::LocalGet(non_null));
+    emitter.emit_else();
+    for i in 0..names.len() {
+        let idx = i32::try_from(i)
+            .map_err(|_| crate::codegen::internal_failure("generic parameter index overflow"))?;
+        emitter.instruction(Instruction::I32Const(idx));
+        emitter.instruction(Instruction::LocalGet(non_null));
+        emitter.instruction(Instruction::ArrayLen);
+        emitter.instruction(Instruction::I32LtU);
+        emitter.emit_if(BlockType::Result(object_null));
+        emitter.instruction(Instruction::LocalGet(non_null));
+        emitter.instruction(Instruction::I32Const(idx));
+        emitter.instruction(Instruction::ArrayGet(object_fields));
+        emitter.emit_else();
+        emit_poisoned_descriptor(emitter, ctx)?;
+        emitter.emit_end();
+    }
+    emitter.instruction(Instruction::ArrayNewFixed {
+        array_type_index: object_fields,
+        array_size: expected,
+    });
+    emitter.emit_end();
     emitter.emit_end();
     emitter.instruction(Instruction::LocalSet(types));
     Ok(types)
@@ -476,6 +575,12 @@ pub(super) fn emit_instantiation(
         .source_type(value)
         .map_err(crate::codegen::arena_failure)?
         .clone();
+    let value_ty = ctx
+        .ta
+        .try_expr(value)
+        .map_err(crate::codegen::arena_failure)?
+        .ty
+        .clone();
     let target_ty = ctx
         .ta
         .try_expr(id)
@@ -485,6 +590,14 @@ pub(super) fn emit_instantiation(
     super::function_emitter::expr::emit_expr(emitter, ctx, value)?;
     if matches!(source_ty.lowered(), Type::Unknown) {
         return emit_rebind_member_token(emitter, ctx, type_args);
+    }
+    // A callable intersection or a function value widened to `$Object` by
+    // `runtime_values` lowering (`value_ty == Unknown` with a concrete authored
+    // `source_ty`) arrives on the stack as an erased closure (possibly of a
+    // different physical arity or wrapped in a coercion adapter) rather than a
+    // concrete `$closure_<sig>` or `__value_member` token.
+    if source_ty.is_callable_intersection() || matches!(value_ty.lowered(), Type::Unknown) {
+        return emit_rebind_erased_and_coerce(emitter, ctx, type_args, &target_ty);
     }
     let sig = super::closures::classify(source_ty.lowered())?;
     let structure = ctx
@@ -497,6 +610,22 @@ pub(super) fn emit_instantiation(
     }))?;
     emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(structure)));
     emitter.instruction(Instruction::LocalSet(closure));
+    // A directly narrowed `FunctionRef` to an overloaded generic function can
+    // arrive wrapped in a coercion adapter; rebind the unwrapped original first
+    // so `closure::original` preserves the bound descriptors across host calls.
+    let intr = intrinsics(ctx.symbols)?;
+    let wrapper = ctx.symbols.closure_coercion_vtable_type()?;
+    let result_vt = ctx.symbols.value_type(&target_ty)?;
+    emitter.instruction(Instruction::LocalGet(closure));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: intr.object,
+        field_index: 0,
+    });
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(wrapper)));
+    emitter.emit_if(BlockType::Result(result_vt));
+    emitter.instruction(Instruction::LocalGet(closure));
+    emit_rebind_erased_and_coerce(emitter, ctx, type_args, &target_ty)?;
+    emitter.emit_else();
     for field_index in 0..2 {
         emitter.instruction(Instruction::LocalGet(closure));
         emitter.instruction(Instruction::StructGet {
@@ -519,7 +648,29 @@ pub(super) fn emit_instantiation(
     }
     emitter.instruction(Instruction::StructNew(structure));
     let instantiated = instantiated_type(&source_ty, type_args);
-    super::function_emitter::cast::emit_coerce_to_slot(emitter, ctx, &instantiated, &target_ty)
+    super::function_emitter::cast::emit_coerce_to_slot(emitter, ctx, &instantiated, &target_ty)?;
+    emitter.emit_end();
+    Ok(())
+}
+
+/// With a `(ref null $Object)` closure on the stack, unwraps any coercion
+/// adapters, binds `type_args` onto the underlying original closure, and
+/// coerces the result to `target_ty`.
+fn emit_rebind_erased_and_coerce(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    type_args: &[Type],
+    target_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let intrinsics = intrinsics(ctx.symbols)?;
+    let closure = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(intrinsics.object),
+    }))?;
+    emitter.instruction(Instruction::LocalSet(closure));
+    emit_rebind_erased_closure(emitter, ctx, closure, type_args)?;
+    emitter.instruction(Instruction::LocalGet(closure));
+    super::function_emitter::cast::emit_coerce_to_slot(emitter, ctx, &Type::Unknown, target_ty)
 }
 
 /// With a `__value_member` token `[receiver, key, method]` on the stack,
@@ -534,10 +685,6 @@ pub(in crate::codegen) fn emit_rebind_member_token(
         return Ok(());
     }
     let intrinsics = intrinsics(ctx.symbols)?;
-    let helper = ctx
-        .symbols
-        .generic_rebind
-        .ok_or_else(|| crate::codegen::internal_failure("generic rebind helper allocated"))?;
     let object_null = ValType::Ref(RefType {
         nullable: true,
         heap_type: HeapType::Concrete(intrinsics.object),
@@ -549,7 +696,6 @@ pub(in crate::codegen) fn emit_rebind_member_token(
     let token = emitter.add_anonymous_local(object_null)?;
     let raw = emitter.add_anonymous_local(raw_array_null)?;
     let method = emitter.add_anonymous_local(object_null)?;
-    let types = emitter.add_anonymous_local(types_value_type(ctx.symbols)?)?;
 
     emitter.instruction(Instruction::LocalSet(token));
     emitter.instruction(Instruction::LocalGet(token));
@@ -573,44 +719,7 @@ pub(in crate::codegen) fn emit_rebind_member_token(
     emitter.instruction(Instruction::RefIsNull);
     emitter.instruction(Instruction::I32Eqz);
     emitter.emit_if(BlockType::Empty);
-    super::closure_coercions::emit_unwrap_adapters(emitter, ctx, method)?;
-    runtime_descriptors::environment(emitter, ctx, type_args)?;
-    emitter.instruction(Instruction::LocalSet(types));
-    for signature in ctx.symbols.closure_signatures() {
-        let Some(structure) = ctx.symbols.closure_struct_type_idx(signature) else {
-            continue;
-        };
-        emitter.instruction(Instruction::LocalGet(method));
-        emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(structure)));
-        emitter.emit_if(BlockType::Empty);
-        for field_index in 0..2 {
-            emitter.instruction(Instruction::LocalGet(method));
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(structure)));
-            emitter.instruction(Instruction::StructGet {
-                struct_type_index: structure,
-                field_index,
-            });
-        }
-        emitter.instruction(Instruction::LocalGet(method));
-        emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(structure)));
-        emitter.instruction(Instruction::StructGet {
-            struct_type_index: structure,
-            field_index: 2,
-        });
-        emitter.instruction(Instruction::LocalGet(types));
-        emitter.instruction(Instruction::Call(helper.func_idx));
-        for field_index in [3, 4] {
-            emitter.instruction(Instruction::LocalGet(method));
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(structure)));
-            emitter.instruction(Instruction::StructGet {
-                struct_type_index: structure,
-                field_index,
-            });
-        }
-        emitter.instruction(Instruction::StructNew(structure));
-        emitter.instruction(Instruction::LocalSet(method));
-        emitter.emit_end();
-    }
+    emit_rebind_erased_closure(emitter, ctx, method, type_args)?;
     emitter.instruction(Instruction::LocalGet(raw));
     emitter.instruction(Instruction::RefAsNonNull);
     emitter.instruction(Instruction::I32Const(2));
@@ -620,6 +729,99 @@ pub(in crate::codegen) fn emit_rebind_member_token(
     emitter.emit_end();
     emitter.instruction(Instruction::LocalGet(token));
     Ok(())
+}
+
+/// Replaces the erased closure in `closure` (a `(ref null $Object)` local) with
+/// a copy of its unwrapped original whose generic wrapper holds the descriptors
+/// of `type_args`. If the unwrapped original has a closure struct shape unknown
+/// to this module (e.g., an opaque coercion adapter built by another package),
+/// falls back to rebinding the outer adapter so direct calls through it forward
+/// `type_args` via its owning module (mirroring `closure_coercions::emit_rebound_original`,
+/// subsequent host unwrapping via `closure::original` sees only the original).
+fn emit_rebind_erased_closure(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    closure: u32,
+    type_args: &[Type],
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let helper = ctx
+        .symbols
+        .generic_rebind
+        .ok_or_else(|| crate::codegen::internal_failure("generic rebind helper allocated"))?;
+    let intr = intrinsics(ctx.symbols)?;
+    let object_null = ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(intr.object),
+    });
+    let before_unwrap = emitter.add_anonymous_local(object_null)?;
+    let matched = emitter.add_anonymous_local(ValType::I32)?;
+    let types = emitter.add_anonymous_local(types_value_type(ctx.symbols)?)?;
+    super::function_emitter::expr::emit_unwrap_hybrid(emitter, intr, closure);
+    emitter.instruction(Instruction::LocalGet(closure));
+    emitter.instruction(Instruction::LocalSet(before_unwrap));
+    super::closure_coercions::emit_unwrap_adapters(emitter, ctx, closure)?;
+    runtime_descriptors::environment(emitter, ctx, type_args)?;
+    emitter.instruction(Instruction::LocalSet(types));
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.instruction(Instruction::LocalSet(matched));
+    emit_rebind_known_closure_shapes(emitter, ctx, closure, types, helper, Some(matched));
+    emitter.instruction(Instruction::LocalGet(matched));
+    emitter.instruction(Instruction::I32Eqz);
+    emitter.emit_if(BlockType::Empty);
+    emitter.instruction(Instruction::LocalGet(before_unwrap));
+    emitter.instruction(Instruction::LocalSet(closure));
+    emit_rebind_known_closure_shapes(emitter, ctx, closure, types, helper, None);
+    emitter.emit_end();
+    Ok(())
+}
+
+fn emit_rebind_known_closure_shapes(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    closure: u32,
+    types: u32,
+    helper: RebindHelper,
+    matched: Option<u32>,
+) {
+    for signature in ctx.symbols.closure_signatures() {
+        let Some(structure) = ctx.symbols.closure_struct_type_idx(signature) else {
+            continue;
+        };
+        emitter.instruction(Instruction::LocalGet(closure));
+        emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(structure)));
+        emitter.emit_if(BlockType::Empty);
+        for field_index in 0..2 {
+            emitter.instruction(Instruction::LocalGet(closure));
+            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(structure)));
+            emitter.instruction(Instruction::StructGet {
+                struct_type_index: structure,
+                field_index,
+            });
+        }
+        emitter.instruction(Instruction::LocalGet(closure));
+        emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(structure)));
+        emitter.instruction(Instruction::StructGet {
+            struct_type_index: structure,
+            field_index: 2,
+        });
+        emitter.instruction(Instruction::LocalGet(types));
+        emitter.instruction(Instruction::Call(helper.func_idx));
+        for field_index in [3, 4] {
+            emitter.instruction(Instruction::LocalGet(closure));
+            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(structure)));
+            emitter.instruction(Instruction::StructGet {
+                struct_type_index: structure,
+                field_index,
+            });
+        }
+        emitter.instruction(Instruction::StructNew(structure));
+        emitter.instruction(Instruction::LocalSet(closure));
+        if let Some(matched) = matched {
+            emitter.instruction(Instruction::I32Const(1));
+            emitter.instruction(Instruction::LocalSet(matched));
+        }
+        emitter.emit_end();
+    }
 }
 
 /// `source`, a generic function type, with its type parameters replaced by

@@ -68,7 +68,31 @@ pub enum TypedExprKind {
         mangled: MangledName,
         name: Ident,
     },
-    /// Distinct from `GlobalRef` — codegen lowers to a closure adapter, not `global.get`.
+    /// Top-level function, class static method, or package function read as a
+    /// value — codegen lowers to a cached closure adapter, not `global.get`, so
+    /// every read yields the same function value (`f === f`).
+    ///
+    /// For a single-signature function, `TypedExpr.ty` is its `Type::Function`.
+    /// For an overloaded function (`ValueKind::Function { overloads }` or a
+    /// local overloaded function), `TypedExpr.ty` is the `Type::Intersection`
+    /// of its signatures' `Type::Function`s in overload order (or a single
+    /// `Type::Function` when narrowed directly to one signature — any non-rest
+    /// `Type::Function`, or a `has_rest: true` `Type::Function` matching the
+    /// function's physical rest arity). Codegen binds it to the function's
+    /// single merged implementation via one cached closure adapter.
+    ///
+    /// Calls through a callable intersection (`Type::Intersection` of
+    /// `Type::Function`s) use either:
+    /// - `Cast { check: None }` + `CallClosure`, or `TypedChainPart::Call` with
+    ///   `union_signature`, targeting a non-rest `Type::Function` at the call
+    ///   site's argument count; or
+    /// - `MethodCall`/`GenericMethodCall`/`TypedChainPart::MethodCall` with
+    ///   `Member::CallSignature` on `submilli:prelude#Object`, which supports
+    ///   every overload shape (including rest parameters, spreads, and generic
+    ///   overloads).
+    ///
+    /// Generic overloads may also be instantiated at a value flow with
+    /// `InstantiateFunction`.
     FunctionRef {
         mangled: MangledName,
         name: Ident,
@@ -332,13 +356,15 @@ pub enum TypedExprKind {
         body: ClosureBody,
         captured: Vec<CapturedVar>,
     },
-    /// A value of a generic function type converted, at a value flow, to a
-    /// non-generic function type (`const f: (x: number) => number = id`, a
-    /// callback argument, a cast). The expression's type is that target type.
-    /// `type_args` instantiates the value's own type parameters, in order;
-    /// they may name type parameters in scope. Codegen binds their
-    /// descriptors into a copy of the closure (`codegen::generic_binding`). A
-    /// function is instantiated once: a later binding doesn't replace this one.
+    /// A value of a generic function type — or a callable `Type::Intersection`
+    /// containing generic overload(s) — converted, at a value flow, to an
+    /// instantiated `Type::Function` or callable `Type::Intersection`
+    /// (`const f: (x: number) => number = id`, a callback argument, a cast).
+    /// The expression's type is that target type. `type_args` instantiates the
+    /// value's own type parameters, in order; they may name type parameters in
+    /// scope. Codegen binds their descriptors into a copy of the underlying
+    /// closure (`codegen::generic_binding`). A function is instantiated once:
+    /// a later binding doesn't replace this one.
     InstantiateFunction {
         value: ExprId,
         type_args: Vec<Type>,
@@ -461,9 +487,9 @@ pub enum TypedChainPart {
         args: Vec<ExprId>,
         optional: bool,
         result_ty: Type,
-        /// The one signature a union of function types is called through,
-        /// which the receiver is cast up to; `None` when the receiver is a
-        /// function type.
+        /// The one signature a union or callable intersection of function types
+        /// is called through, which the receiver is cast up to; `None` when the
+        /// receiver is already a single function type.
         union_signature: Option<Type>,
         span: Span,
     },
