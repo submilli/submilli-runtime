@@ -1012,6 +1012,7 @@ mod tests {
                     ty: Type::Union(vec![Type::String, Type::Undefined]),
                     doc: None,
                 },
+                type_only: false,
             },
         );
 

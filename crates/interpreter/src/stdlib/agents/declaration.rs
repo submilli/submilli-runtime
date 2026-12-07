@@ -147,6 +147,7 @@ fn insert_agent_info_interface(defs: &mut PackageDeclaration) {
                     "/** One agent this caller may hand work to. Returned by `list()`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

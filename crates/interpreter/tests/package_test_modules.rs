@@ -434,6 +434,7 @@ fn intersection_method_package() -> CompiledPackage {
                 ty: body,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let body = submilli_engine::Type::intersection(
@@ -460,6 +461,7 @@ fn intersection_method_package() -> CompiledPackage {
                 ty: body,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let body = submilli_engine::Type::intersection(
@@ -486,6 +488,7 @@ fn intersection_method_package() -> CompiledPackage {
                 ty: body,
                 doc: None,
             },
+            type_only: false,
         },
     );
     // An external front end supplies the overloaded public callable contract;
@@ -527,6 +530,7 @@ fn intersection_method_package() -> CompiledPackage {
                 dispatch: submilli_engine::Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
     let submilli_engine::ValueKind::Const { ty, .. } =

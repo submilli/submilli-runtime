@@ -234,6 +234,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Arbitrary-precision integer. Literals use the `n` suffix: `42n`. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -283,6 +284,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `bigint`. Accessed via the global `BigInt` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(

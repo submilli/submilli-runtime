@@ -637,6 +637,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Compiled regular expression. Lookaround and backreferences are unsupported. Construct one with a literal, `/a+/g`, or `new RegExp(source, flags?)`; `RegExp(…)` without `new` and `RegExp.escape` are on the `RegExp` value. A subclass may override any member, but `test`, `toString` and the string methods (`match`, `replace`, `split`, …) read the regex itself, never an overridden `exec`, `source` or `flags`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -669,6 +670,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::Direct,
                 doc: doc("/** Array of matches: [0] is the full match, followed by captures. Unmatched captures are undefined. */"),
             },
+            type_only: false,
         });
     }
 
@@ -725,6 +727,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `RegExp`. Call `RegExp(source, flags?)` or `new RegExp(source, flags?)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 

@@ -613,6 +613,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::Direct,
                 doc: doc("/** The IEEE-754 double-precision number type. */"),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -820,6 +821,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `number`. Accessed via the global `Number` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(

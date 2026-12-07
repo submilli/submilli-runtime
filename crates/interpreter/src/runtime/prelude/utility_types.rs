@@ -184,6 +184,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ty,
                     doc: doc(declaration.doc),
                 },
+                type_only: false,
             },
         );
     }

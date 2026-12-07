@@ -1632,6 +1632,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Packed byte array. Constructed via `new Uint8Array([...])` / `Uint8Array.alloc(n)` / `Uint8Array.fromArray(...)` / etc. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1786,6 +1787,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `Uint8Array`. Accessed via the global `Uint8Array` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1834,6 +1836,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Options bag for `Uint8Array#toBase64` / `Uint8Array.fromBase64`. All fields optional. */",
                 ),
             },
+            type_only: false,
         },
     );
 

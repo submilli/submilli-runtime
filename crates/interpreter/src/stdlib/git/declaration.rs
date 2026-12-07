@@ -424,6 +424,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                     "/** A repository under the VFS root. Construct or use Repository.open to open an existing repository; both check git.open for the current caller. Repository.init and Repository.clone create one. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

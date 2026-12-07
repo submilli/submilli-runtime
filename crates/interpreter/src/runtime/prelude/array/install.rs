@@ -1945,6 +1945,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::Direct,
                 doc: doc("/** A homogeneous array of `T`. */"),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -2044,6 +2045,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `Array`. Accessed via the global `Array` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
 

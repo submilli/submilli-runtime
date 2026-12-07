@@ -25,6 +25,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/** Handshake header bag (`Map<string, string>`), matching `submilli:http`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -41,6 +42,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/** A single outbound WebSocket data frame: UTF-8 text or raw binary bytes. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -57,6 +59,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/** Scalar JSON value accepted by `matchJson` property comparisons. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -233,6 +236,7 @@ fn insert_exchange_options_interface(defs: &mut PackageDeclaration) {
                 dispatch: Dispatch::VTable,
                 doc: ws_doc("/** Options for one atomic WebSocket RPC exchange. All fields are optional. */"),
             },
+            type_only: false,
         },
     );
 }
@@ -298,6 +302,7 @@ fn insert_exchange_result_interface(defs: &mut PackageDeclaration) {
                     "/** Result of one atomic WebSocket RPC exchange. Absent fields are omitted (never `null`). */",
                 ),
             },
+            type_only: false,
         },
     );
 }

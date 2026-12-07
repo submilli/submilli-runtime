@@ -2257,6 +2257,7 @@ mod tests {
                             dispatch: crate::Dispatch::VTable,
                             doc: None,
                         },
+                        type_only: false,
                     },
                 );
             };

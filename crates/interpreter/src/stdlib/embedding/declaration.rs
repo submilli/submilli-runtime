@@ -246,6 +246,7 @@ fn insert_interface(
                 properties,
                 doc: crate::doc(crate::FileId::EMBEDDING, doc),
             },
+            type_only: false,
         },
     );
 }

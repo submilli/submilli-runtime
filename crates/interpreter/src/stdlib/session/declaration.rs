@@ -243,6 +243,7 @@ fn insert_interface(
                 dispatch: Dispatch::VTable,
                 doc: crate::doc(crate::FileId::SESSION, doc),
             },
+            type_only: false,
         },
     );
 }
