@@ -179,6 +179,19 @@ pub(super) fn erase_listed_generic_params(ty: &Type, listed: &BTreeMap<u32, Stri
             Some(name) => Type::TypeVar(name.clone()),
             None => ty.clone(),
         },
+        Type::Function { generics, .. }
+            if !generics.is_empty()
+                && generics
+                    .names
+                    .iter()
+                    .any(|name| listed.values().any(|erased| erased == name)) =>
+        {
+            let avoid: std::collections::BTreeSet<String> = listed.values().cloned().collect();
+            let renamed = crate::type_size::rename_capturing_binders(ty, &avoid);
+            crate::type_size::map_children_infallible(&renamed, |child| {
+                erase_listed_generic_params(child, listed)
+            })
+        }
         _ => crate::type_size::map_children_infallible(ty, |child| {
             erase_listed_generic_params(child, listed)
         }),
@@ -272,44 +285,17 @@ pub(super) fn erase_generic_params(ty: &Type) -> Type {
         Type::Array(elem) => Type::Array(Box::new(erase_generic_params(elem))),
         Type::Readonly(inner) => Type::Readonly(Box::new(erase_generic_params(inner))),
         Type::Tuple(elements) => Type::Tuple(elements.map(erase_generic_params)),
-        Type::Function {
-            generics,
-            params,
-            ret,
-            predicate,
-            has_rest,
-            optional,
-        } => Type::Function {
-            generics: crate::GenericParameters {
-                names: generics.names.clone(),
-                constraints: Box::new(
-                    generics
-                        .constraints
-                        .iter()
-                        .map(|(name, bound)| (name.clone(), erase_generic_params(bound)))
-                        .collect(),
-                ),
-                defaults: Box::new(
-                    generics
-                        .defaults
-                        .iter()
-                        .map(|(name, default)| (name.clone(), erase_generic_params(default)))
-                        .collect(),
-                ),
-            },
-            params: params.iter().map(erase_generic_params).collect(),
-            ret: Box::new(erase_generic_params(ret)),
-            predicate: predicate.as_ref().map(|p| {
-                Box::new(crate::TypePredicate {
-                    parameter_index: p.parameter_index,
-                    asserted_type: erase_generic_params(&p.asserted_type),
-                    kind: p.kind,
-                    subject: p.subject,
-                })
-            }),
-            has_rest: *has_rest,
-            optional: *optional,
-        },
+        Type::Function { generics, .. } if !generics.is_empty() => {
+            let avoid = collect_generic_param_names(ty);
+            if generics.names.iter().any(|name| avoid.contains(name)) {
+                let renamed = crate::type_size::rename_capturing_binders(ty, &avoid);
+                return crate::type_size::map_children_infallible(&renamed, erase_generic_params);
+            }
+            crate::type_size::map_children_infallible(ty, erase_generic_params)
+        }
+        Type::Function { .. } => {
+            crate::type_size::map_children_infallible(ty, erase_generic_params)
+        }
         Type::InterfaceRef {
             mangled,
             package,
@@ -377,6 +363,18 @@ pub(super) fn erase_generic_params(ty: &Type) -> Type {
         | Type::NumberEnum { .. }
         | Type::StringEnum { .. } => ty.clone(),
     }
+}
+
+fn collect_generic_param_names(ty: &Type) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut pending = vec![ty];
+    while let Some(node) = pending.pop() {
+        if let Type::GenericParam { name, .. } = node {
+            names.insert(name.clone());
+        }
+        crate::type_size::for_each_child(node, |child| pending.push(child));
+    }
+    names
 }
 
 /// Erase a typed expression's own type *and* every type embedded in its kind.

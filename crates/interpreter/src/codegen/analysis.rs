@@ -422,8 +422,18 @@ impl CodegenAnalysis {
                 self.visit_type(&shape)?;
                 self.note_shape_member_names(&shape);
                 for carrier in &test.non_shape_carriers {
-                    if let crate::InterfaceCarrier::Function(ty) = carrier {
-                        self.visit_type(ty)?;
+                    match carrier {
+                        crate::InterfaceCarrier::Function(ty) => {
+                            self.visit_type(ty)?;
+                        }
+                        // Match-array carrier validation checks the match's own
+                        // `groups` record via `emit_index_conformance`, even when
+                        // the target interface declares no index signature.
+                        crate::InterfaceCarrier::RegExpMatch
+                        | crate::InterfaceCarrier::RegExpMatchArray => {
+                            self.note_record_helpers();
+                        }
+                        _ => {}
                     }
                 }
                 // The test walks a value's class chain to the `Map` and `Set`
@@ -1610,6 +1620,9 @@ impl CodegenAnalysis {
                         .map_err(crate::codegen::arena_failure)?;
                     self.note_shaped_property_access(receiver_ty, &name.name, AccessorKind::Get);
                     self.note_shaped_property_access(receiver_ty, &name.name, AccessorKind::Set);
+                    if crate::codegen::may_hold_builtin_value(receiver_ty) {
+                        self.note_record_helpers();
+                    }
                     if let Some(iface) = crate::codegen::host_property_iface(receiver_ty) {
                         self.dependency_usage
                             .note_member(crate::mangle::extend(&iface, &name.name));

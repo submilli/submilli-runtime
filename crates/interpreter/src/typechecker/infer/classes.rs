@@ -1860,11 +1860,17 @@ impl<'a> Inferer<'a> {
         );
         let (index, more_indexes) =
             crate::split_index_signatures(self.resolver().index_signatures(interface_ty));
+        let all_methods = members
+            .iter()
+            .filter(|(_, field)| field.method)
+            .map(|(name, _)| name.clone())
+            .chain(methods.keys().cloned())
+            .collect();
         Some(crate::InterfaceNarrowingTest {
             more_indexes,
             index,
             members,
-            methods: methods.keys().cloned().collect(),
+            methods: all_methods,
             call,
             shape_allowed: *dispatch == crate::Dispatch::VTable
                 || non_shape_carriers.contains(&crate::InterfaceCarrier::ObjectShape)
@@ -1940,6 +1946,21 @@ impl<'a> Inferer<'a> {
             &candidates,
             members,
         ));
+        if !carriers.contains(&crate::InterfaceCarrier::ArrayAny) {
+            if super::assignable(
+                &Type::prelude_interface("RegExpMatchArray".to_string(), Vec::new()),
+                target,
+                self.resolver(),
+            ) {
+                carriers.insert(crate::InterfaceCarrier::RegExpMatchArray);
+            } else if super::assignable(
+                &Type::prelude_interface("RegExpExecArray".to_string(), Vec::new()),
+                target,
+                self.resolver(),
+            ) {
+                carriers.insert(crate::InterfaceCarrier::RegExpMatch);
+            }
+        }
         carriers
     }
 

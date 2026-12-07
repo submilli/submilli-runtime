@@ -2213,26 +2213,27 @@ fn render_ts_declarations(
             let _ = writeln!(out, "{indent}export type {{ {target} as {name} }};\n");
             continue;
         }
+        let parent = match &sym.kind {
+            TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } => class_parent(extends),
+            _ => None,
+        };
         if pairs_constructors && defs.types.contains_key(&format!("{name}Constructor")) {
             render_ts_type_with_ctor(
                 out,
+                &defs.values,
                 &defs.types,
                 name,
                 indent,
                 export_prefix,
-                !defs.values.contains_key(name),
+                parent.as_deref(),
             );
         } else {
             if !matches!(sym.kind, TypeKind::Interface { .. }) {
                 push_doc(out, type_doc(&sym.kind), indent);
             }
-            let parent = match &sym.kind {
-                TypeKind::Class {
-                    extends: Some(extends),
-                    ..
-                } => class_parent(extends),
-                _ => None,
-            };
             let declared_name = prepared
                 .local_type_names
                 .get(name)
@@ -2699,7 +2700,15 @@ fn render_ts_type(
                     ts_type(&field.ty)
                 );
             }
-            render_class_accessors(out, fields, accessors, &inner, DocAudience::Author, ts_type);
+            render_class_accessors(
+                out,
+                fields,
+                accessors,
+                &inner,
+                DocAudience::Author,
+                AccessorVisibility::AllExported,
+                ts_type,
+            );
             // A private constructor still renders, so a TypeScript consumer can't
             // call an implicit public one, but as `protected`: a subclass in the
             // class's own module is legal here, and tsc rejects `extends` of a
@@ -2828,6 +2837,12 @@ fn render_class_static_accessors<'a>(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccessorVisibility {
+    AllExported,
+    PublicOnly,
+}
+
 /// Render a class's accessor properties for the public surface (docs / `.d.ts`).
 /// Public accessors can render as properties. Protected accessors retain their
 /// `get` and `set` declarations so TypeScript checks overrides in subclasses.
@@ -2837,6 +2852,7 @@ fn render_class_accessors(
     accessors: &[crate::AccessorSig],
     inner: &str,
     audience: DocAudience,
+    visibility_filter: AccessorVisibility,
     fmt_ty: impl Fn(&Type) -> String,
 ) {
     use crate::AccessorSig;
@@ -2853,6 +2869,9 @@ fn render_class_accessors(
         let visibility = fields
             .get(name)
             .map_or_else(Default::default, |field| field.visibility);
+        if visibility_filter == AccessorVisibility::PublicOnly && !visibility.is_public() {
+            continue;
+        }
         let Some(modifier) = exported_member_modifier(visibility) else {
             continue;
         };
@@ -2887,29 +2906,40 @@ fn render_class_accessors(
 
 fn render_ts_type_with_ctor(
     out: &mut String,
+    values: &BTreeMap<String, crate::ValueSymbol>,
     types: &BTreeMap<String, TypeSymbol>,
     name: &str,
     indent: &str,
     export_prefix: &str,
-    synthesize_binding: bool,
+    parent: Option<&str>,
 ) {
+    let ctor = format!("{name}Constructor");
+    let ctor_sym = types.get(&ctor);
+    let synthesize_binding = !values.contains_key(name);
     if let Some(sym) = types.get(name) {
         if !matches!(sym.kind, TypeKind::Interface { .. }) {
             push_doc(out, type_doc(&sym.kind), indent);
         }
-        render_ts_type(
-            out,
-            name,
-            name,
-            sym,
-            indent,
-            export_prefix,
-            None,
-            &types.keys().cloned().collect(),
-        );
+        let render_as_interface = matches!(sym.kind, TypeKind::Class { .. })
+            && ctor_sym.is_some_and(|ctor| {
+                synthesize_binding || value_typed_by_constructor(values, name, ctor)
+            });
+        if render_as_interface {
+            render_class_as_interface(out, name, sym, indent, export_prefix, parent);
+        } else {
+            render_ts_type(
+                out,
+                name,
+                name,
+                sym,
+                indent,
+                export_prefix,
+                parent,
+                &types.keys().cloned().collect(),
+            );
+        }
     }
-    let ctor = format!("{name}Constructor");
-    if let Some(sym) = types.get(&ctor) {
+    if let Some(sym) = ctor_sym {
         if !matches!(sym.kind, TypeKind::Interface { .. }) {
             push_doc(out, type_doc(&sym.kind), indent);
         }
@@ -2957,12 +2987,124 @@ fn render_ts_namespace(
         if !matches!(sym.kind, TypeKind::Interface { .. }) {
             push_doc(out, type_doc(&sym.kind), &inner);
         }
-        render_ts_type(out, tname, tname, sym, &inner, "", None, &occupied);
+        if class_paired_with_constructor_value(&ns.values, &ns.types, tname, sym) {
+            render_class_as_interface(out, tname, sym, &inner, "", None);
+        } else {
+            render_ts_type(out, tname, tname, sym, &inner, "", None, &occupied);
+        }
     }
     for (nname, sub) in &ns.namespaces {
         render_ts_namespace(out, nname, sub, &inner, "");
     }
     let _ = writeln!(out, "{indent}}}\n");
+}
+
+/// Render a `TypeKind::Class` as a TypeScript `interface` with only its public
+/// instance members (no constructors, statics, or non-public members).
+fn render_class_as_interface(
+    out: &mut String,
+    name: &str,
+    sym: &TypeSymbol,
+    indent: &str,
+    export_prefix: &str,
+    parent: Option<&str>,
+) {
+    let TypeKind::Class {
+        generics,
+        fields,
+        methods,
+        method_visibility,
+        accessors,
+        ..
+    } = &sym.kind
+    else {
+        return;
+    };
+    let inner = format!("{indent}  ");
+    let extends = parent.map(|parent| format!(" extends {parent}"));
+    let _ = writeln!(
+        out,
+        "{indent}{export_prefix}interface {name}{}{} {{",
+        ts_generics(generics),
+        extends.unwrap_or_default()
+    );
+    for (fname, field) in fields {
+        if !field.visibility.is_public() || field.private_name {
+            continue;
+        }
+        if accessors.iter().any(|a| a.name() == fname) {
+            continue;
+        }
+        push_doc(out, &field.doc, &inner);
+        let ro = if field.readonly { "readonly " } else { "" };
+        let opt = if field.optional { "?" } else { "" };
+        let fname = member_name(fname);
+        let _ = writeln!(out, "{inner}{ro}{fname}{opt}: {};", ts_type(&field.ty));
+    }
+    render_class_accessors(
+        out,
+        fields,
+        accessors,
+        &inner,
+        DocAudience::Author,
+        AccessorVisibility::PublicOnly,
+        ts_type,
+    );
+    for (mname, m) in methods {
+        let visibility = method_visibility.get(mname).copied().unwrap_or_default();
+        if !visibility.is_public() || m.private_name {
+            continue;
+        }
+        for m in m.signatures() {
+            push_doc(out, &m.doc, &inner);
+            let ret = ts_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+            let optional = if m.optional { "?" } else { "" };
+            let mname = method_name(mname);
+            let _ = writeln!(
+                out,
+                "{inner}{mname}{optional}{}({}): {ret};",
+                ts_generics(&m.generics),
+                ts_params_str(&m.params, m.doc.as_ref())
+            );
+        }
+    }
+    let _ = writeln!(out, "{indent}}}\n");
+}
+
+/// Whether `sym` is a class paired with a value of the same name typed by its
+/// `{name}Constructor` interface. In TypeScript, declaring both `const X` and
+/// `class X` is a duplicate identifier; rendering the class as an `interface`
+/// keeps its public instance type alongside the constructor binding.
+fn class_paired_with_constructor_value(
+    values: &BTreeMap<String, crate::ValueSymbol>,
+    types: &BTreeMap<String, TypeSymbol>,
+    name: &str,
+    sym: &TypeSymbol,
+) -> bool {
+    matches!(sym.kind, TypeKind::Class { .. })
+        && types
+            .get(&format!("{name}Constructor"))
+            .is_some_and(|ctor| value_typed_by_constructor(values, name, ctor))
+}
+
+/// Whether `values[name]` is a `const`/`let` binding typed by `ctor`'s
+/// constructor interface (e.g. `const RegExp: RegExpConstructor`).
+fn value_typed_by_constructor(
+    values: &BTreeMap<String, crate::ValueSymbol>,
+    name: &str,
+    ctor: &TypeSymbol,
+) -> bool {
+    matches!(ctor.kind, TypeKind::Interface { .. })
+        && values.get(name).is_some_and(|value| {
+            let ty = match &value.kind {
+                ValueKind::Const { ty, .. } | ValueKind::Let { ty, .. } => ty,
+                ValueKind::Function { .. } => return false,
+            };
+            matches!(
+                ty.peel(),
+                Type::InterfaceRef { mangled, .. } if mangled == &ctor.mangled_name
+            )
+        })
 }
 
 fn ts_callable_property_type(method: &crate::MethodSig, value: &Type) -> String {
@@ -3179,10 +3321,13 @@ fn ts_type(ty: &Type) -> String {
             }
             format!("[{}]", rendered.join(", "))
         }
-        Type::Readonly(inner) if matches!(inner.as_ref(), Type::InterfaceRef { .. }) => {
+        Type::Readonly(inner) if is_named_readonly_collection(inner) => {
             format!("Readonly{}", ts_type(inner))
         }
-        Type::Readonly(inner) => format!("readonly {}", ts_type(inner)),
+        Type::Readonly(inner) if matches!(inner.as_ref(), Type::Array(_) | Type::Tuple(_)) => {
+            format!("readonly {}", ts_type(inner))
+        }
+        Type::Readonly(inner) => format!("Readonly<{}>", ts_type(inner)),
         Type::Error => "never".to_string(),
         Type::Never => "never".to_string(),
         Type::TypeVar(name) | Type::GenericParam { name, .. } => name.clone(),
@@ -3221,12 +3366,23 @@ fn ts_named_type(name: &str, args: &[Type]) -> String {
     format!("{name}<{args}>")
 }
 
+fn is_named_readonly_collection(inner: &Type) -> bool {
+    match inner {
+        Type::InterfaceRef { mangled, name, .. } | Type::ClassRef { mangled, name, .. } => {
+            matches!(name.as_str(), "Map" | "Set" | "Array")
+                && mangled == &crate::mangle::prelude(name)
+        }
+        _ => false,
+    }
+}
+
 fn ts_type_array_element(ty: &Type) -> String {
     match ty {
-        Type::Readonly(inner) if matches!(inner.as_ref(), Type::InterfaceRef { .. }) => ts_type(ty),
+        Type::Readonly(inner) if matches!(inner.as_ref(), Type::Array(_) | Type::Tuple(_)) => {
+            format!("({})", ts_type(ty))
+        }
         Type::Function { .. }
         | Type::Union(_)
-        | Type::Readonly(_)
         | Type::KeyOf(_)
         | Type::Conditional { .. }
         | Type::Intersection(_) => {
@@ -3542,6 +3698,7 @@ fn render_type_for(
                 accessors,
                 &inner,
                 audience,
+                AccessorVisibility::AllExported,
                 ToString::to_string,
             );
             if let Some(modifier) = exported_member_modifier(*constructor_visibility) {
@@ -8897,6 +9054,313 @@ mod tests {
         assert!(
             sa_dts.contains("  export type { default_1 as default };\n"),
             "{sa_dts}"
+        );
+    }
+
+    #[test]
+    fn lib_submilli_d_ts_has_no_class_const_name_collisions() {
+        let lib = render_lib_submilli_d_ts();
+        // Top-level constructor-paired classes render as interfaces alongside
+        // their `const` bindings, while standalone classes remain classes.
+        for name in ["RegExp", "TextEncoder", "TextDecoder"] {
+            assert!(
+                lib.contains(&format!("declare interface {name} {{\n")),
+                "expected `{name}` to render as an interface:\n{lib}"
+            );
+            assert!(
+                lib.contains(&format!("declare const {name}: {name}Constructor;")),
+                "expected `declare const {name}: {name}Constructor;`:\n{lib}"
+            );
+            assert!(
+                !lib.contains(&format!("declare class {name}")),
+                "unexpected `declare class {name}` colliding with `const {name}`:\n{lib}"
+            );
+        }
+        for name in ["Error", "Map<K, V>", "Set<T>"] {
+            assert!(
+                lib.contains(&format!("declare class {name} {{\n")),
+                "expected `{name}` to remain a class:\n{lib}"
+            );
+        }
+        // Temporal namespace classes paired with `const X: Temporal.XConstructor`
+        // likewise render as interfaces.
+        for name in [
+            "Duration",
+            "Instant",
+            "PlainDate",
+            "PlainDateTime",
+            "PlainMonthDay",
+            "PlainTime",
+            "PlainYearMonth",
+            "ZonedDateTime",
+        ] {
+            assert!(
+                lib.contains(&format!("  interface {name} {{\n")),
+                "expected `Temporal.{name}` to render as an interface"
+            );
+            assert!(
+                lib.contains(&format!("  const {name}: Temporal.{name}Constructor;")),
+                "expected `Temporal.{name}` const binding"
+            );
+            assert!(
+                !lib.contains(&format!("  class {name} {{")),
+                "unexpected `class {name}` colliding with `const {name}` in Temporal"
+            );
+        }
+
+        // General invariant: no scope in lib.submilli.d.ts or stdlib.d.ts
+        // declares both a `class X` and a `const`/`let X`.
+        assert_no_class_value_collisions(&lib);
+        assert_no_class_value_collisions(&render_stdlib_d_ts());
+    }
+
+    fn assert_no_class_value_collisions(rendered: &str) {
+        let mut scope_depth = 0usize;
+        let mut classes_by_scope: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        let mut values_by_scope: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        for line in rendered.lines() {
+            let trimmed = line.trim();
+            let rest = trimmed.strip_prefix("declare ").unwrap_or(trimmed);
+            let rest = rest.strip_prefix("export ").unwrap_or(rest);
+            if let Some(after) = rest.strip_prefix("class ")
+                && let Some(ident) = after
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                && !ident.is_empty()
+            {
+                classes_by_scope
+                    .entry(scope_depth)
+                    .or_default()
+                    .insert(ident.to_string());
+            } else if let Some(after) = rest
+                .strip_prefix("const ")
+                .or_else(|| rest.strip_prefix("let "))
+                && let Some(ident) = after
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                && !ident.is_empty()
+            {
+                values_by_scope
+                    .entry(scope_depth)
+                    .or_default()
+                    .insert(ident.to_string());
+            }
+            if trimmed.ends_with('{') {
+                scope_depth += 1;
+            } else if trimmed == "}" {
+                classes_by_scope.remove(&scope_depth);
+                values_by_scope.remove(&scope_depth);
+                scope_depth = scope_depth.saturating_sub(1);
+            }
+            if let (Some(classes), Some(values)) = (
+                classes_by_scope.get(&scope_depth),
+                values_by_scope.get(&scope_depth),
+            ) {
+                let collisions: Vec<_> = classes.intersection(values).collect();
+                assert!(
+                    collisions.is_empty(),
+                    "class/value name collisions at depth {scope_depth}: {collisions:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn paired_class_renders_public_instance_members_as_interface() {
+        let field = |ty: Type, visibility: crate::Visibility| crate::FieldSig {
+            ty,
+            visibility,
+            readonly: false,
+            optional: false,
+            method: false,
+            over_prototype: false,
+            abstract_property: false,
+            doc: None,
+            private_name: false,
+        };
+        let void_method = || {
+            crate::MethodSig::from_function_type(
+                &Type::Function {
+                    generics: Default::default(),
+                    params: Vec::new(),
+                    ret: Box::new(Type::Void),
+                    predicate: None,
+                    has_rest: false,
+                    optional: 0,
+                },
+                false,
+            )
+            .expect("function type builds MethodSig")
+        };
+
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "pubField".into(),
+            field(Type::Number, crate::Visibility::Public),
+        );
+        fields.insert(
+            "protField".into(),
+            field(Type::String, crate::Visibility::Protected),
+        );
+        fields.insert(
+            "privField".into(),
+            field(Type::Boolean, crate::Visibility::Private),
+        );
+        fields.insert(
+            "pubAcc".into(),
+            field(Type::String, crate::Visibility::Public),
+        );
+        fields.insert(
+            "protAcc".into(),
+            field(Type::Number, crate::Visibility::Protected),
+        );
+
+        let mut methods = BTreeMap::new();
+        methods.insert("pubMethod".into(), void_method());
+        methods.insert("protMethod".into(), void_method());
+        let mut method_visibility = BTreeMap::new();
+        method_visibility.insert("protMethod".into(), crate::Visibility::Protected);
+
+        let accessors = vec![
+            crate::AccessorSig::Getter {
+                name: "pubAcc".into(),
+                ret_ty: Type::String,
+                private_name: false,
+                abstract_member: false,
+            },
+            crate::AccessorSig::Getter {
+                name: "protAcc".into(),
+                ret_ty: Type::Number,
+                private_name: false,
+                abstract_member: false,
+            },
+        ];
+
+        let sym = TypeSymbol {
+            name: "Sample".into(),
+            mangled_name: crate::mangle::prelude("Sample"),
+            declaration_span: crate::Span::at(crate::FileId(0)),
+            type_only: false,
+            kind: TypeKind::Class {
+                generics: Default::default(),
+                extends: None,
+                implements: Vec::new(),
+                fields,
+                narrowing_checks: BTreeMap::new(),
+                methods,
+                method_visibility,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
+                accessors,
+                constructor: Vec::new(),
+                constructor_visibility: crate::Visibility::Public,
+                doc: None,
+            },
+        };
+
+        let mut out = String::new();
+        render_class_as_interface(&mut out, "Sample", &sym, "", "declare ", Some("Base"));
+        assert!(
+            out.contains("declare interface Sample extends Base {"),
+            "{out}"
+        );
+        assert!(out.contains("  pubField: number;"), "{out}");
+        assert!(out.contains("  readonly pubAcc: string;"), "{out}");
+        assert!(out.contains("  pubMethod(): void;"), "{out}");
+        assert!(!out.contains("protField"), "{out}");
+        assert!(!out.contains("privField"), "{out}");
+        assert!(!out.contains("protAcc"), "{out}");
+        assert!(!out.contains("protMethod"), "{out}");
+        assert!(!out.contains("constructor("), "{out}");
+    }
+
+    #[test]
+    fn lib_submilli_d_ts_renders_readonly_types_without_invalid_modifiers() {
+        let lib = render_lib_submilli_d_ts();
+        assert!(
+            lib.contains("difference<U>(other: ReadonlySet<U>): Set<T>;"),
+            "expected ReadonlySet<U> in Set methods"
+        );
+        assert!(
+            !lib.contains("readonly Set<"),
+            "unexpected `readonly Set<` modifier in lib.submilli.d.ts"
+        );
+        assert!(
+            !lib.contains("readonly Map<"),
+            "unexpected `readonly Map<` modifier in lib.submilli.d.ts"
+        );
+
+        let ro_set = Type::Readonly(Box::new(Type::prelude_class("Set", vec![Type::String])));
+        let ro_map = Type::Readonly(Box::new(Type::prelude_class(
+            "Map",
+            vec![Type::String, Type::Number],
+        )));
+        let ro_prelude_arr = Type::Readonly(Box::new(Type::prelude_interface(
+            "Array",
+            vec![Type::String],
+        )));
+        let ro_user_set = Type::Readonly(Box::new(Type::ClassRef {
+            package: crate::Package("main".into()),
+            name: "Set".into(),
+            mangled: crate::mangle::package_symbol("main", "Set"),
+            args: Vec::new(),
+        }));
+        let ro_arr = Type::Readonly(Box::new(Type::Array(Box::new(Type::String))));
+        let ro_obj = Type::Readonly(Box::new(Type::Object {
+            fields: BTreeMap::from([("x".into(), crate::ObjectField::required(Type::Number))]),
+            index: None,
+            more_indexes: Vec::new(),
+        }));
+        let ro_tuple = Type::Readonly(Box::new(Type::Tuple(crate::TupleType {
+            elements: vec![Type::Number, Type::String],
+            optional: 0,
+            variadic: None,
+        })));
+        let ro_iface = Type::Readonly(Box::new(Type::InterfaceRef {
+            package: crate::Package("main".into()),
+            name: "Item".into(),
+            mangled: crate::mangle::package_symbol("main", "Item"),
+            args: Vec::new(),
+        }));
+        let ro_alias = Type::Readonly(Box::new(Type::Alias {
+            package: crate::Package("main".into()),
+            name: "Pair".into(),
+            mangled: crate::mangle::package_symbol("main", "Pair"),
+            args: Vec::new(),
+            ty: Box::new(Type::Number),
+        }));
+        let ro_union = Type::Readonly(Box::new(Type::Union(vec![Type::Number, Type::String])));
+        assert_eq!(ts_type(&ro_set), "ReadonlySet<string>");
+        assert_eq!(ts_type(&ro_map), "ReadonlyMap<string, number>");
+        assert_eq!(ts_type(&ro_prelude_arr), "ReadonlyArray<string>");
+        assert_eq!(ts_type(&ro_user_set), "Readonly<Set>");
+        assert_eq!(ts_type(&ro_arr), "readonly string[]");
+        assert_eq!(ts_type(&ro_obj), "Readonly<{ x: number }>");
+        assert_eq!(ts_type(&ro_tuple), "readonly [number, string]");
+        assert_eq!(ts_type(&ro_iface), "Readonly<Item>");
+        assert_eq!(ts_type(&ro_alias), "Readonly<Pair>");
+        assert_eq!(ts_type(&ro_union), "Readonly<number | string>");
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_set))),
+            "ReadonlySet<string>[]"
+        );
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_arr))),
+            "(readonly string[])[]"
+        );
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_tuple))),
+            "(readonly [number, string])[]"
+        );
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_obj))),
+            "Readonly<{ x: number }>[]"
+        );
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_iface))),
+            "Readonly<Item>[]"
         );
     }
 }
