@@ -300,9 +300,46 @@ impl<'a> Builder<'a> {
         exported_functions: &BTreeSet<MangledName>,
         public_statics: &BTreeSet<MangledName>,
     ) -> Result<(), CompilerFailure> {
+        let declared_static_accessors: BTreeMap<&MangledName, AuthorityCallableKind> = self
+            .declaration
+            .runtime_types
+            .values()
+            .chain(self.declaration.types.values())
+            .flat_map(|symbol| match &symbol.kind {
+                TypeKind::Class {
+                    static_accessors, ..
+                } => static_accessors.as_slice(),
+                _ => &[],
+            })
+            .map(|sa| {
+                let kind = match sa.accessor {
+                    crate::AccessorSig::Getter { .. } => AuthorityCallableKind::Getter,
+                    crate::AccessorSig::Setter { .. } => AuthorityCallableKind::Setter,
+                };
+                (&sa.function, kind)
+            })
+            .collect();
+        let local_static_methods: BTreeSet<MangledName> = self
+            .local_class_declarations
+            .values()
+            .flat_map(|class| {
+                class
+                    .static_methods
+                    .keys()
+                    .map(|name| crate::mangle::static_member(&class.mangled_name, name))
+            })
+            .collect();
         for function in &self.ta.functions {
-            let kind = if function.mangled_name.as_str().contains("#static#") {
+            let kind = if let Some(&kind) = declared_static_accessors.get(&function.mangled_name) {
+                kind
+            } else if local_static_methods.contains(&function.mangled_name) {
                 AuthorityCallableKind::StaticMethod
+            } else if let Some((_, rest)) = function.mangled_name.as_str().rsplit_once("#static#") {
+                match parse_static_accessor_suffix(rest) {
+                    Some((_, false)) => AuthorityCallableKind::Getter,
+                    Some((_, true)) => AuthorityCallableKind::Setter,
+                    None => AuthorityCallableKind::StaticMethod,
+                }
             } else {
                 AuthorityCallableKind::Function
             };
@@ -601,6 +638,8 @@ impl<'a> Builder<'a> {
             };
             self.expose_local_instance_function_fields(exported, class, None)?;
             self.expose_static_function_fields(exported, class.name.span)?;
+            let (own_statics, own_static_accessors) =
+                own_static_members(self.ta, self.declaration, class);
             let mut seen = InheritedNames {
                 methods: class
                     .methods
@@ -617,7 +656,8 @@ impl<'a> Builder<'a> {
                         )
                     })
                     .collect(),
-                statics: own_static_names(self.ta, exported),
+                statics: own_statics,
+                static_accessors: own_static_accessors,
                 fields: class
                     .fields
                     .iter()
@@ -631,10 +671,13 @@ impl<'a> Builder<'a> {
                 };
                 if let Some(parent_class) = self.local_class_declarations.get(&parent_name).copied()
                 {
+                    let parent_static_accessors =
+                        local_parent_static_accessors(self.ta, self.declaration, parent_class);
                     let static_count = parent_class
                         .static_methods
                         .len()
-                        .saturating_add(parent_class.static_fields.len());
+                        .saturating_add(parent_class.static_fields.len())
+                        .saturating_add(parent_static_accessors.len());
                     inheritance_work = checked_authority_budget(
                         inheritance_work,
                         parent_class
@@ -666,8 +709,9 @@ impl<'a> Builder<'a> {
                         exported,
                         parent_class,
                         &parent_name,
+                        &parent_static_accessors,
                         class.name.span,
-                        &mut seen.statics,
+                        &mut seen,
                     )?;
                     parent = parent_class.parent().cloned();
                     continue;
@@ -788,13 +832,26 @@ impl<'a> Builder<'a> {
         exported: &MangledName,
         class: &crate::TypedClassDecl,
         owner: &MangledName,
+        static_accessors: &[LocalStaticAccessor],
         span: Span,
-        seen: &mut BTreeSet<String>,
+        seen: &mut InheritedNames,
     ) -> Result<(), CompilerFailure> {
         for (name, visibility) in &class.static_methods {
             if *visibility != Visibility::Private
-                && seen.insert(name.clone())
+                && !seen.has_static_accessor(name)
+                && seen.statics.insert(name.clone())
                 && let Some(target) = self.named.get(&crate::mangle::static_member(owner, name))
+            {
+                self.nodes[*target].callable.exposure = AuthorityExposure::Public;
+            }
+        }
+        for accessor in static_accessors {
+            if accessor.is_public
+                && !seen.statics.contains(&accessor.name)
+                && seen
+                    .static_accessors
+                    .insert((accessor.name.clone(), accessor.is_setter))
+                && let Some(target) = self.named.get(&accessor.function)
             {
                 self.nodes[*target].callable.exposure = AuthorityExposure::Public;
             }
@@ -803,14 +860,15 @@ impl<'a> Builder<'a> {
             .static_fields
             .iter()
             .filter(|(name, field)| {
-                !seen.contains(*name)
+                !seen.statics.contains(*name)
+                    && !seen.has_static_accessor(name)
                     && field.visibility != Visibility::Private
                     && may_be_callable(&field.ty, &self.callable_interfaces)
             })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
         for name in function_fields {
-            seen.insert(name.clone());
+            seen.statics.insert(name.clone());
             if let Some(target) = self.static_function_target(owner, &name) {
                 self.nodes[target].callable.exposure = AuthorityExposure::Public;
             } else {
@@ -938,7 +996,7 @@ impl<'a> Builder<'a> {
             }
         }
         for name in &surface.statics {
-            if seen.statics.insert(name.clone()) {
+            if !seen.has_static_accessor(name) && seen.statics.insert(name.clone()) {
                 self.push_external_inherited_surface(
                     exported,
                     owner,
@@ -948,8 +1006,41 @@ impl<'a> Builder<'a> {
                 )?;
             }
         }
+        for accessor in &surface.static_accessors {
+            if !seen.statics.contains(&accessor.name)
+                && seen
+                    .static_accessors
+                    .insert((accessor.name.clone(), accessor.is_setter))
+            {
+                let kind = if accessor.is_setter {
+                    AuthorityCallableKind::Setter
+                } else {
+                    AuthorityCallableKind::Getter
+                };
+                let index = self.push_node(
+                    format!(
+                        "inherited-static:{exported}:{owner}:{kind:?}:{}",
+                        accessor.name
+                    ),
+                    kind,
+                    format!("{exported}.{}", accessor.name),
+                    span,
+                    AuthorityExposure::Public,
+                    Vec::new(),
+                    Vec::new(),
+                )?;
+                if let Some(callee) = self.capability_functions.get(&accessor.function).copied() {
+                    self.record_external_inherited_callee_capabilities(index, callee, span)?;
+                }
+                self.add_unresolved(
+                    index,
+                    span,
+                    "external inherited member body is not locally analyzable",
+                )?;
+            }
+        }
         for name in &surface.static_function_fields {
-            if seen.statics.insert(name.clone()) {
+            if !seen.has_static_accessor(name) && seen.statics.insert(name.clone()) {
                 self.push_external_inherited_surface(
                     exported,
                     owner,
@@ -1007,43 +1098,53 @@ impl<'a> Builder<'a> {
             _ => None,
         };
         if let Some(callee) = callee {
-            checked_authority_budget(
-                self.direct_effect_count,
-                callee.capabilities.len().saturating_add(1),
-                self.limits.route_effects,
-                span,
-                "direct effect",
-            )?;
-            let mut effects = Vec::with_capacity(callee.capabilities.len());
-            for capability in callee.capabilities {
-                let derived =
-                    crate::derive_call_site_capability(capability, callee.params, self.ta, &[])
-                        .map_err(|error| {
-                            error.fatal.unwrap_or_else(|| {
-                        crate::typechecker::invariant_failure(
-                            "inherited capability derivation failed without a typed failure",
-                        )
-                    })
-                        })?;
-                let unresolved = capability.bindings.iter().any(|binding| {
-                    matches!(
-                        binding.kind,
-                        crate::DocCapabilityBindingKind::Parameter { .. }
-                    )
-                });
-                effects.push(AuthorityEffect {
-                    capability: Some(derived.capability),
-                    sink: source_span(self.sources, span)?,
-                    known_bindings: derived.known_bindings,
-                    unresolved,
-                    reason: unresolved.then(|| {
-                        "some inherited capability bindings depend on caller arguments".to_string()
-                    }),
-                });
-            }
-            for effect in effects {
-                self.push_effect(index, effect, span)?;
-            }
+            self.record_external_inherited_callee_capabilities(index, callee, span)?;
+        }
+        Ok(())
+    }
+
+    fn record_external_inherited_callee_capabilities(
+        &mut self,
+        index: usize,
+        callee: CapabilityCallee<'a>,
+        span: Span,
+    ) -> Result<(), CompilerFailure> {
+        checked_authority_budget(
+            self.direct_effect_count,
+            callee.capabilities.len().saturating_add(1),
+            self.limits.route_effects,
+            span,
+            "direct effect",
+        )?;
+        let mut effects = Vec::with_capacity(callee.capabilities.len());
+        for capability in callee.capabilities {
+            let derived =
+                crate::derive_call_site_capability(capability, callee.params, self.ta, &[])
+                    .map_err(|error| {
+                        error.fatal.unwrap_or_else(|| {
+                            crate::typechecker::invariant_failure(
+                                "inherited capability derivation failed without a typed failure",
+                            )
+                        })
+                    })?;
+            let unresolved = capability.bindings.iter().any(|binding| {
+                matches!(
+                    binding.kind,
+                    crate::DocCapabilityBindingKind::Parameter { .. }
+                )
+            });
+            effects.push(AuthorityEffect {
+                capability: Some(derived.capability),
+                sink: source_span(self.sources, span)?,
+                known_bindings: derived.known_bindings,
+                unresolved,
+                reason: unresolved.then(|| {
+                    "some inherited capability bindings depend on caller arguments".to_string()
+                }),
+            });
+        }
+        for effect in effects {
+            self.push_effect(index, effect, span)?;
         }
         Ok(())
     }
@@ -1489,6 +1590,26 @@ impl<'a> Builder<'a> {
                         mangled,
                         CapabilityCallee {
                             params: &method.params,
+                            capabilities: &doc.capabilities,
+                        },
+                    );
+                }
+            }
+            for accessor in class.static_accessors {
+                self.known_functions.insert(accessor.function.clone());
+                if let Some(doc) = accessor
+                    .doc
+                    .as_ref()
+                    .filter(|doc| !doc.capabilities.is_empty())
+                {
+                    let params: &[Param] = match &accessor.accessor {
+                        crate::AccessorSig::Getter { .. } => &[],
+                        crate::AccessorSig::Setter { param, .. } => std::slice::from_ref(param),
+                    };
+                    self.capability_functions.insert(
+                        accessor.function.clone(),
+                        CapabilityCallee {
+                            params,
                             capabilities: &doc.capabilities,
                         },
                     );
@@ -2273,6 +2394,7 @@ fn public_static_functions(
             let TypeKind::Class {
                 statics,
                 static_visibility,
+                static_accessors,
                 ..
             } = &symbol.kind
             else {
@@ -2282,18 +2404,127 @@ fn public_static_functions(
                 .keys()
                 .filter(|name| static_visibility.get(*name) != Some(&Visibility::Private))
                 .map(|name| crate::mangle::static_member(&symbol.mangled_name, name))
+                .chain(
+                    static_accessors
+                        .iter()
+                        .filter(|sa| {
+                            !sa.accessor.private_name() && sa.visibility != Visibility::Private
+                        })
+                        .map(|sa| sa.function.clone()),
+                )
                 .collect()
         })
         .collect()
 }
 
-fn own_static_names(ta: &TypedAst, class: &MangledName) -> BTreeSet<String> {
-    let prefix = format!("{class}#static#");
+struct LocalStaticAccessor {
+    name: String,
+    is_setter: bool,
+    function: MangledName,
+    is_public: bool,
+}
+
+struct ExternalStaticAccessor {
+    name: String,
+    is_setter: bool,
+    function: MangledName,
+}
+
+fn parse_static_accessor_suffix(rest: &str) -> Option<(&str, bool)> {
+    if let Some(prop) = rest.strip_suffix("#<get>") {
+        Some((prop, false))
+    } else {
+        rest.strip_suffix("#<set>").map(|prop| (prop, true))
+    }
+}
+
+fn declared_static_accessors<'a>(
+    declaration: &'a PackageDeclaration,
+    class: &MangledName,
+) -> &'a [crate::StaticAccessorSig] {
+    match source_type_symbol(declaration, class).map(|symbol| &symbol.kind) {
+        Some(TypeKind::Class {
+            static_accessors, ..
+        }) => static_accessors.as_slice(),
+        _ => &[],
+    }
+}
+
+fn own_static_members(
+    ta: &TypedAst,
+    declaration: &PackageDeclaration,
+    class: &crate::TypedClassDecl,
+) -> (BTreeSet<String>, BTreeSet<(String, bool)>) {
+    let declared = declared_static_accessors(declaration, &class.mangled_name);
+    let declared_fns: BTreeSet<&MangledName> = declared.iter().map(|sa| &sa.function).collect();
+    let mut static_accessors: BTreeSet<(String, bool)> = declared
+        .iter()
+        .filter(|sa| !sa.accessor.private_name())
+        .map(|sa| {
+            (
+                sa.accessor.name().to_string(),
+                matches!(sa.accessor, crate::AccessorSig::Setter { .. }),
+            )
+        })
+        .collect();
+    let mut statics = BTreeSet::new();
+    let prefix = format!("{}#static#", class.mangled_name);
+    for function in &ta.functions {
+        if declared_fns.contains(&function.mangled_name) {
+            continue;
+        }
+        let Some(rest) = function.mangled_name.as_str().strip_prefix(&prefix) else {
+            continue;
+        };
+        if class.static_methods.contains_key(rest) {
+            statics.insert(rest.to_string());
+        } else if let Some((prop, is_setter)) = parse_static_accessor_suffix(rest) {
+            static_accessors.insert((prop.to_string(), is_setter));
+        } else {
+            statics.insert(rest.to_string());
+        }
+    }
+    for global in &ta.globals {
+        if let Some(rest) = global.mangled_name.as_str().strip_prefix(&prefix) {
+            statics.insert(rest.to_string());
+        }
+    }
+    (statics, static_accessors)
+}
+
+fn local_parent_static_accessors(
+    ta: &TypedAst,
+    declaration: &PackageDeclaration,
+    class: &crate::TypedClassDecl,
+) -> Vec<LocalStaticAccessor> {
+    let declared = declared_static_accessors(declaration, &class.mangled_name);
+    if !declared.is_empty() {
+        return declared
+            .iter()
+            .map(|sa| LocalStaticAccessor {
+                name: sa.accessor.name().to_string(),
+                is_setter: matches!(sa.accessor, crate::AccessorSig::Setter { .. }),
+                function: sa.function.clone(),
+                is_public: !sa.accessor.private_name() && sa.visibility != Visibility::Private,
+            })
+            .collect();
+    }
+    let prefix = format!("{}#static#", class.mangled_name);
     ta.functions
         .iter()
-        .map(|function| &function.mangled_name)
-        .chain(ta.globals.iter().map(|global| &global.mangled_name))
-        .filter_map(|mangled| mangled.as_str().strip_prefix(&prefix).map(str::to_string))
+        .filter_map(|function| {
+            let rest = function.mangled_name.as_str().strip_prefix(&prefix)?;
+            if class.static_methods.contains_key(rest) {
+                return None;
+            }
+            let (prop, is_setter) = parse_static_accessor_suffix(rest)?;
+            Some(LocalStaticAccessor {
+                name: prop.to_string(),
+                is_setter,
+                function: function.mangled_name.clone(),
+                is_public: !prop.starts_with('#'),
+            })
+        })
         .collect()
 }
 
@@ -2324,6 +2555,7 @@ struct PackageClass<'a> {
     name: MangledName,
     methods: &'a BTreeMap<String, crate::MethodSig>,
     statics: &'a BTreeMap<String, crate::MethodSig>,
+    static_accessors: &'a [crate::StaticAccessorSig],
     parent: Option<MangledName>,
 }
 
@@ -2332,6 +2564,7 @@ struct ExternalClassSurface {
     accessors: Vec<(String, bool)>,
     function_fields: Vec<String>,
     statics: Vec<String>,
+    static_accessors: Vec<ExternalStaticAccessor>,
     static_function_fields: Vec<String>,
     parent: Option<MangledName>,
 }
@@ -2343,6 +2576,7 @@ impl ExternalClassSurface {
             .saturating_add(self.accessors.len())
             .saturating_add(self.function_fields.len())
             .saturating_add(self.statics.len())
+            .saturating_add(self.static_accessors.len())
             .saturating_add(self.static_function_fields.len())
     }
 }
@@ -2351,7 +2585,14 @@ struct InheritedNames {
     methods: BTreeSet<String>,
     accessors: BTreeSet<(String, bool)>,
     statics: BTreeSet<String>,
+    static_accessors: BTreeSet<(String, bool)>,
     fields: BTreeSet<String>,
+}
+
+impl InheritedNames {
+    fn has_static_accessor(&self, name: &str) -> bool {
+        self.static_accessors.iter().any(|(prop, _)| prop == name)
+    }
 }
 
 fn external_class_surface(
@@ -2366,6 +2607,7 @@ fn external_class_surface(
         statics,
         static_visibility,
         static_fields,
+        static_accessors,
         extends,
         ..
     } = &symbol.kind
@@ -2404,6 +2646,15 @@ fn external_class_surface(
             .filter(|name| static_visibility.get(*name) != Some(&Visibility::Private))
             .cloned()
             .collect(),
+        static_accessors: static_accessors
+            .iter()
+            .filter(|sa| !sa.accessor.private_name() && sa.visibility != Visibility::Private)
+            .map(|sa| ExternalStaticAccessor {
+                name: sa.accessor.name().to_string(),
+                is_setter: matches!(sa.accessor, crate::AccessorSig::Setter { .. }),
+                function: sa.function.clone(),
+            })
+            .collect(),
         static_function_fields: static_fields
             .iter()
             .filter(|(_, field)| {
@@ -2425,6 +2676,7 @@ fn package_classes(declaration: &PackageDeclaration) -> Vec<PackageClass<'_>> {
             if let TypeKind::Class {
                 methods,
                 statics,
+                static_accessors,
                 extends,
                 ..
             } = &symbol.kind
@@ -2433,6 +2685,7 @@ fn package_classes(declaration: &PackageDeclaration) -> Vec<PackageClass<'_>> {
                     name: symbol.mangled_name.clone(),
                     methods,
                     statics,
+                    static_accessors,
                     parent: extends.as_ref().map(|parent| parent.parent.clone()),
                 })
             } else {
@@ -3417,5 +3670,376 @@ export function unchecked(): void { get("https://example.com"); }
                         == Some("public function field may be reassigned")
                 })
         }));
+    }
+
+    #[test]
+    fn static_accessors_exposure_inheritance_and_shadowing() {
+        struct StaticAccessorAuthFrontEnd;
+        impl crate::FrontEnd for StaticAccessorAuthFrontEnd {
+            fn parse_script(
+                &self,
+                source: String,
+                file: crate::FileId,
+            ) -> Box<dyn crate::ParsedScript> {
+                crate::EngineFrontEnd.parse_script(source, file)
+            }
+
+            fn check_package(
+                &self,
+                request: &crate::PackageRequest<'_>,
+            ) -> Result<crate::CheckedPackage, crate::CompileError> {
+                let mut checked = crate::EngineFrontEnd.check_package(request)?;
+                for function in &mut checked.typed_ast.functions {
+                    if let Some((prefix, prop)) = function
+                        .mangled_name
+                        .as_str()
+                        .rsplit_once("#static#sa_get_")
+                        && let Some((pkg, class)) = prefix.split_once('#')
+                    {
+                        function.mangled_name = crate::mangle::package_symbol(
+                            pkg,
+                            &format!("{class}#static#{prop}#<get>"),
+                        );
+                    }
+                }
+                for export in &mut checked.typed_ast.exports {
+                    if let Some((prefix, prop)) =
+                        export.target.as_str().rsplit_once("#static#sa_get_")
+                        && let Some((pkg, class)) = prefix.split_once('#')
+                    {
+                        let renamed = crate::mangle::package_symbol(
+                            pkg,
+                            &format!("{class}#static#{prop}#<get>"),
+                        );
+                        export.target = renamed.clone();
+                        export.public_name = renamed;
+                    }
+                }
+                for symbol in checked.declaration.types.values_mut() {
+                    let TypeKind::Class {
+                        statics,
+                        static_visibility,
+                        static_accessors,
+                        ..
+                    } = &mut symbol.kind
+                    else {
+                        continue;
+                    };
+                    if let Some(sig) = statics.remove("sa_get_token") {
+                        static_visibility.remove("sa_get_token");
+                        static_accessors.push(crate::StaticAccessorSig {
+                            accessor: crate::AccessorSig::Getter {
+                                name: "token".into(),
+                                ret_ty: sig.ret,
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: crate::mangle::extend(
+                                &symbol.mangled_name,
+                                "static#token#<get>",
+                            ),
+                            visibility: Visibility::Public,
+                            doc: sig.doc,
+                        });
+                    }
+                }
+                Ok(checked)
+            }
+        }
+
+        let mut ext_dep = PackageDeclaration::with_package("@test/ext");
+        let base_mangled = crate::mangle::package_symbol("@test/ext", "ExtBase");
+        let mid_mangled = crate::mangle::package_symbol("@test/ext", "ExtMid");
+        let span = Span::at(crate::FileId(0));
+        ext_dep.types.insert(
+            "ExtBase".into(),
+            crate::TypeSymbol {
+                name: "ExtBase".into(),
+                mangled_name: base_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::from([(
+                        "shadowedMethod".into(),
+                        crate::MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: Default::default(),
+                            params: Vec::new(),
+                            ret: Type::Void,
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: crate::doc_comment::doc(
+                                crate::FileId(0),
+                                "/** @capability ext.shadowed */",
+                            ),
+                        },
+                    )]),
+                    static_visibility: BTreeMap::from([(
+                        "shadowedMethod".into(),
+                        Visibility::Public,
+                    )]),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: vec![
+                        crate::StaticAccessorSig {
+                            accessor: crate::AccessorSig::Getter {
+                                name: "token".into(),
+                                ret_ty: Type::String,
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: crate::mangle::extend(&base_mangled, "static#token#<get>"),
+                            visibility: Visibility::Public,
+                            doc: crate::doc_comment::doc(
+                                crate::FileId(0),
+                                "/** @capability ext.token */",
+                            ),
+                        },
+                        crate::StaticAccessorSig {
+                            accessor: crate::AccessorSig::Getter {
+                                name: "inherited".into(),
+                                ret_ty: Type::String,
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: crate::mangle::extend(
+                                &base_mangled,
+                                "static#inherited#<get>",
+                            ),
+                            visibility: Visibility::Public,
+                            doc: crate::doc_comment::doc(
+                                crate::FileId(0),
+                                "/** @capability ext.inherited */",
+                            ),
+                        },
+                        crate::StaticAccessorSig {
+                            accessor: crate::AccessorSig::Setter {
+                                name: "target".into(),
+                                param: Param::new("target", Type::String),
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: crate::mangle::extend(&base_mangled, "static#target#<set>"),
+                            visibility: Visibility::Public,
+                            doc: crate::doc_comment::doc(
+                                crate::FileId(0),
+                                "/** @capability ext.write { target } */",
+                            ),
+                        },
+                    ],
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+        ext_dep.types.insert(
+            "ExtMid".into(),
+            crate::TypeSymbol {
+                name: "ExtMid".into(),
+                mangled_name: mid_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: vec![crate::StaticAccessorSig {
+                        accessor: crate::AccessorSig::Getter {
+                            name: "shadowedMethod".into(),
+                            ret_ty: Type::Number,
+                            private_name: false,
+                            abstract_member: false,
+                        },
+                        function: crate::mangle::extend(
+                            &mid_mangled,
+                            "static#shadowedMethod#<get>",
+                        ),
+                        visibility: Visibility::Public,
+                        doc: None,
+                    }],
+                    extends: Some(crate::ClassExtends::plain(base_mangled)),
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+
+        let source = r#"
+            import { get } from "submilli:http";
+            import { ExtBase, ExtMid } from "@test/ext";
+
+            class LocalHidden {
+                static sa_get_secret(): void {
+                    get("https://hidden.example");
+                }
+                private static "privateTrap#<get>"(): void {
+                    get("https://private-trap.example");
+                }
+            }
+
+            export class PublicSub extends LocalHidden {}
+
+            export class OverrideSub extends ExtMid {
+                static sa_get_token(): string {
+                    return "local";
+                }
+            }
+
+            export class MethodShadowSub extends ExtBase {
+                static inherited(): void {}
+                static "token#<get>"(): void {}
+            }
+        "#;
+        let modules = [PackageSourceModule {
+            path: ModulePath::from("lib"),
+            source,
+        }];
+        let stdlib = crate::Stdlib::core().package_declarations();
+        let stdlib: Vec<_> = stdlib.iter().collect();
+        let sources = crate::compile::package_sources(&modules).unwrap();
+        let package_modules = crate::compile::package_modules(&sources);
+        let runtime = crate::runtime_declarations();
+        let config = BTreeMap::new();
+        let deps = [&ext_dep];
+        let compiled = crate::compile::compile_package_request(
+            &StaticAccessorAuthFrontEnd,
+            &crate::PackageRequest {
+                name: "@test/auth-sa",
+                root_module: &ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib,
+                dependencies: &deps,
+                transitive: &[],
+                config: Some(&config),
+                surface: crate::PackageSurface::Public,
+            },
+        )
+        .unwrap();
+
+        let map = &compiled.authority_map;
+        // 1. Local static accessor is classified as `Getter`, consistent with inherited ones.
+        let local_token = map
+            .callables
+            .iter()
+            .find(|c| c.id.ends_with("OverrideSub#static#token#<get>"))
+            .expect("OverrideSub.token getter node");
+        assert_eq!(local_token.kind, AuthorityCallableKind::Getter);
+        assert_eq!(local_token.exposure, AuthorityExposure::Public);
+
+        // 2. Unexported `LocalHidden.secret` is exposed publicly via `PublicSub`.
+        let inherited_local = map
+            .routes
+            .iter()
+            .find(|r| r.callable.ends_with("LocalHidden#static#secret#<get>"))
+            .expect("LocalHidden.secret exposed through PublicSub");
+        assert!(
+            inherited_local
+                .effects
+                .iter()
+                .any(|e| e.effect.capability.as_deref() == Some("http.get"))
+        );
+
+        // 3. `OverrideSub.token` shadows `ExtBase.token` (no spurious `ext.token` capability).
+        assert!(
+            !map.routes.iter().any(|r| {
+                r.callable.contains("OverrideSub")
+                    && r.effects
+                        .iter()
+                        .any(|e| e.effect.capability.as_deref() == Some("ext.token"))
+            }),
+            "overridden ExtBase.token leaked: {map:#?}"
+        );
+
+        // 4. `ExtMid.shadowedMethod` static accessor shadows `ExtBase.shadowedMethod()` static method.
+        assert!(
+            !map.routes.iter().any(|r| {
+                r.callable.contains("OverrideSub")
+                    && r.effects
+                        .iter()
+                        .any(|e| e.effect.capability.as_deref() == Some("ext.shadowed"))
+            }),
+            "shadowed ExtBase.shadowedMethod leaked: {map:#?}"
+        );
+
+        // 5. Unshadowed `ExtBase.inherited` static getter and `ExtBase.target` static setter
+        //    are exposed with their capabilities and Setter/Getter kinds.
+        assert!(
+            map.routes.iter().any(|r| {
+                r.callable.contains("inherited-static:")
+                    && r.callable.contains("OverrideSub")
+                    && r.callable.contains("inherited")
+                    && r.effects
+                        .iter()
+                        .any(|e| e.effect.capability.as_deref() == Some("ext.inherited"))
+            }),
+            "expected inherited ExtBase.inherited route: {map:#?}"
+        );
+        let inherited_setter = map
+            .callables
+            .iter()
+            .find(|c| {
+                c.id.contains("inherited-static:")
+                    && c.id.contains("OverrideSub")
+                    && c.id.ends_with(":target")
+            })
+            .expect("inherited ExtBase.target setter node");
+        assert_eq!(inherited_setter.kind, AuthorityCallableKind::Setter);
+        assert!(
+            inherited_setter
+                .direct_effects
+                .iter()
+                .any(|e| e.capability.as_deref() == Some("ext.write") && e.unresolved),
+            "{inherited_setter:#?}"
+        );
+
+        // 6. A quoted `private static "privateTrap#<get>"()` method stays `StaticMethod` + `Private`
+        //    and is NOT misclassified or falsely exposed as a static getter.
+        let private_trap = map
+            .callables
+            .iter()
+            .find(|c| c.id.ends_with("LocalHidden#static#privateTrap#<get>"))
+            .expect("LocalHidden quoted static method");
+        assert_eq!(private_trap.kind, AuthorityCallableKind::StaticMethod);
+        assert_eq!(private_trap.exposure, AuthorityExposure::Private);
+
+        // 7. Reverse cross-kind shadowing: `MethodShadowSub.inherited()` shadows `ExtBase`'s
+        //    `static get inherited()`, while `static "token#<get>"()` does NOT shadow `ExtBase.token`.
+        assert!(
+            !map.routes.iter().any(|r| {
+                r.callable.contains("MethodShadowSub")
+                    && r.effects
+                        .iter()
+                        .any(|e| e.effect.capability.as_deref() == Some("ext.inherited"))
+            }),
+            "MethodShadowSub.inherited() should shadow ExtBase.inherited: {map:#?}"
+        );
+        assert!(
+            map.routes.iter().any(|r| {
+                r.callable.contains("MethodShadowSub")
+                    && r.effects
+                        .iter()
+                        .any(|e| e.effect.capability.as_deref() == Some("ext.token"))
+            }),
+            "quoted static method must not suppress ExtBase.token: {map:#?}"
+        );
     }
 }

@@ -476,6 +476,7 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
             statics,
             static_visibility: _,
             static_fields,
+            static_accessors,
             extends,
             implements: _,
             doc: _,
@@ -491,7 +492,10 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
                 .values()
                 .chain(statics.values())
                 .for_each(|method| method_types(method, visit));
-            for accessor in accessors {
+            for accessor in accessors
+                .iter()
+                .chain(static_accessors.iter().map(|entry| &entry.accessor))
+            {
                 match accessor {
                     AccessorSig::Getter {
                         name: _,
@@ -697,6 +701,7 @@ impl PackageShapeCollector {
                 statics,
                 static_fields,
                 accessors,
+                static_accessors,
                 constructor,
                 ..
             } => {
@@ -706,7 +711,10 @@ impl PackageShapeCollector {
                 for method in methods.values().chain(statics.values()) {
                     self.collect_method(method);
                 }
-                for acc in accessors {
+                for acc in accessors
+                    .iter()
+                    .chain(static_accessors.iter().map(|entry| &entry.accessor))
+                {
                     match acc {
                         AccessorSig::Getter { ret_ty, .. } => self.collect_type(ret_ty),
                         AccessorSig::Setter { param, .. } => self.collect_type(&param.ty),
@@ -1249,6 +1257,10 @@ pub enum TypeKind {
         /// is declaration-driven; a mutable one is writable through the class name.
         #[serde(default)]
         static_fields: BTreeMap<String, FieldSig>,
+        /// Static accessors (`static get`/`static set`) — one entry per half,
+        /// each naming the self-less function exported by the package's module.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        static_accessors: Vec<StaticAccessorSig>,
         /// Resolved parent class, if any.
         extends: Option<ClassExtends>,
         /// Resolved interfaces this class declares it implements.
@@ -1268,6 +1280,7 @@ impl TypeKind {
             statics,
             static_fields,
             accessors,
+            static_accessors,
             ..
         } = self
         else {
@@ -1281,7 +1294,10 @@ impl TypeKind {
                 .values()
                 .chain(statics.values())
                 .any(|method| method.private_name)
-            || accessors.iter().any(AccessorSig::private_name)
+            || accessors
+                .iter()
+                .chain(static_accessors.iter().map(|entry| &entry.accessor))
+                .any(AccessorSig::private_name)
     }
 
     /// Whether an interface declares a call or construct signature.
@@ -1596,6 +1612,20 @@ impl AccessorSig {
             } => *abstract_member,
         }
     }
+}
+
+/// One static accessor half on a class (`static get size()`, `static set size(v)`).
+///
+/// Each half is lowered to an ordinary self-less function in the declaring
+/// package's module under [`Self::function`] (conventionally
+/// `<class>#static#<name>#<get>` and `#<set>`). A consumer's read calls the
+/// getter's `function`, and a write calls the setter's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StaticAccessorSig {
+    pub accessor: AccessorSig,
+    pub function: crate::MangledName,
+    pub visibility: crate::Visibility,
+    pub doc: Option<crate::DocComment>,
 }
 
 /// `readonly` mirrors the declared modifier and forbids writes through the
@@ -2348,6 +2378,7 @@ mod field_sig_tests {
                     statics: BTreeMap::from([("isStatic".into(), pred_method("fromStatic"))]),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
@@ -2363,6 +2394,218 @@ mod field_sig_tests {
                 )),
                 "expected asserted object shape `{expected}` in {shapes:?}"
             );
+        }
+    }
+
+    /// SUB-2643: `TypeKind::Class.static_accessors` omits itself when empty,
+    /// deserializes from older payloads without the field, round-trips with
+    /// visibility/doc/function/private_name, participates in `has_private_names`,
+    /// `check_type_limits`, and `collect_shapes`.
+    #[test]
+    fn static_accessors_round_trip_omit_empty_and_enforce_limits() {
+        use std::collections::BTreeMap;
+
+        use super::{
+            AccessorSig, GenericParameters, PackageDeclaration, Param, StaticAccessorSig, TypeKind,
+            TypeSymbol,
+        };
+        use crate::{
+            FileId, ObjectField, Shape, Span, Visibility, mangle, type_size::TypeTooLarge,
+        };
+
+        let span = Span::at(FileId(0));
+        let empty_class = TypeKind::Class {
+            generics: GenericParameters::default(),
+            fields: BTreeMap::new(),
+            narrowing_checks: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_visibility: BTreeMap::new(),
+            accessors: Vec::new(),
+            constructor: Vec::new(),
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            static_accessors: Vec::new(),
+            extends: None,
+            implements: Vec::new(),
+            doc: None,
+        };
+        let empty_json = serde_json::to_string(&empty_class).unwrap();
+        assert!(
+            !empty_json.contains("static_accessors"),
+            "empty static_accessors should be omitted: {empty_json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<TypeKind>(&empty_json).unwrap(),
+            empty_class
+        );
+        assert!(!empty_class.has_private_names());
+
+        let getter_fn = mangle::package_symbol("@test/box", "Box#static#size#<get>");
+        let setter_fn = mangle::package_symbol("@test/box", "Box#static#size#<set>");
+        let private_fn = mangle::package_symbol("@test/box", "Box#static##secret#<get>");
+        let meta_obj = Type::Object {
+            fields: BTreeMap::from([(
+                "count".into(),
+                ObjectField {
+                    ty: Type::Number,
+                    optional: false,
+                    readonly: false,
+                    method: false,
+                },
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        let with_static_accessors = TypeKind::Class {
+            generics: GenericParameters::default(),
+            fields: BTreeMap::new(),
+            narrowing_checks: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_visibility: BTreeMap::new(),
+            accessors: Vec::new(),
+            constructor: Vec::new(),
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            static_accessors: vec![
+                StaticAccessorSig {
+                    accessor: AccessorSig::Getter {
+                        name: "size".into(),
+                        ret_ty: meta_obj.clone(),
+                        private_name: false,
+                        abstract_member: false,
+                    },
+                    function: getter_fn.clone(),
+                    visibility: Visibility::Public,
+                    doc: crate::doc_comment::doc(FileId(0), "/** Current size. */"),
+                },
+                StaticAccessorSig {
+                    accessor: AccessorSig::Setter {
+                        name: "size".into(),
+                        param: Param::new("next", Type::Array(Box::new(Type::String))),
+                        private_name: false,
+                        abstract_member: false,
+                    },
+                    function: setter_fn.clone(),
+                    visibility: Visibility::Protected,
+                    doc: None,
+                },
+            ],
+            extends: None,
+            implements: Vec::new(),
+            doc: None,
+        };
+        let json = serde_json::to_string(&with_static_accessors).unwrap();
+        assert!(json.contains("static_accessors"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<TypeKind>(&json).unwrap(),
+            with_static_accessors
+        );
+        assert!(!with_static_accessors.has_private_names());
+
+        let mut decl = PackageDeclaration::with_package("@test/box");
+        decl.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/box", "Box"),
+                declaration_span: span,
+                kind: with_static_accessors,
+            },
+        );
+        assert_eq!(decl.check_type_limits(), Ok(()));
+        let shapes = decl.collect_shapes();
+        assert!(
+            shapes.contains(&Shape::from_type(&meta_obj).unwrap()),
+            "expected getter return object shape in {shapes:?}"
+        );
+        assert!(
+            shapes.contains(&Shape::Array(Box::new(Type::String))),
+            "expected setter param array shape in {shapes:?}"
+        );
+
+        // A private-name static accessor alone flips `has_private_names`.
+        let private_only = TypeKind::Class {
+            generics: GenericParameters::default(),
+            fields: BTreeMap::new(),
+            narrowing_checks: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_visibility: BTreeMap::new(),
+            accessors: Vec::new(),
+            constructor: Vec::new(),
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            static_accessors: vec![StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "#secret".into(),
+                    ret_ty: Type::Number,
+                    private_name: true,
+                    abstract_member: false,
+                },
+                function: private_fn,
+                visibility: Visibility::Private,
+                doc: None,
+            }],
+            extends: None,
+            implements: Vec::new(),
+            doc: None,
+        };
+        assert!(private_only.has_private_names());
+
+        // Oversized getter return type and oversized setter parameter type are rejected.
+        let deep = (0..=crate::compiler_limits::MAX_TYPE_DEPTH)
+            .fold(Type::Number, |inner, _| Type::Array(Box::new(inner)));
+        for accessor in [
+            AccessorSig::Getter {
+                name: "deep".into(),
+                ret_ty: deep.clone(),
+                private_name: false,
+                abstract_member: false,
+            },
+            AccessorSig::Setter {
+                name: "deep".into(),
+                param: Param::new("v", deep),
+                private_name: false,
+                abstract_member: false,
+            },
+        ] {
+            let mut oversized_decl = PackageDeclaration::with_package("@test/deep");
+            oversized_decl.types.insert(
+                "Box".into(),
+                TypeSymbol {
+                    name: "Box".into(),
+                    mangled_name: mangle::package_symbol("@test/deep", "Box"),
+                    declaration_span: span,
+                    kind: TypeKind::Class {
+                        generics: GenericParameters::default(),
+                        fields: BTreeMap::new(),
+                        narrowing_checks: BTreeMap::new(),
+                        methods: BTreeMap::new(),
+                        method_visibility: BTreeMap::new(),
+                        accessors: Vec::new(),
+                        constructor: Vec::new(),
+                        constructor_visibility: Visibility::Public,
+                        statics: BTreeMap::new(),
+                        static_visibility: BTreeMap::new(),
+                        static_fields: BTreeMap::new(),
+                        static_accessors: vec![StaticAccessorSig {
+                            accessor,
+                            function: getter_fn.clone(),
+                            visibility: Visibility::Public,
+                            doc: None,
+                        }],
+                        extends: None,
+                        implements: Vec::new(),
+                        doc: None,
+                    },
+                },
+            );
+            assert_eq!(oversized_decl.check_type_limits(), Err(TypeTooLarge::Depth));
         }
     }
 }

@@ -196,6 +196,15 @@ impl<'a> CapabilityLookup<'a> {
                     );
                 }
             }
+            for accessor in class.static_accessors {
+                let params: &[Param] = match &accessor.accessor {
+                    crate::AccessorSig::Getter { .. } => &[],
+                    crate::AccessorSig::Setter { param, .. } => std::slice::from_ref(param),
+                };
+                if let Some(callee) = CapabilityCallee::tagged(params, accessor.doc.as_ref()) {
+                    self.callees.insert(accessor.function.clone(), callee);
+                }
+            }
             self.classes.insert(class.mangled_name, class);
         }
     }
@@ -228,6 +237,7 @@ struct Class<'a> {
     mangled_name: &'a MangledName,
     methods: &'a BTreeMap<String, MethodSig>,
     statics: &'a BTreeMap<String, MethodSig>,
+    static_accessors: &'a [crate::StaticAccessorSig],
     parent: Option<&'a MangledName>,
 }
 
@@ -242,12 +252,14 @@ fn classes(declaration: &PackageDeclaration) -> impl Iterator<Item = Class<'_>> 
             TypeKind::Class {
                 methods,
                 statics,
+                static_accessors,
                 extends,
                 ..
             } => Some(Class {
                 mangled_name: &symbol.mangled_name,
                 methods,
                 statics,
+                static_accessors,
                 parent: extends.as_ref().map(|extends| &extends.parent),
             }),
             TypeKind::Interface { .. }

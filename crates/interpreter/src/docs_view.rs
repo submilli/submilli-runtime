@@ -190,12 +190,18 @@ fn retain_members(symbol: &mut TypeSymbol, availability: &dyn DocAvailability, g
             method_visibility,
             statics,
             static_visibility,
+            static_accessors,
             ..
         } => {
             retain_methods(methods, availability, gated);
             method_visibility.retain(|name, _| methods.contains_key(name));
             retain_methods(statics, availability, gated);
             static_visibility.retain(|name, _| statics.contains_key(name));
+            static_accessors.retain_mut(|accessor| {
+                accessor.accessor.private_name()
+                    || accessor.visibility == crate::Visibility::Private
+                    || keep_callable(&mut accessor.doc, availability, gated)
+            });
         }
         TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Alias { .. } => {}
     }
@@ -296,8 +302,22 @@ fn keeps_gated_member(symbol: &TypeSymbol) -> bool {
     match &symbol.kind {
         TypeKind::Interface { methods, .. } => gated(methods),
         TypeKind::Class {
-            methods, statics, ..
-        } => gated(methods) || gated(statics),
+            methods,
+            statics,
+            static_accessors,
+            ..
+        } => {
+            gated(methods)
+                || gated(statics)
+                || static_accessors.iter().any(|accessor| {
+                    !accessor.accessor.private_name()
+                        && accessor.visibility != crate::Visibility::Private
+                        && accessor
+                            .doc
+                            .as_ref()
+                            .is_some_and(|doc| !doc.capabilities.is_empty())
+                })
+        }
         TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Alias { .. } => false,
     }
 }
@@ -948,5 +968,142 @@ mod tests {
             "Intro.\n\nWrite.\n\nEnd.\n"
         );
         assert!(scoped_documentation("<!-- submilli:endif -->\n", &Unscoped).is_err());
+    }
+
+    #[test]
+    fn static_accessors_follow_capability_projection() {
+        let mut defs = declaration(
+            r#"
+            export interface Visible { value: string; }
+            export interface Hidden { secret: string; }
+            export class Store {}
+            /** @capability acme.test/connect */
+            export function connect(): Store { return new Store(); }
+            "#,
+        );
+        let visible_ty = crate::Type::InterfaceRef {
+            mangled: defs.types["Visible"].mangled_name.clone(),
+            package: crate::Package(defs.package_name.clone()),
+            name: "Visible".into(),
+            args: Vec::new(),
+        };
+        let hidden_ty = crate::Type::InterfaceRef {
+            mangled: defs.types["Hidden"].mangled_name.clone(),
+            package: crate::Package(defs.package_name.clone()),
+            name: "Hidden".into(),
+            args: Vec::new(),
+        };
+        let store_mangled = defs.types["Store"].mangled_name.clone();
+        let TypeKind::Class {
+            static_accessors, ..
+        } = &mut defs.types.get_mut("Store").unwrap().kind
+        else {
+            panic!("Store is a class");
+        };
+        static_accessors.push(crate::StaticAccessorSig {
+            accessor: crate::AccessorSig::Getter {
+                name: "current".into(),
+                ret_ty: visible_ty,
+                private_name: false,
+                abstract_member: false,
+            },
+            function: crate::mangle::extend(&store_mangled, "static#current#<get>"),
+            visibility: crate::Visibility::Public,
+            doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
+        });
+        static_accessors.push(crate::StaticAccessorSig {
+            accessor: crate::AccessorSig::Setter {
+                name: "secret".into(),
+                param: crate::Param::new("v", hidden_ty),
+                private_name: false,
+                abstract_member: false,
+            },
+            function: crate::mangle::extend(&store_mangled, "static#secret#<set>"),
+            visibility: crate::Visibility::Public,
+            doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/write */"),
+        });
+
+        let projection = project_declaration(
+            &defs,
+            &Fixed {
+                denied: &["acme.test/connect", "acme.test/write"],
+                noted: &[],
+            },
+        );
+        let types = &projection.declaration.types;
+        // `connect` was removed, but `Store` stays because `static get current` is kept.
+        assert!(types.contains_key("Store"), "{types:?}");
+        assert!(types.contains_key("Visible"), "{types:?}");
+        assert!(!types.contains_key("Hidden"), "{types:?}");
+        let TypeKind::Class {
+            static_accessors, ..
+        } = &types["Store"].kind
+        else {
+            panic!("Store is a class");
+        };
+        assert_eq!(static_accessors.len(), 1);
+        assert_eq!(static_accessors[0].accessor.name(), "current");
+    }
+
+    #[test]
+    fn private_static_accessor_capabilities_do_not_affect_projection() {
+        let mut defs = declaration(
+            r#"
+            export class Store {}
+            export function helper(): number { return 1; }
+            /** @capability acme.test/connect */
+            export function connect(): Store { return new Store(); }
+            "#,
+        );
+        let store_mangled = defs.types["Store"].mangled_name.clone();
+        let TypeKind::Class {
+            static_accessors, ..
+        } = &mut defs.types.get_mut("Store").unwrap().kind
+        else {
+            panic!("Store is a class");
+        };
+        static_accessors.push(crate::StaticAccessorSig {
+            accessor: crate::AccessorSig::Getter {
+                name: "_internal".into(),
+                ret_ty: crate::Type::String,
+                private_name: false,
+                abstract_member: false,
+            },
+            function: crate::mangle::extend(&store_mangled, "static#_internal#<get>"),
+            visibility: crate::Visibility::Private,
+            doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/internal */"),
+        });
+        static_accessors.push(crate::StaticAccessorSig {
+            accessor: crate::AccessorSig::Getter {
+                name: "#brand".into(),
+                ret_ty: crate::Type::String,
+                private_name: true,
+                abstract_member: false,
+            },
+            function: crate::mangle::extend(&store_mangled, "static##brand#<get>"),
+            visibility: crate::Visibility::Private,
+            doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/brand */"),
+        });
+
+        // Denying private capabilities must not mark the package unusable.
+        let denied_private = project_declaration(
+            &defs,
+            &Fixed {
+                denied: &["acme.test/internal", "acme.test/brand"],
+                noted: &[],
+            },
+        );
+        assert!(denied_private.usable);
+
+        // Denying `connect` removes `Store` even though private static accessors' capabilities are allowed.
+        let denied_public = project_declaration(
+            &defs,
+            &Fixed {
+                denied: &["acme.test/connect"],
+                noted: &[],
+            },
+        );
+        assert!(!denied_public.usable);
+        assert!(!denied_public.declaration.types.contains_key("Store"));
     }
 }

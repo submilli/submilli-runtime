@@ -101,6 +101,7 @@ struct ClassInfo<'a> {
     statics: &'a BTreeMap<String, crate::MethodSig>,
     static_visibility: &'a BTreeMap<String, crate::Visibility>,
     static_fields: &'a BTreeMap<String, crate::FieldSig>,
+    static_accessors: &'a [crate::StaticAccessorSig],
 }
 
 impl<'a> ClassInfo<'a> {
@@ -117,6 +118,12 @@ impl<'a> ClassInfo<'a> {
         self.static_fields.iter().filter(|(_, field)| {
             !field.private_name && field.visibility != crate::Visibility::Private
         })
+    }
+
+    fn public_static_accessors(&self) -> impl Iterator<Item = &'a crate::StaticAccessorSig> {
+        self.static_accessors
+            .iter()
+            .filter(|sa| !sa.accessor.private_name() && sa.visibility != crate::Visibility::Private)
     }
 }
 
@@ -355,6 +362,38 @@ fn import_statics(
         );
         symbols.record_typed_global(key, next_index(next_global_idx)?, field.ty.clone());
     }
+    for sa in class.public_static_accessors() {
+        let key = &sa.function;
+        if !usage.is_value_used(key) || symbols.func_idx(key).is_some() {
+            continue;
+        }
+        let (param_tys, ret_ty) = match &sa.accessor {
+            crate::AccessorSig::Getter { ret_ty, .. } => (Vec::new(), ret_ty.clone()),
+            crate::AccessorSig::Setter { param, .. } => (vec![param.ty.clone()], crate::Type::Void),
+        };
+        let param_types: Vec<ValType> = param_tys
+            .iter()
+            .map(|ty| symbols.value_type(ty))
+            .collect::<Result<_, _>>()?;
+        let results = if super::is_resultless(host_module_for(class), &ret_ty) {
+            Vec::new()
+        } else {
+            symbols.wasm_result(&ret_ty)?
+        };
+        let resultless = results.is_empty();
+        let sig_idx = next_index(next_type_idx)?;
+        types.ty().function(param_types, results);
+        imports.import(
+            host_module_for(class),
+            key.as_str(),
+            EntityType::Function(sig_idx),
+        );
+        let idx = next_index(next_func_idx)?;
+        if resultless {
+            symbols.resultless_functions.insert(idx);
+        }
+        symbols.record_imported_fn(key.clone(), idx, param_tys, ret_ty, false);
+    }
     Ok(())
 }
 
@@ -375,6 +414,7 @@ fn collect_class_info<'a>(
                 statics,
                 static_visibility,
                 static_fields,
+                static_accessors,
                 ..
             } = &sym.kind
             {
@@ -398,6 +438,7 @@ fn collect_class_info<'a>(
                         statics,
                         static_visibility,
                         static_fields,
+                        static_accessors,
                     },
                 );
             }

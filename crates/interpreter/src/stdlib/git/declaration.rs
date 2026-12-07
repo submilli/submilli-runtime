@@ -416,6 +416,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
                 statics,
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
                 extends: None,
                 implements: vec![],
                 doc: crate::doc(

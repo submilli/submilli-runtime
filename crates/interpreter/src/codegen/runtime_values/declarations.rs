@@ -116,6 +116,7 @@ pub(crate) fn lower_declaration(
             constructor,
             accessors,
             statics,
+            static_accessors,
             ..
         } = &mut symbol.kind
         else {
@@ -172,6 +173,20 @@ pub(crate) fn lower_declaration(
                     )) {
                         set_params(std::slice::from_mut(param), &signature.params)?;
                     }
+                }
+            }
+        }
+        for static_accessor in static_accessors {
+            let Some(signature) = source.runtime_functions.get(&static_accessor.function) else {
+                continue;
+            };
+            match &mut static_accessor.accessor {
+                crate::AccessorSig::Getter { ret_ty, .. } => {
+                    set_params(&mut [], &signature.params)?;
+                    *ret_ty = signature.ret.clone();
+                }
+                crate::AccessorSig::Setter { param, .. } => {
+                    set_params(std::slice::from_mut(param), &signature.params)?;
                 }
             }
         }

@@ -189,6 +189,7 @@ pub fn collect_from_dependencies<'a>(
             fields,
             statics,
             static_fields,
+            static_accessors,
             ..
         } = &ty_sym.kind
         {
@@ -213,6 +214,12 @@ pub fn collect_from_dependencies<'a>(
             }
             for f in static_fields.values() {
                 walk_type(&f.ty, &mut out)?;
+            }
+            for sa in static_accessors {
+                match &sa.accessor {
+                    crate::AccessorSig::Getter { ret_ty, .. } => walk_type(ret_ty, &mut out)?,
+                    crate::AccessorSig::Setter { param, .. } => walk_type(&param.ty, &mut out)?,
+                }
             }
             accessor_sigs(accessors, &mut out)?;
         }

@@ -281,6 +281,7 @@ fn class_kind(member: &str, sig: crate::MethodSig, doc: &str) -> crate::TypeKind
         statics: BTreeMap::new(),
         static_visibility: BTreeMap::new(),
         static_fields: BTreeMap::new(),
+        static_accessors: Vec::new(),
         extends: None,
         implements: Vec::new(),
         doc: crate::runtime::prelude::declaration::doc(doc),

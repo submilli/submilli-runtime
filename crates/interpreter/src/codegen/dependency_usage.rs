@@ -206,10 +206,11 @@ impl DependencyUsage {
         let mut types: BTreeMap<MangledName, &crate::TypeSymbol> = BTreeMap::new();
         let mut members: BTreeMap<MangledName, (&crate::TypeSymbol, crate::MemberKey<'_>)> =
             BTreeMap::new();
-        // Class statics keyed `Class#static#name`. Their call sites lower to
+        // Class statics keyed `Class#static#name`, plus static accessor halves
+        // keyed by their declared `function` name. Their call sites lower to
         // plain `Call`/`GlobalRef`, so they surface in `self.values` — resolved
         // in the values loop below to mark the owning class reachable.
-        let mut statics: BTreeMap<MangledName, (&crate::TypeSymbol, &str)> = BTreeMap::new();
+        let mut statics: BTreeMap<MangledName, &crate::TypeSymbol> = BTreeMap::new();
 
         for defs in dependencies {
             collect_values(&defs.values, &mut values);
@@ -229,14 +230,18 @@ impl DependencyUsage {
                 if let TypeKind::Class {
                     statics: static_methods,
                     static_fields,
+                    static_accessors,
                     ..
                 } = &ty_sym.kind
                 {
                     for name in static_methods.keys().chain(static_fields.keys()) {
                         statics.insert(
                             crate::mangle::static_member(&ty_sym.mangled_name, name),
-                            (ty_sym, name),
+                            ty_sym,
                         );
+                    }
+                    for sa in static_accessors {
+                        statics.insert(sa.function.clone(), ty_sym);
                     }
                 }
             }
@@ -256,26 +261,10 @@ impl DependencyUsage {
                     changed = true;
                     self.collect_value_symbol(sym);
                 }
-                if let Some((ty_sym, member_name)) = statics.get(&mangled) {
+                if let Some(ty_sym) = statics.get(&mangled) {
                     changed = true;
                     self.member_types.insert(ty_sym.mangled_name.clone());
                     self.collect_type_symbol(ty_sym);
-                    if let TypeKind::Class {
-                        statics: static_methods,
-                        static_fields,
-                        ..
-                    } = &ty_sym.kind
-                    {
-                        if let Some(sig) = static_methods.get(*member_name) {
-                            for p in &sig.params {
-                                self.collect_type(&p.ty);
-                            }
-                            self.collect_type(&sig.ret);
-                        }
-                        if let Some(field) = static_fields.get(*member_name) {
-                            self.collect_type(&field.ty);
-                        }
-                    }
                 }
             }
 
@@ -393,6 +382,7 @@ impl DependencyUsage {
                 methods,
                 statics,
                 static_fields,
+                static_accessors,
                 constructor,
                 ..
             } => {
@@ -409,6 +399,12 @@ impl DependencyUsage {
                 }
                 for sig in static_fields.values() {
                     self.collect_type(&sig.ty);
+                }
+                for sa in static_accessors {
+                    match &sa.accessor {
+                        crate::AccessorSig::Getter { ret_ty, .. } => self.collect_type(ret_ty),
+                        crate::AccessorSig::Setter { param, .. } => self.collect_type(&param.ty),
+                    }
                 }
                 for p in constructor {
                     self.collect_type(&p.ty);

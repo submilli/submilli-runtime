@@ -146,6 +146,7 @@ fn run_symbols<'a>(
                 methods,
                 statics,
                 static_fields,
+                static_accessors,
                 constructor,
                 ..
             } => {
@@ -154,6 +155,19 @@ fn run_symbols<'a>(
                 }
                 for method in methods.values().chain(statics.values()) {
                     collect_method_types(package_name, method, &mut used);
+                }
+                for sa in static_accessors {
+                    if sa.accessor.private_name() || sa.visibility == crate::Visibility::Private {
+                        continue;
+                    }
+                    match &sa.accessor {
+                        crate::AccessorSig::Getter { ret_ty, .. } => {
+                            collect_signature_named_types(package_name, ret_ty, &mut used);
+                        }
+                        crate::AccessorSig::Setter { param, .. } => {
+                            collect_signature_named_types(package_name, &param.ty, &mut used);
+                        }
+                    }
                 }
                 for param in constructor {
                     collect_signature_named_types(package_name, &param.ty, &mut used);
@@ -478,6 +492,7 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,

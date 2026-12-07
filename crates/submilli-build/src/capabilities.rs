@@ -158,15 +158,32 @@ fn providers(declaration: &PackageDeclaration) -> Vec<Provider<'_>> {
         let TypeKind::Class {
             statics,
             static_visibility,
+            static_accessors,
             ..
         } = &class.kind
         else {
             continue;
         };
         providers.extend(public_members(statics, static_visibility));
+        providers.extend(public_static_accessors(static_accessors));
         providers.extend(instance_methods(declaration, &class.mangled_name));
     }
     providers
+}
+
+fn public_static_accessors(
+    accessors: &[interpreter::StaticAccessorSig],
+) -> impl Iterator<Item = Provider<'_>> {
+    accessors
+        .iter()
+        .filter(|sa| !sa.accessor.private_name() && sa.visibility != Visibility::Private)
+        .filter_map(|sa| {
+            let params: &[Param] = match &sa.accessor {
+                interpreter::AccessorSig::Getter { .. } => &[],
+                interpreter::AccessorSig::Setter { param, .. } => std::slice::from_ref(param),
+            };
+            sa.doc.as_ref().map(|doc| Provider { params, doc })
+        })
 }
 
 fn public_members<'a>(
@@ -481,5 +498,85 @@ mod tests {
             schema.provides[1].description.as_deref(),
             Some("Read a URL as markdown.")
         );
+    }
+
+    #[test]
+    fn provides_includes_public_static_accessors_only() {
+        let mut declaration = PackageDeclaration::with_package("@pied-piper/store");
+        let class_mangled = mangle::package_symbol("@pied-piper/store", "Store");
+        declaration.types.insert(
+            "Store".to_string(),
+            interpreter::TypeSymbol {
+                name: "Store".to_string(),
+                mangled_name: class_mangled.clone(),
+                declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: vec![
+                        interpreter::StaticAccessorSig {
+                            accessor: interpreter::AccessorSig::Getter {
+                                name: "current".to_string(),
+                                ret_ty: Type::String,
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(&class_mangled, "static#current#<get>"),
+                            visibility: Visibility::Public,
+                            doc: doc(
+                                FileId(0),
+                                "/** Read current.\n * @capability store.read\n */",
+                            ),
+                        },
+                        interpreter::StaticAccessorSig {
+                            accessor: interpreter::AccessorSig::Setter {
+                                name: "target".to_string(),
+                                param: Param::new("target", Type::String),
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(&class_mangled, "static#target#<set>"),
+                            visibility: Visibility::Protected,
+                            doc: doc(
+                                FileId(0),
+                                "/** Set target.\n * @capability store.write { target }\n */",
+                            ),
+                        },
+                        interpreter::StaticAccessorSig {
+                            accessor: interpreter::AccessorSig::Getter {
+                                name: "hidden".to_string(),
+                                ret_ty: Type::String,
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(&class_mangled, "static#hidden#<get>"),
+                            visibility: Visibility::Private,
+                            doc: doc(FileId(0), "/** Private.\n * @capability store.secret\n */"),
+                        },
+                    ],
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+
+        let schema = derive_capability_schema(&declaration, &[], &[]);
+        let names: Vec<_> = schema
+            .provides
+            .iter()
+            .map(|cap| cap.name.as_str())
+            .collect();
+        assert_eq!(names, ["store.read", "store.write"]);
+        assert_eq!(schema.provides[1].fields["target"].ty, "string");
     }
 }

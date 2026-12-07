@@ -555,6 +555,7 @@ impl<'a> Inferer<'a> {
                 statics,
                 static_visibility,
                 static_fields,
+                static_accessors: Vec::new(),
                 extends: extends_clause,
                 implements: implements_mangled,
                 doc,

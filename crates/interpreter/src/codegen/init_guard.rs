@@ -118,7 +118,7 @@ pub fn guarded_classes(ta: &TypedAst) -> Result<Vec<ClassGuard>, CompilerFailure
             mangled.clone(),
             crate::mangle::extend(mangled, "constructor"),
         ];
-        uses.extend(static_method_names(class));
+        uses.extend(class_static_function_names(ta, class));
         guards.push(ClassGuard {
             name: class.name.name.clone(),
             uses,
@@ -262,8 +262,8 @@ fn is_inert(ta: &TypedAst, expr: crate::ExprId) -> Result<bool, CompilerFailure>
         | TypedExprKind::String(_)
         | TypedExprKind::Boolean(_)
         | TypedExprKind::Null => true,
-        // Reading a static method reads its class binding.
-        TypedExprKind::FunctionRef { mangled, .. } => !is_class_static_method(ta, mangled),
+        // Reading a static function reads its class binding.
+        TypedExprKind::FunctionRef { mangled, .. } => !is_class_static_function_name(ta, mangled),
         // An operator on an object can call its `toString` or `valueOf`.
         TypedExprKind::Unary { operand, .. } => is_primitive_literal(ta, *operand)?,
         TypedExprKind::Binary { lhs, rhs, .. } => {
@@ -284,13 +284,30 @@ fn is_inert(ta: &TypedAst, expr: crate::ExprId) -> Result<bool, CompilerFailure>
     })
 }
 
-fn is_class_static_method(ta: &TypedAst, mangled: &MangledName) -> bool {
+fn is_class_static_function_name(ta: &TypedAst, mangled: &MangledName) -> bool {
     ta.types.iter().any(|decl| {
         let crate::TypedTypeDecl::Class(class) = decl else {
             return false;
         };
-        static_method_names(class).any(|method| method == *mangled)
+        is_class_static_function(class, mangled)
     })
+}
+
+fn class_static_function_names(ta: &TypedAst, class: &crate::TypedClassDecl) -> Vec<MangledName> {
+    let mut names: BTreeSet<MangledName> = static_method_names(class).collect();
+    for function in &ta.functions {
+        if is_class_static_function(class, &function.mangled_name) {
+            names.insert(function.mangled_name.clone());
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn is_class_static_function(class: &crate::TypedClassDecl, mangled: &MangledName) -> bool {
+    mangled
+        .as_str()
+        .strip_prefix(class.mangled_name.as_str())
+        .is_some_and(|rest| rest.starts_with("#static#"))
 }
 
 fn static_method_names(class: &crate::TypedClassDecl) -> impl Iterator<Item = MangledName> + '_ {
