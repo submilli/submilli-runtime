@@ -1126,6 +1126,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The built-in error class. `throw` accepts `Error` and its subclasses; declare custom errors with `class MyError extends Error { ... }`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1157,6 +1158,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Options for an error constructor, as in `new Error(message, { cause })`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1186,6 +1188,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The built-in range-error class (`extends Error`, `name` = `\"RangeError\"`). Thrown by the runtime for out-of-range values: array index out of range, bigint division by zero, `String.repeat` with a negative count, invalid Temporal values, and similar. Catch selectively with `catch (e: RangeError)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1215,6 +1218,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A budget refusal (`extends Error`): filesystem space, model tokens, or session state. Free space, reduce the request, or ask the operator for a larger budget. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1244,6 +1248,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A wait outside the program ran out of time (`extends Error`): an application tool the harness did not answer within the blueprint's `tool_call_timeout`. The call did not complete; retry it, or report it. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1273,6 +1278,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A read found no value (`extends Error`): an array or string index out of range, a key a record does not have, or a regex group that did not take part in the match. Check the read where it happens: `r[k] ?? fallback`, `k in r`, or `a.at(i)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1302,6 +1308,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The built-in type-error class (`extends Error`, `name` = `\"TypeError\"`). Thrown by the runtime when a value fails a type-shaped runtime check: a non-null assertion (`x!`) applied to `null` or `undefined`, a runtime-checked `as` cast that doesn't match (including `JSON.parse` result shapes), `TextDecoder.decode` of invalid UTF-8, or an invalid URL. Catch selectively with `catch (e: TypeError)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1385,6 +1392,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The built-in permission-denial class (`extends Error`, `name` = `\"PermissionDeniedError\"`). Thrown when a gated operation is denied (an explicit `security.check` or a gated stdlib call such as `fs.read` or `http.get`) — usually by the operator's security policy, and for a few capabilities by the runtime itself ahead of any policy, which no blueprint can override. The structured `capability`/`caller`/`reason` fields let recovery code react to the specific denial; the denial itself is final — do not retry through another route. Catch selectively with `catch (e: PermissionDeniedError)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1433,6 +1441,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A question `ask` (`submilli:human`) put to a person got no answer (`extends Error`, `name` = `\"NoAnswerError\"`). Branch on `reason`; for `\"declined\"`, `message` holds what the person said instead. Catch it to carry on without the answer: `catch (e: NoAnswerError)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1462,6 +1471,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The built-in syntax-error class (`extends Error`, `name` = `\"SyntaxError\"`). Thrown by the runtime when text fails to parse: `JSON.parse` of malformed JSON, `BigInt()` of an invalid literal string, `Uint8Array.fromHex`/`fromBase64` of malformed input, `new RegExp()` of an invalid pattern or flags. Catch selectively with `catch (e: SyntaxError)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1491,6 +1501,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The built-in URI-error class (`extends Error`, `name` = `\"URIError\"`). Thrown by `decodeURI`/`decodeURIComponent` on a malformed escape and by `encodeURI`/`encodeURIComponent` on a lone surrogate. Catch selectively with `catch (e: URIError)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -1520,6 +1531,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** The built-in reference-error class (`extends Error`, `name` = `\"ReferenceError\"`). Thrown when code reads or writes a module variable before its declaration has run, or when a parameter default reads a parameter before its initialization. Catch selectively with `catch (e: ReferenceError)`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

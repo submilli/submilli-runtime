@@ -303,6 +303,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 mangled_name: crate::mangle::prelude(name),
                 declaration_span: Span::at(crate::FileId::PRELUDE),
                 kind: codec.declaration(),
+                type_only: false,
             },
         );
         let constructor = format!("{name}Constructor");
@@ -330,6 +331,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         "/** Constructor object for `{name}`. Accessed via the global `{name}` binding — call `new {name}()`. */"
                     )),
                 },
+                type_only: false,
             },
         );
         defs.values.insert(

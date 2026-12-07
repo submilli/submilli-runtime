@@ -497,6 +497,7 @@ mod tests {
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let mut diagnostics = Vec::new();

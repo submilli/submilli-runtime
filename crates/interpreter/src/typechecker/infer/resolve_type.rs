@@ -1302,6 +1302,7 @@ mod tests {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         };
         let box_type = TypeSymbol {
             name: "Box".to_string(),
@@ -1319,6 +1320,7 @@ mod tests {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         };
         let result_list = TypeSymbol {
             name: "ResultList".to_string(),
@@ -1334,6 +1336,7 @@ mod tests {
                 ))),
                 doc: None,
             },
+            type_only: false,
         };
         package
             .types
@@ -1846,6 +1849,7 @@ mod tests {
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
         package

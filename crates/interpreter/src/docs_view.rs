@@ -131,20 +131,34 @@ pub fn project_declaration(
     availability: &dyn DocAvailability,
 ) -> Projection {
     let mut declaration = defs.clone();
+    let callable_statics = CallableStatics::collect(defs);
     let mut gated = Gated::default();
+    let mut non_callable_gated = Gated::default();
     retain_values(&mut declaration.values, availability, &mut gated);
     for symbol in declaration.types.values_mut() {
-        retain_members(symbol, availability, &mut gated);
+        retain_members(
+            symbol,
+            availability,
+            &callable_statics,
+            &mut gated,
+            &mut non_callable_gated,
+        );
     }
     let mut pending: Vec<&mut NamespaceSymbol> = declaration.namespaces.values_mut().collect();
     while let Some(namespace) = pending.pop() {
         retain_values(&mut namespace.values, availability, &mut gated);
         for symbol in namespace.types.values_mut() {
-            retain_members(symbol, availability, &mut gated);
+            retain_members(
+                symbol,
+                availability,
+                &callable_statics,
+                &mut gated,
+                &mut non_callable_gated,
+            );
         }
         pending.extend(namespace.namespaces.values_mut());
     }
-    if gated.removed > 0 {
+    if gated.removed > 0 || non_callable_gated.removed > 0 {
         drop_unreached_types(defs, &mut declaration);
     }
     Projection {
@@ -182,7 +196,59 @@ fn retain_values(
     });
 }
 
-fn retain_members(symbol: &mut TypeSymbol, availability: &dyn DocAvailability, gated: &mut Gated) {
+/// Static methods and static accessors reachable as values through at least
+/// one non-`type_only` class (directly or via unshadowed local inheritance).
+#[derive(Default)]
+struct CallableStatics<'a> {
+    methods: BTreeSet<(&'a str, &'a str)>,
+    accessors: BTreeSet<(&'a str, &'a str, bool)>,
+}
+
+impl<'a> CallableStatics<'a> {
+    fn collect(declaration: &'a PackageDeclaration) -> Self {
+        let by_mangled = crate::packages::type_symbols_by_mangled(declaration, true);
+        let mut out = Self::default();
+        for symbol in crate::packages::all_exported_types(declaration) {
+            if symbol.type_only || !matches!(symbol.kind, TypeKind::Class { .. }) {
+                continue;
+            }
+            crate::packages::walk_unshadowed_statics(symbol, &by_mangled, |owner, member| {
+                match member {
+                    crate::packages::StaticMember::Method(name, _) => {
+                        out.methods.insert((owner.mangled_name.as_str(), name));
+                    }
+                    crate::packages::StaticMember::Accessor(accessor) => {
+                        out.accessors.insert((
+                            owner.mangled_name.as_str(),
+                            accessor.accessor.name(),
+                            is_setter(&accessor.accessor),
+                        ));
+                    }
+                }
+            });
+        }
+        out
+    }
+
+    fn has_method(&self, mangled: &str, name: &str) -> bool {
+        let methods: &BTreeSet<(&str, &str)> = &self.methods;
+        methods.contains(&(mangled, name))
+    }
+
+    fn has_accessor(&self, mangled: &str, name: &str, is_setter: bool) -> bool {
+        let accessors: &BTreeSet<(&str, &str, bool)> = &self.accessors;
+        accessors.contains(&(mangled, name, is_setter))
+    }
+}
+
+fn retain_members(
+    symbol: &mut TypeSymbol,
+    availability: &dyn DocAvailability,
+    callable_statics: &CallableStatics<'_>,
+    gated: &mut Gated,
+    non_callable_gated: &mut Gated,
+) {
+    let mangled = symbol.mangled_name.as_str();
     match &mut symbol.kind {
         TypeKind::Interface { methods, .. } => retain_methods(methods, availability, gated),
         TypeKind::Class {
@@ -195,12 +261,38 @@ fn retain_members(symbol: &mut TypeSymbol, availability: &dyn DocAvailability, g
         } => {
             retain_methods(methods, availability, gated);
             method_visibility.retain(|name, _| methods.contains_key(name));
-            retain_methods(statics, availability, gated);
+            statics.retain(|name, method| {
+                if method.private_name
+                    || static_visibility.get(name) == Some(&crate::Visibility::Private)
+                {
+                    return true;
+                }
+                let target: &mut Gated =
+                    if !symbol.type_only || callable_statics.has_method(mangled, name) {
+                        &mut *gated
+                    } else {
+                        &mut *non_callable_gated
+                    };
+                keep_callable(&mut method.doc, availability, target)
+            });
             static_visibility.retain(|name, _| statics.contains_key(name));
             static_accessors.retain_mut(|accessor| {
-                accessor.accessor.private_name()
+                if accessor.accessor.private_name()
                     || accessor.visibility == crate::Visibility::Private
-                    || keep_callable(&mut accessor.doc, availability, gated)
+                {
+                    return true;
+                }
+                let target: &mut Gated = if !symbol.type_only
+                    || callable_statics.has_accessor(
+                        mangled,
+                        accessor.accessor.name(),
+                        is_setter(&accessor.accessor),
+                    ) {
+                    &mut *gated
+                } else {
+                    &mut *non_callable_gated
+                };
+                keep_callable(&mut accessor.doc, availability, target)
             });
         }
         TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Alias { .. } => {}
@@ -256,27 +348,34 @@ fn keep_callable(
 /// callable needing a capability, which a reader can still use whatever
 /// returned it. A type `original` never reached stays.
 fn drop_unreached_types(original: &PackageDeclaration, projected: &mut PackageDeclaration) {
-    let mentioned: BTreeSet<String> = original
-        .types
-        .values()
+    let original_types = crate::packages::all_exported_types(original);
+    let mentioned: BTreeSet<String> = original_types
+        .iter()
+        .copied()
         .flat_map(crate::packages::type_symbol_references)
         .collect();
     let reached_by_values = reached_types(original, Vec::new());
-    let exported_alone: Vec<String> = original
-        .types
-        .values()
+    let exported_alone: Vec<String> = original_types
+        .iter()
         .map(|symbol| symbol.mangled_name.as_str().to_string())
         .filter(|mangled| !mentioned.contains(mangled) && !reached_by_values.contains(mangled))
         .collect();
     let reached_before = reached_types(original, exported_alone.clone());
+    // Include `runtime_types` when walking `original` so inheritance through a
+    // non-exported local intermediate class reaches an exported ancestor, while
+    // keeping `projected_by_mangled` exported-only so unprojected `runtime_types`
+    // entries cannot keep a class alive.
+    let original_by_mangled = crate::packages::type_symbols_by_mangled(original, true);
+    let projected_by_mangled = crate::packages::type_symbols_by_mangled(projected, false);
     let mut roots = exported_alone;
-    roots.extend(
-        projected
-            .types
-            .values()
-            .filter(|symbol| keeps_gated_member(symbol))
-            .map(|symbol| symbol.mangled_name.as_str().to_string()),
-    );
+    for symbol in crate::packages::all_exported_types(projected) {
+        collect_gated_member_roots(
+            symbol,
+            &original_by_mangled,
+            &projected_by_mangled,
+            &mut roots,
+        );
+    }
     let reached_after = reached_types(projected, roots);
     let stays = |symbol: &TypeSymbol| {
         let mangled = symbol.mangled_name.as_str();
@@ -290,48 +389,108 @@ fn drop_unreached_types(original: &PackageDeclaration, projected: &mut PackageDe
     }
 }
 
-fn keeps_gated_member(symbol: &TypeSymbol) -> bool {
+fn collect_gated_member_roots(
+    symbol: &TypeSymbol,
+    original_by_mangled: &BTreeMap<&str, &TypeSymbol>,
+    projected_by_mangled: &BTreeMap<&str, &TypeSymbol>,
+    roots: &mut Vec<String>,
+) {
     let gated = |methods: &BTreeMap<String, MethodSig>| {
-        methods.values().any(|method| {
-            method
-                .doc
-                .as_ref()
-                .is_some_and(|doc| !doc.capabilities.is_empty())
-        })
+        methods.values().any(|method| has_capabilities(&method.doc))
     };
     match &symbol.kind {
-        TypeKind::Interface { methods, .. } => gated(methods),
-        TypeKind::Class {
-            methods,
-            statics,
-            static_accessors,
-            ..
-        } => {
-            gated(methods)
-                || gated(statics)
-                || static_accessors.iter().any(|accessor| {
-                    !accessor.accessor.private_name()
-                        && accessor.visibility != crate::Visibility::Private
-                        && accessor
-                            .doc
-                            .as_ref()
-                            .is_some_and(|doc| !doc.capabilities.is_empty())
-                })
+        TypeKind::Interface { methods, .. } => {
+            if gated(methods) {
+                roots.push(symbol.mangled_name.as_str().to_string());
+            }
         }
-        TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Alias { .. } => false,
+        TypeKind::Class { methods, .. } => {
+            let mut keep_symbol = gated(methods);
+            if !symbol.type_only {
+                let owners =
+                    collect_gated_static_owners(symbol, original_by_mangled, projected_by_mangled);
+                if !owners.is_empty() {
+                    keep_symbol = true;
+                    roots.extend(owners.into_iter().map(str::to_string));
+                }
+            }
+            if keep_symbol {
+                roots.push(symbol.mangled_name.as_str().to_string());
+            }
+        }
+        TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Alias { .. } => {}
     }
+}
+
+fn collect_gated_static_owners<'a>(
+    symbol: &'a TypeSymbol,
+    original_by_mangled: &BTreeMap<&'a str, &'a TypeSymbol>,
+    projected_by_mangled: &BTreeMap<&'a str, &'a TypeSymbol>,
+) -> BTreeSet<&'a str> {
+    // Walk shadowing against `original` so removing a denied override on a
+    // subclass cannot unshadow a base class's static member, then record every
+    // exported owner whose unshadowed gated static survived in `projected`.
+    // Recording the owner itself ensures a `type_only` ancestor reached through
+    // a non-exported `runtime_types` intermediate class stays in `reached_after`.
+    let orig_start = original_by_mangled
+        .get(symbol.mangled_name.as_str())
+        .copied()
+        .unwrap_or(symbol);
+    let mut owners = BTreeSet::new();
+    crate::packages::walk_unshadowed_statics(
+        orig_start,
+        original_by_mangled,
+        |orig_owner, member| {
+            let owner_mangled = orig_owner.mangled_name.as_str();
+            if owners.contains(owner_mangled) {
+                return;
+            }
+            let Some(proj_owner) = projected_by_mangled.get(owner_mangled) else {
+                return;
+            };
+            let TypeKind::Class {
+                statics,
+                static_accessors,
+                ..
+            } = &proj_owner.kind
+            else {
+                return;
+            };
+            let survived_gated = match member {
+                crate::packages::StaticMember::Method(name, _) => statics
+                    .get(name)
+                    .is_some_and(|method| has_capabilities(&method.doc)),
+                crate::packages::StaticMember::Accessor(orig_sa) => {
+                    let target_setter = is_setter(&orig_sa.accessor);
+                    static_accessors.iter().any(|sa| {
+                        !sa.accessor.private_name()
+                            && sa.visibility != crate::Visibility::Private
+                            && sa.accessor.name() == orig_sa.accessor.name()
+                            && is_setter(&sa.accessor) == target_setter
+                            && has_capabilities(&sa.doc)
+                    })
+                }
+            };
+            if survived_gated {
+                owners.insert(owner_mangled);
+            }
+        },
+    );
+    owners
+}
+
+fn has_capabilities(doc: &Option<DocComment>) -> bool {
+    doc.as_ref().is_some_and(|doc| !doc.capabilities.is_empty())
+}
+
+fn is_setter(accessor: &crate::AccessorSig) -> bool {
+    matches!(accessor, crate::AccessorSig::Setter { .. })
 }
 
 /// The mangled names of the types reached from `declaration`'s values, in
 /// every namespace, and from `roots`, through the types they mention.
-/// Namespace types are mirrored into `declaration.types`, so they are found
-/// there.
 fn reached_types(declaration: &PackageDeclaration, roots: Vec<String>) -> BTreeSet<String> {
-    let by_mangled: BTreeMap<&str, &TypeSymbol> = declaration
-        .types
-        .values()
-        .map(|symbol| (symbol.mangled_name.as_str(), symbol))
-        .collect();
+    let by_mangled = crate::packages::type_symbols_by_mangled(declaration, false);
     let mut values = vec![serde_json::to_value(&declaration.values)];
     let mut namespaces: Vec<&NamespaceSymbol> = declaration.namespaces.values().collect();
     while let Some(namespace) = namespaces.pop() {
@@ -1105,5 +1264,393 @@ mod tests {
         );
         assert!(!denied_public.usable);
         assert!(!denied_public.declaration.types.contains_key("Store"));
+    }
+
+    #[test]
+    fn type_only_class_statics_do_not_drive_projection_usability() {
+        let mut denied_fn = declaration(
+            r#"
+                export class Client {
+                    /** @capability acme.test/read */
+                    static open(): Client { return new Client(); }
+                }
+                /** @capability acme.test/write */
+                export function write(): Client { return new Client(); }
+            "#,
+        );
+        let client_mangled = denied_fn.types["Client"].mangled_name.clone();
+        if let TypeKind::Class {
+            static_accessors, ..
+        } = &mut denied_fn.types.get_mut("Client").unwrap().kind
+        {
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Getter {
+                    name: "current".into(),
+                    ret_ty: crate::Type::String,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(&client_mangled, "static#current#<get>"),
+                visibility: crate::Visibility::Public,
+                doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
+            });
+        }
+        denied_fn.types.get_mut("Client").unwrap().type_only = true;
+        let projection = project_declaration(
+            &denied_fn,
+            &Fixed {
+                denied: &["acme.test/write"],
+                noted: &[],
+            },
+        );
+        assert!(
+            !projection.usable,
+            "unreachable static methods/accessors on a type-only class must not mark the package usable"
+        );
+        assert!(
+            !projection.declaration.types.contains_key("Client"),
+            "unreachable static methods/accessors on a type-only class must not keep the class alive"
+        );
+
+        let mut ungated_factory = declaration(
+            r#"
+                export interface AdminOptions { force: boolean; }
+                export interface AccessorSecret { token: string; }
+                export interface SetterSecret { key: string; }
+                export class Handle {
+                    /** @capability acme.test/admin */
+                    static reset(opts: AdminOptions): void {}
+                    /** @capability acme.test/audit */
+                    static audit(): void {}
+                }
+                export function make(): Handle { return new Handle(); }
+            "#,
+        );
+        let secret_ty = crate::Type::InterfaceRef {
+            mangled: ungated_factory.types["AccessorSecret"].mangled_name.clone(),
+            package: crate::Package(ungated_factory.package_name.clone()),
+            name: "AccessorSecret".into(),
+            args: Vec::new(),
+        };
+        let setter_secret_ty = crate::Type::InterfaceRef {
+            mangled: ungated_factory.types["SetterSecret"].mangled_name.clone(),
+            package: crate::Package(ungated_factory.package_name.clone()),
+            name: "SetterSecret".into(),
+            args: Vec::new(),
+        };
+        let handle_mangled = ungated_factory.types["Handle"].mangled_name.clone();
+        if let TypeKind::Class {
+            static_accessors, ..
+        } = &mut ungated_factory.types.get_mut("Handle").unwrap().kind
+        {
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Getter {
+                    name: "secret".into(),
+                    ret_ty: secret_ty,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(&handle_mangled, "static#secret#<get>"),
+                visibility: crate::Visibility::Public,
+                doc: crate::doc_comment::doc(
+                    crate::FileId(0),
+                    "/** @capability acme.test/admin */",
+                ),
+            });
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Setter {
+                    name: "secretKey".into(),
+                    param: crate::Param::new("v", setter_secret_ty),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(&handle_mangled, "static#secretKey#<set>"),
+                visibility: crate::Visibility::Public,
+                doc: crate::doc_comment::doc(
+                    crate::FileId(0),
+                    "/** @capability acme.test/admin */",
+                ),
+            });
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Getter {
+                    name: "auditLog".into(),
+                    ret_ty: crate::Type::String,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(&handle_mangled, "static#auditLog#<get>"),
+                visibility: crate::Visibility::Public,
+                doc: crate::doc_comment::doc(
+                    crate::FileId(0),
+                    "/** @capability acme.test/audit */",
+                ),
+            });
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Getter {
+                    name: "#brand".into(),
+                    ret_ty: crate::Type::String,
+                    private_name: true,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(&handle_mangled, "static##brand#<get>"),
+                visibility: crate::Visibility::Private,
+                doc: crate::doc_comment::doc(
+                    crate::FileId(0),
+                    "/** @capability acme.test/admin */",
+                ),
+            });
+        }
+        ungated_factory.types.get_mut("Handle").unwrap().type_only = true;
+        let projection = project_declaration(
+            &ungated_factory,
+            &Fixed {
+                denied: &["acme.test/admin"],
+                noted: &["acme.test/audit"],
+            },
+        );
+        assert!(
+            projection.usable,
+            "a denied static on a type-only class must not hide an ungated factory"
+        );
+        assert!(projection.declaration.types.contains_key("Handle"));
+        assert!(
+            !projection.declaration.types.contains_key("AdminOptions"),
+            "types only reached by a denied static on a type-only class must be dropped"
+        );
+        assert!(
+            !projection.declaration.types.contains_key("AccessorSecret"),
+            "types only reached by a denied static getter on a type-only class must be dropped"
+        );
+        assert!(
+            !projection.declaration.types.contains_key("SetterSecret"),
+            "types only reached by a denied static setter on a type-only class must be dropped"
+        );
+        let TypeKind::Class {
+            statics,
+            static_accessors,
+            ..
+        } = &projection.declaration.types["Handle"].kind
+        else {
+            panic!("Handle is a class");
+        };
+        assert!(
+            !statics.contains_key("reset"),
+            "denied static on a type-only class must still be removed"
+        );
+        assert_eq!(
+            statics["audit"].doc.as_ref().map(|d| d.summary.as_str()),
+            Some("`acme.test/audit` is restricted."),
+            "available static on a type-only class still receives policy notes"
+        );
+        assert_eq!(static_accessors.len(), 2);
+        assert_eq!(static_accessors[0].accessor.name(), "auditLog");
+        assert_eq!(
+            static_accessors[0].doc.as_ref().map(|d| d.summary.as_str()),
+            Some("`acme.test/audit` is restricted."),
+            "available static accessor on a type-only class still receives policy notes"
+        );
+        assert_eq!(static_accessors[1].accessor.name(), "#brand");
+
+        // A value-exported subclass of a type-only base makes inherited unshadowed
+        // statics and static accessors callable, keeping `Sub`, `Base`, and return types alive.
+        let mut sub_pkg = declaration(
+            r#"
+                export interface Visible { value: string; }
+                export class Base {}
+                export class Sub extends Base {}
+                /** @capability acme.test/connect */
+                export function connect(): Sub { return new Sub(); }
+            "#,
+        );
+        let visible_ty = crate::Type::InterfaceRef {
+            mangled: sub_pkg.types["Visible"].mangled_name.clone(),
+            package: crate::Package(sub_pkg.package_name.clone()),
+            name: "Visible".into(),
+            args: Vec::new(),
+        };
+        let base_mangled = sub_pkg.types["Base"].mangled_name.clone();
+        if let TypeKind::Class {
+            static_accessors, ..
+        } = &mut sub_pkg.types.get_mut("Base").unwrap().kind
+        {
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Getter {
+                    name: "current".into(),
+                    ret_ty: visible_ty,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(&base_mangled, "static#current#<get>"),
+                visibility: crate::Visibility::Public,
+                doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
+            });
+        }
+        sub_pkg.types.get_mut("Base").unwrap().type_only = true;
+        let sub_proj = project_declaration(
+            &sub_pkg,
+            &Fixed {
+                denied: &["acme.test/connect"],
+                noted: &[],
+            },
+        );
+        assert!(
+            sub_proj.usable,
+            "inherited static accessor on value-exported Sub keeps package usable"
+        );
+        assert!(sub_proj.declaration.types.contains_key("Sub"));
+        assert!(sub_proj.declaration.types.contains_key("Base"));
+        assert!(sub_proj.declaration.types.contains_key("Visible"));
+
+        // Removing a denied overriding static on `Sub` must not unshadow an
+        // allowed static on `Base`, and declaring only a denied getter on `Sub`
+        // shadows `Base`'s allowed setter of the same name.
+        let mut override_pkg = declaration(
+            r#"
+                export class Base {
+                    /** @capability acme.test/read */
+                    static action(): void {}
+                }
+                export class Sub extends Base {
+                    /** @capability acme.test/admin */
+                    static action(): void {}
+                }
+                /** @capability acme.test/connect */
+                export function connect(): Sub { return new Sub(); }
+            "#,
+        );
+        let override_base_mangled = override_pkg.types["Base"].mangled_name.clone();
+        if let TypeKind::Class {
+            static_accessors, ..
+        } = &mut override_pkg.types.get_mut("Base").unwrap().kind
+        {
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Setter {
+                    name: "target".into(),
+                    param: crate::Param::new("v", crate::Type::String),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(&override_base_mangled, "static#target#<set>"),
+                visibility: crate::Visibility::Public,
+                doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
+            });
+        }
+        let override_sub_mangled = override_pkg.types["Sub"].mangled_name.clone();
+        if let TypeKind::Class {
+            static_accessors, ..
+        } = &mut override_pkg.types.get_mut("Sub").unwrap().kind
+        {
+            static_accessors.push(crate::StaticAccessorSig {
+                accessor: crate::AccessorSig::Getter {
+                    name: "target".into(),
+                    ret_ty: crate::Type::String,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: crate::mangle::extend(&override_sub_mangled, "static#target#<get>"),
+                visibility: crate::Visibility::Public,
+                doc: crate::doc_comment::doc(
+                    crate::FileId(0),
+                    "/** @capability acme.test/admin */",
+                ),
+            });
+        }
+        override_pkg.types.get_mut("Base").unwrap().type_only = true;
+        let override_proj = project_declaration(
+            &override_pkg,
+            &Fixed {
+                denied: &["acme.test/admin", "acme.test/connect"],
+                noted: &[],
+            },
+        );
+        assert!(
+            !override_proj.usable,
+            "shadowed allowed base static must not make package usable when Sub's override is denied"
+        );
+        assert!(
+            !override_proj.declaration.types.contains_key("Sub"),
+            "removing Sub's denied override must not unshadow Base's static"
+        );
+        assert!(!override_proj.declaration.types.contains_key("Base"));
+
+        // Private and `#private` static methods never affect `usable` and are preserved.
+        let mut priv_static_pkg = declaration(
+            r#"
+                export class Store {
+                    /** @capability acme.test/secret */
+                    private static hidden(): void {}
+                }
+                export function helper(): number { return 1; }
+            "#,
+        );
+        if let TypeKind::Class { statics, .. } =
+            &mut priv_static_pkg.types.get_mut("Store").unwrap().kind
+        {
+            statics.insert(
+                "#brand".into(),
+                MethodSig {
+                    overloads: Vec::new(),
+                    optional: false,
+                    generics: crate::GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: crate::Type::Void,
+                    predicate: None,
+                    private_name: true,
+                    abstract_member: false,
+                    doc: crate::doc_comment::doc(
+                        crate::FileId(0),
+                        "/** @capability acme.test/secret */",
+                    ),
+                },
+            );
+        }
+        let priv_proj = project_declaration(
+            &priv_static_pkg,
+            &Fixed {
+                denied: &["acme.test/secret"],
+                noted: &[],
+            },
+        );
+        assert!(
+            priv_proj.usable,
+            "denied private/#private static methods must not hide a usable package"
+        );
+        assert!(
+            priv_proj.declaration.types["Store"]
+                .kind
+                .has_private_names(),
+            "denied `#private` static method must be preserved so `#private;` stays in .d.ts"
+        );
+
+        // Inheriting a `type_only` base's allowed gated static through a non-exported
+        // `runtime_types` intermediate class retains `Sub`, `Base`, and `Visible`.
+        let mut mid_pkg = declaration(
+            r#"
+                export interface Visible { value: string; }
+                export class Base {
+                    /** @capability acme.test/read */
+                    static current(): Visible { return { value: "ok" }; }
+                }
+                class Mid extends Base {}
+                export class Sub extends Mid {}
+                /** @capability acme.test/connect */
+                export function connect(b: Base): Sub {
+                    void b;
+                    return new Sub();
+                }
+            "#,
+        );
+        mid_pkg.types.get_mut("Base").unwrap().type_only = true;
+        let mid_proj = project_declaration(
+            &mid_pkg,
+            &Fixed {
+                denied: &["acme.test/connect"],
+                noted: &[],
+            },
+        );
+        assert!(mid_proj.usable);
+        assert!(mid_proj.declaration.types.contains_key("Sub"));
+        assert!(mid_proj.declaration.types.contains_key("Base"));
+        assert!(mid_proj.declaration.types.contains_key("Visible"));
     }
 }

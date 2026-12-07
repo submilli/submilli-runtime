@@ -829,6 +829,7 @@ mod tests {
                     dispatch: crate::Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         ns
@@ -1130,6 +1131,7 @@ mod tests {
                 dispatch: crate::Dispatch::Direct,
                 doc: None,
             },
+            type_only: false,
         };
         let mut registry = TypeRegistry::new();
         registry.insert_owned(sym);
@@ -1190,6 +1192,7 @@ mod tests {
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             });
         }
         let dump = |name, mangled| {
@@ -1249,6 +1252,7 @@ mod tests {
                 implements: Vec::new(),
                 doc: None,
             },
+            type_only: false,
         });
 
         let out = format_definition(

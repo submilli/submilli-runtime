@@ -7556,6 +7556,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
     dep.types.insert(
@@ -7608,6 +7609,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         },
     );
 
@@ -9871,6 +9873,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                 implements: Vec::new(),
                 doc: None,
             },
+            type_only: false,
         },
     );
     // Build a consumer TypedAst with calls to `get_fn` and `set_fn`.
@@ -10064,4 +10067,229 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
         tdz_output,
         "ReferenceError:Cannot access 'Late' before initialization|5"
     );
+}
+
+#[test]
+fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
+    // Exercise the full `compile_checked_package` pipeline (rules, authority,
+    // codegen) with `type_only = true` coming from a front end (as ts-rust does
+    // for `export type { Handle, Mode, Tag }`).
+    struct TypeOnlyFrontEnd;
+    impl submilli_engine::FrontEnd for TypeOnlyFrontEnd {
+        fn parse_script(
+            &self,
+            source: String,
+            file: FileId,
+        ) -> Box<dyn submilli_engine::ParsedScript> {
+            submilli_engine::EngineFrontEnd.parse_script(source, file)
+        }
+
+        fn check_package(
+            &self,
+            request: &submilli_engine::PackageRequest<'_>,
+        ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+            let mut checked = submilli_engine::EngineFrontEnd.check_package(request)?;
+            for name in ["Handle", "Mode", "Tag"] {
+                checked
+                    .declaration
+                    .types
+                    .get_mut(name)
+                    .unwrap_or_else(|| panic!("missing exported type `{name}`"))
+                    .type_only = true;
+            }
+            Ok(checked)
+        }
+    }
+
+    let pkg_source = r#"
+        /** Handle returned by `makeHandle`. */
+        export class Handle {
+            static label: string = "handle";
+            value: number;
+            constructor(value: number) {
+                this.value = value;
+            }
+            doubled(): number {
+                return this.value * 2;
+            }
+        }
+
+        export enum Mode {
+            Idle = 0,
+            Active = 1,
+        }
+
+        export enum Tag {
+            Ok = "ok",
+            Err = "err",
+        }
+
+        export function makeHandle(value: number): Handle {
+            return new Handle(value);
+        }
+
+        export function currentMode(): Mode {
+            return Mode.Active;
+        }
+
+        export function currentTag(): Tag {
+            return Tag.Ok;
+        }
+
+        export function describe(handle: Handle, mode: Mode, tag: Tag): string {
+            return String(handle.value) + ":" + String(mode) + ":" + tag;
+        }
+    "#;
+    let modules = [submilli_engine::compile::PackageSourceModule {
+        path: submilli_engine::ModulePath::from("lib"),
+        source: pkg_source,
+    }];
+    let stdlib = submilli_engine::Stdlib::core().package_declarations();
+    let stdlib_refs: Vec<_> = stdlib.iter().collect();
+    let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+    let package_modules = submilli_engine::compile::package_modules(&sources);
+    let runtime = submilli_engine::runtime_declarations();
+    let config = std::collections::BTreeMap::new();
+
+    let package = submilli_engine::compile::compile_package_request(
+        &TypeOnlyFrontEnd,
+        &submilli_engine::PackageRequest {
+            name: "@test/typeonly",
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &package_modules,
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib_refs,
+            dependencies: &[],
+            transitive: &[],
+            config: Some(&config),
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .expect("compile typeonly package");
+
+    let json = serde_json::to_string(&package.declaration).unwrap();
+    let decoded: submilli_engine::PackageDeclaration = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, package.declaration);
+    for name in ["Handle", "Mode", "Tag"] {
+        assert!(
+            decoded.types[name].type_only,
+            "type_only should round-trip for `{name}`"
+        );
+    }
+
+    let d_ts = submilli_engine::packages::render_packages_d_ts(&[&decoded], &[]);
+    assert!(d_ts.contains("  class Handle {\n"), "{d_ts}");
+    assert!(!d_ts.contains("export class Handle"), "{d_ts}");
+    assert!(d_ts.contains("  }\n  export type { Handle };\n"), "{d_ts}");
+    assert!(d_ts.contains("  enum Mode {\n"), "{d_ts}");
+    assert!(!d_ts.contains("export enum Mode"), "{d_ts}");
+    assert!(d_ts.contains("  }\n  export type { Mode };\n"), "{d_ts}");
+    assert!(d_ts.contains("  enum Tag {\n"), "{d_ts}");
+    assert!(!d_ts.contains("export enum Tag"), "{d_ts}");
+    assert!(d_ts.contains("  }\n  export type { Tag };\n"), "{d_ts}");
+
+    let docs = submilli_engine::packages::render_declarations(&decoded);
+    assert!(docs.contains("export type { Handle };"), "{docs}");
+    assert!(docs.contains("export type { Mode };"), "{docs}");
+    assert!(docs.contains("export type { Tag };"), "{docs}");
+
+    // Consumer uses `Handle`, `Mode`, and `Tag` only in type positions (via
+    // `import type`), never as runtime values (`new Handle()`, `Handle.label`,
+    // `Mode.Active`, `Tag.Ok`).
+    let consumer = r#"
+        import type { Handle, Mode, Tag } from "@test/typeonly";
+        import {
+            makeHandle,
+            currentMode,
+            currentTag,
+            describe,
+        } from "@test/typeonly";
+
+        function inspect(handle: Handle, mode: Mode, tag: Tag): string {
+            return String(handle.value) + "|" + String(handle.doubled()) + "|" + describe(handle, mode, tag);
+        }
+
+        function main(): string {
+            const handle: Handle = makeHandle(21);
+            const mode: Mode = currentMode();
+            const tag: Tag = currentTag();
+            return inspect(handle, mode, tag);
+        }
+    "#;
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib_refs: Vec<_> = stdlib.iter().collect();
+            let deps = [&decoded];
+            let mut request = submilli_engine::script_request(&stdlib_refs);
+            request.dependencies = &deps;
+            let checked = submilli_engine::FrontEnd::parse_script(
+                &submilli_engine::EngineFrontEnd,
+                consumer.to_string(),
+                FileId(0),
+            )
+            .check(&request)
+            .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let ast = submilli_engine::desugar(
+                submilli_engine::capture(checked.typed_ast).unwrap(),
+                FileId(0),
+            )
+            .unwrap();
+            let all_deps: Vec<_> = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(std::iter::once(&decoded))
+                .collect();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                consumer,
+                "type-only-consumer.ts",
+                FileId(0),
+                &ast,
+                &all_deps,
+            )
+            .unwrap();
+            let cfg = RuntimeConfig::default();
+            let engine = cfg.engine().unwrap();
+            let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+            data.install_type_info(generated.type_info);
+            let mut store = cfg.store_async(&engine, data).unwrap();
+            let mut linker = wasmtime::Linker::new(&engine);
+            let package_module = wasmtime::Module::new(&engine, &package.wasm).unwrap();
+            pollster::block_on(async {
+                submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                submilli_engine::runtime::install_package_modules_async(
+                    &mut linker,
+                    &mut store,
+                    &[submilli_engine::runtime::LinkedPackageModule {
+                        module: &package_module,
+                        declaration: &decoded,
+                        type_info: &package.type_info,
+                    }],
+                )
+                .await
+                .unwrap();
+                let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let inst = submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                    .await
+                    .unwrap();
+                submilli_engine::dispatch_main_async(&mut store, &inst)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    // Node: `21|42|21:1:ok`.
+    assert_eq!(output, "21|42|21:1:ok");
 }

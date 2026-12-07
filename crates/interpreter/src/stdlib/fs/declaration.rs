@@ -316,6 +316,7 @@ fn insert_recursive_options(defs: &mut PackageDeclaration) {
                     "/** Options for mkdir, remove and list. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -357,6 +358,7 @@ fn insert_stat_interface(defs: &mut PackageDeclaration) {
                     "/** Filesystem metadata returned by `stat(path)`. Returned by `stat`; user code reads `kind` / `size` / `modifiedAt` via property access. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -404,6 +406,7 @@ fn insert_peek_interface(defs: &mut PackageDeclaration) {
                     "/** Lightweight file-only inspection — preview + transport metadata. Returned by `peek`; user code reads fields via property access. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -451,6 +454,7 @@ fn insert_dir_entry_interface(defs: &mut PackageDeclaration) {
                     "/** Directory entry yielded by `list(path, options)`. Properties: `kind` / `name` / `path` / `size`. Returned by the iterator. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -504,6 +508,7 @@ fn insert_info_interface(defs: &mut PackageDeclaration) {
                     "/** VFS configuration returned by `info()`: the root's `mode`, `access`, `volume` and `sizeLimit` (`-1` when no limit applies), plus its `mounts`. Never carries a host path. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -566,6 +571,7 @@ fn insert_mount_info_interface(defs: &mut PackageDeclaration) {
                     "/** One volume mounted below the VFS root, as `info().mounts` lists it. Mount points cannot be removed or moved. Never carries a host path. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -634,6 +640,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
                     "/** Append-only writer returned by `writer(path)`. Internal buffer + atomic temp-file + rename on `close()`. Construct only via `writer`; user code uses `writeLine` / `writeBytes` / `close`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

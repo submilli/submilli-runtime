@@ -337,6 +337,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: Type::Readonly(Box::new(map())),
                 doc: doc("/** A `Map` that can only be read: `get`, `has`, `size`, `forEach` and iteration, but not `set`, `delete` or `clear`. Every `Map<K, V>` is a `ReadonlyMap<K, V>`. */"),
             },
+            type_only: false,
         },
     );
     let methods = BTreeMap::from([
@@ -523,6 +524,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A hash-backed key-value collection. Keys are compared by structural equality through each key's `equals` method; lookup buckets via `hash`. Iteration follows insertion order. Construct one with `new Map<K, V>()`, optionally from `[K, V]` entries: `new Map([[\"a\", 1]])`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

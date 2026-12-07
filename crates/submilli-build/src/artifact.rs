@@ -864,6 +864,7 @@ mod tests {
                     dispatch: Dispatch::Direct,
                     doc: doc(file, "/** Thing docs. */"),
                 },
+                type_only: false,
             },
         );
 

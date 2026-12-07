@@ -750,6 +750,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A single yielded element from an `Iterator<T>`: `{ done?: false; value: T }`. The non-terminating arm of `IteratorResult<T>`. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -782,6 +783,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** End-of-stream marker: `{ done: true; value: undefined }`. Returned by `Iterator<T>.next()` after the iterator is exhausted; subsequent calls keep returning this same shape. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -816,6 +818,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Discriminated-union result of `Iterator<T>.next()`. Discriminate on `done`: `false` or absent → element in `value`; `true` → end-of-stream. Designed to compose with `for-of`, which handles the discrimination automatically. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -871,6 +874,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A consumed-once cursor producing values of type `T`. `for-of` walks it via `next()` until the result is `{ done: true }`. `T` may include `null` or `undefined` — the `done` field is the discriminator, not the element value. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -904,6 +908,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** A re-iterable collection. `for-of` calls `iterator()` once at the loop head; each loop gets its own cursor. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

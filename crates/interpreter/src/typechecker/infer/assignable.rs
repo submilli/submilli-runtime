@@ -3843,6 +3843,7 @@ mod tests {
                     dispatch: Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         ns

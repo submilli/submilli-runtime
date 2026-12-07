@@ -131,6 +131,7 @@ pub(crate) fn insert_temporal_plain_type(
                 dispatch: Dispatch::Direct,
                 doc: doc(type_doc),
             },
+            type_only: false,
         },
     );
 
@@ -193,6 +194,7 @@ pub(crate) fn insert_temporal_plain_type(
                 dispatch: Dispatch::Static,
                 doc: doc("/** Constructor object, accessed via the `Temporal` binding. */"),
             },
+            type_only: false,
         },
     );
 
@@ -271,6 +273,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                 dispatch: Dispatch::Direct,
                 doc: doc("/** A function value. */"),
             },
+            type_only: false,
         },
     );
 
@@ -342,6 +345,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                     "/** The `JSON` value. Calls are compiler intrinsics; this declaration names their types. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(

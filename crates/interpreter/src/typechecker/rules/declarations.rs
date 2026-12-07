@@ -921,6 +921,7 @@ mod tests {
                     ty: itself.clone(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let declarations = TypeDeclarations::for_script(&ta, &[&declaration]);
