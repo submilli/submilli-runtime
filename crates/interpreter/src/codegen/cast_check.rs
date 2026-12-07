@@ -291,18 +291,23 @@ fn emit_structural_test_inner(
         // (arrays, recursive interfaces, or indexed objects). Every operand
         // must accept the same value; don't erase these validator constraints.
         Type::Intersection(members) => {
-            emitter.instruction(Instruction::I32Const(1));
-            for member in members {
-                emit_structural_test_inner(
-                    emitter,
-                    ctx,
-                    value_local,
-                    member,
-                    interface_stack,
-                    validator_state,
-                )?;
-                emitter.instruction(Instruction::I32And);
-            }
+            emit_intersection_members_test(
+                emitter,
+                ctx,
+                value_local,
+                members,
+                ty.is_callable_intersection(),
+                |emitter, member| {
+                    emit_structural_test_inner(
+                        emitter,
+                        ctx,
+                        value_local,
+                        member,
+                        interface_stack,
+                        validator_state,
+                    )
+                },
+            )?;
         }
         Type::Null => {
             emitter.instruction(Instruction::LocalGet(value_local));
@@ -763,6 +768,73 @@ fn emit_function_structural_test(
     Ok(())
 }
 
+/// Pushes i32 1 if `value_local` passes every member of `members`, handling
+/// rest-parameter overloads inside callable intersections via
+/// [`emit_callable_intersection_rest_member_test`] and delegating every other
+/// member to `emit_member`.
+fn emit_intersection_members_test(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+    members: &[Type],
+    callable_intersection: bool,
+    mut emit_member: impl FnMut(
+        &mut FunctionEmitter,
+        &Type,
+    ) -> Result<(), crate::compiler_error::CompilerFailure>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emitter.instruction(Instruction::I32Const(1));
+    for member in members {
+        if callable_intersection
+            && let Type::Function {
+                params,
+                optional,
+                ret,
+                has_rest: true,
+                ..
+            } = member.lowered()
+        {
+            emit_callable_intersection_rest_member_test(
+                emitter,
+                ctx,
+                value_local,
+                params,
+                *optional,
+                ret,
+            )?;
+        } else {
+            emit_member(emitter, member)?;
+        }
+        emitter.instruction(Instruction::I32And);
+    }
+    Ok(())
+}
+
+/// Pushes whether `value_local` satisfies a rest-parameter overload member of
+/// a callable `Type::Intersection`. Unlike a standalone `has_rest: true`
+/// function slot (which requires a matching packed rest ABI), a callable
+/// intersection is erased to `$Object` and dispatched unpacked, so a rest
+/// overload only requires accepting its required prefix arity
+/// (`params.len() - 1 - optional`).
+fn emit_callable_intersection_rest_member_test(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+    params: &[Type],
+    optional: usize,
+    ret: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let required_prefix = params.len().saturating_sub(1).saturating_sub(optional);
+    let prefix_sig = crate::codegen::closures::ClosureSig::of(required_prefix, ret)?;
+    let target = super::closure_coercions::DefaultsFitTarget::exact(prefix_sig, false);
+    let target = if matches!(ret.lowered(), Type::Unknown) {
+        target.either_convention()
+    } else {
+        target
+    };
+    super::closure_coercions::emit_defaults_fit(emitter, ctx, value_local, target)
+}
+
 fn emit_interface_ref_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -876,7 +948,13 @@ fn emit_checked_value_test(
         // primitive member (a brand, `string & { kind: "id" }`) lowers as
         // that primitive, so it is tested as the primitive below.
         _ if let Type::Intersection(members) = target_ty.lowered() => {
-            emit_all_members_test(emitter, ctx, scratch, members)?;
+            emit_all_members_test(
+                emitter,
+                ctx,
+                scratch,
+                members,
+                target_ty.is_callable_intersection(),
+            )?;
         }
         // This front end keeps an intersection of interfaces as the original
         // of a refinement whose shape is its representation: both must hold.
@@ -884,7 +962,13 @@ fn emit_checked_value_test(
         _ if let Type::Refined { original, ty } = target_ty.without_aliases()
             && let Type::Intersection(members) = original.peel() =>
         {
-            emit_all_members_test(emitter, ctx, scratch, members)?;
+            emit_all_members_test(
+                emitter,
+                ctx,
+                scratch,
+                members,
+                original.is_callable_intersection(),
+            )?;
             emit_checked_value_test(emitter, ctx, scratch, ty)?;
             emitter.instruction(Instruction::I32And);
         }
@@ -906,13 +990,16 @@ fn emit_all_members_test(
     ctx: &CodegenCtx,
     scratch: u32,
     members: &[Type],
+    callable_intersection: bool,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emitter.instruction(Instruction::I32Const(1));
-    for member in members {
-        emit_checked_value_test(emitter, ctx, scratch, member)?;
-        emitter.instruction(Instruction::I32And);
-    }
-    Ok(())
+    emit_intersection_members_test(
+        emitter,
+        ctx,
+        scratch,
+        members,
+        callable_intersection,
+        |emitter, member| emit_checked_value_test(emitter, ctx, scratch, member),
+    )
 }
 
 /// Validate an erased parameter before rebinding it to the declaration's

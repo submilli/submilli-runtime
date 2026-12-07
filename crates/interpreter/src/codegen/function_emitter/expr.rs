@@ -930,17 +930,8 @@ fn emit_class_value(
     result_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let constructor = crate::mangle::extend(class, "constructor");
-    let signature = ctx
-        .symbols
-        .class_value_signature(class)
-        .ok_or_else(|| {
-            crate::codegen::internal_failure(format!(
-                "the class `{class}` read as a value has a construct adapter"
-            ))
-        })?
-        .clone();
     super::emit_inline_string_literal(emitter, ctx, class.as_str())?;
-    emit_function_ref(emitter, ctx, &constructor, &signature)?;
+    emit_adapter_closure(emitter, ctx, &constructor)?;
     let helper = ctx
         .symbols
         .prelude_func_idx("ObjectConstructor##classValue")
@@ -976,27 +967,64 @@ fn emit_function_ref(
     mangled: &crate::MangledName,
     result_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    // top-level function used as a value. Wrap it in
-    // a closure struct whose funcref points at a per-function
-    // adapter (slot 0 = env, slot 1 = adapter funcref, slot 2
-    // = env sentinel). The shared closure vtable reuses for
-    // the env slot — adapter bodies ignore it, and the slot
-    // just needs a non-null `(ref any)`. The closure is built
-    // once and cached in a global, so every read is the same value.
-    // A `FunctionRef` is always typed by its declared signature, so
-    // `result_ty` classifies like the adapter's signature and the
-    // cached struct type matches the global's.
+    // For an overloaded function, the adapter matches the merged Wasm import
+    // or implementation ABI while `result_ty` may be the overload intersection
+    // (lowered to `$Object`) or a single narrowed `Type::Function` signature.
+    let adapter = emit_adapter_closure(emitter, ctx, mangled)?;
+    if let Type::Function { has_rest, .. } = result_ty.lowered() {
+        let target_sig = crate::codegen::closures::classify(result_ty)?;
+        if *has_rest && (!adapter.has_rest || target_sig.arity != adapter.closure.arity) {
+            return Err(crate::codegen::internal_failure(format!(
+                "function reference `{mangled}` cannot narrow directly to a rest function type with a mismatched rest arity"
+            )));
+        }
+        if target_sig != adapter.closure || (adapter.has_rest && !*has_rest) {
+            crate::codegen::closure_coercions::emit_erased_cast(
+                emitter, ctx, target_sig, *has_rest,
+            )?;
+        }
+        return Ok(());
+    }
+    let object = ctx
+        .symbols
+        .intrinsic_type_indices()
+        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?
+        .object;
+    match ctx.symbols.value_type(result_ty)? {
+        ValType::Ref(RefType {
+            heap_type: HeapType::Concrete(idx),
+            ..
+        }) if idx == object => Ok(()),
+        _ => Err(crate::codegen::internal_failure(format!(
+            "function reference `{mangled}` requires a function or erased object type"
+        ))),
+    }
+}
+
+/// Builds (once, cached in a global) and loads the non-null closure struct
+/// adapting `mangled`, leaving `(ref $closure_<adapter>)` on the stack.
+fn emit_adapter_closure(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    mangled: &crate::MangledName,
+) -> Result<crate::codegen::symbol_table::FunctionAdapter, crate::compiler_error::CompilerFailure> {
+    // Top-level function or class constructor used as a value. Wrap it in a
+    // closure struct whose funcref points at a per-function adapter (slot 0 =
+    // vtable, slot 1 = adapter funcref, slot 2 = env sentinel). The shared
+    // closure vtable reuses for the env slot — adapter bodies ignore it, and
+    // the slot just needs a non-null `(ref any)`. The closure is built once
+    // and cached in a global, so every read is the same value.
+    let adapter = ctx.symbols.adapter(mangled).ok_or_else(|| {
+        crate::codegen::internal_failure("adapter recorded for every function-as-value")
+    })?;
     let closure_struct_idx = ctx
         .symbols
-        .closure_struct_type_idx(crate::codegen::closures::classify(result_ty)?)
+        .closure_struct_type_idx(adapter.closure)
         .ok_or_else(|| {
             crate::codegen::internal_failure(
                 "closure struct type registered for every function-as-value",
             )
         })?;
-    let adapter_idx = ctx.symbols.adapter_func_idx(mangled).ok_or_else(|| {
-        crate::codegen::internal_failure("adapter func recorded for every function-as-value")
-    })?;
     let closure_global_idx = ctx
         .symbols
         .adapter_closure_global_idx(mangled)
@@ -1012,7 +1040,7 @@ fn emit_function_ref(
     emitter.instruction(Instruction::RefIsNull);
     emitter.emit_if(BlockType::Empty);
     emitter.instruction(Instruction::GlobalGet(vtable_idx));
-    emitter.instruction(Instruction::RefFunc(adapter_idx));
+    emitter.instruction(Instruction::RefFunc(adapter.func_idx));
     emitter.instruction(Instruction::GlobalGet(vtable_idx));
     if ctx.symbols.runtime_generic_functions.contains(mangled) {
         crate::codegen::generic_binding::emit_creation_wrapper(emitter, ctx)?;
@@ -1033,8 +1061,7 @@ fn emit_function_ref(
     } else {
         emitter.instruction(Instruction::RefAsNonNull);
     }
-
-    Ok(())
+    Ok(adapter)
 }
 
 fn emit_symbol_call(
@@ -3567,18 +3594,30 @@ impl<'a> CallArguments<'a> {
     }
 }
 
+struct CallSignatureSite<'a> {
+    receiver_ty: &'a Type,
+    iface: &'a crate::MangledName,
+    args: CallArguments<'a>,
+    type_args: &'a [Type],
+    call_receiver: Option<u32>,
+    result_ty: &'a Type,
+}
+
 fn emit_call_signature_on_stack(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    receiver_ty: &Type,
-    iface: &crate::MangledName,
-    args: CallArguments<'_>,
-    call_receiver: Option<u32>,
-    result_ty: &Type,
+    site: CallSignatureSite<'_>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    cast::emit_box(emitter, ctx, receiver_ty)?;
-    emit_live_call_signature(emitter, ctx, iface, args, call_receiver)?;
-    emit_live_member_return_cast(emitter, ctx, result_ty)
+    cast::emit_box(emitter, ctx, site.receiver_ty)?;
+    emit_live_call_signature(
+        emitter,
+        ctx,
+        site.iface,
+        site.args,
+        site.type_args,
+        site.call_receiver,
+    )?;
+    emit_live_member_return_cast(emitter, ctx, site.result_ty)
 }
 
 fn emit_live_member_return_cast(
@@ -3619,7 +3658,9 @@ fn emit_live_member_call(
         crate::MemberKey::Named(name) => {
             emit_live_method_call(emitter, ctx, iface, name, args, type_args)
         }
-        crate::MemberKey::Call => emit_live_call_signature(emitter, ctx, iface, args, None),
+        crate::MemberKey::Call => {
+            emit_live_call_signature(emitter, ctx, iface, args, type_args, None)
+        }
         crate::MemberKey::Construct => emit_live_construct_signature(emitter, ctx, iface, args),
     }
 }
@@ -3650,6 +3691,7 @@ fn emit_live_call_signature(
     ctx: &CodegenCtx,
     iface: &crate::MangledName,
     args: CallArguments<'_>,
+    type_args: &[Type],
     call_receiver: Option<u32>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     super::emit_const_string_by_text(emitter, ctx, iface.as_str())?;
@@ -3673,6 +3715,9 @@ fn emit_live_call_signature(
         emitter.instruction(Instruction::RefNull(HeapType::Concrete(intr.object)));
     }
     emit_live_helper_call(emitter, ctx, "__value_call")?;
+    if !type_args.is_empty() {
+        crate::codegen::generic_binding::emit_rebind_member_token(emitter, ctx, type_args)?;
+    }
     emit_live_invoke(emitter, ctx, args)
 }
 
@@ -4413,11 +4458,14 @@ fn emit_chain_access(
                 return emit_call_signature_on_stack(
                     emitter,
                     ctx,
-                    receiver_ty,
-                    iface,
-                    args,
-                    call_receiver,
-                    result_ty,
+                    CallSignatureSite {
+                        receiver_ty,
+                        iface,
+                        args,
+                        type_args,
+                        call_receiver,
+                        result_ty,
+                    },
                 );
             }
             // dispatch through the same three paths the
@@ -6988,11 +7036,14 @@ fn emit_method_call_at(
             return emit_call_signature_on_stack(
                 emitter,
                 ctx,
-                &recv_ty,
-                iface,
-                args,
-                call_receiver,
-                call_ret_ty,
+                CallSignatureSite {
+                    receiver_ty: &recv_ty,
+                    iface,
+                    args,
+                    type_args,
+                    call_receiver,
+                    result_ty: call_ret_ty,
+                },
             );
         }
         emit_receiver(emitter, ctx, receiver)?;

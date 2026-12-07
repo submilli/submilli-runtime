@@ -136,10 +136,9 @@ pub struct SymbolTable {
     closure_vtable_global_idx: Option<u32>,
     /// The sole exception tag's index, recorded at import emission.
     error_tag_idx: Option<u32>,
-    adapter_func_idx: BTreeMap<MangledName, u32>,
-    /// The signature of the adapter through which `new` constructs a class
-    /// read as a value, by class.
-    class_value_signatures: BTreeMap<MangledName, crate::Type>,
+    /// Each top-level function or class-constructor adapter's function index,
+    /// closure ABI signature, and rest flag.
+    adapters: BTreeMap<MangledName, FunctionAdapter>,
     adapter_closure_global_idx: BTreeMap<MangledName, u32>,
     /// The closure caches typed `anyref` because the function's package exports
     /// them, so its consumers share one closure; see `function_adapters`.
@@ -232,6 +231,15 @@ impl MethodSlotAbi {
             .copied()
             .unwrap_or(false)
     }
+}
+
+/// A top-level function or class-constructor adapter's function index and
+/// emitted closure ABI shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FunctionAdapter {
+    pub func_idx: u32,
+    pub closure: ClosureSig,
+    pub has_rest: bool,
 }
 
 /// Identifies a vtable-slot adapting thunk so local subclasses inheriting an
@@ -625,8 +633,8 @@ impl SymbolTable {
         self.closure_vtable_global_idx
     }
 
-    pub fn adapter_func_idx(&self, mangled: &MangledName) -> Option<u32> {
-        self.adapter_func_idx.get(mangled).copied()
+    pub fn adapter(&self, mangled: &MangledName) -> Option<FunctionAdapter> {
+        self.adapters.get(mangled).copied()
     }
 
     pub fn adapter_closure_global_idx(&self, mangled: &MangledName) -> Option<u32> {
@@ -856,16 +864,8 @@ impl SymbolTable {
         self.error_tag_idx = Some(idx);
     }
 
-    pub fn record_class_value_signature(&mut self, class: MangledName, signature: crate::Type) {
-        self.class_value_signatures.insert(class, signature);
-    }
-
-    pub fn class_value_signature(&self, class: &MangledName) -> Option<&crate::Type> {
-        self.class_value_signatures.get(class)
-    }
-
-    pub fn record_adapter_func_idx(&mut self, mangled: MangledName, idx: u32) {
-        self.adapter_func_idx.insert(mangled, idx);
+    pub fn record_adapter(&mut self, mangled: MangledName, adapter: FunctionAdapter) {
+        self.adapters.insert(mangled, adapter);
     }
 
     pub fn record_adapter_closure_global_idx(&mut self, mangled: MangledName, idx: u32) {

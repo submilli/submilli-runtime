@@ -282,6 +282,19 @@ pub fn class_member_sigs(
                 }
             }
         }
+        // A generic top-level function in a dependency (including an overloaded
+        // one whose physical arity differs from its overloads) can reach a
+        // consumer via another function's return value without a local
+        // `FunctionRef`; register its physical closure shape for rebinding.
+        for mangled in declaration
+            .runtime_generics
+            .iter()
+            .filter(|mangled| !crate::mangle::is_prelude_symbol(mangled))
+        {
+            if let Some(runtime) = declaration.runtime_functions.get(mangled) {
+                out.push(ClosureSig::of(runtime.params.len(), &runtime.ret)?);
+            }
+        }
     }
     Ok(out)
 }

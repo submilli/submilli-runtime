@@ -16,6 +16,8 @@ pub(crate) fn signatures(ast: &TypedAst) -> BTreeMap<MangledName, RuntimeFunctio
                     .map(|param| param.ty.clone())
                     .collect(),
                 ret: function.return_type.clone(),
+                has_rest: function.params.last().is_some_and(|param| param.rest),
+                generic_count: function.generics.names.len(),
             },
         );
     }
@@ -29,6 +31,8 @@ pub(crate) fn signatures(ast: &TypedAst) -> BTreeMap<MangledName, RuntimeFunctio
                 RuntimeFunction {
                     params: method.params.iter().map(|param| param.ty.clone()).collect(),
                     ret: method.return_type.clone(),
+                    has_rest: method.params.last().is_some_and(|param| param.rest),
+                    generic_count: method.generics.names.len(),
                 },
             );
         }
@@ -45,23 +49,27 @@ pub(crate) fn signatures(ast: &TypedAst) -> BTreeMap<MangledName, RuntimeFunctio
             };
             signatures.insert(
                 crate::mangle::extend(&class.mangled_name, &name),
-                RuntimeFunction { params, ret },
+                RuntimeFunction {
+                    params,
+                    ret,
+                    has_rest: false,
+                    generic_count: 0,
+                },
             );
         }
+        let ctor_params = class.effective_ctor_params();
         signatures.insert(
             crate::mangle::extend(&class.mangled_name, "constructor"),
             RuntimeFunction {
-                params: class
-                    .effective_ctor_params()
-                    .iter()
-                    .map(|param| param.ty.clone())
-                    .collect(),
+                params: ctor_params.iter().map(|param| param.ty.clone()).collect(),
                 ret: Type::class_ref(
                     crate::Package(ast.package_name.clone()),
                     class.name.name.clone(),
                     class.mangled_name.clone(),
                     vec![],
                 ),
+                has_rest: ctor_params.last().is_some_and(|param| param.rest),
+                generic_count: 0,
             },
         );
     }
@@ -91,21 +99,7 @@ pub(crate) fn lower_declaration(
     source: &PackageDeclaration,
 ) -> Result<PackageDeclaration, crate::compiler_error::CompilerFailure> {
     let mut lowered = source.clone();
-    for value in lowered.values.values_mut() {
-        match &mut value.kind {
-            crate::ValueKind::Function { params, ret, .. } => {
-                if let Some(signature) = source.runtime_functions.get(&value.mangled_name) {
-                    set_params(params, &signature.params)?;
-                    *ret = signature.ret.clone();
-                }
-            }
-            crate::ValueKind::Let { ty, .. } | crate::ValueKind::Const { ty, .. } => {
-                if let Some(runtime) = source.runtime_globals.get(&value.mangled_name) {
-                    *ty = runtime.clone();
-                }
-            }
-        }
-    }
+    lower_values(&mut lowered.values, &mut lowered.namespaces, source)?;
     for symbol in lowered
         .types
         .values_mut()
@@ -192,6 +186,93 @@ pub(crate) fn lower_declaration(
         }
     }
     Ok(lowered)
+}
+
+fn lower_values(
+    values: &mut BTreeMap<String, crate::ValueSymbol>,
+    namespaces: &mut BTreeMap<String, crate::NamespaceSymbol>,
+    source: &PackageDeclaration,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    for value in values.values_mut() {
+        match &mut value.kind {
+            crate::ValueKind::Function {
+                overloads,
+                generics,
+                params,
+                ret,
+                ..
+            } => {
+                if let Some(signature) = source.runtime_functions.get(&value.mangled_name) {
+                    if overloads.is_empty() {
+                        set_params(params, &signature.params)?;
+                        if signature.generic_count > generics.names.len() {
+                            *generics = crate::codegen::pad_function_generics(
+                                std::mem::take(generics),
+                                signature.generic_count,
+                            )?;
+                        }
+                    } else {
+                        let (abi_params, _) =
+                            crate::codegen::function_value_abi(params, ret, overloads);
+                        *params = lower_overloaded_params(abi_params, signature);
+                        *generics = crate::codegen::pad_function_generics(
+                            crate::codegen::merged_function_generics(generics, overloads),
+                            signature.generic_count,
+                        )?;
+                        overloads.clear();
+                    }
+                    *ret = signature.ret.clone();
+                }
+            }
+            crate::ValueKind::Let { ty, .. } | crate::ValueKind::Const { ty, .. } => {
+                if let Some(runtime) = source.runtime_globals.get(&value.mangled_name) {
+                    *ty = runtime.clone();
+                }
+            }
+        }
+    }
+    for namespace in namespaces.values_mut() {
+        lower_values(&mut namespace.values, &mut namespace.namespaces, source)?;
+    }
+    Ok(())
+}
+
+/// Reconciles an overloaded declaration's merged parameter list with the
+/// compiled implementation's physical signature: preserves authored optionality
+/// and defaults on shared slots, appends extra trailing optional implementation
+/// parameters, and reflects the implementation's trailing rest parameter when
+/// its physical arity is shorter or differs in rest packing.
+fn lower_overloaded_params(
+    mut abi_params: Vec<crate::Param>,
+    signature: &RuntimeFunction,
+) -> Vec<crate::Param> {
+    let runtime_len = signature.params.len();
+    abi_params.truncate(runtime_len);
+    for (param, ty) in abi_params.iter_mut().zip(&signature.params) {
+        param.ty = ty.clone();
+        if param.rest {
+            param.rest = false;
+            param.optional = true;
+            param.default = None;
+        }
+    }
+    for (index, ty) in signature.params.iter().enumerate().skip(abi_params.len()) {
+        abi_params.push(crate::Param {
+            name: format!("$p{index}"),
+            ty: ty.clone(),
+            optional: true,
+            default: None,
+            rest: false,
+        });
+    }
+    if signature.has_rest
+        && let Some(last) = abi_params.last_mut()
+    {
+        last.rest = true;
+        last.optional = false;
+        last.default = None;
+    }
+    abi_params
 }
 
 fn set_params(

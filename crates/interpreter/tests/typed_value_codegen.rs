@@ -10293,3 +10293,3145 @@ fn type_only_exported_class_and_enum_survive_codegen_and_package_declaration() {
     // Node: `21|42|21:1:ok`.
     assert_eq!(output, "21|42|21:1:ok");
 }
+
+#[test]
+fn overloaded_package_function_value_and_calls() {
+    use std::collections::BTreeMap;
+    use submilli_engine::{GenericParameters, NamespaceSymbol, TypedChainPart};
+
+    let pkg_source = r##"
+        let logCount: number = 0;
+
+        export function parse(text: string, radix?: number): number {
+            const r = radix === undefined ? 10 : radix;
+            return Number.parseInt(text, r);
+        }
+
+        export function format(v: string | number): number | string {
+            if (typeof v === "string") {
+                return v.length;
+            }
+            return "#" + String(v);
+        }
+
+        export function log(msg: string, echo?: boolean): void | string {
+            logCount = logCount + 1;
+            if (echo === true) {
+                return "echo:" + msg + ":" + String(logCount);
+            }
+            return undefined;
+        }
+
+        export function join(first: string | number, ...items: (string | number)[]): string | number {
+            if (typeof first === "string") {
+                let out = "";
+                for (let i = 0; i < items.length; i = i + 1) {
+                    if (i > 0) {
+                        out = out + first;
+                    }
+                    out = out + String(items[i]);
+                }
+                return out;
+            }
+            let sum = first;
+            for (let i = 0; i < items.length; i = i + 1) {
+                sum = sum + (items[i] as number);
+            }
+            return sum;
+        }
+
+        export function nsParse(text: string, radix?: number): number {
+            const r = radix === undefined ? 10 : radix;
+            return Number.parseInt(text, r) + 1;
+        }
+
+        export function getParse(): (text: string, radix?: number) => number {
+            return parse;
+        }
+
+        export function mixedRest(a: string | number, ...r: number[]): string | number {
+            if (typeof a === "string") {
+                return a + ":" + String(r.length);
+            }
+            let total = a;
+            for (let i = 0; i < r.length; i = i + 1) {
+                total = total + r[i];
+            }
+            return total;
+        }
+
+        export function sum(...nums: number[]): number {
+            let total = 0;
+            for (let i = 0; i < nums.length; i = i + 1) {
+                total = total + nums[i];
+            }
+            return total;
+        }
+
+        export function ignoreExtra(a: number | string): number | string {
+            return a;
+        }
+
+        export function zeroOrOne(x?: number): number {
+            return x === undefined ? 99 : x + 1;
+        }
+
+        export function mismatchedRest(
+            a: string | number,
+            b?: string | number,
+            ...rest: (string | number)[]
+        ): string | number {
+            if (typeof a === "string") {
+                let out = a;
+                if (b !== undefined) {
+                    out = out + "," + String(b);
+                }
+                for (let i = 0; i < rest.length; i = i + 1) {
+                    out = out + "," + String(rest[i]);
+                }
+                return out;
+            }
+            return a + (b as number) + (rest[0] as number);
+        }
+
+        export function restBackedByLonger(
+            a: string | number,
+            b?: string | number,
+            c?: string,
+        ): string | number {
+            if (typeof a === "string") {
+                return a + "|" + String(b) + "|" + String(c);
+            }
+            return a + (b as number);
+        }
+
+        export function restBackedByNonRestSameArity(
+            a: string | number,
+            b?: number,
+        ): string | number {
+            if (typeof a === "string") {
+                return a + ":" + String(b);
+            }
+            return a + 10;
+        }
+
+        export function acceptObj(x: string, opts?: { unseenOpt: number }): string {
+            if (opts === undefined) {
+                return x + ":none";
+            }
+            return x + ":" + String(opts.unseenOpt);
+        }
+    "##;
+    let mut package = compile_overloads_package("@test/overloads", pkg_source, false);
+    let no_gen = GenericParameters::default;
+
+    package.declaration.values.get_mut("parse").unwrap().kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![overload_param("text", Type::String, false)],
+            Type::Number,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("text", Type::String, false),
+                overload_param("radix", Type::Number, false),
+            ],
+            Type::Number,
+        )],
+    );
+    package.declaration.values.get_mut("format").unwrap().kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![overload_param("v", Type::String, false)],
+            Type::Number,
+        ),
+        vec![(
+            no_gen(),
+            vec![overload_param("v", Type::Number, false)],
+            Type::String,
+        )],
+    );
+    package.declaration.values.get_mut("log").unwrap().kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![overload_param("msg", Type::String, false)],
+            Type::Void,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("msg", Type::String, false),
+                overload_param("echo", Type::Boolean, false),
+            ],
+            Type::String,
+        )],
+    );
+    package.declaration.values.get_mut("join").unwrap().kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![
+                overload_param("sep", Type::String, false),
+                overload_param("parts", Type::Array(Box::new(Type::String)), true),
+            ],
+            Type::String,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("first", Type::Number, false),
+                overload_param("rest", Type::Array(Box::new(Type::Number)), true),
+            ],
+            Type::Number,
+        )],
+    );
+    let mut ns_parse_sym = package.declaration.values.remove("nsParse").unwrap();
+    ns_parse_sym.kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![overload_param("text", Type::String, false)],
+            Type::Number,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("text", Type::String, false),
+                overload_param("radix", Type::Number, false),
+            ],
+            Type::Number,
+        )],
+    );
+    let ns_parse_mangled = ns_parse_sym.mangled_name.clone();
+    package.declaration.namespaces.insert(
+        "ns".to_string(),
+        NamespaceSymbol {
+            name: "ns".to_string(),
+            mangled_prefix: submilli_engine::mangle::package_symbol("@test/overloads", "ns"),
+            values: BTreeMap::from([("parse".to_string(), ns_parse_sym)]),
+            types: BTreeMap::new(),
+            namespaces: BTreeMap::new(),
+            doc: None,
+            declaration_span: submilli_engine::Span::at(FileId(0)),
+        },
+    );
+    package
+        .declaration
+        .values
+        .get_mut("mixedRest")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![overload_param("a", Type::String, false)],
+            Type::String,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("a", Type::Number, false),
+                overload_param("r", Type::Array(Box::new(Type::Number)), true),
+            ],
+            Type::Number,
+        )],
+    );
+    package.declaration.values.get_mut("sum").unwrap().kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![
+                overload_param("a", Type::Number, false),
+                overload_param("b", Type::Number, false),
+            ],
+            Type::Number,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("a", Type::Number, false),
+                overload_param("b", Type::Number, false),
+                overload_param("c", Type::Number, false),
+            ],
+            Type::Number,
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("ignoreExtra")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![
+                overload_param("a", Type::Number, false),
+                overload_param("b", Type::Number, false),
+            ],
+            Type::Number,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("a", Type::String, false),
+                overload_param("b", Type::String, false),
+            ],
+            Type::String,
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("zeroOrOne")
+        .unwrap()
+        .kind = overloaded_fn(
+        (no_gen(), vec![], Type::Number),
+        vec![(
+            no_gen(),
+            vec![overload_param("x", Type::Number, false)],
+            Type::Number,
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("mismatchedRest")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![
+                overload_param("a", Type::String, false),
+                overload_param("r", Type::Array(Box::new(Type::String)), true),
+            ],
+            Type::String,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("a", Type::Number, false),
+                overload_param("b", Type::Number, false),
+                overload_param("c", Type::Number, false),
+            ],
+            Type::Number,
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("restBackedByLonger")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![
+                overload_param("a", Type::String, false),
+                overload_param("r", Type::Array(Box::new(Type::String)), true),
+            ],
+            Type::String,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("a", Type::Number, false),
+                overload_param("b", Type::Number, false),
+            ],
+            Type::Number,
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("restBackedByNonRestSameArity")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![
+                overload_param("a", Type::String, false),
+                overload_param("r", Type::Array(Box::new(Type::Number)), true),
+            ],
+            Type::String,
+        ),
+        vec![(
+            no_gen(),
+            vec![overload_param("a", Type::Number, false)],
+            Type::Number,
+        )],
+    );
+
+    let unseen_opt_ty = Type::Object {
+        fields: BTreeMap::from([(
+            "unseenOpt".to_string(),
+            submilli_engine::ObjectField {
+                ty: Type::Number,
+                optional: false,
+                readonly: false,
+                method: false,
+            },
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    package
+        .declaration
+        .values
+        .get_mut("acceptObj")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![overload_param("x", Type::String, false)],
+            Type::String,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("x", Type::String, false),
+                overload_param("opts", unseen_opt_ty, false),
+            ],
+            Type::String,
+        )],
+    );
+    // Drop `{ unseenOpt: number }` from `package.shapes` so the consumer must
+    // register `unseenOpt` and its getter name via `resolve_adapter_signatures`.
+    package.declaration.shapes.retain(|shape| {
+        !matches!(shape, submilli_engine::Shape::Object { fields, .. } if fields.contains_key("unseenOpt"))
+    });
+
+    let parse_1 = fn_ty(no_gen(), vec![Type::String], 0, Type::Number, false);
+    let parse_2 = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::Number],
+        0,
+        Type::Number,
+        false,
+    );
+    let parse_inter = Type::intersection(vec![parse_1.clone(), parse_2.clone()]);
+    let parse_alias = Type::Alias {
+        mangled: submilli_engine::mangle::package_symbol("consumer", "ParseFn"),
+        package: submilli_engine::Package("consumer".into()),
+        name: "ParseFn".into(),
+        args: vec![],
+        ty: Box::new(parse_inter.clone()),
+    };
+    let format_str = fn_ty(no_gen(), vec![Type::String], 0, Type::Number, false);
+    let format_num = fn_ty(no_gen(), vec![Type::Number], 0, Type::String, false);
+    let format_inter = Type::intersection(vec![format_str.clone(), format_num.clone()]);
+    let log_1 = fn_ty(no_gen(), vec![Type::String], 0, Type::Void, false);
+    let log_2 = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::Boolean],
+        0,
+        Type::String,
+        false,
+    );
+    let log_inter = Type::intersection(vec![log_1.clone(), log_2.clone()]);
+    let join_str = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::Array(Box::new(Type::String))],
+        0,
+        Type::String,
+        true,
+    );
+    let join_num = fn_ty(
+        no_gen(),
+        vec![Type::Number, Type::Array(Box::new(Type::Number))],
+        0,
+        Type::Number,
+        true,
+    );
+    let join_inter = Type::intersection(vec![join_str.clone(), join_num]);
+    let join_str_4 = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::String, Type::String, Type::String],
+        0,
+        Type::String,
+        false,
+    );
+    let join_num_3 = fn_ty(
+        no_gen(),
+        vec![Type::Number, Type::Number, Type::Number],
+        0,
+        Type::Number,
+        false,
+    );
+    let mixed_str = fn_ty(no_gen(), vec![Type::String], 0, Type::String, false);
+    let mixed_num_rest = fn_ty(
+        no_gen(),
+        vec![Type::Number, Type::Array(Box::new(Type::Number))],
+        0,
+        Type::Number,
+        true,
+    );
+    let mixed_num_3 = fn_ty(
+        no_gen(),
+        vec![Type::Number, Type::Number, Type::Number],
+        0,
+        Type::Number,
+        false,
+    );
+    let mixed_inter = Type::intersection(vec![mixed_str.clone(), mixed_num_rest]);
+    let sum_2 = fn_ty(
+        no_gen(),
+        vec![Type::Number, Type::Number],
+        0,
+        Type::Number,
+        false,
+    );
+    let sum_3 = fn_ty(
+        no_gen(),
+        vec![Type::Number, Type::Number, Type::Number],
+        0,
+        Type::Number,
+        false,
+    );
+    let sum_inter = Type::intersection(vec![sum_2.clone(), sum_3.clone()]);
+    let ignore_num = fn_ty(
+        no_gen(),
+        vec![Type::Number, Type::Number],
+        0,
+        Type::Number,
+        false,
+    );
+    let ignore_str = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::String],
+        0,
+        Type::String,
+        false,
+    );
+    let ignore_inter = Type::intersection(vec![ignore_num.clone(), ignore_str.clone()]);
+    let zero_0 = fn_ty(no_gen(), vec![], 0, Type::Number, false);
+    let zero_1 = fn_ty(no_gen(), vec![Type::Number], 0, Type::Number, false);
+    let zero_inter = Type::intersection(vec![zero_0.clone(), zero_1.clone()]);
+    let mismatch_str_rest = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::Array(Box::new(Type::String))],
+        0,
+        Type::String,
+        true,
+    );
+    let mismatch_str_1 = fn_ty(no_gen(), vec![Type::String], 0, Type::String, false);
+    let mismatch_str_3 = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::String, Type::String],
+        0,
+        Type::String,
+        false,
+    );
+    let mismatch_num_3 = fn_ty(
+        no_gen(),
+        vec![Type::Number, Type::Number, Type::Number],
+        0,
+        Type::Number,
+        false,
+    );
+    let mismatch_inter =
+        Type::intersection(vec![mismatch_str_rest.clone(), mismatch_num_3.clone()]);
+    let longer_inter = Type::intersection(vec![mismatch_str_rest, sum_2.clone()]);
+    let same_arity_inter = Type::intersection(vec![
+        fn_ty(
+            no_gen(),
+            vec![Type::String, Type::Array(Box::new(Type::Number))],
+            0,
+            Type::String,
+            true,
+        ),
+        zero_1.clone(),
+    ]);
+    let parse_nullable = Type::union(vec![parse_inter.clone(), Type::Undefined]);
+    let local_inter = Type::intersection(vec![parse_1.clone(), parse_2.clone()]);
+
+    let pkg_sym = |name: &str| submilli_engine::mangle::package_symbol("@test/overloads", name);
+    let consumer = r##"
+        import { getParse } from "@test/overloads";
+
+        function localOverload(text: string, radix?: number): number {
+            const r = radix === undefined ? 10 : radix;
+            return Number.parseInt(text, r) + 100;
+        }
+
+        function parseRefMarker(): unknown { return undefined; }
+        function parseAliasRefMarker(): unknown { return undefined; }
+        function parseNarrow1Marker(): (s: string) => number { return (_s: string) => 0; }
+        function parseNarrow2Marker(): (s: string, r: number) => number { return (_s: string, _r: number) => 0; }
+        function formatRefMarker(): unknown { return undefined; }
+        function logRefMarker(): unknown { return undefined; }
+        function joinRefMarker(): unknown { return undefined; }
+        function joinNarrowStrMarker(): (sep: string, ...parts: string[]) => string {
+            return (_sep: string, ..._parts: string[]) => "";
+        }
+        function joinNarrowFixed2Marker(): (sep: string, part: string) => string {
+            return (_sep: string, _part: string) => "";
+        }
+        function nsParseRefMarker(): unknown { return undefined; }
+        function mixedRestRefMarker(): unknown { return undefined; }
+        function sumRefMarker(): unknown { return undefined; }
+        function ignoreExtraRefMarker(): unknown { return undefined; }
+        function zeroOrOneRefMarker(): unknown { return undefined; }
+        function mismatchedRestRefMarker(): unknown { return undefined; }
+        function restLongerRefMarker(): unknown { return undefined; }
+        function restSameArityRefMarker(): unknown { return undefined; }
+        function localRefMarker(): unknown { return undefined; }
+        function localNarrow1Marker(): (s: string) => number { return (_s: string) => 0; }
+        function acceptObjNarrowMarker(): (x: string) => string { return (_x: string) => ""; }
+        function callAcceptObjSig(_f: unknown, _x: string, _opts: unknown): string { return ""; }
+
+        class OptHolder {
+            get unseenOpt(): number {
+                return 7;
+            }
+        }
+
+        function call1(_f: unknown, _a: string): number { return 0; }
+        function call2(_f: unknown, _a: string, _b: number): number { return 0; }
+        function callSig1(_f: unknown, _a: string): number { return 0; }
+        function callSig2(_f: unknown, _a: string, _b: number): number { return 0; }
+        function chainCall1(_f: unknown, _a: string): number | undefined { return undefined; }
+        function chainCall2(_f: unknown, _a: string, _b: number): number | undefined { return undefined; }
+        function chainSig1(_f: unknown, _a: string): number | undefined { return undefined; }
+        function castFormatStr(_f: unknown): (s: string) => number { return (_s: string) => 0; }
+        function castFormatNum(_f: unknown): (n: number) => string { return (_n: number) => ""; }
+        function callLog1(_f: unknown, _m: string): void {}
+        function callLog2(_f: unknown, _m: string, _e: boolean): string { return ""; }
+        function callJoinStrCast(_f: unknown, _s: string, _a: string, _b: string, _c: string): string { return ""; }
+        function callJoinNumCast(_f: unknown, _a: number, _b: number, _c: number): number { return 0; }
+        function callJoinSig(_f: unknown, _a: string, _b: string, _c: string): string { return ""; }
+        function callJoinSpreadSig(_f: unknown, _sep: string, _parts: string[]): string { return ""; }
+        function chainJoinFixed2(_f: unknown, _sep: string, _part: string): string | undefined { return undefined; }
+        function chainSum2(_f: unknown, _a: number, _b: number): number | undefined { return undefined; }
+        function checkedMismatchCast(_v: unknown): unknown { return _v; }
+        function checkedLongerCast(_v: unknown): unknown { return _v; }
+        function checkedOptPrefixCast(_v: unknown): unknown { return _v; }
+        function checkedSameArityCast(_v: unknown): unknown { return _v; }
+        function callMixedStr(_f: unknown, _a: string): string { return ""; }
+        function callMixedNum(_f: unknown, _a: number, _b: number, _c: number): number { return 0; }
+        function callSum2(_f: unknown, _a: number, _b: number): number { return 0; }
+        function callSum3(_f: unknown, _a: number, _b: number, _c: number): number { return 0; }
+        function callIgnoreNum(_f: unknown, _a: number, _b: number): number { return 0; }
+        function callIgnoreStr(_f: unknown, _a: string, _b: string): string { return ""; }
+        function callZero0(_f: unknown): number { return 0; }
+        function callZero1(_f: unknown, _x: number): number { return 0; }
+        function callMismatchStr1(_f: unknown, _a: string): string { return ""; }
+        function callMismatchStr3(_f: unknown, _a: string, _b: string, _c: string): string { return ""; }
+        function callMismatchNum3(_f: unknown, _a: number, _b: number, _c: number): number { return 0; }
+        function callMismatchSig(_f: unknown, _a: string, _b: string, _c: string): string { return ""; }
+        function callLongerStr1(_f: unknown, _a: string): string { return ""; }
+        function callLongerStr3(_f: unknown, _a: string, _b: string, _c: string): string { return ""; }
+        function callLongerNum2(_f: unknown, _a: number, _b: number): number { return 0; }
+        function callSameArityNum1(_f: unknown, _a: number): number { return 0; }
+        function callSameAritySig(_f: unknown, _a: string, _b: number): string { return ""; }
+
+        function main(): string {
+            const f = parseRefMarker();
+            const f2 = parseRefMarker();
+            const fAlias = parseAliasRefMarker();
+            const g: (s: string) => number = parseNarrow1Marker();
+            const h: (s: string, r: number) => number = parseNarrow2Marker();
+            const fmt = formatRefMarker();
+            const fmt2 = formatRefMarker();
+            const lg = logRefMarker();
+            const jn = joinRefMarker();
+            const jnStr: (sep: string, ...parts: string[]) => string = joinNarrowStrMarker();
+            const jnFixed2: (sep: string, part: string) => string = joinNarrowFixed2Marker();
+            const nsp = nsParseRefMarker();
+            const nsp2 = nsParseRefMarker();
+            const mx = mixedRestRefMarker();
+            const sm = sumRefMarker();
+            const ig = ignoreExtraRefMarker();
+            const zo = zeroOrOneRefMarker();
+            const mm = mismatchedRestRefMarker();
+            const rl = restLongerRefMarker();
+            const rsa = restSameArityRefMarker();
+            const loc = localRefMarker();
+            const loc1: (s: string) => number = localNarrow1Marker();
+
+            // Identity, shared closure cache, and typeof
+            assert(typeof f === "function", "typeof parse");
+            assert(typeof fmt === "function", "typeof format");
+            assert(typeof nsp === "function", "typeof ns.parse");
+            assert(f === f2, "parse repeated read identity");
+            assert(f === getParse(), "parse shared closure cache identity");
+            assert(fAlias === f, "alias-typed parse identity");
+            assert(g === f, "narrowed 1-arg parse identity");
+            assert(h === f, "narrowed 2-arg parse identity");
+            assert(fmt === fmt2, "format identity");
+            assert(nsp === nsp2, "ns.parse identity");
+            assert(loc === loc1, "local overload identity");
+
+            // Cast + CallClosure, CallSignature, Alias, and OptionalChain
+            assert(call1(f, "42") === 42, "parse cast 1-arg");
+            assert(call1(fAlias, "42") === 42, "parse alias cast 1-arg");
+            assert(call2(f, "ff", 16) === 255, "parse cast 2-arg");
+            assert(g("100") === 100, "narrowed 1-arg call");
+            assert(h("111", 2) === 7, "narrowed 2-arg call");
+            assert(callSig1(f, "9") === 9, "parse CallSignature 1-arg");
+            assert(callSig2(f, "10", 16) === 16, "parse CallSignature 2-arg");
+            const none: unknown = undefined;
+            assert(chainCall1(none, "42") === undefined, "optional chain Call on undefined");
+            assert(chainCall1(f, "42") === 42, "optional chain Call 1-arg");
+            assert(chainCall2(f, "37", 16) === 55, "optional chain Call 2-arg");
+            assert(chainSig1(none, "42") === undefined, "optional chain CallSignature on undefined");
+            assert(chainSig1(f, "42") === 42, "optional chain CallSignature 1-arg");
+
+            // Callback passing to Array.prototype.map
+            assert(["a", "bb", "ccc"].map(castFormatStr(fmt)).join(",") === "1,2,3", "map string overload");
+            assert([1, 2].map(castFormatNum(fmt)).join(",") === "#1,#2", "map number overload");
+
+            // Negative runtime casts (authored param types preserved for overloads)
+            let badFormatThrew = false;
+            try {
+                const bad = (fmt as unknown) as () => number;
+                bad();
+            } catch (e: TypeError) {
+                badFormatThrew = e.message.length > 0;
+            }
+            assert(badFormatThrew, "negative cast on format");
+
+            let badNsThrew = false;
+            try {
+                const bad = (nsp as unknown) as () => number;
+                bad();
+            } catch (e: TypeError) {
+                badNsThrew = e.message.length > 0;
+            }
+            assert(badNsThrew, "negative cast on ns.parse");
+
+            // Void + value overloads
+            callLog1(lg, "hello");
+            assert(callLog2(lg, "world", true) === "echo:world:2", "void + value overloads");
+
+            // Rest overloads (non-rest call cast, CallSignature, matching-rest narrow)
+            assert(callJoinStrCast(jn, "-", "a", "b", "c") === "a-b-c", "join string cast");
+            assert(callJoinNumCast(jn, 10, 2, 4) === 16, "join number cast");
+            assert(callJoinSig(jn, "-", "p", "q") === "p-q", "join CallSignature");
+            assert(callJoinSpreadSig(jn, "-", ["x", "y", "z"]) === "x-y-z", "join CallSignature spread");
+            assert(chainJoinFixed2(jn, "-", "one") === "one", "optional chain Call on same-arity rest");
+            assert(chainSum2(sm, 10, 15) === 25, "optional chain Call on shorter-arity rest");
+            assert(jnStr("-", "x", "y") === "x-y", "join narrowed rest");
+            assert(jnFixed2("-", "only") === "only", "join narrowed same-arity non-rest");
+
+            // Namespace-nested overloaded function
+            assert(call1(nsp, "41") === 42, "ns.parse cast 1-arg");
+            assert(callSig1(nsp, "41") === 42, "ns.parse CallSignature 1-arg");
+
+            // Mixed fixed + rest, rest impl for fixed overloads, shorter impl, 0/1-arity
+            assert(callMixedStr(mx, "hi") === "hi:0", "mixedRest string overload");
+            assert(callMixedNum(mx, 10, 2, 4) === 16, "mixedRest number rest overload");
+            assert(callSum2(sm, 10, 19) === 29, "sum 2-arg");
+            assert(callSum3(sm, 1, 2, 4) === 7, "sum 3-arg");
+            assert(callIgnoreNum(ig, 6, 99) === 6, "ignoreExtra number");
+            assert(callIgnoreStr(ig, "ok", "drop") === "ok", "ignoreExtra string");
+            assert(callZero0(zo) === 99, "zeroOrOne 0-arg");
+            assert(callZero1(zo, 41) === 42, "zeroOrOne 1-arg");
+
+            // Mismatched-index rest overloads & rest overloads backed by longer/non-rest impls
+            assert(callMismatchStr1(mm, "only") === "only", "mismatchedRest 1-arg");
+            assert(callMismatchStr3(mm, "a", "b", "c") === "a,b,c", "mismatchedRest 3-arg string");
+            assert(callMismatchNum3(mm, 1, 2, 3) === 6, "mismatchedRest 3-arg number");
+            assert(callMismatchSig(mm, "p", "q", "r") === "p,q,r", "mismatchedRest CallSignature");
+            assert(callLongerStr1(rl, "only") === "only|undefined|undefined", "restBackedByLonger 1-arg");
+            assert(callLongerStr3(rl, "a", "b", "c") === "a|b|c", "restBackedByLonger 3-arg");
+            assert(callLongerNum2(rl, 3, 4) === 7, "restBackedByLonger 2-arg");
+            assert(callSameArityNum1(rsa, 32) === 42, "restBackedByNonRestSameArity 1-arg");
+            assert(callSameAritySig(rsa, "k", 9) === "k:9", "restBackedByNonRestSameArity CallSignature");
+
+            // Runtime checked casts on callable intersections with mismatched rest overloads
+            const mmBox: unknown[] = [mm];
+            const mmOut = checkedMismatchCast(mmBox[0]);
+            assert(callMismatchStr1(mmOut, "via-cast") === "via-cast", "checked cast mismatchedRest");
+            const rlOut = checkedLongerCast([rl][0]);
+            assert(callLongerStr1(rlOut, "via-cast") === "via-cast|undefined|undefined", "checked cast restBackedByLonger");
+            const rsaOut = checkedSameArityCast([rsa][0]);
+            assert(callSameArityNum1(rsaOut, 5) === 15, "checked cast restBackedByNonRestSameArity");
+            let badMismatchCastThrew = false;
+            try {
+                checkedMismatchCast(((_a: number, _b: number) => 0) as unknown);
+            } catch (e: TypeError) {
+                badMismatchCastThrew = e.message.length > 0;
+            }
+            assert(badMismatchCastThrew, "checked cast rejects 2-required-arg fn for mismatchedRest");
+            const optPrefixOut = checkedOptPrefixCast([rl][0]);
+            assert(callLongerStr1(optPrefixOut, "opt") === "opt|undefined|undefined", "checked cast optional-prefix rest ok");
+            let badOptPrefixThrew = false;
+            try {
+                checkedOptPrefixCast(((_a: number, _b: number) => 0) as unknown);
+            } catch (e: TypeError) {
+                badOptPrefixThrew = e.message.length > 0;
+            }
+            assert(badOptPrefixThrew, "checked cast optional-prefix rest rejects 2-required-arg fn");
+
+            // Local overloaded function read as value
+            assert(call1(loc, "5") === 105, "local overload 1-arg");
+            assert(call2(loc, "10", 16) === 116, "local overload 2-arg");
+            assert(loc1("7") === 107, "local overload narrowed");
+
+            // Overloaded function whose other overload takes an inline object shape
+            // absent from `package.shapes` and consumer AST, plus getter-backed object
+            const ao: (x: string) => string = acceptObjNarrowMarker();
+            assert(ao("hi") === "hi:none", "acceptObj narrowed 1-arg");
+            assert(callAcceptObjSig(ao, "hi", new OptHolder()) === "hi:7", "acceptObj getter-backed opts");
+
+            return "ok";
+        }
+    "##;
+
+    let output = run_overloads_consumer(
+        consumer,
+        Some(&package),
+        false,
+        |_| {},
+        move |ast| {
+            retype_locals(
+                ast,
+                &[
+                    ("f", &parse_inter),
+                    ("f2", &parse_inter),
+                    ("fAlias", &parse_alias),
+                    ("fmt", &format_inter),
+                    ("fmt2", &format_inter),
+                    ("lg", &log_inter),
+                    ("jn", &join_inter),
+                    ("nsp", &parse_inter),
+                    ("nsp2", &parse_inter),
+                    ("mx", &mixed_inter),
+                    ("sm", &sum_inter),
+                    ("ig", &ignore_inter),
+                    ("zo", &zero_inter),
+                    ("mm", &mismatch_inter),
+                    ("rl", &longer_inter),
+                    ("rsa", &same_arity_inter),
+                    ("loc", &local_inter),
+                    ("none", &parse_nullable),
+                ],
+            );
+            let expr_ids: Vec<_> = ast.expr_ids().unwrap().collect();
+            for id in expr_ids {
+                let (kind, span) = {
+                    let expr = ast.try_expr(id).unwrap();
+                    (expr.kind.clone(), expr.span)
+                };
+                let TypedExprKind::Call { mangled, args, .. } = kind else {
+                    continue;
+                };
+                match mangled.as_str() {
+                    "main#parseRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("parse"),
+                            "parse",
+                            parse_inter.clone(),
+                        );
+                    }
+                    "main#parseAliasRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("parse"),
+                            "parse",
+                            parse_alias.clone(),
+                        );
+                    }
+                    "main#parseNarrow1Marker" => {
+                        rewrite_function_ref(ast, id, pkg_sym("parse"), "parse", parse_1.clone());
+                    }
+                    "main#parseNarrow2Marker" => {
+                        rewrite_function_ref(ast, id, pkg_sym("parse"), "parse", parse_2.clone());
+                    }
+                    "main#formatRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("format"),
+                            "format",
+                            format_inter.clone(),
+                        );
+                    }
+                    "main#logRefMarker" => {
+                        rewrite_function_ref(ast, id, pkg_sym("log"), "log", log_inter.clone());
+                    }
+                    "main#joinRefMarker" => {
+                        rewrite_function_ref(ast, id, pkg_sym("join"), "join", join_inter.clone());
+                    }
+                    "main#joinNarrowStrMarker" => {
+                        rewrite_function_ref(ast, id, pkg_sym("join"), "join", join_str.clone());
+                    }
+                    "main#joinNarrowFixed2Marker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("join"),
+                            "join",
+                            fn_ty(
+                                no_gen(),
+                                vec![Type::String, Type::String],
+                                0,
+                                Type::String,
+                                false,
+                            ),
+                        );
+                    }
+                    "main#nsParseRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            ns_parse_mangled.clone(),
+                            "parse",
+                            parse_inter.clone(),
+                        );
+                    }
+                    "main#mixedRestRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("mixedRest"),
+                            "mixedRest",
+                            mixed_inter.clone(),
+                        );
+                    }
+                    "main#sumRefMarker" => {
+                        rewrite_function_ref(ast, id, pkg_sym("sum"), "sum", sum_inter.clone());
+                    }
+                    "main#ignoreExtraRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("ignoreExtra"),
+                            "ignoreExtra",
+                            ignore_inter.clone(),
+                        );
+                    }
+                    "main#zeroOrOneRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("zeroOrOne"),
+                            "zeroOrOne",
+                            zero_inter.clone(),
+                        );
+                    }
+                    "main#mismatchedRestRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("mismatchedRest"),
+                            "mismatchedRest",
+                            mismatch_inter.clone(),
+                        );
+                    }
+                    "main#restLongerRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("restBackedByLonger"),
+                            "restBackedByLonger",
+                            longer_inter.clone(),
+                        );
+                    }
+                    "main#restSameArityRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("restBackedByNonRestSameArity"),
+                            "restBackedByNonRestSameArity",
+                            same_arity_inter.clone(),
+                        );
+                    }
+                    "main#localRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            submilli_engine::mangle::package_symbol("main", "localOverload"),
+                            "localOverload",
+                            local_inter.clone(),
+                        );
+                    }
+                    "main#localNarrow1Marker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            submilli_engine::mangle::package_symbol("main", "localOverload"),
+                            "localOverload",
+                            parse_1.clone(),
+                        );
+                    }
+                    "main#acceptObjNarrowMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("acceptObj"),
+                            "acceptObj",
+                            fn_ty(no_gen(), vec![Type::String], 0, Type::String, false),
+                        );
+                    }
+                    "main#callAcceptObjSig" => {
+                        rewrite_call_signature(ast, id, args[0], vec![args[1], args[2]], vec![]);
+                    }
+                    "main#call1" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], parse_1.clone());
+                    }
+                    "main#call2" => {
+                        rewrite_cast_call(
+                            ast,
+                            id,
+                            args[0],
+                            vec![args[1], args[2]],
+                            parse_2.clone(),
+                        );
+                    }
+                    "main#callSig1" => {
+                        rewrite_call_signature(ast, id, args[0], vec![args[1]], vec![]);
+                    }
+                    "main#callSig2" => {
+                        rewrite_call_signature(ast, id, args[0], vec![args[1], args[2]], vec![]);
+                    }
+                    "main#chainCall1" => {
+                        ast.try_expr_mut(id).unwrap().kind = TypedExprKind::OptionalChain {
+                            base: args[0],
+                            parts: vec![TypedChainPart::Call {
+                                args: vec![args[1]],
+                                optional: true,
+                                result_ty: Type::union(vec![Type::Number, Type::Undefined]),
+                                union_signature: Some(parse_1.clone()),
+                                span,
+                            }],
+                        };
+                    }
+                    "main#chainCall2" => {
+                        ast.try_expr_mut(id).unwrap().kind = TypedExprKind::OptionalChain {
+                            base: args[0],
+                            parts: vec![TypedChainPart::Call {
+                                args: vec![args[1], args[2]],
+                                optional: true,
+                                result_ty: Type::union(vec![Type::Number, Type::Undefined]),
+                                union_signature: Some(parse_2.clone()),
+                                span,
+                            }],
+                        };
+                    }
+                    "main#chainSig1" => {
+                        ast.try_expr_mut(id).unwrap().kind = TypedExprKind::OptionalChain {
+                            base: args[0],
+                            parts: vec![TypedChainPart::MethodCall {
+                                iface: submilli_engine::mangle::prelude("Object"),
+                                member: submilli_engine::Member::CallSignature(span),
+                                type_args: vec![],
+                                args: vec![args[1]],
+                                optional: true,
+                                result_ty: Type::union(vec![Type::Number, Type::Undefined]),
+                                span,
+                            }],
+                        };
+                    }
+                    "main#castFormatStr" => {
+                        rewrite_unchecked_cast(ast, id, args[0], format_str.clone());
+                    }
+                    "main#castFormatNum" => {
+                        rewrite_unchecked_cast(ast, id, args[0], format_num.clone());
+                    }
+                    "main#callLog1" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], log_1.clone());
+                    }
+                    "main#callLog2" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1], args[2]], log_2.clone());
+                    }
+                    "main#callJoinStrCast" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2], args[3], args[4]],
+                        join_str_4.clone(),
+                    ),
+                    "main#callJoinNumCast" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2], args[3]],
+                        join_num_3.clone(),
+                    ),
+                    "main#callJoinSig" => {
+                        rewrite_call_signature(
+                            ast,
+                            id,
+                            args[0],
+                            vec![args[1], args[2], args[3]],
+                            vec![],
+                        );
+                    }
+                    "main#callJoinSpreadSig" => {
+                        ast.record_authored_arguments(
+                            span,
+                            vec![
+                                TypedArrayElement::Value(args[1]),
+                                TypedArrayElement::Spread(args[2]),
+                            ],
+                        );
+                        rewrite_call_signature(ast, id, args[0], vec![args[1], args[2]], vec![]);
+                    }
+                    "main#chainJoinFixed2" => {
+                        ast.try_expr_mut(id).unwrap().kind = TypedExprKind::OptionalChain {
+                            base: args[0],
+                            parts: vec![TypedChainPart::Call {
+                                args: vec![args[1], args[2]],
+                                optional: true,
+                                result_ty: Type::union(vec![Type::String, Type::Undefined]),
+                                union_signature: Some(fn_ty(
+                                    no_gen(),
+                                    vec![Type::String, Type::String],
+                                    0,
+                                    Type::String,
+                                    false,
+                                )),
+                                span,
+                            }],
+                        };
+                    }
+                    "main#chainSum2" => {
+                        ast.try_expr_mut(id).unwrap().kind = TypedExprKind::OptionalChain {
+                            base: args[0],
+                            parts: vec![TypedChainPart::Call {
+                                args: vec![args[1], args[2]],
+                                optional: true,
+                                result_ty: Type::union(vec![Type::Number, Type::Undefined]),
+                                union_signature: Some(sum_2.clone()),
+                                span,
+                            }],
+                        };
+                    }
+                    "main#checkedMismatchCast" => {
+                        let expr = ast.try_expr_mut(id).unwrap();
+                        expr.kind = TypedExprKind::Cast {
+                            value: args[0],
+                            target_ty: mismatch_inter.clone(),
+                            check: Some(Box::new(mismatch_inter.clone())),
+                        };
+                        expr.ty = mismatch_inter.clone();
+                    }
+                    "main#checkedLongerCast" => {
+                        let expr = ast.try_expr_mut(id).unwrap();
+                        expr.kind = TypedExprKind::Cast {
+                            value: args[0],
+                            target_ty: longer_inter.clone(),
+                            check: Some(Box::new(longer_inter.clone())),
+                        };
+                        expr.ty = longer_inter.clone();
+                    }
+                    "main#checkedOptPrefixCast" => {
+                        let opt_prefix_inter = Type::intersection(vec![
+                            fn_ty(
+                                no_gen(),
+                                vec![
+                                    Type::String,
+                                    Type::String,
+                                    Type::Array(Box::new(Type::String)),
+                                ],
+                                1,
+                                Type::String,
+                                true,
+                            ),
+                            sum_2.clone(),
+                        ]);
+                        let expr = ast.try_expr_mut(id).unwrap();
+                        expr.kind = TypedExprKind::Cast {
+                            value: args[0],
+                            target_ty: opt_prefix_inter.clone(),
+                            check: Some(Box::new(opt_prefix_inter.clone())),
+                        };
+                        expr.ty = opt_prefix_inter;
+                    }
+                    "main#checkedSameArityCast" => {
+                        let expr = ast.try_expr_mut(id).unwrap();
+                        expr.kind = TypedExprKind::Cast {
+                            value: args[0],
+                            target_ty: same_arity_inter.clone(),
+                            check: Some(Box::new(same_arity_inter.clone())),
+                        };
+                        expr.ty = same_arity_inter.clone();
+                    }
+                    "main#callMixedStr" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], mixed_str.clone());
+                    }
+                    "main#callMixedNum" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2], args[3]],
+                        mixed_num_3.clone(),
+                    ),
+                    "main#callSum2" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1], args[2]], sum_2.clone());
+                    }
+                    "main#callSum3" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2], args[3]],
+                        sum_3.clone(),
+                    ),
+                    "main#callIgnoreNum" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2]],
+                        ignore_num.clone(),
+                    ),
+                    "main#callIgnoreStr" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2]],
+                        ignore_str.clone(),
+                    ),
+                    "main#callZero0" => rewrite_cast_call(ast, id, args[0], vec![], zero_0.clone()),
+                    "main#callZero1" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], zero_1.clone());
+                    }
+                    "main#callMismatchStr1" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], mismatch_str_1.clone());
+                    }
+                    "main#callMismatchStr3" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2], args[3]],
+                        mismatch_str_3.clone(),
+                    ),
+                    "main#callMismatchNum3" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2], args[3]],
+                        mismatch_num_3.clone(),
+                    ),
+                    "main#callMismatchSig" => {
+                        rewrite_call_signature(
+                            ast,
+                            id,
+                            args[0],
+                            vec![args[1], args[2], args[3]],
+                            vec![],
+                        );
+                    }
+                    "main#callLongerStr1" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], mismatch_str_1.clone());
+                    }
+                    "main#callLongerStr3" => rewrite_cast_call(
+                        ast,
+                        id,
+                        args[0],
+                        vec![args[1], args[2], args[3]],
+                        mismatch_str_3.clone(),
+                    ),
+                    "main#callLongerNum2" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1], args[2]], sum_2.clone());
+                    }
+                    "main#callSameArityNum1" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], zero_1.clone());
+                    }
+                    "main#callSameAritySig" => {
+                        rewrite_call_signature(ast, id, args[0], vec![args[1], args[2]], vec![]);
+                    }
+                    _ => {}
+                }
+            }
+        },
+    );
+    assert_eq!(output, "ok");
+
+    // A standalone script narrowing a local generic overloaded function directly
+    // to a non-generic overload must still allocate `$generic_environment`.
+    let local_gen_script = r#"
+        function localGen<T>(key: string, fallback?: string): T | string | undefined {
+            if (fallback !== undefined) {
+                return fallback + ":" + key;
+            }
+            return undefined;
+        }
+        function narrowMarker(): (k: string, f: string) => string {
+            return (_k: string, _f: string) => "";
+        }
+        function main(): string {
+            const g: (k: string, f: string) => string = narrowMarker();
+            return g("k", "tag");
+        }
+    "#;
+    let labeled_sig = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::String],
+        0,
+        Type::String,
+        false,
+    );
+    let local_gen_out = run_overloads_consumer(
+        local_gen_script,
+        None,
+        false,
+        |_| {},
+        move |ast| {
+            let expr_ids: Vec<_> = ast.expr_ids().unwrap().collect();
+            for id in expr_ids {
+                if let TypedExprKind::Call { mangled, .. } = &ast.try_expr(id).unwrap().kind
+                    && mangled.as_str() == "main#narrowMarker"
+                {
+                    rewrite_function_ref(
+                        ast,
+                        id,
+                        submilli_engine::mangle::package_symbol("main", "localGen"),
+                        "localGen",
+                        labeled_sig.clone(),
+                    );
+                }
+            }
+        },
+    );
+    assert_eq!(local_gen_out, "tag:k");
+
+    // Directly narrowing a non-rest or mismatched-arity rest function to a
+    // `has_rest: true` `FunctionRef` must fail codegen rather than silently
+    // corrupting packed rest arguments.
+    let bad_narrow_script = r#"
+        function badMarker(): (a: string, ...r: string[]) => string {
+            return (_a: string, ..._r: string[]) => "";
+        }
+        function main(): string {
+            const f = badMarker();
+            return f("a", "b");
+        }
+    "#;
+    let err_non_rest = codegen_overloads_error(bad_narrow_script, &package.declaration, {
+        let target = fn_ty(
+            no_gen(),
+            vec![Type::String, Type::Array(Box::new(Type::String))],
+            0,
+            Type::String,
+            true,
+        );
+        move |ast| {
+            for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
+                if let TypedExprKind::Call { mangled, .. } = &ast.try_expr(id).unwrap().kind
+                    && mangled.as_str() == "main#badMarker"
+                {
+                    rewrite_function_ref(ast, id, pkg_sym("parse"), "parse", target.clone());
+                }
+            }
+        }
+    });
+    assert!(
+        matches!(
+            err_non_rest,
+            submilli_engine::CompilerFailure::Internal { .. }
+        ),
+        "expected internal error for non-rest -> rest narrow, got {err_non_rest:?}"
+    );
+    let err_mismatched_rest = codegen_overloads_error(bad_narrow_script, &package.declaration, {
+        let target = fn_ty(
+            no_gen(),
+            vec![Type::Number, Type::Array(Box::new(Type::Number))],
+            0,
+            Type::Number,
+            true,
+        );
+        move |ast| {
+            for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
+                if let TypedExprKind::Call { mangled, .. } = &ast.try_expr(id).unwrap().kind
+                    && mangled.as_str() == "main#badMarker"
+                {
+                    rewrite_function_ref(ast, id, pkg_sym("sum"), "sum", target.clone());
+                }
+            }
+        }
+    });
+    assert!(
+        matches!(
+            err_mismatched_rest,
+            submilli_engine::CompilerFailure::Internal { .. }
+        ),
+        "expected internal error for mismatched rest arity narrow, got {err_mismatched_rest:?}"
+    );
+
+    // An oversized `RuntimeFunction.generic_count` from external metadata must
+    // return a typed limit error without allocating.
+    let mut bad_decl = package.declaration.clone();
+    bad_decl
+        .runtime_functions
+        .get_mut(&pkg_sym("parse"))
+        .unwrap()
+        .generic_count = usize::MAX;
+    let err_limit = codegen_overloads_error(
+        "function main(): string { return \"\"; }",
+        &bad_decl,
+        |_| {},
+    );
+    assert!(
+        matches!(err_limit, submilli_engine::CompilerFailure::Limit { .. }),
+        "expected limit error for oversized generic_count, got {err_limit:?}"
+    );
+
+    // Host-style overloaded dependency (empty `runtime_functions` and empty
+    // `shapes`) resolving its merged adapter signature for a narrowed 1-arg
+    // `FunctionRef`.
+    let mut host_dep = submilli_engine::PackageDeclaration::with_package("submilli:fake_host");
+    let host_mangled = submilli_engine::mangle::package_symbol("submilli:fake_host", "askHost");
+    let host_obj_inter = Type::intersection(vec![
+        Type::Object {
+            fields: BTreeMap::from([(
+                "unseenHostOpt".to_string(),
+                submilli_engine::ObjectField {
+                    ty: Type::Number,
+                    optional: false,
+                    readonly: false,
+                    method: false,
+                },
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+        Type::Object {
+            fields: BTreeMap::from([(
+                "unseenHostTag".to_string(),
+                submilli_engine::ObjectField {
+                    ty: Type::String,
+                    optional: false,
+                    readonly: false,
+                    method: false,
+                },
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+    ]);
+    host_dep.values.insert(
+        "askHost".to_string(),
+        submilli_engine::ValueSymbol {
+            name: "askHost".to_string(),
+            mangled_name: host_mangled.clone(),
+            kind: overloaded_fn(
+                (
+                    no_gen(),
+                    vec![overload_param("prompt", Type::String, false)],
+                    Type::String,
+                ),
+                vec![(
+                    no_gen(),
+                    vec![
+                        overload_param("prompt", Type::String, false),
+                        overload_param("opts", host_obj_inter, false),
+                    ],
+                    Type::String,
+                )],
+            ),
+            declaration_span: submilli_engine::Span::at(FileId(0)),
+        },
+    );
+    let host_src = r#"
+        function hostRefMarker(): (prompt: string) => string {
+            return (_p: string) => "";
+        }
+        function main(): string {
+            const f = hostRefMarker();
+            return typeof f;
+        }
+    "#;
+    codegen_overloads(host_src, &host_dep, move |ast| {
+        let mut rewritten = 0usize;
+        for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
+            if let TypedExprKind::Call { mangled, .. } = &ast.try_expr(id).unwrap().kind
+                && mangled.as_str() == "main#hostRefMarker"
+            {
+                rewrite_function_ref(
+                    ast,
+                    id,
+                    host_mangled.clone(),
+                    "askHost",
+                    fn_ty(
+                        GenericParameters::default(),
+                        vec![Type::String],
+                        0,
+                        Type::String,
+                        false,
+                    ),
+                );
+                rewritten += 1;
+            }
+        }
+        assert_eq!(rewritten, 1);
+    })
+    .expect("host overloaded FunctionRef with unseen intersected object param compiles");
+}
+
+#[test]
+fn overloaded_stdlib_human_ask_as_value() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use submilli_engine::runtime::asks::{
+        AnswerSpec, AnswerValue, AskError, AskProvider, QuestionOutcome, QuestionRequest,
+    };
+    use submilli_engine::runtime::durable::EffectId;
+    use submilli_engine::runtime::security::{CheckOutcome, SecurityCheck};
+    use submilli_engine::{GenericParameters, ValueKind};
+
+    struct MockPerson;
+    impl AskProvider for MockPerson {
+        fn ask<'a>(
+            &'a self,
+            _effect_id: EffectId,
+            request: &'a QuestionRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<QuestionOutcome, AskError>> + Send + 'a>> {
+            let values = request
+                .questions
+                .iter()
+                .map(|q| AnswerValue::Text {
+                    text: format!("ans:{}", q.text()),
+                })
+                .collect();
+            Box::pin(async move {
+                Ok(QuestionOutcome::Answered(AnswerSpec {
+                    values,
+                    answered_by: "tester".into(),
+                    answered_at_unix_ms: 1_765_065_600_000,
+                }))
+            })
+        }
+    }
+
+    struct DeniesAdmin;
+    impl SecurityCheck for DeniesAdmin {
+        fn check(&self, _: &str, capability: &str, context: &serde_json::Value) -> CheckOutcome {
+            if capability == "human.ask" && context["to"] == "admin" {
+                return CheckOutcome::Deny {
+                    rule: None,
+                    reason: "admin blocked".into(),
+                };
+            }
+            CheckOutcome::Allow { rule: None }
+        }
+    }
+
+    let human = submilli_engine::runtime::stdlib_package_declarations()
+        .into_iter()
+        .find(|pkg| pkg.package_name == "submilli:human")
+        .expect("submilli:human declared");
+    let ask_sym = &human.values["ask"];
+    let ValueKind::Function {
+        params,
+        ret,
+        overloads,
+        ..
+    } = &ask_sym.kind
+    else {
+        panic!("ask is a function");
+    };
+    let no_gen = GenericParameters::default;
+    let ask_single_2 = fn_ty(
+        no_gen(),
+        params.iter().map(|p| p.ty.clone()).collect(),
+        1,
+        ret.clone(),
+        false,
+    );
+    let ask_single_1 = fn_ty(no_gen(), vec![params[0].ty.clone()], 0, ret.clone(), false);
+    let ask_batch_2 = fn_ty(
+        no_gen(),
+        overloads[0].params.iter().map(|p| p.ty.clone()).collect(),
+        1,
+        overloads[0].ret.clone(),
+        false,
+    );
+    let ask_inter = Type::intersection(vec![ask_single_2.clone(), ask_batch_2]);
+    let ask_mangled = ask_sym.mangled_name.clone();
+
+    let consumer = r#"
+        import type { Answer, Answers, AskOptions, Question } from "submilli:human";
+
+        function askRefMarker(): unknown { return undefined; }
+        function callSingleOmitted(_f: unknown, _q: Question): Answer {
+            return { answer: "text", text: "", answeredBy: "", answeredAt: "" };
+        }
+        function callSingleWithOpts(_f: unknown, _q: Question, _o: AskOptions): Answer {
+            return { answer: "text", text: "", answeredBy: "", answeredAt: "" };
+        }
+        function callBatchSig(_f: unknown, _qs: Question[]): Answers {
+            return { answers: [], answeredBy: "", answeredAt: "" };
+        }
+
+        function main(): string {
+            const f = askRefMarker();
+            const f2 = askRefMarker();
+            assert(typeof f === "function", "typeof ask");
+            assert(f === f2, "ask identity");
+
+            const one = callSingleOmitted(f, { answer: "text", text: "Name?" });
+            const oneText = one.answer === "text" ? one.text : "wrong";
+
+            const batch = callBatchSig(f, [
+                { answer: "text", text: "Q1" },
+                { answer: "text", text: "Q2" },
+            ]);
+            const b0 = batch.answers[0].answer === "text" ? batch.answers[0].text : "wrong";
+            const b1 = batch.answers[1].answer === "text" ? batch.answers[1].text : "wrong";
+
+            let denied = false;
+            try {
+                callSingleWithOpts(f, { answer: "text", text: "Secret?" }, { to: "admin" });
+            } catch (_e) {
+                denied = true;
+            }
+            return [oneText, b0, b1, String(denied)].join("|");
+        }
+    "#;
+
+    let output = run_overloads_consumer(
+        consumer,
+        None,
+        true,
+        |data| {
+            data.ask_provider = Some(Arc::new(MockPerson));
+            data.security_check = Arc::new(DeniesAdmin);
+        },
+        move |ast| {
+            retype_locals(ast, &[("f", &ask_inter), ("f2", &ask_inter)]);
+            let expr_ids: Vec<_> = ast.expr_ids().unwrap().collect();
+            for id in expr_ids {
+                let TypedExprKind::Call { mangled, args, .. } =
+                    ast.try_expr(id).unwrap().kind.clone()
+                else {
+                    continue;
+                };
+                match mangled.as_str() {
+                    "main#askRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            ask_mangled.clone(),
+                            "ask",
+                            ask_inter.clone(),
+                        );
+                    }
+                    "main#callSingleOmitted" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], ask_single_1.clone());
+                    }
+                    "main#callSingleWithOpts" => {
+                        rewrite_cast_call(
+                            ast,
+                            id,
+                            args[0],
+                            vec![args[1], args[2]],
+                            ask_single_2.clone(),
+                        );
+                    }
+                    "main#callBatchSig" => {
+                        rewrite_call_signature(ast, id, args[0], vec![args[1]], vec![]);
+                    }
+                    _ => {}
+                }
+            }
+        },
+    );
+    assert_eq!(output, "ans:Name?|ans:Q1|ans:Q2|true");
+}
+
+#[test]
+fn overloaded_generic_package_function_instantiation_and_call_signature() {
+    use submilli_engine::{GenericParameters, ValueKind};
+
+    let pkg_source = r#"
+        import session from "submilli:session";
+
+        export function load<T>(key: string, fallback?: string): T | string | undefined {
+            if (typeof fallback === "string") {
+                return fallback + ":" + key;
+            }
+            return session.get<T>(key);
+        }
+
+        export function loadSecondaryGeneric<T>(key: string, fallback?: string): T | string | undefined {
+            if (fallback !== undefined) {
+                return fallback + ":" + key;
+            }
+            return session.get<T>(key);
+        }
+
+        export function loadMulti<T>(key: string, suffix?: string): T | undefined {
+            const full = suffix === undefined ? key : key + suffix;
+            return session.get<T>(full);
+        }
+
+        export function pickOneOrTwo<T, U>(keyA: string, keyB?: string): T | string | undefined {
+            if (keyB === "checkU") {
+                const u = session.get<U>(keyA);
+                return String(u);
+            }
+            if (keyB !== undefined) {
+                const a = session.get<T>(keyA);
+                const b = session.get<U>(keyB);
+                return String(a) + "+" + String(b);
+            }
+            return session.get<T>(keyA);
+        }
+
+        export function hiddenGeneric<T>(key: string, tag?: string): T | string | undefined {
+            if (tag !== undefined) {
+                return tag + ":" + key;
+            }
+            return session.get<T>(key);
+        }
+
+        export function variadicLoad<T>(...args: unknown[]): T | string | undefined {
+            const key = args[0] as string;
+            if (args.length >= 3) {
+                return String(args[2]) + ":" + key;
+            }
+            return session.get<T>(key);
+        }
+
+        export function getLoad(): <T>(key: string, fallback?: string) => T | string | undefined {
+            return load;
+        }
+
+        export function getVariadicLoad(): <T>(...args: unknown[]) => T | string | undefined {
+            return variadicLoad;
+        }
+    "#;
+    let mut package = compile_overloads_package("@test/gen-overloads", pkg_source, true);
+
+    let no_gen = GenericParameters::default;
+    let t_gen = GenericParameters::unconstrained(vec!["T".into()]);
+    let tu_gen = GenericParameters::unconstrained(vec!["T".into(), "U".into()]);
+    let t_or_undef = Type::union(vec![Type::TypeVar("T".into()), Type::Undefined]);
+
+    package.declaration.values.get_mut("load").unwrap().kind = overloaded_fn(
+        (
+            t_gen.clone(),
+            vec![overload_param("key", Type::String, false)],
+            t_or_undef.clone(),
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("key", Type::String, false),
+                overload_param("fallback", Type::String, false),
+            ],
+            Type::String,
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("loadSecondaryGeneric")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![
+                overload_param("key", Type::String, false),
+                overload_param("fallback", Type::String, false),
+            ],
+            Type::String,
+        ),
+        vec![(
+            t_gen.clone(),
+            vec![overload_param("key", Type::String, false)],
+            t_or_undef.clone(),
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("loadMulti")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            t_gen.clone(),
+            vec![overload_param("key", Type::String, false)],
+            t_or_undef.clone(),
+        ),
+        vec![(
+            t_gen.clone(),
+            vec![
+                overload_param("key", Type::String, false),
+                overload_param("suffix", Type::String, false),
+            ],
+            t_or_undef.clone(),
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("pickOneOrTwo")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            t_gen.clone(),
+            vec![overload_param("keyA", Type::String, false)],
+            t_or_undef.clone(),
+        ),
+        vec![(
+            tu_gen.clone(),
+            vec![
+                overload_param("keyA", Type::String, false),
+                overload_param("keyB", Type::String, false),
+            ],
+            Type::String,
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("hiddenGeneric")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            no_gen(),
+            vec![overload_param("key", Type::String, false)],
+            Type::Unknown,
+        ),
+        vec![(
+            no_gen(),
+            vec![
+                overload_param("key", Type::String, false),
+                overload_param("tag", Type::String, false),
+            ],
+            Type::String,
+        )],
+    );
+    package
+        .declaration
+        .values
+        .get_mut("variadicLoad")
+        .unwrap()
+        .kind = overloaded_fn(
+        (
+            t_gen.clone(),
+            vec![
+                overload_param("key", Type::String, false),
+                overload_param("mode", Type::String, false),
+            ],
+            t_or_undef.clone(),
+        ),
+        vec![(
+            t_gen.clone(),
+            vec![
+                overload_param("key", Type::String, false),
+                overload_param("mode", Type::String, false),
+                overload_param("prefix", Type::String, false),
+            ],
+            Type::String,
+        )],
+    );
+
+    let generic_sig = fn_ty(
+        t_gen.clone(),
+        vec![Type::String],
+        0,
+        t_or_undef.clone(),
+        false,
+    );
+    let generic_sig_2 = fn_ty(
+        t_gen.clone(),
+        vec![Type::String, Type::String],
+        0,
+        t_or_undef.clone(),
+        false,
+    );
+    let labeled_sig = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::String],
+        0,
+        Type::String,
+        false,
+    );
+    let pick_2_sig = fn_ty(
+        tu_gen,
+        vec![Type::String, Type::String],
+        0,
+        Type::String,
+        false,
+    );
+    let load_inter = Type::intersection(vec![generic_sig.clone(), labeled_sig.clone()]);
+    let secondary_inter = Type::intersection(vec![labeled_sig.clone(), generic_sig.clone()]);
+    let multi_inter = Type::intersection(vec![generic_sig.clone(), generic_sig_2.clone()]);
+    let pick_inter = Type::intersection(vec![generic_sig.clone(), pick_2_sig]);
+    let hidden_1_sig = fn_ty(no_gen(), vec![Type::String], 0, Type::Unknown, false);
+    let hidden_inter = Type::intersection(vec![hidden_1_sig.clone(), labeled_sig.clone()]);
+    let variadic_inter = Type::intersection(vec![
+        generic_sig_2,
+        fn_ty(
+            t_gen,
+            vec![Type::String, Type::String, Type::String],
+            0,
+            Type::String,
+            false,
+        ),
+    ]);
+
+    // Mutate `getLoad` and `getVariadicLoad` return types to their callable
+    // intersections so `no_local_ref_consumer` receives true callable intersections.
+    if let ValueKind::Function { ret, .. } =
+        &mut package.declaration.values.get_mut("getLoad").unwrap().kind
+    {
+        *ret = load_inter.clone();
+    }
+    if let ValueKind::Function { ret, .. } = &mut package
+        .declaration
+        .values
+        .get_mut("getVariadicLoad")
+        .unwrap()
+        .kind
+    {
+        *ret = variadic_inter.clone();
+    }
+
+    let num_sig = fn_ty(
+        no_gen(),
+        vec![Type::String],
+        0,
+        Type::union(vec![Type::Number, Type::Undefined]),
+        false,
+    );
+    let num_sig_2 = fn_ty(
+        no_gen(),
+        vec![Type::String, Type::String],
+        0,
+        Type::union(vec![Type::Number, Type::Undefined]),
+        false,
+    );
+    let multi_num_inter = Type::intersection(vec![num_sig.clone(), num_sig_2.clone()]);
+    let inst_obj_ty = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "onlyInInstArg".to_string(),
+            submilli_engine::ObjectField {
+                ty: Type::Number,
+                optional: false,
+                readonly: false,
+                method: false,
+            },
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let inst_obj_sig = fn_ty(
+        no_gen(),
+        vec![Type::String],
+        0,
+        Type::union(vec![inst_obj_ty.clone(), Type::Undefined]),
+        false,
+    );
+    let pkg_sym = |name: &str| submilli_engine::mangle::package_symbol("@test/gen-overloads", name);
+
+    let consumer = r#"
+        import session from "submilli:session";
+
+        function loadRefMarker(): unknown { return undefined; }
+        function narrowedLoadRefMarker(): unknown { return undefined; }
+        function secondaryRefMarker(): unknown { return undefined; }
+        function multiRefMarker(): unknown { return undefined; }
+        function pickRefMarker(): unknown { return undefined; }
+        function hiddenRefMarker(): unknown { return undefined; }
+        function instNumberMarker(_f: unknown): (key: string) => number | undefined {
+            return (_key: string) => undefined;
+        }
+        function instObjMarker(_f: unknown): (key: string) => unknown {
+            return (_key: string) => undefined;
+        }
+        function instMultiNumberMarker(_f: unknown): unknown { return undefined; }
+        function callGenericSigMarker(_f: unknown, _key: string): string | undefined {
+            return undefined;
+        }
+        function callPick1SigMarker(_f: unknown, _keyA: string): number | undefined {
+            return undefined;
+        }
+        function callPick1MissingUSigMarker(_f: unknown, _keyA: string, _keyB: string): string {
+            return "";
+        }
+        function callPick2SigMarker(_f: unknown, _keyA: string, _keyB: string): string {
+            return "";
+        }
+        function callLabeledMarker(_f: unknown, _key: string, _fallback: string): string {
+            return "";
+        }
+        function callHidden1Marker(_f: unknown, _key: string): unknown {
+            return undefined;
+        }
+        function callMulti1Marker(_f: unknown, _key: string): number | undefined {
+            return undefined;
+        }
+        function callMulti2Marker(_f: unknown, _key: string, _suffix: string): number | undefined {
+            return undefined;
+        }
+
+        function main(): string {
+            session.set("n", 42);
+            session.set("n2", 84);
+            session.set("s", "hi");
+            session.set("instOk", JSON.parse("{\"onlyInInstArg\":9}"));
+            session.set("instBad", JSON.parse("{\"onlyInInstArg\":\"nope\"}"));
+
+            // Callable intersection instantiation + closure::original through Array.map
+            const f = loadRefMarker();
+            const loadNumber: (key: string) => number | undefined = instNumberMarker(f);
+            assert(loadNumber("n") === 42, "loadNumber ok");
+            let numThrew = false;
+            try { loadNumber("s"); } catch (_e) { numThrew = true; }
+            assert(numThrew, "loadNumber rejects string");
+            assert(["n"].map(loadNumber)[0] === 42, "map preserves bound type_args");
+            let mappedBadThrew = false;
+            try { ["s"].map(loadNumber); } catch (_e) { mappedBadThrew = true; }
+            assert(mappedBadThrew, "map enforces bound type_args");
+
+            // Directly narrowed generic FunctionRef instantiated -> map preserves type_args
+            const nf = narrowedLoadRefMarker();
+            const narrowedNum: (key: string) => number | undefined = instNumberMarker(nf);
+            assert(["n"].map(narrowedNum)[0] === 42, "narrowed FunctionRef map ok");
+            let narrowedBadThrew = false;
+            try { ["s"].map(narrowedNum); } catch (_e) { narrowedBadThrew = true; }
+            assert(narrowedBadThrew, "narrowed FunctionRef map rejects string");
+
+            // GenericMethodCall with Member::CallSignature & non-generic overload
+            assert(callGenericSigMarker(f, "s") === "hi", "GenericMethodCall CallSignature ok");
+            let strThrew = false;
+            try { callGenericSigMarker(f, "n"); } catch (_e) { strThrew = true; }
+            assert(strThrew, "GenericMethodCall CallSignature rejects number");
+            assert(callLabeledMarker(f, "k", "tag") === "tag:k", "non-generic overload");
+
+            // Secondary-overload generic called untyped throws catchable TypeError
+            const sf = secondaryRefMarker();
+            let secondaryUntypedThrew = false;
+            try {
+                const untyped = (sf as unknown) as (key: string) => unknown;
+                untyped("n");
+            } catch (e: TypeError) {
+                secondaryUntypedThrew = e.message.length > 0;
+            }
+            assert(secondaryUntypedThrew, "secondary generic untyped throws TypeError");
+
+            // Multi-overload generic instantiated to Type::Intersection + unseen object field
+            const mf = multiRefMarker();
+            const mfNum = instMultiNumberMarker(mf);
+            assert(callMulti1Marker(mfNum, "n") === 42, "instantiated intersection 1-arg");
+            assert(callMulti2Marker(mfNum, "n", "2") === 84, "instantiated intersection 2-arg");
+            let mBadThrew = false;
+            try { callMulti1Marker(mfNum, "s"); } catch (_e) { mBadThrew = true; }
+            assert(mBadThrew, "instantiated intersection rejects string");
+            const loadObj = instObjMarker(mf);
+            assert(JSON.stringify(loadObj("instOk")) === "{\"onlyInInstArg\":9}", "InstantiateFunction unseen object field ok");
+            let instObjBadThrew = false;
+            try { loadObj("instBad"); } catch (_e) { instObjBadThrew = true; }
+            assert(instObjBadThrew, "InstantiateFunction unseen object field rejects wrong type");
+
+            // Differing generic counts (<T> vs <T, U>): 1 type arg pads U with poisoned descriptor
+            const pf = pickRefMarker();
+            assert(callPick1SigMarker(pf, "n") === 42, "pickOneOrTwo 1-type-arg ok");
+            assert(callPick2SigMarker(pf, "n", "s") === "42+hi", "pickOneOrTwo 2-type-arg ok");
+            let missingUThrew = false;
+            try {
+                callPick1MissingUSigMarker(pf, "n", "checkU");
+            } catch (e: TypeError) {
+                missingUThrew = e.message.length > 0;
+            }
+            assert(missingUThrew, "pickOneOrTwo missing U throws catchable TypeError");
+
+            // Implementation declares more generics than its public overloads (generic_count = 1)
+            const hf = hiddenRefMarker();
+            assert(callLabeledMarker(hf, "k", "h") === "h:k", "hiddenGeneric 2-arg ok");
+            let hiddenThrew = false;
+            try {
+                callHidden1Marker(hf, "n");
+            } catch (e: TypeError) {
+                hiddenThrew = e.message.length > 0;
+            }
+            assert(hiddenThrew, "hiddenGeneric untyped throws catchable TypeError");
+
+            return "ok";
+        }
+    "#;
+
+    let output = run_overloads_consumer(consumer, Some(&package), true, install_session_kv, {
+        let load_inter = load_inter.clone();
+        let generic_sig = generic_sig.clone();
+        move |ast| {
+            retype_locals(
+                ast,
+                &[
+                    ("f", &load_inter),
+                    ("nf", &generic_sig),
+                    ("sf", &secondary_inter),
+                    ("mf", &multi_inter),
+                    ("mfNum", &multi_num_inter),
+                    ("pf", &pick_inter),
+                    ("hf", &hidden_inter),
+                ],
+            );
+            let expr_ids: Vec<_> = ast.expr_ids().unwrap().collect();
+            for id in expr_ids {
+                let TypedExprKind::Call { mangled, args, .. } =
+                    ast.try_expr(id).unwrap().kind.clone()
+                else {
+                    continue;
+                };
+                match mangled.as_str() {
+                    "main#loadRefMarker" => {
+                        rewrite_function_ref(ast, id, pkg_sym("load"), "load", load_inter.clone());
+                    }
+                    "main#narrowedLoadRefMarker" => {
+                        rewrite_function_ref(ast, id, pkg_sym("load"), "load", generic_sig.clone());
+                    }
+                    "main#secondaryRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("loadSecondaryGeneric"),
+                            "loadSecondaryGeneric",
+                            secondary_inter.clone(),
+                        );
+                    }
+                    "main#multiRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("loadMulti"),
+                            "loadMulti",
+                            multi_inter.clone(),
+                        );
+                    }
+                    "main#pickRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("pickOneOrTwo"),
+                            "pickOneOrTwo",
+                            pick_inter.clone(),
+                        );
+                    }
+                    "main#hiddenRefMarker" => {
+                        rewrite_function_ref(
+                            ast,
+                            id,
+                            pkg_sym("hiddenGeneric"),
+                            "hiddenGeneric",
+                            hidden_inter.clone(),
+                        );
+                    }
+                    "main#instNumberMarker" => {
+                        let expr = ast.try_expr_mut(id).unwrap();
+                        expr.kind = TypedExprKind::InstantiateFunction {
+                            value: args[0],
+                            type_args: vec![Type::Number],
+                        };
+                        expr.ty = num_sig.clone();
+                    }
+                    "main#instObjMarker" => {
+                        let expr = ast.try_expr_mut(id).unwrap();
+                        expr.kind = TypedExprKind::InstantiateFunction {
+                            value: args[0],
+                            type_args: vec![inst_obj_ty.clone()],
+                        };
+                        expr.ty = inst_obj_sig.clone();
+                    }
+                    "main#instMultiNumberMarker" => {
+                        let expr = ast.try_expr_mut(id).unwrap();
+                        expr.kind = TypedExprKind::InstantiateFunction {
+                            value: args[0],
+                            type_args: vec![Type::Number],
+                        };
+                        expr.ty = multi_num_inter.clone();
+                    }
+                    "main#callGenericSigMarker" => {
+                        rewrite_call_signature(ast, id, args[0], vec![args[1]], vec![Type::String]);
+                    }
+                    "main#callPick1SigMarker" => {
+                        rewrite_call_signature(ast, id, args[0], vec![args[1]], vec![Type::Number]);
+                    }
+                    "main#callPick1MissingUSigMarker" => {
+                        rewrite_call_signature(
+                            ast,
+                            id,
+                            args[0],
+                            vec![args[1], args[2]],
+                            vec![Type::Number],
+                        );
+                    }
+                    "main#callPick2SigMarker" => {
+                        rewrite_call_signature(
+                            ast,
+                            id,
+                            args[0],
+                            vec![args[1], args[2]],
+                            vec![Type::Number, Type::String],
+                        );
+                    }
+                    "main#callLabeledMarker" => {
+                        rewrite_cast_call(
+                            ast,
+                            id,
+                            args[0],
+                            vec![args[1], args[2]],
+                            labeled_sig.clone(),
+                        );
+                    }
+                    "main#callHidden1Marker" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], hidden_1_sig.clone());
+                    }
+                    "main#callMulti1Marker" => {
+                        rewrite_cast_call(ast, id, args[0], vec![args[1]], num_sig.clone());
+                    }
+                    "main#callMulti2Marker" => {
+                        rewrite_cast_call(
+                            ast,
+                            id,
+                            args[0],
+                            vec![args[1], args[2]],
+                            num_sig_2.clone(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    assert_eq!(output, "ok");
+
+    // Consumer with NO local `FunctionRef` and NO `InstantiateFunction`:
+    // 1) receives `load` typed as `load_inter` from `getLoad()` and calls it
+    //    with an object-shape `type_args` whose field `onlyInTypeArg` never
+    //    appears in any consumer literal (seeded via `JSON.parse`);
+    // 2) receives `variadicLoad` (physical arity 1, overloads arities 2 & 3)
+    //    typed as `variadic_inter` from `getVariadicLoad()` and rebinds it via
+    //    `GenericMethodCall(CallSignature)`.
+    let no_local_ref_consumer = r#"
+        import session from "submilli:session";
+        import { getLoad, getVariadicLoad } from "@test/gen-overloads";
+
+        function callObjMarker(_f: unknown, _key: string): unknown { return undefined; }
+        function chainStrMarker(_f: unknown, _key: string): string | undefined { return undefined; }
+        function callVariadicMarker(_f: unknown, _key: string, _mode: string): number | undefined {
+            return undefined;
+        }
+
+        function main(): string {
+            session.set("obj", JSON.parse("{\"onlyInTypeArg\":7}"));
+            session.set("badObj", JSON.parse("{\"onlyInTypeArg\":\"oops\"}"));
+            session.set("s", "hello");
+            session.set("n", 42);
+
+            const f = getLoad();
+            const okObj = callObjMarker(f, "obj");
+            assert(JSON.stringify(okObj) === "{\"onlyInTypeArg\":7}", "unseen type_arg field ok");
+            let badObjThrew = false;
+            try { callObjMarker(f, "badObj"); } catch (_e) { badObjThrew = true; }
+            assert(badObjThrew, "unseen type_arg field rejects wrong type");
+            assert(chainStrMarker(f, "s") === "hello", "optional chain CallSignature ok");
+            const none: unknown = undefined;
+            assert(chainStrMarker(none, "s") === undefined, "optional chain CallSignature undefined");
+
+            const vf = getVariadicLoad();
+            assert(callVariadicMarker(vf, "n", "get") === 42, "variadic generic rebind ok");
+            let badVariadicThrew = false;
+            try { callVariadicMarker(vf, "s", "get"); } catch (_e) { badVariadicThrew = true; }
+            assert(badVariadicThrew, "variadic generic rebind enforces type");
+            return "ok";
+        }
+    "#;
+    let obj_type_arg = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "onlyInTypeArg".to_string(),
+            submilli_engine::ObjectField {
+                ty: Type::Number,
+                optional: false,
+                readonly: false,
+                method: false,
+            },
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let no_ref_out = run_overloads_consumer(
+        no_local_ref_consumer,
+        Some(&package),
+        true,
+        install_session_kv,
+        {
+            let load_inter = load_inter.clone();
+            move |ast| {
+                retype_locals(ast, &[("f", &load_inter), ("vf", &variadic_inter)]);
+                let expr_ids: Vec<_> = ast.expr_ids().unwrap().collect();
+                for id in expr_ids {
+                    let (kind, span) = {
+                        let expr = ast.try_expr(id).unwrap();
+                        (expr.kind.clone(), expr.span)
+                    };
+                    let TypedExprKind::Call { mangled, args, .. } = kind else {
+                        continue;
+                    };
+                    match mangled.as_str() {
+                        "main#callObjMarker" => {
+                            rewrite_call_signature(
+                                ast,
+                                id,
+                                args[0],
+                                vec![args[1]],
+                                vec![obj_type_arg.clone()],
+                            );
+                        }
+                        "main#chainStrMarker" => {
+                            ast.try_expr_mut(id).unwrap().kind = TypedExprKind::OptionalChain {
+                                base: args[0],
+                                parts: vec![submilli_engine::TypedChainPart::MethodCall {
+                                    iface: submilli_engine::mangle::prelude("Object"),
+                                    member: submilli_engine::Member::CallSignature(span),
+                                    type_args: vec![Type::String],
+                                    args: vec![args[1]],
+                                    optional: true,
+                                    result_ty: Type::union(vec![Type::String, Type::Undefined]),
+                                    span,
+                                }],
+                            };
+                        }
+                        "main#callVariadicMarker" => {
+                            rewrite_call_signature(
+                                ast,
+                                id,
+                                args[0],
+                                vec![args[1], args[2]],
+                                vec![Type::Number],
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        },
+    );
+    assert_eq!(no_ref_out, "ok");
+
+    // Cross-package narrowing & widened-parameter instantiation:
+    // 1) `@test/gen-narrower` has NO dependency on `@test/gen-overloads`, NO
+    //    `FunctionRef`, NO `InstantiateFunction`, and NO generic call:
+    //    - `narrow` narrows `load_inter` via `Cast { check: None }`
+    //    - `bridge` coerces `load_inter | secondary_inter` (union, no `Cast`)
+    //      into `<T>(key: string) => T | undefined`.
+    // 2) `@test/gen-instantiator` takes a widened `<T>(key: string) => T | undefined`
+    //    parameter and instantiates it with `[number]`, called with `getLoad()`
+    //    (physical arity 2) so `emit_instantiation` handles `value_ty == Unknown`.
+    let narrower_source = r#"
+        function castMarker(_f: unknown): unknown { return _f; }
+        /**
+         * Narrows an overloaded generic function to its 1-arg signature.
+         * @param f The overloaded generic function value.
+         * @returns The narrowed function value.
+         */
+        export function narrow(f: unknown): unknown {
+            return castMarker(f);
+        }
+        /**
+         * Coerces a union of generic callable intersections to a generic function slot.
+         * @param u The union-typed generic callable value.
+         * @returns The narrowed generic function value.
+         */
+        export function bridge(u: unknown): unknown {
+            return u;
+        }
+    "#;
+    let instantiator_source = r#"
+        function instMarker(_f: unknown): (key: string) => number | undefined {
+            return (_key: string) => undefined;
+        }
+        /**
+         * Instantiates a widened generic function parameter with `number`.
+         * @param f The generic function parameter.
+         * @returns The instantiated function value.
+         */
+        export function instantiate(f: unknown): (key: string) => number | undefined {
+            return instMarker(f);
+        }
+    "#;
+    let narrower_consumer = r#"
+        import session from "submilli:session";
+        import { getLoad } from "@test/gen-overloads";
+        import { bridge, narrow } from "@test/gen-narrower";
+        import { instantiate } from "@test/gen-instantiator";
+        import { instantiateSolo } from "@test/gen-instantiator-solo";
+
+        function callNarrowedNum(_f: unknown, _key: string): number | undefined {
+            return undefined;
+        }
+        function callNarrowedObj(_f: unknown, _key: string): unknown {
+            return undefined;
+        }
+
+        function main(): string {
+            session.set("n", 42);
+            session.set("s", "hi");
+            session.set("ccOk", JSON.parse("{\"onlyInCallClosureArg\":5}"));
+            session.set("ccBad", JSON.parse("{\"onlyInCallClosureArg\":\"bad\"}"));
+            const f = narrow(getLoad());
+            assert(callNarrowedNum(f, "n") === 42, "cross-package narrowed generic ok");
+            let badThrew = false;
+            try {
+                callNarrowedNum(f, "s");
+            } catch (_e) {
+                badThrew = true;
+            }
+            assert(badThrew, "cross-package narrowed generic enforces type");
+            assert(
+                JSON.stringify(callNarrowedObj(f, "ccOk")) === "{\"onlyInCallClosureArg\":5}",
+                "CallClosure unseen object type_arg ok",
+            );
+            let badCcObjThrew = false;
+            try {
+                callNarrowedObj(f, "ccBad");
+            } catch (_e) {
+                badCcObjThrew = true;
+            }
+            assert(badCcObjThrew, "CallClosure unseen object type_arg enforces type");
+
+            const b = bridge(getLoad());
+            assert(callNarrowedNum(b, "n") === 42, "cross-package union bridge generic ok");
+            let badBridgeThrew = false;
+            try {
+                callNarrowedNum(b, "s");
+            } catch (_e) {
+                badBridgeThrew = true;
+            }
+            assert(badBridgeThrew, "cross-package union bridge generic enforces type");
+
+            const instFn = instantiate(getLoad());
+            assert(instFn("n") === 42, "widened parameter InstantiateFunction ok");
+            assert(["n"].map(instFn)[0] === 42, "widened parameter InstantiateFunction map ok");
+            let badInstThrew = false;
+            try {
+                instFn("s");
+            } catch (_e) {
+                badInstThrew = true;
+            }
+            assert(badInstThrew, "widened parameter InstantiateFunction enforces type");
+
+            const instViaNarrow = instantiate(narrow(getLoad()));
+            assert(instViaNarrow("n") === 42, "widened narrowed-adapter InstantiateFunction ok");
+            let badInstNarrowThrew = false;
+            try {
+                instViaNarrow("s");
+            } catch (_e) {
+                badInstNarrowThrew = true;
+            }
+            assert(badInstNarrowThrew, "widened narrowed-adapter InstantiateFunction enforces type");
+
+            // `@test/gen-instantiator-solo` has NO dependency on `@test/gen-overloads`,
+            // so its `emit_rebind_erased_closure` hits the `matched == 0` outer-adapter
+            // fallback when instantiating `narrow(getLoad())`.
+            const instSolo = instantiateSolo(narrow(getLoad()));
+            assert(instSolo("n") === 42, "solo instantiator fallback ok");
+            let badInstSoloThrew = false;
+            try {
+                instSolo("s");
+            } catch (_e) {
+                badInstSoloThrew = true;
+            }
+            assert(badInstSoloThrew, "solo instantiator fallback enforces type");
+            return "ok";
+        }
+    "#;
+    let cross_narrow_out = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn({
+            let gen_pkg_decl = package.declaration.clone();
+            let gen_pkg_wasm = package.wasm.clone();
+            let gen_pkg_type_info = package.type_info.clone();
+            let load_inter_clone = load_inter.clone();
+            let union_inter_clone = Type::union(vec![
+                load_inter.clone(),
+                Type::intersection(vec![
+                    fn_ty(
+                        no_gen(),
+                        vec![Type::String, Type::String],
+                        0,
+                        Type::String,
+                        false,
+                    ),
+                    generic_sig.clone(),
+                ]),
+            ]);
+            let generic_sig_clone = generic_sig.clone();
+            let num_sig_clone = fn_ty(
+                no_gen(),
+                vec![Type::String],
+                0,
+                Type::union(vec![Type::Number, Type::Undefined]),
+                false,
+            );
+            move || {
+                let (prelude, host, internal) =
+                    submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+                let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+                let stdlib_refs: Vec<_> = stdlib.iter().collect();
+                let runtime_deps: Vec<_> = prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain(stdlib.iter())
+                    .collect();
+
+                let narrower_mods = [submilli_engine::compile::PackageSourceModule {
+                    path: submilli_engine::ModulePath::from("lib"),
+                    source: narrower_source,
+                }];
+                let (mut mid_ast, mid_diags) =
+                    submilli_engine::compile::typecheck_package_to_typed_ast(
+                        "@test/gen-narrower",
+                        submilli_engine::ModulePath::from("lib"),
+                        &narrower_mods,
+                    );
+                assert!(mid_diags.is_empty(), "{mid_diags:?}");
+                for f in &mut mid_ast.functions {
+                    match f.name.name.as_str() {
+                        "narrow" => {
+                            f.params[0].ty = load_inter_clone.clone();
+                            f.return_type = generic_sig_clone.clone();
+                        }
+                        "bridge" => {
+                            f.params[0].ty = union_inter_clone.clone();
+                            f.return_type = generic_sig_clone.clone();
+                        }
+                        _ => {}
+                    }
+                }
+                for id in mid_ast.expr_ids().unwrap().collect::<Vec<_>>() {
+                    let expr = mid_ast.try_expr_mut(id).unwrap();
+                    if let TypedExprKind::LocalRef { ident, .. } = &expr.kind {
+                        match ident.name.as_str() {
+                            "f" => expr.ty = load_inter_clone.clone(),
+                            "u" => expr.ty = union_inter_clone.clone(),
+                            _ => {}
+                        }
+                    }
+                }
+                let mut cast_rewritten = 0usize;
+                for id in mid_ast.expr_ids().unwrap().collect::<Vec<_>>() {
+                    if let TypedExprKind::Call { mangled, args, .. } =
+                        mid_ast.try_expr(id).unwrap().kind.clone()
+                        && mangled.as_str().ends_with("#castMarker")
+                    {
+                        rewrite_unchecked_cast(
+                            &mut mid_ast,
+                            id,
+                            args[0],
+                            generic_sig_clone.clone(),
+                        );
+                        cast_rewritten += 1;
+                    }
+                }
+                assert_eq!(cast_rewritten, 1);
+                let mut mid_decl = submilli_engine::PackageDeclaration::from_typed_ast(&mid_ast);
+                let mid_ast =
+                    submilli_engine::desugar(submilli_engine::capture(mid_ast).unwrap(), FileId(0))
+                        .unwrap();
+                let (mid_sources, _) =
+                    submilli_engine::Sources::single("lib.ts", narrower_source).unwrap();
+                let mid_gen = submilli_engine::codegen::codegen_package_with_type_info(
+                    &mid_sources,
+                    FileId(0),
+                    &mid_ast,
+                    &runtime_deps,
+                )
+                .unwrap();
+                mid_decl.runtime_functions = mid_gen.runtime_functions;
+                mid_decl.runtime_globals = mid_gen.runtime_globals;
+                mid_decl.closure_caches = mid_gen.closure_caches;
+
+                let build_instantiator = |pkg_name: &str,
+                                          fn_name: &str,
+                                          source: &str,
+                                          deps: &[&submilli_engine::PackageDeclaration]|
+                 -> (
+                    submilli_engine::PackageDeclaration,
+                    submilli_engine::codegen::GeneratedModule,
+                ) {
+                    let mods = [submilli_engine::compile::PackageSourceModule {
+                        path: submilli_engine::ModulePath::from("lib"),
+                        source,
+                    }];
+                    let (mut ast, diags) = submilli_engine::compile::typecheck_package_to_typed_ast(
+                        pkg_name,
+                        submilli_engine::ModulePath::from("lib"),
+                        &mods,
+                    );
+                    assert!(diags.is_empty(), "{diags:?}");
+                    for f in &mut ast.functions {
+                        if f.name.name == fn_name {
+                            f.params[0].ty = generic_sig_clone.clone();
+                        }
+                    }
+                    for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
+                        let expr = ast.try_expr_mut(id).unwrap();
+                        if let TypedExprKind::LocalRef { ident, .. } = &expr.kind
+                            && ident.name == "f"
+                        {
+                            expr.ty = generic_sig_clone.clone();
+                        }
+                    }
+                    let mut rewritten = 0usize;
+                    for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
+                        if let TypedExprKind::Call { mangled, args, .. } =
+                            ast.try_expr(id).unwrap().kind.clone()
+                            && mangled.as_str().ends_with("#instMarker")
+                        {
+                            let expr = ast.try_expr_mut(id).unwrap();
+                            expr.kind = TypedExprKind::InstantiateFunction {
+                                value: args[0],
+                                type_args: vec![Type::Number],
+                            };
+                            expr.ty = num_sig_clone.clone();
+                            rewritten += 1;
+                        }
+                    }
+                    assert_eq!(rewritten, 1);
+                    let mut decl = submilli_engine::PackageDeclaration::from_typed_ast(&ast);
+                    let ast =
+                        submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                            .unwrap();
+                    let (sources, _) = submilli_engine::Sources::single("lib.ts", source).unwrap();
+                    let generated = submilli_engine::codegen::codegen_package_with_type_info(
+                        &sources,
+                        FileId(0),
+                        &ast,
+                        deps,
+                    )
+                    .unwrap();
+                    decl.runtime_functions = generated.runtime_functions.clone();
+                    decl.runtime_globals = generated.runtime_globals.clone();
+                    decl.closure_caches = generated.closure_caches.clone();
+                    if let ValueKind::Function { params, .. } =
+                        &mut decl.values.get_mut(fn_name).unwrap().kind
+                    {
+                        params[0].ty = Type::Unknown;
+                    }
+                    (decl, generated)
+                };
+
+                let inst_deps: Vec<_> = runtime_deps
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(&gen_pkg_decl))
+                    .collect();
+                let (inst_decl, inst_gen) = build_instantiator(
+                    "@test/gen-instantiator",
+                    "instantiate",
+                    instantiator_source,
+                    &inst_deps,
+                );
+                // Independent instantiator with NO dependency on `@test/gen-overloads`,
+                // so it only knows `$closure_1` and exercises `matched == 0` fallback.
+                let solo_source = instantiator_source.replace("instantiate(", "instantiateSolo(");
+                let (solo_decl, solo_gen) = build_instantiator(
+                    "@test/gen-instantiator-solo",
+                    "instantiateSolo",
+                    &solo_source,
+                    &runtime_deps,
+                );
+
+                let app_pkg_deps = [&gen_pkg_decl, &mid_decl, &inst_decl, &solo_decl];
+                let mut request = submilli_engine::script_request(&stdlib_refs);
+                request.dependencies = &app_pkg_deps;
+                let checked = submilli_engine::FrontEnd::parse_script(
+                    &submilli_engine::EngineFrontEnd,
+                    narrower_consumer.to_string(),
+                    FileId(0),
+                )
+                .check(&request)
+                .unwrap();
+                assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+                let mut app_ast = checked.typed_ast;
+                retype_locals(
+                    &mut app_ast,
+                    &[("f", &generic_sig_clone), ("b", &generic_sig_clone)],
+                );
+                let cc_obj_ty = Type::Object {
+                    fields: std::collections::BTreeMap::from([(
+                        "onlyInCallClosureArg".to_string(),
+                        submilli_engine::ObjectField {
+                            ty: Type::Number,
+                            optional: false,
+                            readonly: false,
+                            method: false,
+                        },
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                };
+                for id in app_ast.expr_ids().unwrap().collect::<Vec<_>>() {
+                    if let TypedExprKind::Call { mangled, args, .. } =
+                        app_ast.try_expr(id).unwrap().kind.clone()
+                    {
+                        match mangled.as_str() {
+                            "main#callNarrowedNum" => {
+                                app_ast.try_expr_mut(id).unwrap().kind =
+                                    TypedExprKind::CallClosure {
+                                        callee: args[0],
+                                        receiver: None,
+                                        args: vec![args[1]],
+                                        type_args: vec![Type::Number],
+                                    };
+                            }
+                            "main#callNarrowedObj" => {
+                                app_ast.try_expr_mut(id).unwrap().kind =
+                                    TypedExprKind::CallClosure {
+                                        callee: args[0],
+                                        receiver: None,
+                                        args: vec![args[1]],
+                                        type_args: vec![cc_obj_ty.clone()],
+                                    };
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let app_ast =
+                    submilli_engine::desugar(submilli_engine::capture(app_ast).unwrap(), FileId(0))
+                        .unwrap();
+                let all_deps: Vec<_> = runtime_deps
+                    .into_iter()
+                    .chain(app_pkg_deps.iter().copied())
+                    .collect();
+                let app_gen = submilli_engine::codegen::codegen_with_type_info(
+                    narrower_consumer,
+                    "cross-narrow.ts",
+                    FileId(0),
+                    &app_ast,
+                    &all_deps,
+                )
+                .unwrap();
+                let cfg = RuntimeConfig::default();
+                let engine = cfg.engine().unwrap();
+                let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+                install_session_kv(&mut data);
+                data.install_type_info(app_gen.type_info);
+                let mut store = cfg.store_async(&engine, data).unwrap();
+                let mut linker = wasmtime::Linker::new(&engine);
+                let gen_mod = wasmtime::Module::new(&engine, &gen_pkg_wasm).unwrap();
+                let mid_mod = wasmtime::Module::new(&engine, &mid_gen.wasm).unwrap();
+                let inst_mod = wasmtime::Module::new(&engine, &inst_gen.wasm).unwrap();
+                let solo_mod = wasmtime::Module::new(&engine, &solo_gen.wasm).unwrap();
+                pollster::block_on(async {
+                    submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                        .await
+                        .unwrap();
+                    submilli_engine::runtime::install_package_modules_async(
+                        &mut linker,
+                        &mut store,
+                        &[
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &gen_mod,
+                                declaration: &gen_pkg_decl,
+                                type_info: &gen_pkg_type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &mid_mod,
+                                declaration: &mid_decl,
+                                type_info: &mid_gen.type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &inst_mod,
+                                declaration: &inst_decl,
+                                type_info: &inst_gen.type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &solo_mod,
+                                declaration: &solo_decl,
+                                type_info: &solo_gen.type_info,
+                            },
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                    let app_mod = wasmtime::Module::new(&engine, &app_gen.wasm).unwrap();
+                    let inst =
+                        submilli_engine::instantiate_program_async(&linker, &mut store, &app_mod)
+                            .await
+                            .unwrap();
+                    submilli_engine::dispatch_main_async(&mut store, &inst)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                })
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(cross_narrow_out, "ok");
+}
+
+fn compile_overloads_package(
+    name: &str,
+    source: &str,
+    with_stdlib: bool,
+) -> submilli_engine::compile::CompiledPackage {
+    let modules = [submilli_engine::compile::PackageSourceModule {
+        path: submilli_engine::ModulePath::from("lib"),
+        source,
+    }];
+    let stdlib = if with_stdlib {
+        submilli_engine::runtime::stdlib_package_declarations()
+    } else {
+        submilli_engine::Stdlib::core().package_declarations()
+    };
+    let stdlib_refs: Vec<_> = stdlib.iter().collect();
+    let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+    let package_modules = submilli_engine::compile::package_modules(&sources);
+    let runtime = submilli_engine::runtime_declarations();
+    let config = std::collections::BTreeMap::new();
+    submilli_engine::compile::compile_package_request(
+        &submilli_engine::EngineFrontEnd,
+        &submilli_engine::PackageRequest {
+            name,
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &package_modules,
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib_refs,
+            dependencies: &[],
+            transitive: &[],
+            config: Some(&config),
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .expect("overloads package compiles")
+}
+
+fn run_overloads_consumer(
+    source: &str,
+    package: Option<&submilli_engine::compile::CompiledPackage>,
+    with_stdlib: bool,
+    configure_store: impl FnOnce(&mut submilli_engine::runtime::StoreData) + Send + 'static,
+    rewrite_ast: impl FnOnce(&mut TypedAst) + Send + 'static,
+) -> String {
+    let source = source.to_owned();
+    let package_bundle = package.map(|pkg| {
+        (
+            pkg.declaration.clone(),
+            pkg.wasm.clone(),
+            pkg.type_info.clone(),
+        )
+    });
+    std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let stdlib = if with_stdlib {
+                submilli_engine::runtime::stdlib_package_declarations()
+            } else {
+                submilli_engine::Stdlib::core().package_declarations()
+            };
+            let stdlib_refs: Vec<_> = stdlib.iter().collect();
+            let pkg_dep: Vec<_> = package_bundle.iter().map(|(decl, _, _)| decl).collect();
+            let mut request = submilli_engine::script_request(&stdlib_refs);
+            request.dependencies = &pkg_dep;
+            let checked = submilli_engine::FrontEnd::parse_script(
+                &submilli_engine::EngineFrontEnd,
+                source.clone(),
+                FileId(0),
+            )
+            .check(&request)
+            .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let mut ast = checked.typed_ast;
+            rewrite_ast(&mut ast);
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let all_deps: Vec<_> = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(stdlib.iter())
+                .chain(pkg_dep.iter().copied())
+                .collect();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                &source,
+                "overloaded-fn-value.ts",
+                FileId(0),
+                &ast,
+                &all_deps,
+            )
+            .unwrap();
+            let cfg = RuntimeConfig::default();
+            let engine = cfg.engine().unwrap();
+            let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+            configure_store(&mut data);
+            data.install_type_info(generated.type_info);
+            let mut store = cfg.store_async(&engine, data).unwrap();
+            let mut linker = wasmtime::Linker::new(&engine);
+            let pkg_module = package_bundle
+                .as_ref()
+                .map(|(_, wasm, _)| wasmtime::Module::new(&engine, wasm).unwrap());
+            pollster::block_on(async {
+                submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                if let (Some((decl, _, type_info)), Some(module)) =
+                    (&package_bundle, pkg_module.as_ref())
+                {
+                    submilli_engine::runtime::install_package_modules_async(
+                        &mut linker,
+                        &mut store,
+                        &[submilli_engine::runtime::LinkedPackageModule {
+                            module,
+                            declaration: decl,
+                            type_info,
+                        }],
+                    )
+                    .await
+                    .unwrap();
+                }
+                let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let inst = submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                    .await
+                    .unwrap();
+                submilli_engine::dispatch_main_async(&mut store, &inst)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+fn codegen_overloads_error(
+    source: &str,
+    dependency: &submilli_engine::PackageDeclaration,
+    rewrite_ast: impl FnOnce(&mut TypedAst) + Send + 'static,
+) -> submilli_engine::CompilerFailure {
+    codegen_overloads(source, dependency, rewrite_ast).expect_err("expected codegen failure")
+}
+
+fn codegen_overloads(
+    source: &str,
+    dependency: &submilli_engine::PackageDeclaration,
+    rewrite_ast: impl FnOnce(&mut TypedAst) + Send + 'static,
+) -> Result<submilli_engine::codegen::GeneratedModule, submilli_engine::CompilerFailure> {
+    let source = source.to_owned();
+    let dependency = dependency.clone();
+    std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let stdlib = submilli_engine::Stdlib::core().package_declarations();
+            let stdlib_refs: Vec<_> = stdlib.iter().collect();
+            let request = submilli_engine::script_request(&stdlib_refs);
+            let checked = submilli_engine::FrontEnd::parse_script(
+                &submilli_engine::EngineFrontEnd,
+                source.clone(),
+                FileId(0),
+            )
+            .check(&request)
+            .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let mut ast = checked.typed_ast;
+            rewrite_ast(&mut ast);
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let all_deps: Vec<_> = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(stdlib.iter())
+                .chain(std::iter::once(&dependency))
+                .collect();
+            submilli_engine::codegen::codegen_with_type_info(
+                &source,
+                "overloaded-fn-value-codegen.ts",
+                FileId(0),
+                &ast,
+                &all_deps,
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+fn install_session_kv(data: &mut submilli_engine::runtime::StoreData) {
+    data.session_kv = Some(std::sync::Arc::new(
+        submilli_engine::runtime::session_kv::InMemorySessionKv::new(
+            submilli_engine::runtime::session_kv::SessionKvLimits::default(),
+        ),
+    ));
+}
+
+fn overload_param(name: &str, ty: Type, rest: bool) -> submilli_engine::Param {
+    submilli_engine::Param {
+        name: name.into(),
+        ty,
+        optional: false,
+        default: None,
+        rest,
+    }
+}
+
+fn overloaded_fn(
+    primary: (
+        submilli_engine::GenericParameters,
+        Vec<submilli_engine::Param>,
+        Type,
+    ),
+    overloads: Vec<(
+        submilli_engine::GenericParameters,
+        Vec<submilli_engine::Param>,
+        Type,
+    )>,
+) -> submilli_engine::ValueKind {
+    submilli_engine::ValueKind::Function {
+        overloads: overloads
+            .into_iter()
+            .map(|(generics, params, ret)| submilli_engine::MethodOverload {
+                generics,
+                params,
+                ret,
+                predicate: None,
+            })
+            .collect(),
+        generics: primary.0,
+        params: primary.1,
+        ret: primary.2,
+        type_predicate: None,
+        doc: None,
+    }
+}
+
+fn fn_ty(
+    generics: submilli_engine::GenericParameters,
+    params: Vec<Type>,
+    optional: usize,
+    ret: Type,
+    has_rest: bool,
+) -> Type {
+    Type::Function {
+        generics,
+        params,
+        optional,
+        ret: Box::new(ret),
+        predicate: None,
+        has_rest,
+    }
+}
+
+fn retype_locals(ast: &mut TypedAst, types: &[(&str, &Type)]) {
+    for stmt_id in ast.stmt_ids().unwrap() {
+        if let TypedStmtKind::Const { name, ty, .. } | TypedStmtKind::Let { name, ty, .. } =
+            &mut ast.try_stmt_mut(stmt_id).unwrap().kind
+            && let Some((_, replacement)) = types.iter().find(|(n, _)| *n == name.name.as_str())
+        {
+            *ty = (*replacement).clone();
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr_mut(id).unwrap();
+        if let TypedExprKind::LocalRef { ident, .. } = &expr.kind
+            && let Some((_, replacement)) = types.iter().find(|(n, _)| *n == ident.name.as_str())
+        {
+            expr.ty = (*replacement).clone();
+        }
+    }
+}
+
+fn rewrite_function_ref(
+    ast: &mut TypedAst,
+    id: submilli_engine::ExprId,
+    mangled: submilli_engine::MangledName,
+    name: &str,
+    ty: Type,
+) {
+    let expr = ast.try_expr_mut(id).unwrap();
+    let span = expr.span;
+    expr.kind = TypedExprKind::FunctionRef {
+        mangled,
+        name: Ident {
+            name: name.into(),
+            span,
+        },
+    };
+    expr.ty = ty;
+}
+
+fn rewrite_unchecked_cast(
+    ast: &mut TypedAst,
+    id: submilli_engine::ExprId,
+    value: submilli_engine::ExprId,
+    target_ty: Type,
+) {
+    let expr = ast.try_expr_mut(id).unwrap();
+    expr.kind = TypedExprKind::Cast {
+        value,
+        target_ty: target_ty.clone(),
+        check: None,
+    };
+    expr.ty = target_ty;
+}
+
+fn rewrite_cast_call(
+    ast: &mut TypedAst,
+    id: submilli_engine::ExprId,
+    callee: submilli_engine::ExprId,
+    args: Vec<submilli_engine::ExprId>,
+    target_ty: Type,
+) {
+    let span = ast.try_expr(id).unwrap().span;
+    let cast = ast
+        .try_push_expr(TypedExpr {
+            kind: TypedExprKind::Cast {
+                value: callee,
+                target_ty: target_ty.clone(),
+                check: None,
+            },
+            span,
+            ty: target_ty,
+        })
+        .unwrap();
+    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::CallClosure {
+        callee: cast,
+        receiver: None,
+        args,
+        type_args: vec![],
+    };
+}
+
+fn rewrite_call_signature(
+    ast: &mut TypedAst,
+    id: submilli_engine::ExprId,
+    receiver: submilli_engine::ExprId,
+    args: Vec<submilli_engine::ExprId>,
+    type_args: Vec<Type>,
+) {
+    let span = ast.try_expr(id).unwrap().span;
+    let expr = ast.try_expr_mut(id).unwrap();
+    if type_args.is_empty() {
+        expr.kind = TypedExprKind::MethodCall {
+            receiver,
+            iface: submilli_engine::mangle::prelude("Object"),
+            member: submilli_engine::Member::CallSignature(span),
+            args,
+            type_predicate: None,
+            private_name: None,
+        };
+    } else {
+        expr.kind = TypedExprKind::GenericMethodCall {
+            receiver,
+            iface: submilli_engine::mangle::prelude("Object"),
+            member: submilli_engine::Member::CallSignature(span),
+            type_args,
+            args: args
+                .into_iter()
+                .map(|expr| submilli_engine::GenericArgument {
+                    expr,
+                    is_generic: false,
+                })
+                .collect(),
+            return_cast: None,
+            type_predicate: None,
+            private_name: None,
+        };
+    }
+}
