@@ -2,14 +2,28 @@
 import AuthorshipBadge from './AuthorshipBadge.astro';
 import PageActions from './PageActions.astro';
 import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
+import { productForPathname, productLabel, rewriteRuntimeDocsHref } from '../lib/product-routing';
 /**
- * Documentation home. Renders the `hero` frontmatter of `docs/index.md` in the
- * Submilli layout: mono eyebrow, display title, lead, two actions, and a
- * "Next steps" grid of the chapters `nextSteps` names, labelled from the sidebar.
+ * Product landing header. Renders the `hero` frontmatter of the Agents and Runtime
+ * landing pages: mono eyebrow, display title, lead, two actions, and a "Start with"
+ * grid of the chapters `nextSteps` names, labelled from the isolated sidebar.
  */
 const { entry, sidebar } = Astro.locals.starlightRoute;
 const { data } = entry;
-const { title = data.title, tagline, actions = [] } = data.hero || {};
+const product = productForPathname(Astro.url.pathname);
+const isRuntimeHome = entry.id === 'runtime';
+const eyebrow = productLabel(product);
+const { title: rawTitle = data.title, tagline: rawTagline, actions: rawActions = [] } = data.hero || {};
+const title = isRuntimeHome
+	? 'The most complete and powerful open-source runtime for code-mode agents.'
+	: rawTitle;
+const tagline = isRuntimeHome
+	? 'Submilli Runtime runs the programs your agent writes in an isolated WebAssembly sandbox, under per-argument Blueprint rules you set and enforce outside the model.'
+	: rawTagline;
+const actions = rawActions.map((action) => ({
+	...action,
+	link: isRuntimeHome ? rewriteRuntimeDocsHref(action.link) : action.link,
+}));
 const { nextSteps = [] } = data;
 const slug = entry.id === 'index' ? '' : entry.id;
 const showActions = entry.id !== '404' && !entry.data.sidebar.hidden;
@@ -35,14 +49,16 @@ function collectSteps(entries: Entries, group: string, into: Step[]): Step[] {
 }
 
 const chapters = collectSteps(sidebar, '', []);
-const steps = nextSteps.flatMap((slug) =>
-	chapters.filter((step) => step.href.replace(/\/$/, '') === `${import.meta.env.BASE_URL.replace(/\/$/, '')}/${slug}`),
-);
+const basePrefix = import.meta.env.BASE_URL.replace(/\/$/, '');
+const steps = nextSteps.flatMap((stepSlug) => {
+	const resolved = isRuntimeHome && !stepSlug.startsWith('runtime/') ? `runtime/${stepSlug}` : stepSlug;
+	return chapters.filter((step) => step.href.replace(/\/$/, '') === `${basePrefix}/${resolved}`);
+});
 ---
 
 <div class="home-hero">
 	<div class="home-hero__glow" aria-hidden="true"></div>
-	<p class="home-hero__eyebrow">Documentation</p>
+	<p class="home-hero__eyebrow">{eyebrow}</p>
 	<div class="home-hero__title">
 		<h1 id="_top" data-page-title set:html={title} />
 		<AuthorshipBadge />
@@ -81,8 +97,8 @@ const steps = nextSteps.flatMap((slug) =>
 	}
 	{
 		steps.length > 0 && (
-			<section class="home-hero__steps" aria-labelledby="next-steps">
-				<AnchorHeading level={2} id="next-steps">Next steps</AnchorHeading>
+			<section class="home-hero__steps" aria-labelledby="start-with">
+				<AnchorHeading level={2} id="start-with">Start with</AnchorHeading>
 				<div class="home-hero__grid">
 					{steps.map((step, index) => (
 						<a href={step.href} class="home-hero__card">

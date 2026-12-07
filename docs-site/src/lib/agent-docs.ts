@@ -4,10 +4,17 @@ import { parseFrontmatter } from 'astro/markdown';
 import { parse, postprocess, preprocess } from 'micromark';
 import { gfm } from 'micromark-extension-gfm';
 import { decodeString } from 'micromark-util-decode-string';
+import {
+	type DocsProduct,
+	productForSlug,
+	rewriteRuntimeDocsHref,
+	runtimeSlugFromSource,
+} from './product-routing.ts';
 
 export const DOCS_ORIGIN = 'https://submilli.ai';
 export const DOCS_INDEX = '/docs/llms.txt';
-const docsDirectory = new URL('../../../docs/', import.meta.url);
+export const docsAgentsDirectory = new URL('../../../docs-agents/', import.meta.url);
+export const docsRuntimeDirectory = new URL('../../../docs/', import.meta.url);
 
 export interface Chapter {
 	file: string;
@@ -16,6 +23,7 @@ export interface Chapter {
 	description: string;
 	order: number;
 	body: string;
+	product?: DocsProduct;
 	authorshipLabel?: string;
 }
 
@@ -23,24 +31,29 @@ export function markdownPath(slug: string): string {
 	return `/docs/${slug || 'index'}.md`;
 }
 
-export async function readChapters(directory = docsDirectory): Promise<Chapter[]> {
+async function readDirectoryChapters(
+	directory: URL,
+	options: { product?: DocsProduct; mapSlug?: (slug: string) => string; filePrefix?: string } = {},
+): Promise<Chapter[]> {
 	const files = (await readdir(directory, { recursive: true }))
-		.filter((file) => file.endsWith('.md') && file !== 'WRITING.md').sort();
+		.filter((file) => file.endsWith('.md') && file !== 'WRITING.md')
+		.sort();
 	const chapters: Chapter[] = [];
-	const paths = new Set<string>();
 	for (const file of files) {
 		const source = await readFile(new URL(file, directory), 'utf8');
 		const { frontmatter: data, content } = parseFrontmatter(source);
 		if (data.sidebar?.hidden === true) continue;
-		if (typeof data.slug !== 'string' ||
-			(data.slug !== '' && !/^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(data.slug))) {
+		if (
+			typeof data.slug !== 'string' ||
+			(data.slug !== '' && !/^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(data.slug))
+		) {
 			throw new Error(`${file}: provide a URL-safe slug for the Markdown export`);
 		}
-		const path = markdownPath(data.slug);
-		if (paths.has(path)) throw new Error(`${file}: duplicate Markdown path ${path}`);
-		paths.add(path);
+		const slug = options.mapSlug ? options.mapSlug(data.slug) : data.slug;
 		chapters.push({
-			file, slug: data.slug,
+			file: options.filePrefix ? `${options.filePrefix}${file}` : file,
+			slug,
+			product: options.product ?? productForSlug(slug),
 			authorshipLabel: confirmedAuthorshipFor(data.authorship, content)?.label,
 			title: requiredText(data.title, file, 'title'),
 			description: requiredText(data.description, file, 'description'),
@@ -48,6 +61,30 @@ export async function readChapters(directory = docsDirectory): Promise<Chapter[]
 			// The reference generator's region markers mean nothing to a reader.
 			body: content.replace(/^<!-- \/?generated:[a-z-]+ -->\n/gm, '').trim(),
 		});
+	}
+	return chapters;
+}
+
+export async function readChapters(directory?: URL): Promise<Chapter[]> {
+	const chapters = directory
+		? await readDirectoryChapters(directory)
+		: [
+				...(await readDirectoryChapters(docsAgentsDirectory, {
+					product: 'agents',
+					filePrefix: 'docs-agents/',
+				})),
+				...(await readDirectoryChapters(docsRuntimeDirectory, {
+					product: 'runtime',
+					mapSlug: runtimeSlugFromSource,
+					filePrefix: 'docs/',
+				})),
+			];
+
+	const paths = new Set<string>();
+	for (const chapter of chapters) {
+		const path = markdownPath(chapter.slug);
+		if (paths.has(path)) throw new Error(`${chapter.file}: duplicate Markdown path ${path}`);
+		paths.add(path);
 	}
 	return chapters.sort(compareChapters);
 }
@@ -64,15 +101,31 @@ export function createAgentDocs(chapters: Chapter[]): Map<string, string> {
 		outputs.set(markdownPath(chapter.slug), markdown);
 		sections.push(markdown);
 	}
-	const links = chapters.map((chapter) =>
-		`- [${escapeLabel(chapter.title)}](${DOCS_ORIGIN}${markdownPath(chapter.slug)}): ${chapter.description}`);
-	outputs.set(DOCS_INDEX, [
-		'# Submilli documentation', '',
-		'> Submilli runs the programs your agent writes, under rules you set.', '',
-		'Fetch the relevant Markdown chapters below. For the entire book in one fetch, use',
-		`[the complete documentation](${DOCS_ORIGIN}/docs/llms-full.txt).`, '',
-		'## Chapters', '', ...links, '',
-	].join('\n'));
+
+	const formatLink = (chapter: Chapter) =>
+		`- [${escapeLabel(chapter.title)}](${DOCS_ORIGIN}${markdownPath(chapter.slug)}): ${chapter.description}`;
+
+	const agentsChapters = chapters.filter((chapter) => (chapter.product ?? productForSlug(chapter.slug)) === 'agents');
+	const runtimeChapters = chapters.filter((chapter) => (chapter.product ?? productForSlug(chapter.slug)) === 'runtime');
+
+	const indexLines = [
+		'# Submilli documentation',
+		'',
+		'> Documentation for Submilli Agents and open-source Submilli Runtime.',
+		'',
+		'Fetch the relevant Markdown chapters below. For the complete documentation in one fetch, use',
+		`[the complete documentation](${DOCS_ORIGIN}/docs/llms-full.txt).`,
+		'',
+	];
+
+	if (agentsChapters.length > 0 && runtimeChapters.length > 0) {
+		indexLines.push('## Submilli Agents', '', ...agentsChapters.map(formatLink), '');
+		indexLines.push('## Submilli Runtime', '', ...runtimeChapters.map(formatLink), '');
+	} else {
+		indexLines.push('## Chapters', '', ...chapters.map(formatLink), '');
+	}
+
+	outputs.set(DOCS_INDEX, indexLines.join('\n'));
 	outputs.set('/docs/llms-full.txt', sections.join('\n---\n\n'));
 	return outputs;
 }
@@ -84,10 +137,24 @@ function requiredText(value: unknown, file: string, field: string): string {
 	return value.trim().replace(/\s+/g, ' ');
 }
 
+function chapterGroup(file: string): string {
+	const stripped = file.replace(/^(?:docs-agents|docs)\//, '');
+	return stripped.split('/')[0];
+}
+
 function compareChapters(left: Chapter, right: Chapter): number {
+	const leftProduct = left.product ?? productForSlug(left.slug);
+	const rightProduct = right.product ?? productForSlug(right.slug);
+	if (leftProduct !== rightProduct) return leftProduct === 'agents' ? -1 : 1;
+
 	if (left.slug === '') return -1;
 	if (right.slug === '') return 1;
-	const groupOrder = left.file.split('/')[0].localeCompare(right.file.split('/')[0]);
+	if (left.slug === 'runtime') return -1;
+	if (right.slug === 'runtime') return 1;
+	if (left.slug === 'videos') return 1;
+	if (right.slug === 'videos') return -1;
+
+	const groupOrder = chapterGroup(left.file).localeCompare(chapterGroup(right.file));
 	return groupOrder || left.order - right.order || left.file.localeCompare(right.file);
 }
 
@@ -108,8 +175,14 @@ function rewriteLinks(body: string, slug: string, visiblePaths: Set<string>): st
 	for (const [event, token] of events) {
 		if (token.type === 'image') imageDepth += event === 'enter' ? 1 : -1;
 		const isAutolink = ['autolinkProtocol', 'literalAutolinkHttp'].includes(token.type);
-		if (event !== 'enter' ||
-			(!isAutolink && token.type !== 'resourceDestinationString' && token.type !== 'definitionDestinationString')) continue;
+		if (
+			event !== 'enter' ||
+			(!isAutolink &&
+				token.type !== 'resourceDestinationString' &&
+				token.type !== 'definitionDestinationString')
+		) {
+			continue;
+		}
 		const start = token.start.offset;
 		const end = token.end.offset;
 		const raw = body.slice(start, end);
@@ -117,10 +190,16 @@ function rewriteLinks(body: string, slug: string, visiblePaths: Set<string>): st
 		const target = resolveLink(original, slug, visiblePaths, imageDepth > 0);
 		if (target !== original) {
 			// Keep the destination valid in both bare and angle-bracket Markdown links.
-			const escaped = target.replace(/[()<>\\|]/g, (character) =>
-				`%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+			const escaped = target.replace(
+				/[()<>\\|]/g,
+				(character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+			);
 			// Autolinks treat character references literally, unlike link destinations.
-			replacements.push({ start, end, text: isAutolink ? escaped : escaped.replace(/&/g, '&amp;') });
+			replacements.push({
+				start,
+				end,
+				text: isAutolink ? escaped : escaped.replace(/&/g, '&amp;'),
+			});
 		}
 	}
 	for (const { start, end, text } of replacements.sort((a, b) => b.start - a.start)) {
@@ -130,9 +209,10 @@ function rewriteLinks(body: string, slug: string, visiblePaths: Set<string>): st
 }
 
 function resolveLink(link: string, slug: string, visiblePaths: Set<string>, isImage: boolean): string {
-	const url = URL.parse(link, DOCS_ORIGIN + htmlPath(slug));
+	const candidate = isImage ? link : rewriteRuntimeDocsHref(link);
+	const url = URL.parse(candidate, DOCS_ORIGIN + htmlPath(slug));
 	if (!url) return link;
-	if (/^[a-z][a-z0-9+.-]*:/i.test(link) && url.origin !== DOCS_ORIGIN) return link;
+	if (/^[a-z][a-z0-9+.-]*:/i.test(candidate) && url.origin !== DOCS_ORIGIN) return link;
 	const path = url.pathname.replace(/\/$/, '');
 	if (!isImage && url.origin === DOCS_ORIGIN && visiblePaths.has(path)) {
 		url.pathname = markdownPath(path.slice('/docs'.length).replace(/^\//, ''));

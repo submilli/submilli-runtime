@@ -7,55 +7,101 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { parseFrontmatter } from 'astro/markdown';
-import { createAgentDocs, readChapters, type Chapter, markdownPath } from '../src/lib/agent-docs.ts';
+import {
+	createAgentDocs,
+	docsAgentsDirectory,
+	docsRuntimeDirectory,
+	markdownPath,
+	readChapters,
+	type Chapter,
+} from '../src/lib/agent-docs.ts';
+import { runtimeSlugFromSource } from '../src/lib/product-routing.ts';
 
-test('the index and exports cover exactly the visible book, with summaries', async () => {
-	const directory = new URL('../../docs/', import.meta.url);
-	const files = (await readdir(directory, { recursive: true })).filter((file) => file.endsWith('.md') && file !== 'WRITING.md');
+test('the index and exports cover both Submilli Agents (first) and Submilli Runtime (second)', async () => {
 	const expectedPaths: string[] = [];
 	const hiddenPaths: string[] = [];
-	for (const file of files) {
-		const { frontmatter } = parseFrontmatter(await readFile(new URL(file, directory), 'utf8'));
-		const path = `/docs/${frontmatter.slug || 'index'}.md`;
+
+	for (const file of (await readdir(docsAgentsDirectory, { recursive: true })).filter((f) => f.endsWith('.md'))) {
+		const { frontmatter } = parseFrontmatter(await readFile(new URL(file, docsAgentsDirectory), 'utf8'));
+		const path = markdownPath(frontmatter.slug);
 		(frontmatter.sidebar?.hidden ? hiddenPaths : expectedPaths).push(path);
 	}
+	for (const file of (await readdir(docsRuntimeDirectory, { recursive: true })).filter(
+		(f) => f.endsWith('.md') && f !== 'WRITING.md',
+	)) {
+		const { frontmatter } = parseFrontmatter(await readFile(new URL(file, docsRuntimeDirectory), 'utf8'));
+		const path = markdownPath(runtimeSlugFromSource(frontmatter.slug));
+		(frontmatter.sidebar?.hidden ? hiddenPaths : expectedPaths).push(path);
+	}
+
 	const chapters = await readChapters();
 	const outputs = createAgentDocs(chapters);
 	const index = outputs.get('/docs/llms.txt')!;
 	const links = [...index.matchAll(/^- \[.*\]\(https:\/\/submilli\.ai([^)]*)\): (.+)$/gm)];
 	assert.deepEqual(links.map((link) => link[1]).sort(), expectedPaths.sort());
 	assert.deepEqual([...outputs.keys()].filter((path) => path.endsWith('.md')).sort(), expectedPaths);
+
+	// Submilli Agents must appear first in llms.txt and llms-full.txt, followed by Submilli Runtime.
 	assert.equal(chapters[0].slug, '');
-	assert.ok(chapters.findIndex((chapter) => chapter.slug === 'application') <
-		chapters.findIndex((chapter) => chapter.slug === 'blueprints/start-a-blueprint'));
+	assert.equal(chapters[0].product, 'agents');
+	assert.ok(index.indexOf('## Submilli Agents') > 0);
+	assert.ok(index.indexOf('## Submilli Runtime') > index.indexOf('## Submilli Agents'));
+	const lastAgentsIdx = chapters.findLastIndex((chapter) => chapter.product === 'agents');
+	const firstRuntimeIdx = chapters.findIndex((chapter) => chapter.product === 'runtime');
+	assert.ok(lastAgentsIdx >= 4 && firstRuntimeIdx === lastAgentsIdx + 1);
+	assert.equal(chapters[firstRuntimeIdx].slug, 'runtime');
+	assert.ok(
+		chapters.findIndex((chapter) => chapter.slug === 'runtime/application') <
+			chapters.findIndex((chapter) => chapter.slug === 'runtime/blueprints/start-a-blueprint'),
+	);
+
+	const full = outputs.get('/docs/llms-full.txt')!;
+	assert.ok(
+		full.indexOf('Source: https://submilli.ai/docs/agents/security.md') <
+			full.indexOf('Source: https://submilli.ai/docs/runtime.md'),
+	);
+
 	for (const path of expectedPaths) {
 		const markdown = outputs.get(path)!;
 		assert.match(markdown, /^# .+\n/);
-		assert.ok(outputs.get('/docs/llms-full.txt')!.includes(markdown));
+		assert.ok(full.includes(markdown));
 	}
 	for (const path of hiddenPaths) {
 		assert.ok(!outputs.has(path));
 		assert.ok(!index.includes(`https://submilli.ai${path}`));
-		assert.ok(!outputs.get('/docs/llms-full.txt')!.includes(`Source: https://submilli.ai${path}\n`));
+		assert.ok(!full.includes(`Source: https://submilli.ai${path}\n`));
 	}
 });
 
-test('link rewriting preserves examples and callouts, resolves anchors, and respects hidden targets', () => {
+test('link rewriting preserves examples and callouts, resolves anchors, and rewrites legacy Runtime links', () => {
 	const code = '```ts title="example.ts"\nconst link = "[next](/docs/next)";\n```';
 	const body = [
-		'[next](/docs/next#section)', '[relative](next?example=1#section)',
-		'[hidden](/docs/hidden)', '[local](#section)', '[root](/docs/)',
-		'[reference][next]', '[next]: /docs/next "Next chapter"',
-		'![image](/image.svg)', '[external](https://example.com)',
-		'`[literal](/docs/next)`', ':::note\nKeep this callout.\n:::', code,
+		'[next](/docs/next#section)',
+		'[relative](next?example=1#section)',
+		'[hidden](/docs/hidden)',
+		'[local](#section)',
+		'[root](/docs/)',
+		'[runtime-ref](/docs/reference/permissions#approvals)',
+		'[reference][next]',
+		'[next]: /docs/next "Next chapter"',
+		'![image](/image.svg)',
+		'[external](https://example.com)',
+		'`[literal](/docs/next)`',
+		':::note\nKeep this callout.\n:::',
+		code,
 	].join('\n\n');
-	const output = createAgentDocs([chapter('current', body), chapter('next'), chapter('')])
-		.get('/docs/current.md')!;
+	const output = createAgentDocs([
+		chapter('current', body),
+		chapter('next'),
+		chapter('runtime/reference/permissions'),
+		chapter(''),
+	]).get('/docs/current.md')!;
 	assert.ok(output.includes('(https://submilli.ai/docs/next.md#section)'));
 	assert.ok(output.includes('(https://submilli.ai/docs/next.md?example=1#section)'));
 	assert.ok(output.includes('(https://submilli.ai/docs/hidden)'));
 	assert.ok(output.includes('(https://submilli.ai/docs/current.md#section)'));
 	assert.ok(output.includes('(https://submilli.ai/docs/index.md)'));
+	assert.ok(output.includes('(https://submilli.ai/docs/runtime/reference/permissions.md#approvals)'));
 	assert.ok(output.includes('[next]: https://submilli.ai/docs/next.md "Next chapter"'));
 	assert.ok(output.includes('![image](https://submilli.ai/image.svg)'));
 	assert.ok(output.includes('[external](https://example.com)'));
@@ -92,16 +138,21 @@ test('rewriting changes only destinations even with Unicode, tables, and linked 
 		'[parentheses](/asset\\(one\\).svg)',
 	].join('\n\n');
 	const output = createAgentDocs([chapter('current', body), chapter('next')]).get('/docs/current.md')!;
-	assert.ok(output.endsWith(body
-		.replaceAll('/docs/next', 'https://submilli.ai/docs/next.md')
-		.replace('/image.svg', 'https://submilli.ai/image.svg')
-		.replace('&y=2', '&amp;y=2')
-		.replace('?x=a\\|b', '?x=a%7Cb')
-		.replace('/asset\\(one\\).svg', 'https://submilli.ai/asset%28one%29.svg') + '\n'));
+	assert.ok(
+		output.endsWith(
+			body
+				.replaceAll('/docs/next', 'https://submilli.ai/docs/next.md')
+				.replace('/image.svg', 'https://submilli.ai/image.svg')
+				.replace('&y=2', '&amp;y=2')
+				.replace('?x=a\\|b', '?x=a%7Cb')
+				.replace('/asset\\(one\\).svg', 'https://submilli.ai/asset%28one%29.svg') + '\n',
+		),
+	);
 });
 
 test('autolinks to visible chapters use Markdown while external URLs stay unchanged', () => {
-	const body = '<https://submilli.ai/docs/next?x=1&y=2>\n\nhttps://submilli.ai/docs/next?x=1&y=2\n\n<https://example.com>';
+	const body =
+		'<https://submilli.ai/docs/next?x=1&y=2>\n\nhttps://submilli.ai/docs/next?x=1&y=2\n\n<https://example.com>';
 	const output = createAgentDocs([chapter('current', body), chapter('next')]).get('/docs/current.md')!;
 	assert.ok(output.endsWith(body.replaceAll('/docs/next', '/docs/next.md') + '\n'));
 });
@@ -114,7 +165,6 @@ function source(slug: string): string {
 	return `---\ntitle: Page\nslug: "${slug}"\ndescription: Summary\n---\nBody.`;
 }
 
-
 test('authorship confirmation rejects changed prose and covers each label', () => {
 	const body = 'Example.\r\nSecond line.';
 	const contentHash = createHash('sha256').update('Example.\nSecond line.').digest('hex');
@@ -122,7 +172,7 @@ test('authorship confirmation rejects changed prose and covers each label', () =
 		const metadata = { label, confirmed: true, contentHash, confirmedAt: '2026-10-05T10:00:00Z' };
 		assert.equal(confirmedAuthorshipFor(metadata, body)?.label, authorshipLabels[label].label);
 		assert.equal(confirmedAuthorshipFor(metadata, body + ' Changed.'), undefined);
-		assert.equal(confirmedAuthorshipFor({...metadata, confirmed: false}, body), undefined);
+		assert.equal(confirmedAuthorshipFor({ ...metadata, confirmed: false }, body), undefined);
 	}
 	assert.equal(confirmedAuthorshipFor(undefined, body), undefined);
 });

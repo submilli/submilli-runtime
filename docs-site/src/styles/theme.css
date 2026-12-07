@@ -37,7 +37,8 @@
 	--sub-dur-base: var(--dur-base);
 
 	/* Layout */
-	--sl-nav-height: 3.5rem;
+	--sl-nav-row1-height: 3.25rem;
+	--sl-nav-height: 6rem;
 	--sl-nav-pad-x: 0.75rem;
 	--sl-mobile-toc-height: 2.75rem;
 	--sl-menu-button-size: 2.75rem;
@@ -81,6 +82,15 @@
 		--sub-dur-fast: 0ms;
 		--sub-dur-base: 0ms;
 	}
+}
+
+/* Suppress transitions for one frame during interactive theme switching so
+   recoloring thousands of DOM nodes stays under the 200ms INP budget. */
+:root[data-theme-switching],
+:root[data-theme-switching] *,
+:root[data-theme-switching] *::before,
+:root[data-theme-switching] *::after {
+	transition: none !important;
 }
 
 /* Dark is the brand default. */
@@ -234,8 +244,9 @@ body {
 /* Header                                                              */
 /* ------------------------------------------------------------------ */
 
-/* Hamburger sits at the start of the mobile header, plain, 44px. */
+/* Hamburger sits at the start of row 1 of the mobile header, plain, 44px. */
 starlight-menu-button button {
+	top: calc((var(--sl-nav-row1-height) - var(--sl-menu-button-size)) / 2);
 	inset-inline-start: 0.5rem;
 	inset-inline-end: auto;
 	width: var(--sl-menu-button-size);
@@ -258,9 +269,9 @@ starlight-menu-button button:hover {
 }
 
 @media (max-width: 49.99rem) {
+	.page > header.header,
 	[data-has-sidebar] .page > header.header {
-		padding-inline-start: calc(0.5rem + var(--sl-menu-button-size) + 0.5rem);
-		padding-inline-end: var(--sl-nav-pad-x);
+		padding: 0;
 	}
 }
 
@@ -337,8 +348,8 @@ site-search dialog {
 }
 site-search dialog::backdrop {
 	background: var(--sub-scrim);
-	-webkit-backdrop-filter: blur(0.25rem);
-	backdrop-filter: blur(0.25rem);
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
 }
 @media (min-width: 50rem) {
 	site-search dialog {
@@ -401,6 +412,27 @@ site-search dialog::backdrop {
 }
 #starlight__search .pagefind-ui__button:hover {
 	background: var(--sub-hover);
+}
+#starlight__search .pagefind-ui__filter-panel {
+	display: none;
+}
+#starlight__search .pagefind-ui__result-tags {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+	padding: var(--space-2) var(--space-3);
+	border-top: 1px solid var(--border-subtle);
+	background: var(--sub-side);
+}
+#starlight__search .pagefind-ui__result-tag {
+	display: inline-flex;
+	align-items: center;
+	padding: var(--space-half) var(--space-2);
+	border: 1px solid var(--border-subtle);
+	border-radius: var(--radius-xs);
+	background: var(--surface-card);
+	color: var(--text-secondary);
+	font: 500 0.75rem/1.3 var(--sl-font-mono);
 }
 
 /* ------------------------------------------------------------------ */

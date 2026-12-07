@@ -7,16 +7,25 @@ import { films } from '../lib/videos';
 import VideoFigure from './VideoFigure.astro';
 import VideoLibrary from './VideoLibrary.astro';
 import SectionLinks from './SectionLinks.astro';
+import { productForPathname, productLabel } from '../lib/product-routing';
+
 const path = Astro.url.pathname.replace(/\/$/, '');
+const product = productForPathname(path);
+const pagefindProduct = productLabel(product);
 const isLibraryPage = path === '/docs/videos';
-const isQuickstartPage = path === '/docs/quickstart';
-const isInstallPage = path === '/docs/install';
+const isQuickstartPage = path === '/docs/runtime/quickstart';
+const isInstallPage = path === '/docs/runtime/install';
 const destinations = (film: (typeof films)[number]) => [film.canonicalPath, ...(film.contextualPaths ?? [])];
 const pageFilms = films.filter(film => destinations(film).some(destination => destination?.split('#')[0].replace(/\/$/, '') === path));
 const topFilms = pageFilms.filter(film => destinations(film).some(destination => destination?.replace(/\/$/, '') === path));
 const rendered = pageFilms.length ? await Astro.slots.render('default') : '';
 const sections = rendered.split(/<!-- video:([a-z][a-z0-9-]*) -->/);
 ---
+<div
+	class="docs-product-content"
+	data-pagefind-filter={`product:${pagefindProduct}`}
+	data-pagefind-meta={`product:${pagefindProduct}`}
+>
 <DefaultContent>
   {(isQuickstartPage || isInstallPage) && <AgentSetup />}
   {isLibraryPage ? <><slot /><VideoLibrary /></> : pageFilms.length ? <>
@@ -28,8 +37,15 @@ const sections = rendered.split(/<!-- video:([a-z][a-z0-9-]*) -->/);
     })}
   </> : <slot />}
 </DefaultContent>
+</div>
 <SectionLinks />
 <AgentPromptBehavior />
+
+<style>
+  .docs-product-content {
+    display: contents;
+  }
+</style>
 
 <script>
   // Preserve native table semantics while making overflow keyboard-scrollable.

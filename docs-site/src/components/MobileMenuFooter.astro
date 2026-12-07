@@ -2,13 +2,18 @@
 import GitHubLink from './GitHubLink.astro';
 import MeetingLink from './MeetingLink.astro';
 import ThemeSelect from './ThemeSelect.astro';
+import { productForPathname } from '../lib/product-routing';
 
 const WEBSITE_URL = 'https://submilli.ai';
+const activeProduct = productForPathname(Astro.url.pathname);
+const setupHref =
+	activeProduct === 'agents' ? '/docs/agents/workspace-mcp/' : '/docs/runtime/quickstart/#agent-setup';
+const setupLabel = activeProduct === 'agents' ? 'Workspace MCP' : 'Agent setup';
 ---
 
 <div class="mobile-preferences">
 	<MeetingLink />
-	<a href="/docs/quickstart/#agent-setup" data-analytics-cta="agent_setup" class="website-link">Agent setup</a>
+	<a href={setupHref} data-analytics-cta="agent_setup" class="website-link">{setupLabel}</a>
 	<GitHubLink variant="label" />
 	<a href={WEBSITE_URL} data-analytics-cta="website" class="website-link">
 		submilli.ai
