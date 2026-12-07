@@ -695,12 +695,12 @@ fn render_type_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Stri
             push_doc(&mut body, &m.doc, "  ");
             let optional = if m.optional { "?" } else { "" };
             let name = method_name(&name);
+            let ret = doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
             let _ = writeln!(
                 body,
-                "  {name}{optional}{}({}): {};",
+                "  {name}{optional}{}({}): {ret};",
                 generics_str(&m.generics),
                 params_str(&m.params, m.doc.as_ref()),
-                m.ret
             );
         }
     }
@@ -740,15 +740,17 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
         .filter(|n| static_visibility.get(n) != Some(&crate::Visibility::Private))
     {
         let m = &statics[&name];
-        push_doc(&mut body, &m.doc, "  ");
         let name = member_name(&name);
-        let _ = writeln!(
-            body,
-            "  static {name}{}({}): {};",
-            generics_str(&m.generics),
-            params_str(&m.params, m.doc.as_ref()),
-            m.ret
-        );
+        for m in m.signatures() {
+            push_doc(&mut body, &m.doc, "  ");
+            let ret = doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+            let _ = writeln!(
+                body,
+                "  static {name}{}({}): {ret};",
+                generics_str(&m.generics),
+                params_str(&m.params, m.doc.as_ref()),
+            );
+        }
     } else if let Some(name) = resolve_ignore_case(fields.keys(), member)
         .filter(|n| fields[n].visibility != crate::Visibility::Private)
     {
@@ -762,16 +764,18 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
         let name = resolve_ignore_case(methods.keys(), member)
             .filter(|n| method_visibility.get(n) != Some(&crate::Visibility::Private))?;
         let m = &methods[&name];
-        push_doc(&mut body, &m.doc, "  ");
-        let optional = if m.optional { "?" } else { "" };
         let name = member_name(&name);
-        let _ = writeln!(
-            body,
-            "  {name}{optional}{}({}): {};",
-            generics_str(&m.generics),
-            params_str(&m.params, m.doc.as_ref()),
-            m.ret
-        );
+        for m in m.signatures() {
+            push_doc(&mut body, &m.doc, "  ");
+            let optional = if m.optional { "?" } else { "" };
+            let ret = doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+            let _ = writeln!(
+                body,
+                "  {name}{optional}{}({}): {ret};",
+                generics_str(&m.generics),
+                params_str(&m.params, m.doc.as_ref()),
+            );
+        }
     }
     Some(format!(
         "class {owner}{} {{\n{body}}}\n",
@@ -2431,12 +2435,28 @@ fn ts_return_type(
         .unwrap_or_else(|| ts_type(ret))
 }
 
+fn doc_return_type(
+    params: &[Param],
+    ret: &Type,
+    predicate: Option<&TypePredicate>,
+    doc: Option<&DocComment>,
+) -> String {
+    predicate
+        .and_then(|predicate| render_type_predicate(params, predicate, doc, ToString::to_string))
+        .unwrap_or_else(|| ret.to_string())
+}
+
 fn render_type_predicate(
     params: &[Param],
     predicate: &TypePredicate,
     doc: Option<&DocComment>,
     format_type: impl Fn(&Type) -> String,
 ) -> Option<String> {
+    if predicate.subject.is_this() {
+        return Some(ts_predicate(predicate, "this", || {
+            format_type(&predicate.asserted_type)
+        }));
+    }
     let index = predicate.parameter_index as usize;
     let param = params.get(index)?;
     let names = parameter_display_names(params, doc);
@@ -2516,7 +2536,11 @@ fn ts_type(ty: &Type) -> String {
             let ret = predicate.as_deref().map_or_else(
                 || ts_type(ret),
                 |p| {
-                    let name = format!("arg{}", p.parameter_index);
+                    let name = if p.subject.is_this() {
+                        "this".to_string()
+                    } else {
+                        format!("arg{}", p.parameter_index)
+                    };
                     ts_predicate(p, &name, || ts_type(&p.asserted_type))
                 },
             );
@@ -2703,18 +2727,8 @@ fn render_value_with_doc(
             let doc = value_doc(kind);
             for sig in kind.function_signatures().unwrap_or_default() {
                 push_doc_for(out, doc, indent, audience);
-                let ret = sig
-                    .predicate
-                    .as_ref()
-                    .and_then(|predicate| {
-                        render_type_predicate(
-                            &sig.params,
-                            predicate,
-                            doc.as_ref(),
-                            ToString::to_string,
-                        )
-                    })
-                    .unwrap_or_else(|| sig.ret.to_string());
+                let ret =
+                    doc_return_type(&sig.params, &sig.ret, sig.predicate.as_ref(), doc.as_ref());
                 let _ = writeln!(
                     out,
                     "{indent}function {name}{}({}): {ret};\n",
@@ -2780,13 +2794,13 @@ fn render_type_for(
             }
             for (prefix, m) in interface_signatures(call, construct) {
                 push_doc_for(out, &m.doc, &inner, audience);
+                let ret = doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
                 let _ = writeln!(
                     out,
-                    "{inner}{}{}({}): {};",
+                    "{inner}{}{}({}): {ret};",
                     prefix,
                     generics_str(&m.generics),
                     params_str(&m.params, m.doc.as_ref()),
-                    m.ret
                 );
             }
             for (mname, m) in methods {
@@ -2801,13 +2815,14 @@ fn render_type_for(
                 for m in m.signatures() {
                     push_doc_for(out, &m.doc, &inner, audience);
                     let mname = method_name(mname);
+                    let ret =
+                        doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
                     let _ = writeln!(
                         out,
-                        "{inner}{mname}{}{}({}): {};",
+                        "{inner}{mname}{}{}({}): {ret};",
                         if m.optional { "?" } else { "" },
                         generics_str(&m.generics),
                         params_str(&m.params, m.doc.as_ref()),
-                        m.ret
                     );
                 }
             }
@@ -2874,12 +2889,13 @@ fn render_type_for(
                 for m in m.signatures() {
                     push_doc_for(out, &m.doc, &inner, audience);
                     let mname = member_name(mname);
+                    let ret =
+                        doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
                     let _ = writeln!(
                         out,
-                        "{inner}{modifier}static {mname}{}({}): {};",
+                        "{inner}{modifier}static {mname}{}({}): {ret};",
                         generics_str(&m.generics),
                         params_str(&m.params, m.doc.as_ref()),
-                        m.ret
                     );
                 }
             }
@@ -2919,13 +2935,14 @@ fn render_type_for(
                 for m in m.signatures() {
                     push_doc_for(out, &m.doc, &inner, audience);
                     let mname = member_name(mname);
+                    let ret =
+                        doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
                     let _ = writeln!(
                         out,
-                        "{inner}{modifier}{mname}{}{}({}): {};",
+                        "{inner}{modifier}{mname}{}{}({}): {ret};",
                         if m.optional { "?" } else { "" },
                         generics_str(&m.generics),
                         params_str(&m.params, m.doc.as_ref()),
-                        m.ret
                     );
                 }
             }
@@ -5532,11 +5549,13 @@ mod tests {
             parameter_index: 0,
             asserted_type: Type::String,
             kind: crate::PredicateKind::Asserts,
+            subject: crate::PredicateSubject::Parameter,
         };
         let truthy = TypePredicate {
             parameter_index: 0,
             asserted_type: Type::Unknown,
             kind: crate::PredicateKind::AssertsTruthy,
+            subject: crate::PredicateSubject::Parameter,
         };
         let params = [Param::new("x", Type::Unknown)];
         assert_eq!(
@@ -5562,6 +5581,253 @@ mod tests {
         assert_eq!(
             ts_type(&function(&truthy)),
             "(arg0: unknown) => asserts arg0"
+        );
+    }
+
+    #[test]
+    fn d_ts_and_docs_renderers_print_this_predicate_signatures() {
+        let leaf_ty = Type::ClassRef {
+            mangled: crate::mangle::package_symbol("@test/tree", "Leaf"),
+            package: crate::Package("@test/tree".into()),
+            name: "Leaf".into(),
+            args: Vec::new(),
+        };
+        let guard = TypePredicate {
+            parameter_index: 0,
+            asserted_type: leaf_ty.clone(),
+            kind: crate::PredicateKind::Guard,
+            subject: crate::PredicateSubject::This,
+        };
+        let guard_ignored_index = TypePredicate {
+            parameter_index: 9,
+            ..guard.clone()
+        };
+        let asserts = TypePredicate {
+            parameter_index: 0,
+            asserted_type: leaf_ty.clone(),
+            kind: crate::PredicateKind::Asserts,
+            subject: crate::PredicateSubject::This,
+        };
+        let truthy = TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::Unknown,
+            kind: crate::PredicateKind::AssertsTruthy,
+            subject: crate::PredicateSubject::This,
+        };
+        assert_eq!(
+            ts_return_type(&[], &Type::Boolean, Some(&guard), None),
+            "this is Leaf"
+        );
+        assert_eq!(
+            ts_return_type(&[], &Type::Boolean, Some(&guard_ignored_index), None),
+            "this is Leaf"
+        );
+        assert_eq!(
+            ts_return_type(&[], &Type::Void, Some(&asserts), None),
+            "asserts this is Leaf"
+        );
+        assert_eq!(
+            ts_return_type(&[], &Type::Void, Some(&truthy), None),
+            "asserts this"
+        );
+        let fn_ty = |predicate: &TypePredicate| Type::Function {
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: Box::new(predicate.kind.return_type()),
+            predicate: Some(Box::new(predicate.clone())),
+            has_rest: false,
+            optional: 0,
+        };
+        assert_eq!(ts_type(&fn_ty(&guard)), "() => this is Leaf");
+        assert_eq!(ts_type(&fn_ty(&asserts)), "() => asserts this is Leaf");
+        assert_eq!(ts_type(&fn_ty(&truthy)), "() => asserts this");
+
+        let method = |predicate: TypePredicate| crate::MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: predicate.kind.return_type(),
+            predicate: Some(predicate),
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        let mut overloaded = method(guard.clone());
+        overloaded.params = vec![Param::new("tag", Type::StringLiteral("leaf".into()))];
+        overloaded.overloads = vec![crate::MethodOverload {
+            generics: crate::GenericParameters::unconstrained(vec!["T".into()]),
+            params: vec![Param::new("tag", Type::StringLiteral("box".into()))],
+            ret: Type::Boolean,
+            predicate: Some(TypePredicate {
+                parameter_index: 0,
+                asserted_type: Type::ClassRef {
+                    mangled: crate::mangle::package_symbol("@test/tree", "Leaf"),
+                    package: crate::Package("@test/tree".into()),
+                    name: "Leaf".into(),
+                    args: vec![Type::TypeVar("T".into())],
+                },
+                kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::This,
+            }),
+        }];
+        let mut defs = PackageDeclaration::with_package("@test/tree");
+        let methods = BTreeMap::from([
+            ("isLeaf".into(), method(guard.clone())),
+            ("isKind".into(), overloaded),
+            ("assertLeaf".into(), method(asserts.clone())),
+            ("assertTruthy".into(), method(truthy.clone())),
+        ]);
+        let static_guard = crate::MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: vec![Param::new("v", Type::Unknown)],
+            ret: Type::Boolean,
+            predicate: Some(TypePredicate {
+                parameter_index: 0,
+                asserted_type: leaf_ty.clone(),
+                kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::Parameter,
+            }),
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        defs.types.insert(
+            "Node".into(),
+            TypeSymbol {
+                name: "Node".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
+                declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: methods.clone(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: crate::Visibility::Public,
+                    statics: BTreeMap::from([("isLeafValue".into(), static_guard)]),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+        defs.types.insert(
+            "INode".into(),
+            TypeSymbol {
+                name: "INode".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "INode"),
+                declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: Default::default(),
+                    methods,
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: crate::Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+        defs.types.insert(
+            "Leaf".into(),
+            TypeSymbol {
+                name: "Leaf".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "Leaf"),
+                declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::from([(
+                        "value".into(),
+                        crate::FieldSig {
+                            ty: Type::Number,
+                            visibility: crate::Visibility::Public,
+                            readonly: false,
+                            optional: false,
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            private_name: false,
+                            doc: None,
+                        },
+                    )]),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: crate::Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+
+        let d_ts = render_packages_d_ts(&[&defs], &[]);
+        assert!(d_ts.contains("isLeaf(): this is Leaf;"), "{d_ts}");
+        assert!(
+            d_ts.contains("isKind(tag: \"leaf\"): this is Leaf;"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("isKind<T>(tag: \"box\"): this is Leaf<T>;"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("assertLeaf(): asserts this is Leaf;"),
+            "{d_ts}"
+        );
+        assert!(d_ts.contains("assertTruthy(): asserts this;"), "{d_ts}");
+
+        let docs = render_declarations(&defs);
+        assert!(docs.contains("isLeaf(): this is Leaf;"), "{docs}");
+        assert!(
+            docs.contains("isKind(tag: \"leaf\"): this is Leaf;"),
+            "{docs}"
+        );
+        assert!(
+            docs.contains("isKind<T>(tag: \"box\"): this is Leaf<T>;"),
+            "{docs}"
+        );
+        assert!(
+            docs.contains("assertLeaf(): asserts this is Leaf;"),
+            "{docs}"
+        );
+        assert!(docs.contains("assertTruthy(): asserts this;"), "{docs}");
+
+        let member = render_type_member("Node", &defs.types["Node"].kind, "isLeaf").unwrap();
+        assert!(member.contains("isLeaf(): this is Leaf;"), "{member}");
+        let overloaded_member =
+            render_type_member("Node", &defs.types["Node"].kind, "isKind").unwrap();
+        assert!(
+            overloaded_member.contains("isKind(tag: \"leaf\"): this is Leaf;")
+                && overloaded_member.contains("isKind<T>(tag: \"box\"): this is Leaf<T>;"),
+            "{overloaded_member}"
+        );
+        let static_member =
+            render_type_member("Node", &defs.types["Node"].kind, "isLeafValue").unwrap();
+        assert!(
+            static_member.contains("static isLeafValue(v: unknown): v is Leaf;"),
+            "{static_member}"
+        );
+        let iface_member =
+            render_type_member("INode", &defs.types["INode"].kind, "assertLeaf").unwrap();
+        assert!(
+            iface_member.contains("assertLeaf(): asserts this is Leaf;"),
+            "{iface_member}"
         );
     }
 

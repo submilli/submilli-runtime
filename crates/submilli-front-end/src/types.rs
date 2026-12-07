@@ -262,14 +262,73 @@ pub fn split_index_signatures(
     (Some(index), signatures)
 }
 
-/// What a function says about one of its parameters: a type guard
-/// (`x is T`) or an assertion (`asserts x is T`, `asserts x`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// What a function says about one of its parameters or its receiver (`this`):
+/// a type guard (`x is T`, `this is T`) or an assertion (`asserts x is T`,
+/// `asserts x`, `asserts this is T`, `asserts this`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TypePredicate {
+    /// Parameter index when `subject` is [`PredicateSubject::Parameter`];
+    /// ignored (written `0`) when `subject` is [`PredicateSubject::This`].
     pub parameter_index: u32,
     pub asserted_type: Type,
     #[serde(default, skip_serializing_if = "PredicateKind::is_guard")]
     pub kind: PredicateKind,
+    #[serde(default, skip_serializing_if = "PredicateSubject::is_parameter")]
+    pub subject: PredicateSubject,
+}
+
+impl TypePredicate {
+    fn comparison_key(&self) -> (PredicateSubject, Option<u32>, PredicateKind, &Type) {
+        (
+            self.subject,
+            self.subject.is_parameter().then_some(self.parameter_index),
+            self.kind,
+            &self.asserted_type,
+        )
+    }
+}
+
+impl PartialEq for TypePredicate {
+    fn eq(&self, other: &Self) -> bool {
+        self.comparison_key() == other.comparison_key()
+    }
+}
+
+impl Eq for TypePredicate {}
+
+impl PartialOrd for TypePredicate {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TypePredicate {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.comparison_key().cmp(&other.comparison_key())
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum PredicateSubject {
+    /// Names parameter `parameter_index`.
+    #[default]
+    Parameter,
+    /// Names the receiver (`this`); `parameter_index` is ignored (written `0`).
+    This,
+}
+
+impl PredicateSubject {
+    // `&self` because serde's `skip_serializing_if` passes a reference.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn is_parameter(&self) -> bool {
+        matches!(self, Self::Parameter)
+    }
+
+    pub fn is_this(self) -> bool {
+        matches!(self, Self::This)
+    }
 }
 
 #[derive(
@@ -2378,7 +2437,7 @@ impl fmt::Display for Type {
 
 #[cfg(test)]
 mod tests {
-    use super::{IndexSignature, Package, PredicateKind, Type, TypePredicate};
+    use super::{IndexSignature, Package, PredicateKind, PredicateSubject, Type, TypePredicate};
 
     fn signature(key: Type, value: Type) -> IndexSignature {
         IndexSignature {
@@ -2444,6 +2503,7 @@ mod tests {
             parameter_index: 0,
             asserted_type: Type::String,
             kind: PredicateKind::Guard,
+            subject: PredicateSubject::Parameter,
         };
         let json = serde_json::to_string(&guard).unwrap();
         assert_eq!(json, r#"{"parameter_index":0,"asserted_type":"String"}"#);
@@ -2455,11 +2515,81 @@ mod tests {
             };
             let json = serde_json::to_string(&assertion).unwrap();
             assert!(json.contains(r#""kind""#), "{json}");
+            assert!(!json.contains(r#""subject""#), "{json}");
             assert_eq!(
                 serde_json::from_str::<TypePredicate>(&json).unwrap(),
                 assertion
             );
         }
+    }
+
+    #[test]
+    fn predicate_subject_this_serializes_and_roundtrips() {
+        let this_guard = TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+            kind: PredicateKind::Guard,
+            subject: PredicateSubject::This,
+        };
+        let json = serde_json::to_string(&this_guard).unwrap();
+        assert_eq!(
+            json,
+            r#"{"parameter_index":0,"asserted_type":"String","subject":"This"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<TypePredicate>(&json).unwrap(),
+            this_guard
+        );
+        for (kind, asserted_type) in [
+            (PredicateKind::Asserts, Type::String),
+            (PredicateKind::AssertsTruthy, Type::Unknown),
+        ] {
+            let predicate = TypePredicate {
+                parameter_index: 0,
+                asserted_type,
+                kind,
+                subject: PredicateSubject::This,
+            };
+            let json = serde_json::to_string(&predicate).unwrap();
+            assert!(json.contains(r#""subject":"This""#), "{json}");
+            assert!(json.contains(r#""kind""#), "{json}");
+            assert_eq!(
+                serde_json::from_str::<TypePredicate>(&json).unwrap(),
+                predicate
+            );
+        }
+    }
+
+    #[test]
+    fn this_predicates_compare_equal_regardless_of_parameter_index() {
+        let a = TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+            kind: PredicateKind::Guard,
+            subject: PredicateSubject::This,
+        };
+        let b = TypePredicate {
+            parameter_index: 5,
+            ..a.clone()
+        };
+        let param = TypePredicate {
+            subject: PredicateSubject::Parameter,
+            ..a.clone()
+        };
+        assert_eq!(a, b);
+        assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
+        assert_ne!(a, param);
+        assert_ne!(a.cmp(&param), std::cmp::Ordering::Equal);
+
+        let fn_of = |predicate: TypePredicate| Type::Function {
+            generics: Default::default(),
+            params: vec![],
+            ret: Box::new(Type::Boolean),
+            predicate: Some(Box::new(predicate)),
+            has_rest: false,
+            optional: 0,
+        };
+        assert_eq!(Type::union(vec![fn_of(a.clone()), fn_of(b)]), fn_of(a));
     }
 
     #[test]

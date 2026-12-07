@@ -813,6 +813,7 @@ mod tests {
                         parameter_index: 0,
                         asserted_type: Type::String,
                         kind: interpreter::PredicateKind::Guard,
+                        subject: interpreter::PredicateSubject::Parameter,
                     }),
                     doc: doc(file, "/** Greet someone. @param name who */"),
                 },

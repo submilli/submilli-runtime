@@ -83,6 +83,7 @@ impl Inferer<'_> {
             parameter_index: idx as u32,
             asserted_type,
             kind: pred.kind(),
+            subject: crate::PredicateSubject::Parameter,
         }))
     }
 
@@ -117,6 +118,9 @@ impl Inferer<'_> {
         Option<(narrowing::NarrowEnv, narrowing::NarrowEnv)>,
         crate::compiler_error::CompilerFailure,
     > {
+        if !predicate.subject.is_parameter() {
+            return Ok(None);
+        }
         let idx = predicate.parameter_index as usize;
         let arg_id = *match args.get(idx) {
             Some(value) => value,

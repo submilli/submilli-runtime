@@ -304,6 +304,7 @@ pub(super) fn erase_generic_params(ty: &Type) -> Type {
                     parameter_index: p.parameter_index,
                     asserted_type: erase_generic_params(&p.asserted_type),
                     kind: p.kind,
+                    subject: p.subject,
                 })
             }),
             has_rest: *has_rest,
@@ -659,7 +660,9 @@ impl Inferer<'_> {
             // narrowings.
             let prev_reachable = self.enter_body_reachability();
             let prev_predicate = self.current_type_predicate.take();
-            if let Some(pred) = &resolved_predicate {
+            if let Some(pred) = &resolved_predicate
+                && pred.subject.is_parameter()
+            {
                 let idx = pred.parameter_index as usize;
                 if let Some(param) = params.get(idx) {
                     self.current_type_predicate = Some((pred.clone(), param.name.clone()));
@@ -1126,6 +1129,7 @@ impl Inferer<'_> {
                 parameter_index: p.parameter_index,
                 asserted_type: self.instantiate(&sub, &p.asserted_type, span)?,
                 kind: p.kind,
+                subject: p.subject,
             })),
             None => None,
         };
@@ -3508,6 +3512,7 @@ impl Inferer<'_> {
                 parameter_index: p.parameter_index,
                 asserted_type: self.instantiate(&sub, &p.asserted_type, span)?,
                 kind: p.kind,
+                subject: p.subject,
             })),
             None => None,
         };

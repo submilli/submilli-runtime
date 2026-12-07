@@ -3770,8 +3770,12 @@ impl Inferer<'_> {
         else {
             return Ok((kind, ty));
         };
-        // An assertion is not a guard: tsc picks the plain overload for it.
-        if !predicate.kind.is_guard() || predicate.parameter_index != 0 {
+        // An assertion or `this` predicate is not a parameter guard: tsc picks
+        // the plain overload for it.
+        if !predicate.kind.is_guard()
+            || !predicate.subject.is_parameter()
+            || predicate.parameter_index != 0
+        {
             return Ok((kind, ty));
         }
         let guarded = predicate.asserted_type.clone();
@@ -11844,6 +11848,7 @@ impl Inferer<'_> {
             &mut self.current_type_predicate,
             predicate
                 .as_ref()
+                .filter(|pred| pred.subject.is_parameter())
                 .map(|pred| {
                     let parameter =
                         typed_params
