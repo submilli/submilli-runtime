@@ -96,8 +96,8 @@ test('sidebar and pagination stay strictly isolated between Submilli Agents and 
 	];
 
 	const agentsSidebar = isolateProductSidebar(fullSidebar, 'agents');
-	assert.equal(agentsSidebar.length, 1);
-	assert.equal(agentsSidebar[0].label, 'Submilli Agents');
+	assert.equal(agentsSidebar.length, 2);
+	assert.ok(agentsSidebar.every((entry) => entry.label !== 'Submilli Runtime'));
 	const agentsPagination = computeIsolatedPagination(agentsSidebar, 'agents');
 	assert.equal(agentsPagination.prev?.href, '/docs/');
 	assert.equal(agentsPagination.next, undefined);

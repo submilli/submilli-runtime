@@ -1,12 +1,13 @@
 ---
-title: Submilli documentation
+title: Submilli Runtime
 slug: ""
-description: The runtime for the code your agent writes — under rules you set.
+description: Your agent writes the code. You write the rules. WebAssembly isolation, per-argument permissions, durable execution, audit trail, and an agentic standard library.
 hero:
-  title: The runtime for the code your agent writes — under rules you set.
+  title: Submilli Runtime
   tagline: >-
-    Submilli runs the programs your agent writes, under rules you set, checked
-    on every call and enforced by the runtime itself.
+    Your agent writes the code. You write the rules. WebAssembly isolation,
+    per-argument permissions, durable execution, audit trail, and an agentic
+    standard library.
   actions:
     - text: Start the quickstart
       link: /docs/quickstart

@@ -124,7 +124,7 @@ export function isolateProductSidebar<T extends SidebarEntryLike>(
 	);
 
 	if (product === 'agents') {
-		return agentsGroup ? [agentsGroup] : sidebar;
+		return agentsGroup ? (agentsGroup.entries as T[]) : sidebar;
 	}
 	return runtimeGroup ? (runtimeGroup.entries as T[]) : sidebar;
 }

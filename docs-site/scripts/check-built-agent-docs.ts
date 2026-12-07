@@ -59,12 +59,13 @@ assert.ok(docsHome.includes('Submilli Agents') && docsHome.includes('/docs/agent
 assert.ok(docsHome.includes('data-product-switch="agents"') && docsHome.includes('data-product-switch="runtime"'));
 
 const runtimeHome = await readFile(new URL('docs/runtime/index.html', directory), 'utf8');
-assert.ok(runtimeHome.includes('The open-source runtime for code-mode agents.'));
+assert.ok(runtimeHome.includes('Submilli Runtime'));
+assert.ok(runtimeHome.includes('Your agent writes the code. You write the rules. WebAssembly isolation, per-argument permissions, durable execution, audit trail, and an agentic standard library.'));
 assert.ok(!runtimeHome.includes('most complete and powerful'), 'Runtime home must not use promotional superlatives');
 assert.ok(!runtimeHome.includes('rel="prev"'), '/docs/runtime/ must not paginate back into Agents');
 
-const lastAgentsPage = await readFile(new URL('docs/agents/security/index.html', directory), 'utf8');
-assert.ok(!lastAgentsPage.includes('rel="next"'), '/docs/agents/security/ must not paginate forward into Runtime');
+const lastAgentsPage = await readFile(new URL('docs/agents/reference/api/index.html', directory), 'utf8');
+assert.ok(!lastAgentsPage.includes('rel="next"'), '/docs/agents/reference/api/ must not paginate forward into Runtime');
 
 const files = await readdir(new URL('docs/', directory), { recursive: true });
 const legacyMarkdown = Object.keys(legacyDocsRoutes).map(source => `/docs${source}.md`);

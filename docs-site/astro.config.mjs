@@ -126,11 +126,40 @@ export default defineConfig({
         {
           label: "Submilli Agents",
           items: [
-            { label: "Overview", slug: "index" },
-            { label: "Quickstart", slug: "agents/quickstart" },
-            { label: "Workspace MCP", slug: "agents/workspace-mcp" },
-            { label: "How agents learn", slug: "agents/learning" },
-            { label: "Security and approvals", slug: "agents/security" },
+            {
+              label: "Start here",
+              items: [
+                { label: "Overview", slug: "index" },
+                { label: "Quickstart", slug: "agents/quickstart" },
+              ],
+            },
+            {
+              label: "Guides",
+              items: [
+                { label: "Workspace MCP", slug: "agents/workspace-mcp" },
+                { label: "Channels and triggers", slug: "agents/channels-and-triggers" },
+                { label: "Tools and outbound MCP", slug: "agents/tools-and-mcp" },
+                { label: "Permissions and approvals", slug: "agents/permissions-and-approvals" },
+                { label: "Review learned Functions", slug: "agents/review-learned-functions" },
+                { label: "Deploy in your cloud", slug: "agents/deploy-byoc" },
+              ],
+            },
+            {
+              label: "Concepts",
+              items: [
+                { label: "How agents learn", slug: "agents/learning" },
+                { label: "Security architecture", slug: "agents/security" },
+              ],
+            },
+            {
+              label: "Reference",
+              collapsed: true,
+              items: [
+                { label: "Resources", slug: "agents/reference/resources" },
+                { label: "Workspace MCP tools", slug: "agents/reference/workspace-mcp" },
+                { label: "HTTP API", slug: "agents/reference/api" },
+              ],
+            },
           ],
         },
         {
