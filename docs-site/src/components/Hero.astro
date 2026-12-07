@@ -15,10 +15,10 @@ const isRuntimeHome = entry.id === 'runtime';
 const eyebrow = productLabel(product);
 const { title: rawTitle = data.title, tagline: rawTagline, actions: rawActions = [] } = data.hero || {};
 const title = isRuntimeHome
-	? 'The most complete and powerful open-source runtime for code-mode agents.'
+	? 'The open-source runtime for code-mode agents.'
 	: rawTitle;
 const tagline = isRuntimeHome
-	? 'Submilli Runtime runs the programs your agent writes in an isolated WebAssembly sandbox, under per-argument Blueprint rules you set and enforce outside the model.'
+	? 'Your agent writes the code. You write the rules. WebAssembly isolation, per-argument Blueprint permissions, durable execution, audit trail, and an agentic standard library in one self-hosted Apache-2.0 runtime.'
 	: rawTagline;
 const actions = rawActions.map((action) => ({
 	...action,

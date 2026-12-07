@@ -1,6 +1,6 @@
 ---
 title: "Security, permissions, and approvals"
-description: "How Submilli Agents enforces permissions outside the model, isolates credentials in a sealed vault, guards untrusted uploads, routes approvals and questions, records audit evidence, and recovers from crashes."
+description: "How Submilli Agents enforces permissions outside the model, stores credentials, handles untrusted uploads, routes approvals and questions, records audit evidence, and recovers from crashes."
 slug: agents/security
 docType: explanation
 product: agents
@@ -10,44 +10,42 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "2285170b2b73aee2ed2a95e8cd55bcaefda3c3682a3ba5e0ea1267c78e9d9b03"
-  confirmedAt: "2026-12-07T13:00:00Z"
+  contentHash: "27cdcf739489a1f6c1cb81481df0441c15c059b27f41f65cf1aba01b1578b858"
+  confirmedAt: "2026-12-07T15:00:00Z"
 ---
 
-Prompt instructions guide an agent, but they cannot enforce security. Any agent that reads customer emails, support tickets, web pages, or uploaded files can encounter hidden instructions designed to divert its tools. Submilli Agents places authorization, credential storage, and human approvals outside the model. Each program an agent writes compiles to WebAssembly and runs in an isolated sandbox with no raw network socket and no direct access to secret values.
+Prompt instructions guide an agent, but they cannot enforce access limits. Any agent reading emails, support tickets, web pages, or uploaded files can run into hidden instructions aimed at misusing its tools. Submilli Agents moves permission checks, credential storage, and human approvals outside the model. Each TypeScript program an agent writes compiles to WebAssembly and runs in an isolated sandbox with no raw network socket. Main-module code cannot call `secrets.get`, while permitted Package code can read only its declared secrets.
 
-Submilli Agents governs agents running inside Submilli workspaces. For organizations that also run coding agents or other software across employee laptops and servers, Submilli complements fleet endpoint security tools instead of replacing them.
+Submilli Agents governs agents running inside Submilli workspaces. Organizations that also run coding agents or other software across employee laptops and servers use Submilli alongside fleet endpoint security tools rather than replacing them.
 
-## Trust boundary architecture
+## Where permissions are enforced
 
-Every outbound action passes left to right from an untrusted model and harness through the Submilli security boundary before reaching external APIs or data.
+The diagram below shows how programs running inside a Submilli Agents workspace reach external services through runtime permission checks.
 
 ```text
-Untrusted LLM & harness           Submilli security boundary                       External APIs & data
-(Submilli Agents or BYO harness)
-                                  +---------------------------------------------+
-  [ Model + generated TS ] -----> | Wasm sandbox (no raw sockets, fuel limits)  | -----> Billing, CRM,
-                                  | Default-deny policy engine (per argument)   |        Slack, Linear,
-                                  | Auth proxy & XChaCha20-Poly1305 vault       |        Git, MCP servers,
-                                  | MCP gateway (Streamable HTTP + OAuth 2.1)   |        and internal APIs
-                                  | GuardDuty scan & untrusted-upload guard     |
-                                  | Human & admin approvals (durable pause)     |
-                                  | Durable audit trail & session transcripts   |
-                                  | Durable execution (SQLite / PostgreSQL)     |
-                                  +---------------------------------------------+
+Submilli Agents workspace          Runtime boundary                                External APIs & data
+
+  [ Model + generated TypeScript ] -> | Wasm sandbox (no raw sockets, fuel limits)  | -> Billing, CRM,
+                                      | Configured permission rules (per argument)  |    Slack, Linear,
+                                      | Auth proxy & XChaCha20-Poly1305 vault       |    Git, MCP servers,
+                                      | MCP gateway (Streamable HTTP + OAuth 2.1)   |    and internal APIs
+                                      | Configured malware scan & upload guard      |
+                                      | Human & admin approvals (durable pause)     |
+                                      | Audit trail & session transcripts           |
+                                      | Durable execution (SQLite / PostgreSQL)     |
 ```
 
-Because the boundary sits outside the model, prompt injection inside untrusted input cannot disable rules, read raw secrets, or bypass a required approval.
+The runtime checks operations against your configured rules and pauses calls that require approval. Those checks enforce access limits; they do not decide whether an allowed operation is the right response to untrusted content.
 
 ## Space grants and per-caller agent rules
 
-Authority in Submilli Agents is enforced in two layers.
+Authority in Submilli Agents works in two layers.
 
-First, a workspace admin declares global models, Packages, outbound MCP servers, webhooks, OAuth providers, global secrets, and global volumes, then grants selected entries to each `Space`. A space admin can configure agents only inside those space grants and cannot expand them.
+First, a workspace admin declares global models, Packages, outbound MCP servers, webhooks, OAuth providers, global secrets, and global volumes, then grants selected ones to each `Space`. A space admin configures agents within those grants and cannot expand them.
 
-Second, each `Agent` defines ordered permission rules directly under `spec.permissions`. Submilli Agents does not use a standalone Blueprint file. Instead, each agent's permission block compiles into the same Submilli Runtime semantic permission engine used for a Runtime [Blueprint](/docs/runtime/).
+Second, each `Agent` lists ordered rules under `spec.permissions`. Submilli Agents does not use a standalone Blueprint file; instead, each agent's permission block compiles into the same semantic permission evaluator used for a Runtime [Blueprint](/docs/runtime/).
 
-Rules are organized by caller: `main` (model-generated TypeScript) and each selected Package (such as `@pied-piper/billing`). Each rule names a Capability, an optional filter over its arguments and session variables, and one of four actions (`allow`, `deny`, `ask-human`, or `ask-admin`). Unmatched calls fall through to `permissions.default` (`deny` or `allow`).
+Rules are grouped by caller: `main` (model-generated TypeScript) and each attached Package (such as `@pied-piper/billing`). Each rule names a Capability, an optional filter over its arguments and session variables, and one of four actions (`allow`, `deny`, `ask-human`, or `ask-admin`). Calls that match no rule fall through to `permissions.default` (`deny` or `allow`).
 
 ```yaml
 spec:
@@ -71,92 +69,91 @@ spec:
     approval_timeout: 2h
 ```
 
-When a session opens, the node pins the agent revision, space revision, Package commits, mounts, variables, and secret references for the life of that session. Editing an agent does not silently alter an open session's rules, while live revocations (removing a space grant, deleting a secret, or disconnecting an OAuth account) take effect immediately.
+When a session starts, the node pins the agent revision, space revision, Package commits, mounts, variables, and secret references for that session. Editing an agent does not quietly change an open session's rules, while live revocations (removing a space grant, deleting a secret, or disconnecting an OAuth account) apply at subsequent authorization checks.
 
-Note the trust boundary for session variables. Filters can reference `${vars.NAME}`, so whoever opens a session supplies part of its authorization context. Console channels bind the agent's `identity` and `email` variables from verified OIDC login claims and reject caller overrides. Embedded `useChat` and API trigger callers are trusted backends, so supply customer IDs from your own authenticated server state.
+Session variables are part of the authorization context because filters can reference `${vars.NAME}`. Console channels bind `identity` and `email` from verified OIDC sign-in claims and reject caller overrides. Embedded `useChat` and API trigger callers are trusted backends, so pass customer IDs from your own authenticated server state.
 
-## Credential isolation and the sealed vault
+## Credential isolation and the encrypted vault
 
-Stored `Secret` and `GlobalSecret` values, OAuth tokens, PKCE verifiers, dynamic client registrations, and ephemeral session secrets are sealed with XChaCha20-Poly1305 under the node's vault key. Raw credential values never appear in resource API responses, session transcripts, model context, or logs.
+Stored `Secret` and `GlobalSecret` values, OAuth tokens, PKCE verifiers, and dynamic client registrations are encrypted with XChaCha20-Poly1305 under the node's vault key. Ephemeral session secrets use a separate session-specific data key. Resource API reads redact secret values.
 
-Credentials reach code through two strictly separated mechanisms, never both for the same caller:
+Code accesses credentials through one of two separated paths, never both for the same caller:
 
-- For `main`, `auth_proxy` injects declared secrets into outbound HTTPS requests targeting one specific host (first match wins), using bearer or basic `auth` or `${secrets.NAME}` templates in headers or query parameters. Authentication never grants HTTP permission on its own, so `http.*` rules still apply. Calls to `secrets.get` from `main` are refused.
-- For Packages, curated Package code reads declared secrets via `secrets.get`, governed by the Package's own permission rules. `auth_proxy` never injects credentials into Package requests.
+- Main-module code cannot call `secrets.get`. Instead, `auth_proxy` adds declared secrets to authorized outbound HTTPS requests for one specific host (first match wins), using bearer or basic auth or `${secrets.NAME}` templates in headers or query parameters. Adding an `auth_proxy` rule never grants HTTP access by itself, so `http.*` permission rules still apply.
+- Curated Package code reads its declared secrets with `secrets.get`, checked against that Package's own permission rules. `auth_proxy` does not inject credentials into Package requests.
 
-Submilli Agents supports four credential patterns on top of that vault:
+Four credential patterns sit on top of this vault:
 
 - Static secrets stored as space `Secret` or workspace `GlobalSecret` resources (or provisioned from operator environment variables or files).
-- OAuth connections (`OAuthProvider`) bound per user (keyed by space, identity variable value, and provider, reused across agents and channels in that space), per session (scoped to one session across restarts), or as a shared OAuth secret managed by an admin. Refreshable access tokens renew on demand with a 60-second margin. Disconnecting removes local sealed tokens immediately without revoking the grant at the external provider.
-- Outbound MCP server OAuth (`mcp_oauth_secret`), isolated by MCP server, resource audience, and account owner so tokens cannot leak across integrations.
-- Ephemeral `session` secrets (`spec: { session: {} }`), which store no value in the catalog. The caller opening a Console chat, `useChat` session, or API trigger run supplies the value at start time. The node seals it under a session-specific data key and erases both the value and key when the session closes or is deleted. Slack channels, schedule triggers, and webhook triggers cannot supply session secrets.
+- OAuth connections (`OAuthProvider`) bound per user (keyed by space, identity variable, and provider, reused across agents and channels in that space), per session (kept for one session across restarts), or as a shared OAuth secret managed by an admin. Refreshable tokens renew with a 60-second margin, and disconnecting deletes the local sealed tokens without revoking the grant at the external provider.
+- Outbound MCP server OAuth (`mcp_oauth_secret`), scoped by MCP server, resource audience, and account owner so each integration uses its own authorization context.
+- Ephemeral `session` secrets (`spec: { session: {} }`), which save nothing in the catalog. Whoever opens a Console chat, `useChat` session, or API trigger supplies the value at start time; the node seals it under the session data key and erases both value and key when the session closes or is deleted. Slack channels, schedule triggers, and webhook triggers cannot supply session secrets.
 
 ## Untrusted chat uploads and malware scanning
 
-Files attached in Console chat never enter the model's prompt directly. The model receives only one metadata line per file naming its read-only path under `/attachments`, its kind and size, and the path to extracted text under `/attachments/.text/`. Text read into context through `read_attachment` is wrapped in an `<untrusted_file>` label carrying a random ID that the file's contents cannot close.
+Attaching a file in Console chat initially puts only its metadata line in the prompt, naming its read-only path under `/attachments`, its kind and size, and the path to extracted text under `/attachments/.text/`. If the agent later reads the content through `read_attachment`, the runtime wraps the text in an `<untrusted_file>` tag with a random ID.
 
-On hosted and S3-backed deployments, browser uploads use single-use presigned URLs (`If-None-Match: *`), server-side header verification, and AWS GuardDuty Malware Protection for S3 (`GuardDutyMalwareScanStatus`). Uploaded files stay in a `Checking` state until the scan verdict arrives, and web pages, SVG images, scripts, and executables are refused regardless of declared type.
+When malware scanning is enabled, S3-backed browser uploads use single-use presigned URLs (`If-None-Match: *`) and server-side header checks, and remain in `Checking` until AWS GuardDuty Malware Protection for S3 returns a verdict. Web pages, SVG images, scripts, and executables are refused regardless of declared content type.
 
-Because attached files and inline images (PNG, JPEG, WebP, or GIF) can carry hidden prompt-injection instructions, Submilli Agents applies an automatic egress guard. Once a session holds an uploaded file or any message carrying an image, any call that rules would otherwise allow to `http.post`, `http.put`, `http.patch`, `http.delete`, `http.request`, `git.push`, `ws.exchange`, `tools.call`, `agent.run`, or an outbound MCP server asks a person for approval first. This escalation applies to `main` and to Packages, while existing `deny` rules remain `deny`. Because Git workers cannot pause for interactive consent, `git.push` is refused in sessions containing uploads or images.
+Because attached files and inline images (PNG, JPEG, WebP, or GIF) can carry hidden instructions, sessions holding an upload or image add approval requirements for specified outbound operations. Calls that rules would otherwise allow to `http.post`, `http.put`, `http.patch`, `http.delete`, `http.request`, `git.push`, `ws.exchange`, `tools.call`, `agent.run`, or an outbound MCP server pause for a person to approve. This applies to both `main` and Packages, while existing `deny` rules stay denied. Because Git workers cannot pause for interactive consent, `git.push` is refused in sessions containing uploads or images.
 
 ## Approvals and structured human questions
 
-Permission rules with `ask-human` or `ask-admin`, plus explicit calls to `ask()` from `submilli:human`, pause program execution durably until a person decides or the deadline expires.
+Permission rules with `ask-human` or `ask-admin`, along with explicit calls to `ask()` from `submilli:human`, pause execution durably until a person answers or the timeout expires.
 
 ### How approvals are routed
 
-- In a chat session, `ask-human` routes inline to whichever channel opened the conversation, whether Console chat, Slack (Block Kit approval cards up to 100,000 UTF-8 bytes of rendered details so arguments are never truncated to fit), or `useChat`.
-- `ask-admin`, and any `ask-human` triggered during an autonomous schedule, webhook, or API trigger run, routes to the Console **Approvals** page (`Waiting on you`). Decisions there require a human holding the `Approver`, `Space admin`, or `Workspace admin` role. Service accounts cannot decide requests in the Approvals queue.
+Chat sessions route `ask-human` inline to whichever channel opened the thread: Console chat, `useChat`, or Slack (where full request details must fit the 100,000-byte UTF-8 limit for Block Kit approval cards). `ask-admin`, plus any `ask-human` fired during a schedule, webhook, or API trigger run, goes to the Console **Approvals** page (`Waiting on you`). Only a human holding `Approver`, `Space admin`, or `Workspace admin` can decide items in that queue; service accounts cannot.
 
-Each approval authorizes one specific operation occurrence (`EffectId`) once. Repeating the operation asks again. Waiting does not consume program execution time, and deadlines default to 24 hours (`approval_timeout = 86400`, overridable per agent) without extending across restarts. Denial or expiry throws a catchable `PermissionDeniedError`, while approval resumes the paused program automatically.
+Each approval covers one specific operation occurrence (`EffectId`) once, so repeating the call asks again. Wait time does not count against execution time, and deadlines default to 24 hours (`approval_timeout = 86400`, overridable per agent) without extending across restarts. A denial or timeout throws a catchable `PermissionDeniedError`, while approval resumes the paused program.
 
 ### Structured questions and sensitive inputs
 
-Programs can import `ask` from `submilli:human` to request text input (with an optional suggested `initial` answer and UTF-16 `maxLength` limit) or single and multiple choices (with an optional `other` text field). In Slack, choices render as Block Kit buttons or menus and text questions accept thread replies.
+Programs can import `ask` from `submilli:human` to ask for text input (with an optional `initial` value and UTF-16 `maxLength`) or single and multiple choices (with an optional `other` field). In Slack, choices appear as Block Kit buttons or menus and text questions accept thread replies.
 
-Text questions accept a `sensitive: true` flag for one-time codes or temporary passwords, subject to strict boundaries:
+Text questions support `sensitive: true` for one-time codes or temporary passwords with three guardrails:
 
-- Only Packages may ask a `sensitive: true` question. Calls from `main` are refused so a model cannot prompt a user for credentials directly.
-- In Console chat and on the Approvals page, sensitive questions render a masked one-time-code input field and collapse to `••••` once answered. The regular chat composer stays blocked for sensitive questions (`answer_on_card`), and Slack refuses sensitive replies in threads, instructing the user to answer in the Console instead.
-- Sensitive answers stay out of transcripts, call logs, and API readbacks. They are sealed beside the approval under a session data key and erased once the runtime records the step or the execution ends.
+- Only Packages may ask a `sensitive: true` question; calls from `main` are refused so a model cannot prompt directly for credentials.
+- In Console chat and on the Approvals page, sensitive questions show a masked input field and collapse to `••••` after submission. The standard chat box stays disabled for that prompt (`answer_on_card`), and Slack refuses sensitive replies in threads, pointing the person to the Console instead.
+- Sensitive answers are omitted from transcripts, call logs, and API readbacks. They are sealed beside the approval under a session data key and erased once the step is recorded or the run ends.
 
 ## Audit logging and session transcripts
 
-Submilli records execution evidence at three layers in v0.1.50 without logging secret values or sensitive answers:
+Submilli records execution evidence in three places in v0.1.50:
 
-- **Session transcripts and step evidence:** Every session in the Console and `read_transcript` records pinned agent and space revisions, executed TypeScript source, Capability checks (allow, deny, and approval outcomes), WebAssembly fuel counts, token usage, and costs.
-- **Runtime audit records:** The embedded Submilli Runtime writes structured JSON audit events for every Capability decision, compilation, execution start, and completion. See the [Runtime audit trail reference](/docs/runtime/reference/audit-trail/) for field schemas.
-- **Workspace MCP tool audit events:** Calls through [Workspace MCP](/docs/agents/workspace-mcp/) record the authenticated principal, OAuth application identity, tool name, and success status without logging tool arguments, tokens, transcript text, or volume contents.
+- Session transcripts and step evidence in the Console and `read_transcript` keep pinned agent and space revisions, executed TypeScript source, Capability checks (allow, deny, and approval outcomes), WebAssembly fuel counts, token usage, and costs.
+- Runtime audit records written by the embedded Submilli Runtime follow the logfmt audit schema (`submilli.audit/1`, configurable via `logging.audit.file` and `allows`). See the [Runtime audit trail reference](/docs/runtime/reference/audit-trail/) for exact record types and sensitive-data behavior.
+- Workspace MCP tool audit events record the authenticated principal, OAuth application identity, tool name, and success status without logging tool arguments, tokens, transcript text, or volume contents.
 
-A dedicated workspace-wide admin audit-log view in the Console is planned work and does not ship in v0.1.50.
+A dedicated workspace-wide admin audit-log view in the Console is planned and does not ship in v0.1.50.
 
-## Identity, RBAC, and Workspace MCP access
+## Sign-in, roles, and Workspace MCP access
 
-People authenticate through configured OIDC identity providers matched by verified subject or unique verified email to an existing `User` resource. Unknown accounts are refused with HTTP `403`. Browser apps sign in through the node and receive `HttpOnly`, `SameSite=Lax` cookies scoped to the workspace path.
+People sign in through configured OIDC identity providers matched by verified subject or unique verified email against an existing `User` resource. Unknown accounts receive HTTP `403`. Browser sessions use `HttpOnly`, `SameSite=Lax` cookies scoped to the workspace path so one browser can stay signed in to multiple workspaces.
 
-Authorization uses fixed workspace and space roles assigned through `ClusterRoleBinding` and `SpaceRoleBinding` documents:
+Access uses fixed workspace and space roles bound through `ClusterRoleBinding` and `SpaceRoleBinding` documents:
 
 | Scope | Roles |
 | --- | --- |
-| Workspace (`ClusterRoleBinding`) | `Workspace admin` (global providers, space grants, users, groups, and bindings) and `Workspace read only` (read workspace settings without changes) |
+| Workspace (`ClusterRoleBinding`) | `Workspace admin` (global providers, space grants, users, groups, and bindings) and `Workspace read only` (read workspace settings without edits) |
 | Space (`SpaceRoleBinding`) | `Space admin`, `Space user`, `Approver`, `Space improver`, `Session assessor`, `Console user`, `Assistant user`, and `Trigger runner` |
 
-Roles stay narrowly scoped. For example, `Approver` lets a reviewer decide pending requests on the Console **Approvals** page without gaining access to full session transcripts, and `Trigger runner` lets a service account invoke API triggers without opening arbitrary interactive sessions.
+Roles stay scoped to their job. Someone with `Approver` can decide pending items on the Console **Approvals** page without reading full transcripts, and `Trigger runner` lets a backend call API triggers without opening chat sessions.
 
-Machines authenticate as space-scoped `ServiceAccount` principals using expiring API tokens (`Authorization: Bearer sma_...`, stored hashed) or OIDC federation (such as GitHub Actions). External coding agents connect over [Workspace MCP](/docs/agents/workspace-mcp/) using audience-bound Ed25519 OAuth 2.1 tokens (at most 15 minutes), rotating refresh tokens, explicit space and scope consent, and instant revocation under **Connected applications**.
+Automated callers use space-scoped `ServiceAccount` records with expiring API tokens (`Authorization: Bearer sma_...`, stored hashed) or OIDC federation such as GitHub Actions. Coding agents connect over [Workspace MCP](/docs/agents/workspace-mcp/) using signed Ed25519 OAuth 2.1 access tokens (15-minute max lifetime) and rotating refresh tokens tied to the spaces and scopes you pick on the consent screen. Revoking a grant under **Connected applications** stops access on the next MCP request.
 
 ## Single-node durability and crash recovery
 
-Durable execution is built into the runtime and workspace node. Agent runs survive server crashes and restarts. Finished steps are not repeated, so a run continues from its durable journal where it stopped. A run waiting on an approval, a human question, or an OAuth connection keeps waiting through a restart, and a run keeps going even if its client disconnects.
+Durable execution is built into the runtime and workspace node. Agent runs survive server crashes and restarts without repeating finished steps. Runs paused on an approval, human question, or OAuth connection keep waiting across a restart, and active runs keep going if their client disconnects.
 
-Be clear on three boundaries of single-node durability in v0.1.50:
+Single-node durability in v0.1.50 has these limits:
 
 - A step cut off before recording its result can run again after a restart, so external side effects such as billing mutations or outbound messages must be safe to repeat.
 - A run with an incomplete or incompatible execution can stop as `stuck` and require an explicit resume or cancellation from the session page or API.
-- Each workspace runs as a single process with an installation lock against SQLite or PostgreSQL. Runs wait for their own server to come back after a restart. The single-node recovery and ownership protocol is model-checked in TLA+. Cross-node clustering, automatic takeover across hosts, native time-window limits in permission rules, and undoing finished steps when a later step fails are planned work, not shipped in v0.1.50.
+- Each workspace runs as a single process holding an installation lock on SQLite or PostgreSQL, so runs wait for their own server to come back. The single-node recovery and ownership protocol is model-checked in TLA+. Cross-node clustering, automatic takeover across hosts, native time-window limits in permission rules, and undoing finished steps when a later step fails are planned, not shipped in v0.1.50.
 
 ## Next steps
 
-- Follow the [Quickstart](/docs/agents/quickstart/) to watch a `default: deny` rule block an unauthorized request in Console chat.
+- Follow the [Quickstart](/docs/agents/quickstart/) to watch a `default: deny` rule block an unauthorized HTTP request in Console chat.
 - Connect your editor with scoped OAuth 2.1 tokens in [Connect Claude Code, Cursor, or Codex over Workspace MCP](/docs/agents/workspace-mcp/).
-- Learn how reviewed Functions execute inside these same permission boundaries in [How agents learn](/docs/agents/learning/).
+- See how approved Functions run under these same permission rules in [How agents learn](/docs/agents/learning/).

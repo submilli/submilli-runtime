@@ -1,6 +1,6 @@
 ---
 title: "How agents learn"
-description: "How Submilli Agents moves recurring work from model calls into Git-backed Memory, Skills, and reviewed TypeScript Functions with model-free trigger runs and automatic fallback."
+description: "How Submilli Agents uses completed runs to curate Memory and propose Skills and Functions, with admin review, trial runs, and fallback to the agent's model."
 slug: agents/learning
 docType: explanation
 product: agents
@@ -10,63 +10,53 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "51a7955e98e18c7361e2c704fa0ac13e02fe9999728a55f15c60699df9b9fcfa"
-  confirmedAt: "2026-12-07T13:00:00Z"
+  contentHash: "9d7966e7ceb457dc4b3eb7de6583baa8c795b7d924c540862226cbed8acc882b"
+  confirmedAt: "2026-12-07T15:00:00Z"
 ---
 
-When an agent handles a recurring business task, most of the token bill goes to rewriting the same orchestration code from scratch. Consider a daily Pied Piper billing-anomaly check. Each morning the model reads its instructions, writes a fresh TypeScript program to pull charges, filter accounts, and post a digest, fixes a compile error or two, and finishes. The judgment step inside that run might cost a fraction of a cent, while asking the model to rediscover the surrounding script costs tens of times more and introduces subtle bugs from one run to the next.
+For each task, an agent in Submilli writes a TypeScript program that calls its granted tools. When the same workflow runs every morning, such as a Pied Piper billing check, the agent repeats nearly identical steps on each run. Once a program works in completed runs, a learner agent can lift that working code into a reusable `Function` for an admin to approve. Matching trigger runs can then execute the approved Function directly instead of asking the agent's model to write the script again.
 
-Submilli Agents treats the working TypeScript programs an agent already ran as verifiable evidence. Learning moves stable knowledge into the cheapest store that can still verify it.
+Before any learning runs, code mode on the open-source runtime already cuts model round trips compared with tool calling. On Submilli's 9 Nov 2026 AppWorld run (`submilli/submilli-appworld`), Claude Haiku 5.5 on Submilli was 29x cheaper, 2x faster (median 12.9 s against 27.0 s), and had 39% fewer failures than Claude Sonnet 5.5 calling the same tools over MCP. Submilli Agents builds the learning loop on top of that runtime.
 
-On the AppWorld benchmark, moving recurring agent work through this learning loop made runs **29x cheaper**, **2x faster**, and produced **39% fewer failures**.
+## How recurring work moves into Functions
 
-## Cost progression from dollars to cents to model-free runs
+A repeating workflow moves across three stages without leaving the agent's permission rules:
 
-As a recurring workflow stabilizes, its per-run cost moves along a `Dollars -> Cents -> $0 model cost (model-free run)` progression while keeping the same runtime permission boundary:
-
-| Stage | What executes | Typical model cost | What handles edge cases |
+| Stage | What runs | Agent's model | Edge cases |
 | --- | --- | --- | --- |
-| Exploration | The agent's model reads instructions, explores APIs, and writes a fresh program each run | Dollars | The agent's model |
-| Guided runs | Curated `Memory` notes, `Skill` playbooks, and `trial` `Function` drafts cut rediscovery and retries | Cents | The agent's model reviews `trial` results |
-| Active Function | An approved, `active` TypeScript `Function` handles bound trigger runs directly | `$0` model cost (model-free run) | Automatic fallback to the agent's model on error or `escalate(reason)` |
+| Exploration | The agent reads instructions, inspects APIs, and writes a fresh program | Writes the code | Handled by the agent's model |
+| Guided runs | `Memory` notes, `Skill` playbooks, and `trial` `Function` drafts | Uses notes and reviews `trial` output | Model checks each `trial` run |
+| Active Function | Approved `active` `Function` bound to a trigger | Skipped when the Function succeeds (separate model calls inside the code still carry their own cost) | Falls back to the agent's model on error or `escalate(reason)` |
 
-| Store | What it holds | How it is verified | Who consumes it |
-| --- | --- | --- | --- |
-| Memory (`kind: Memory`) | Facts about tools, team preferences, quirks, and prior outcomes | Checking against session transcripts | Agent programs at runtime, and the model via session prompt indexes |
-| Playbooks (`kind: Skill`, instructions) | Written guidance where judgment is still needed | Evidence links and human approval | The model |
-| Code (`kind: Function`) | Reviewed TypeScript programs stored as space resources | Execution in real sessions | The runtime, with or without the agent's model |
+## Memory, Skills, and Functions
 
-Prose in model instructions is the most expensive store, curated facts in Memory are cheaper, and compiled TypeScript Functions are the cheapest and most deterministic. When evidence later turns against a Function or note, the learning loop pulls that behavior back up for review.
-
-## From Memory to Skills to Functions
-
-Knowledge moves down three declarative primitives before a trigger stops calling the agent's model.
+Learners save facts in `Memory`, written guidance in `Skill` resources, and working TypeScript in `Function` resources. When later runs contradict an earlier note or Function, learners read those failures and can propose edits or retirements.
 
 ### Memory
 
-A `Memory` is a named, space-owned collection of Markdown notes backed by a server-managed Git repository and accessed through the built-in `@submilli/memory` Package mounted at `/memory/<name>`. Each Memory holds a learner-maintained `overview.md`, frontmatter-indexed notes (carrying `id`, `title`, `description`, `tags`, `sources` pointing to `{session, sequence}`, `status`, and `verified_at`), and an `inbox/` directory for candidate observations.
+A `Memory` is a space-owned folder of Markdown notes stored in a server-managed Git repository and mounted at `/memory/<name>` through the `@submilli/memory` Package. It holds a learner-maintained `overview.md`, frontmatter-indexed notes (`id`, `title`, `description`, `tags`, `sources` pointing to `{session, sequence}`, `status`, and `verified_at`), and an `inbox/` directory for candidate observations.
 
-Nothing creates a Memory implicitly. A space admin defines the `Memory` resource with its instructions and an optional single `curator` agent, and each agent declares the memories it uses under `spec.memories` with one of three access levels:
+A space admin creates each `Memory` explicitly with instructions and an optional single `curator` agent. Agents then opt in under `spec.memories`:
 
-- `read` lists, reads, and lexically searches committed notes (`memory.read`).
-- `remember` adds `new Memory(name).remember(text)` to drop candidate observations into `inbox/` (`memory.remember`).
-- `write` publishes notes, updates `overview.md`, and drains `inbox/` (`memory.manage`), admitted only for the Memory's named `curator`.
+- `read` lists, reads, and searches committed notes (`memory.read`).
+- `remember` exposes `new Memory(name).remember(text)` so a running program can leave candidate notes in `inbox/` (`memory.remember`).
+- `write` commits notes, updates `overview.md`, and drains `inbox/` (`memory.manage`), allowed only for the Memory's named `curator`.
 
-When a session opens, the node injects the committed overview and a compact `id: description` index from each readable Memory into the session prompt, with separate 4 KiB budgets for overview and index text. People can also browse, edit, and commit notes directly through the Console's **Memory** page. A learner verifies human notes like its own and never retires a human note without proposing the change.
+When a session opens, the node places the committed overview and a compact `id: description` index from each readable Memory into the session prompt, with separate 4 KiB budgets for overview and index text. Teammates can also browse, edit, and commit notes from the Console **Memory** page. Learners check human-authored notes the same way they check their own, and they never retire a human note without opening a Proposal.
 
 ### Skills
 
-A `Skill` holds reusable instructions and files that agents load while writing programs. Workspace admins can grant a GitHub `SkillRepository` to a space so teams import maintained Skills into their space, and space-level Researcher learners can propose shared Skills backed by session transcripts.
+A `Skill` packages reusable instructions and supporting files that agents read while writing code. Workspace admins can grant a GitHub `SkillRepository` to a space so teams import shared Skills, and space-level Researcher learners can propose Skills grounded in session transcripts.
 
 ### Functions
 
-A `Function` is a compiled TypeScript program stored as a space resource under `agents.submilli.ai/v1`. It declares a description, JSON schemas for `parameters` and `result`, source code (`export function run(params)`), and an `evidence` list naming the real sessions and transcript sequence entries it was lifted from.
+A `Function` is a TypeScript program stored as a space resource under `agents.submilli.ai/v1`. It defines a description, JSON schemas for `parameters` and `result`, source code (`export function run(params)`), and an `evidence` list referencing the real sessions and sequence numbers the code was lifted from.
 
-Agents list the Functions they use explicitly under `spec.functions` with no wildcards. Admission checks that the agent's own permission rules cover the Capabilities derived from the Function's source. Because a Function executes under the invoking agent's permissions, crystallizing code into a Function never widens authority. Model turns can call listed Functions directly through `call_function`, inspect them with `function_source`, or import them from `@functions`.
+Agents list the Functions they may call under `spec.functions` with no wildcards. Admission checks that the agent's permission rules cover the Capabilities derived from the Function's source. Because a Function always runs under the invoking agent's permissions, reusing code as a Function never widens access. During a model turn, the model can invoke listed Functions with `call_function`, read their source with `function_source`, or import them from `@functions`.
 
-### Model-free trigger runs with automatic model fallback
+### Functions in trigger runs and model fallback
 
-Only a `Trigger` (schedule, webhook, or API trigger) can bind a `Function` directly alongside `prompt`. Chat channels always start with the model because interpreting open-ended user messages is the model's job, though the model can still call the agent's Functions during a chat turn.
+Only a `Trigger` (schedule, webhook, or API trigger) binds a `Function` directly alongside `prompt`. Chat channels always start with the model because open-ended user messages need interpretation, though the model can still call the agent's Functions during a chat turn.
 
 ```yaml
 run:
@@ -75,81 +65,75 @@ run:
   function: billing-anomaly-scan
 ```
 
-When a bound trigger fires, the node opens a normal session and passes the trigger input directly to the Function. A schedule passes a zoned ISO timestamp string, a webhook passes a normalized `{ id, event_type, payload }` object, and an API trigger passes the caller's `api.inputs` object.
+When a bound trigger fires, the node opens a session and sends the trigger payload straight to the Function: a zoned ISO timestamp string for a schedule, a normalized `{ id, event_type, payload }` object for a webhook, or the caller's `api.inputs` object for an API trigger.
 
-When the Function is `active` and succeeds, the session completes with no call to the agent's model. Inside its code, the Function can still call `submilli:llm` against a smaller model allowed by the agent's rules for bounded judgment. If the Function throws an error, returns output that fails its result schema, receives invalid arguments, hits a denied Capability or execution budget, or calls `escalate(reason)`, the node hands the turn to the agent's model automatically. The model receives its regular instructions along with the Function's pinned source, the arguments, and the error, then finishes the run. That recovery run becomes evidence for the learner's next revision.
+If the Function is `active` and finishes cleanly, the run completes without calling the agent's model. Inside its own TypeScript code, the Function may still call `submilli:llm` when the agent's rules allow it, and those calls carry their own model costs. When the Function throws an error, returns output that fails its result schema, receives invalid arguments, hits a denied Capability or resource limit, or calls `escalate(reason)`, the node hands the turn to the agent's model. The model receives its regular instructions plus the Function's pinned source, arguments, and error so it can continue the run, and that fallback run becomes new evidence for the next learner pass.
 
 ## How Dreamers and Researchers observe sessions
 
-Learners are ordinary `Agent` resources with `spec.type: learner` and an immutable `spec.subject`. They run on standard triggers (created from shipped defaults on an agent's **Learning** tab or the space's **Learners** page, and editable afterwards), so a learner's own sessions and costs appear alongside the agents it studies.
+Learners are normal `Agent` definitions with `spec.type: learner` and a fixed `spec.subject`. They run on standard triggers (created from defaults under an agent's **Learning** tab or the space **Learners** page), so their own runs and spend appear right next to the agents they watch.
 
-Each learner uses the `@learning` library (`facts`, `sessions`, `transcript`, `statistics`, `propose`, and `list_proposals`) scoped to its subject. The node advances a cursor over new facts instead of tracking only closed sessions, so late outcomes such as human feedback arriving days later still reach the learner. Facts cover closed sessions with status and cost, Console and Slack emoji assessments, Function failures, fallbacks, Memory commits, and proposal denials. A failed learner pass does not advance the cursor, so no fact is skipped.
+Inside code, a learner calls `@learning` (`facts`, `sessions`, `transcript`, `statistics`, `propose`, and `list_proposals`). Rather than scanning only closed sessions, the node moves a cursor forward over new facts: completed runs with cost, Console or Slack emoji ratings, Function failures and fallbacks, Memory commits, and denied proposals. That way human feedback arriving days later still gets picked up. If a learner pass fails, the cursor stays where it was so the next run sees the same facts.
 
-Two learner subjects ship in v0.1.50.
+Two learner subjects ship in v0.1.50:
 
-- A Dreamer (`subject: { agent: <name> }`) studies one agent. It reads that agent's transcripts, state, assessments, and Function statistics, curates its Memory directly, and opens Proposals for new Functions, shorter instructions, additions to `spec.functions`, and trigger bindings. A Dreamer never creates agents and never writes Skills.
-- A Researcher (`subject: { space: true }`) studies all agents in a space against the space's goal (`SpaceProfile`). It curates space-wide Memory directly and opens Proposals for new agents, shared Skills, cross-agent Functions, promotions from agent scope to space scope, and retirements.
+- A Dreamer (`subject: { agent: <name> }`) follows one agent. It reads that agent's transcripts, state, assessments, and Function metrics, commits updates to its Memory, and proposes new Functions, shorter instructions, additions to `spec.functions`, and trigger bindings. A Dreamer does not create agents or write Skills.
+- A Researcher (`subject: { space: true }`) follows all agents in a space against the `SpaceProfile` goal. It curates space-wide Memory and proposes new agents, shared Skills, cross-agent Functions, promotions from one agent to the space, and retirements.
 
-Only Memory updates are committed directly by a learner. All changes to Functions, agents, triggers, and Skills go through Proposals.
+Learners write Memory updates directly and propose Function code, agent, trigger, and Skill changes for admin review. After an approved Function completes clean trial runs, a learner can activate that exact revision without another approval.
 
-## Reviewing Proposals and measuring savings in the Console
+## Reviewing Proposals and checking run costs in the Console
 
-A `Proposal` bundles related documents in dependency order, for example a new `Function`, the edit adding it to an `Agent`, and the `Trigger` update binding it. Nothing changes until a space admin approves it.
+A `Proposal` groups related YAML documents in dependency order, such as a new `Function`, the agent update referencing it, and the trigger binding. The documents in the Proposal are applied only after a space admin approves it.
 
 ### Before approval
 
-Open **Learners** in your space (or an agent's **Learning** tab) and select **Review** on a pending Proposal. The Console automatically checks whether any target resource revision moved on (marking stale proposals `Outdated` and withholding **Approve**) and runs a live dry run against current state.
+Open **Learners** in your space (or an agent's **Learning** tab) and pick **Review** on a pending Proposal. If any target resource changed after the Proposal was opened, the Console marks it `Outdated` and disables **Approve**. Otherwise it runs a dry run against current state.
 
-When a pending Proposal hands a trigger to a Function, the header band displays two figures under **What it can save**.
+When a Proposal binds a trigger to a Function, the header displays two estimates under **What it can save**. **Cost per run** puts the measured average of recent trigger runs beside an estimate for running the Function without the agent's model. **Saves about** multiplies that difference by trigger cadence; the estimate assumes the Function becomes `active` and finishes matching runs without fallback.
 
-- The **Cost per run** figure (`Measured` beside `estimate`) compares the measured average cost of recent trigger runs against an estimate of what the program itself spent without the orchestrating model.
-- The **Saves about** figure (`Estimate` per month) projects monthly savings from trigger cadence and cited runs. Real savings start once the Function becomes `active`.
-
-Under **Changes**, each folded row expands to show syntax-highlighted TypeScript for a new Function or a line-by-line **YAML diff** for an edited resource. At the foot of the page, **The learner's reasoning** shows the rationale alongside an **Open the learner session** link to the exact learner transcript. If you choose **Deny**, the Console asks for a written reason that the learner reads on its next pass.
+Open any row under **Changes** to read syntax-highlighted TypeScript for a new Function or a line-by-line **YAML diff** for an edited resource. At the bottom, **The learner's reasoning** explains why the learner proposed the change and links straight to the learner transcript (**Open the learner session**). Denying a Proposal prompts for a short written reason that the learner sees on its next run.
 
 ### Durable acceptance
 
-Selecting **Approve** starts a durable acceptance job that applies documents one by one in dependency order using conditional revision writes. While Packages compile or documents apply, the Proposal stays visible in the queue marked `Applying`. If a step is refused, the job parks on that step with the reason instead of failing silently, and restarts resume applying jobs from their last recorded step.
+Choosing **Approve** starts an acceptance job that applies each document in order using revision checks. While Packages compile or resources apply, the Proposal stays visible with status `Applying`. If a document is refused, the job pauses on that step with the error message rather than silently dropping it, and server restarts resume from the last recorded step.
 
 ### After approval
 
-Once the approved Function runs on real triggers, the Proposal page and the Function overview page replace projections with observed measurements.
-
-- On an accepted Proposal, the header switches to **Saved so far** (an estimate comparing runs finished without fallback against the pre-Function model average) and **Cost per run now** (`Measured`, or **Cost per run on trial** while still on trial).
-- On the Function overview page, **Saved so far** shows estimated savings and measured active and trial cost per run, **Use** tracks `Invocations`, `Failures`, and `Fallbacks`, and **Evidence** lists each source session and sequence number as a clickable row opening that transcript directly at `#seq-N`.
+Once the Function handles live triggers, the Proposal page and the Function overview page show measured run costs alongside estimated savings. On an accepted Proposal, **Saved so far** compares runs that finished without fallback against the pre-Function average, while **Cost per run now** (or **Cost per run on trial**) reports measured runs. On the Function overview page, **Use** counts `Invocations`, `Failures`, and `Fallbacks`, and **Evidence** links each source session and sequence number directly to `#seq-N` in that transcript.
 
 ## The `trial` and `active` lifecycle
 
-Functions do not jump straight to unattended execution.
+Newly proposed Functions start in `trial`.
 
-1. A newly proposed Function starts in `trial`. Any edit to a Function's source creates a new revision starting back in `trial` with its revision statistics reset to zero.
-2. While on `trial`, a bound trigger executes the Function first, then calls the agent's model to review the result and produce the final completion. Because the model checks an output instead of writing a program from scratch, trial verification stays grounded in real traffic.
-3. Once a revision accumulates a clean trial record (the shipped learner playbook requires at least 3 successful trial runs with no failures, fallbacks, or failed assessments), a learner can activate that exact revision (`activate({ function, revision })`). Activation is refused if the Function has changed since the revision read, and a learner never activates a `deprecated` Function. Space admins can also activate or deprecate a Function directly at any time.
-4. Once `active`, successful trigger runs finish with no call to the agent's model. Failures or `escalate(reason)` calls fall back to the agent's model automatically and increment `fallbacks`.
+1. Editing a Function's source creates a new revision in `trial` and zeros its revision counters.
+2. During `trial`, a bound trigger executes the Function first and hands its output to the agent's model to check and reply, testing the code against live inputs.
+3. After enough clean `trial` runs (the shipped learner playbook tells the learner to wait for at least 3 passing runs with no errors, fallbacks, or negative ratings), the learner can call `activate({ function, revision })` on that revision. Activation fails if the Function changed since it was read, and a learner never activates a `deprecated` Function. Space admins can activate or deprecate any revision directly at any time.
+4. Once `active`, matching trigger runs that succeed finish without calling the agent's model. Errors or `escalate(reason)` calls fall back to the agent's model and increment `fallbacks`.
 
 ## Reverting the latest learner run
 
-If a learner pass wrote noisy Memory notes or opened unhelpful Proposals, a space admin can undo it from **Recent runs** on the learner's Agent page by selecting **Revert run** (`POST /v1/sessions/{id}/revert-learner-run`).
+If a learner pass wrote unhelpful Memory notes or noisy Proposals, a space admin can undo it from **Recent runs** on the learner's Agent page with **Revert run** (`POST /v1/sessions/{id}/revert-learner-run`).
 
-The server allows an automatic revert only when four conditions hold:
+Automatic revert succeeds only when all four conditions hold:
 
-- The session is the learner's latest closed run and no learner run is open.
-- None of the run's Proposals have been approved.
-- The learner curates at most one Memory (learners that write to multiple memories are ineligible for automatic revert).
-- No conflicting Memory edits landed after that run, and the run's Memory changes can be attributed cleanly.
+- The session is the learner's most recent closed run and no learner run is active.
+- None of the run's Proposals were approved.
+- The learner curates at most one Memory.
+- No conflicting Memory edits landed after that run and the run's commits can be attributed cleanly.
 
-Reverting appends a reversal commit to the curated Memory (preserving both the original commit and its reversal in Git history), restores archived inbox candidates, deletes the learner session and its unapproved Proposals, and resets the learner's fact cursor to zero. Candidates submitted to other memories stay outside the revert.
+Reverting appends a reversal commit to the curated Memory (keeping both commits in Git history), puts archived inbox items back, deletes the learner session and its unapproved Proposals, and resets the fact cursor to zero. Candidate notes dropped into other memories stay outside the revert.
 
 ## What ships in v0.1.50 and what is planned
 
 | Capability | Shipped in v0.1.50 | Not shipped in v0.1.50 |
 | --- | --- | --- |
 | Memory | Git-backed `Memory` resources, `@submilli/memory`, 4 KiB prompt overview and index injection, Console Memory browser, and human-note protection | Semantic search or embeddings over Memory, per-end-user Memory keyed by chat identity (use KV or Volumes instead), and remote Git mirroring |
-| Functions and triggers | `Function` resources (`trial`, `active`, `deprecated`), `@functions`, `call_function`, model-free schedule, webhook, and API trigger runs, automatic model fallback, and `#seq-N` Evidence links | Shadow mode, canary rollouts, offline re-execution of past transcripts, and passing a summary of prior external effects to fallback turns |
+| Functions and triggers | `Function` resources (`trial`, `active`, `deprecated`), `@functions`, `call_function`, schedule, webhook, and API trigger runs that can finish without the agent's model, model fallback, and `#seq-N` Evidence links | Shadow mode, canary rollouts, offline re-execution of past transcripts, and passing a summary of prior external effects to fallback turns |
 | Learners and Proposals | Dreamer and Researcher `learner` agents, node-managed fact cursors, multi-document Proposals with durable acceptance, pre-approval and post-approval cost views, and latest-run revert | Per-space or per-learner spend budgets (per-run token limits still apply) and turn-level automatic model tiering (use `submilli:llm` inside code instead) |
 
 ## Next steps
 
 - Review how permissions, credentials, uploads, and approvals govern both agents and Functions in [Security, permissions, and approvals](/docs/agents/security/).
-- Connect a coding agent to inspect Functions, Memory, and transcripts from your IDE in [Connect Claude Code, Cursor, or Codex over Workspace MCP](/docs/agents/workspace-mcp/).
-- Run your first governed agent in the [Quickstart](/docs/agents/quickstart/).
+- Connect a coding agent to inspect Functions, Memory, and transcripts from your editor in [Connect Claude Code, Cursor, or Codex over Workspace MCP](/docs/agents/workspace-mcp/).
+- Run your first agent in the [Quickstart](/docs/agents/quickstart/).

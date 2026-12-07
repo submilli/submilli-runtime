@@ -59,7 +59,8 @@ assert.ok(docsHome.includes('Submilli Agents') && docsHome.includes('/docs/agent
 assert.ok(docsHome.includes('data-product-switch="agents"') && docsHome.includes('data-product-switch="runtime"'));
 
 const runtimeHome = await readFile(new URL('docs/runtime/index.html', directory), 'utf8');
-assert.ok(runtimeHome.includes('most complete and powerful open-source runtime for code-mode agents'));
+assert.ok(runtimeHome.includes('The open-source runtime for code-mode agents.'));
+assert.ok(!runtimeHome.includes('most complete and powerful'), 'Runtime home must not use promotional superlatives');
 assert.ok(!runtimeHome.includes('rel="prev"'), '/docs/runtime/ must not paginate back into Agents');
 
 const lastAgentsPage = await readFile(new URL('docs/agents/security/index.html', directory), 'utf8');
