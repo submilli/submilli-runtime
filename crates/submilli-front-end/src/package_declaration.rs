@@ -2497,9 +2497,10 @@ mod field_sig_tests {
         );
         assert!(!empty_class.has_private_names());
 
-        let getter_fn = mangle::package_symbol("@test/box", "Box#static#size#<get>");
-        let setter_fn = mangle::package_symbol("@test/box", "Box#static#size#<set>");
-        let private_fn = mangle::package_symbol("@test/box", "Box#static##secret#<get>");
+        let box_mangled = mangle::package_symbol("@test/box", "Box");
+        let getter_fn = mangle::extend(&mangle::static_member(&box_mangled, "size"), "<get>");
+        let setter_fn = mangle::extend(&mangle::static_member(&box_mangled, "size"), "<set>");
+        let private_fn = mangle::extend(&mangle::static_member(&box_mangled, "#secret"), "<get>");
         let meta_obj = Type::Object {
             fields: BTreeMap::from([(
                 "count".into(),

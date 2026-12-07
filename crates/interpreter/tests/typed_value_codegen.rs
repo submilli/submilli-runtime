@@ -9339,18 +9339,25 @@ fn remap_static_accessor_mangled(
     mangled: &submilli_engine::MangledName,
 ) -> Option<submilli_engine::MangledName> {
     let raw = mangled.as_str();
-    let (pkg, rest) = raw.split_once('#')?;
-    let (class, member) = rest.rsplit_once("#static#")?;
+    let (prefix, member) = raw.rsplit_once("#static#")?;
+    let class_mangled = if let Some(rest) = prefix.strip_prefix("mod:") {
+        let (pkg, rest) = rest.split_once('#')?;
+        let (module, class) = rest.split_once('#')?;
+        submilli_engine::mangle::package_module_symbol(pkg, module, class)
+    } else {
+        let (pkg, class) = prefix.split_once('#')?;
+        submilli_engine::mangle::package_symbol(pkg, class)
+    };
     if let Some(prop) = member.strip_prefix("sa_get_") {
-        return Some(submilli_engine::mangle::package_symbol(
-            pkg,
-            &format!("{class}#static#{prop}#<get>"),
+        return Some(submilli_engine::mangle::extend(
+            &submilli_engine::mangle::static_member(&class_mangled, prop),
+            "<get>",
         ));
     }
     if let Some(prop) = member.strip_prefix("sa_set_") {
-        return Some(submilli_engine::mangle::package_symbol(
-            pkg,
-            &format!("{class}#static#{prop}#<set>"),
+        return Some(submilli_engine::mangle::extend(
+            &submilli_engine::mangle::static_member(&class_mangled, prop),
+            "<set>",
         ));
     }
     None
@@ -9816,8 +9823,14 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
     // 2. `compile_capabilities` derives capability requirements from static getter + setter calls.
     let mut cap_dep = submilli_engine::PackageDeclaration::with_package("@test/cap-sa");
     let store_mangled = submilli_engine::mangle::package_symbol("@test/cap-sa", "Store");
-    let get_fn = submilli_engine::mangle::extend(&store_mangled, "static#current#<get>");
-    let set_fn = submilli_engine::mangle::extend(&store_mangled, "static#target#<set>");
+    let get_fn = submilli_engine::mangle::extend(
+        &submilli_engine::mangle::static_member(&store_mangled, "current"),
+        "<get>",
+    );
+    let set_fn = submilli_engine::mangle::extend(
+        &submilli_engine::mangle::static_member(&store_mangled, "target"),
+        "<set>",
+    );
     cap_dep.types.insert(
         "Store".into(),
         submilli_engine::TypeSymbol {
@@ -13434,4 +13447,278 @@ fn rewrite_call_signature(
             private_name: None,
         };
     }
+}
+
+/// SUB-2639: string export names containing `#` or `%23` (such as
+/// `export { f as "C#static#s" }` alongside `export class C { static s() {} }`,
+/// or `export { cl as "a#<closure>" }` alongside `export function a() {}`)
+/// must stay disjoint from class statics, closure caches, and each other across
+/// a package boundary.
+#[test]
+fn string_export_names_with_hash_do_not_collide_with_statics_or_closure_caches() {
+    const PKG: &str = "@t/hash-exports";
+    const RENAMES: [(&str, &str); 3] = [
+        ("placeholder_static", "C#static#s"),
+        ("placeholder_closure", "a#<closure>"),
+        ("placeholder_pct", "C%23static%23s"),
+    ];
+
+    struct HashExportFrontEnd;
+
+    impl submilli_engine::FrontEnd for HashExportFrontEnd {
+        fn parse_script(
+            &self,
+            source: String,
+            file: FileId,
+        ) -> Box<dyn submilli_engine::ParsedScript> {
+            submilli_engine::EngineFrontEnd.parse_script(source, file)
+        }
+
+        fn check_package(
+            &self,
+            request: &submilli_engine::PackageRequest<'_>,
+        ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+            let mut checked = submilli_engine::EngineFrontEnd.check_package(request)?;
+            for (placeholder, public_name) in RENAMES {
+                let old_mangled = submilli_engine::mangle::package_symbol(PKG, placeholder);
+                let new_mangled = submilli_engine::mangle::package_symbol(PKG, public_name);
+                for entry in &mut checked.typed_ast.exports {
+                    if entry.public_name == old_mangled {
+                        entry.public_name = new_mangled.clone();
+                    }
+                }
+                if let Some(mut sym) = checked.declaration.values.remove(placeholder) {
+                    sym.name = public_name.to_string();
+                    sym.mangled_name = new_mangled;
+                    checked
+                        .declaration
+                        .values
+                        .insert(public_name.to_string(), sym);
+                }
+            }
+            Ok(checked)
+        }
+    }
+
+    let package_source = r#"
+        export class C {
+            static s(): string {
+                return "1";
+            }
+        }
+
+        export function a(): string {
+            return "a";
+        }
+
+        export function placeholder_static(): string {
+            return "x";
+        }
+
+        export function placeholder_closure(): string {
+            return "cl";
+        }
+
+        export function placeholder_pct(): string {
+            return "pct";
+        }
+    "#;
+
+    let compile_pkg = |front_end: &dyn submilli_engine::FrontEnd| {
+        let modules = [submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source: package_source,
+        }];
+        let stdlib = submilli_engine::Stdlib::core().package_declarations();
+        let stdlib: Vec<_> = stdlib.iter().collect();
+        let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+        let package_modules = submilli_engine::compile::package_modules(&sources);
+        let runtime = submilli_engine::runtime_declarations();
+        let config = std::collections::BTreeMap::new();
+        submilli_engine::compile::compile_package_request(
+            front_end,
+            &submilli_engine::PackageRequest {
+                name: PKG,
+                root_module: &submilli_engine::ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib,
+                dependencies: &[],
+                transitive: &[],
+                config: Some(&config),
+                surface: submilli_engine::PackageSurface::Public,
+            },
+        )
+        .expect("compile hash-exports package")
+    };
+
+    let package = compile_pkg(&HashExportFrontEnd);
+    let placeholder_declaration = compile_pkg(&submilli_engine::EngineFrontEnd).declaration;
+
+    let consumer_source = r#"
+        import {
+            C,
+            a,
+            placeholder_static as g,
+            placeholder_closure as h,
+            placeholder_pct as p,
+        } from "@t/hash-exports";
+
+        function main(): string {
+            const fnA: () => string = a;
+            const fnH: () => string = h;
+            const distinct = (fnA as unknown) !== (fnH as unknown) && fnA === a && fnH === h;
+            return [C.s(), g(), fnA(), h(), fnH(), p(), String(distinct)].join(" ");
+        }
+    "#;
+
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib: Vec<_> = stdlib.iter().collect();
+            let dependencies = [&placeholder_declaration];
+            let mut request = submilli_engine::script_request(&stdlib);
+            request.dependencies = &dependencies;
+            let checked = submilli_engine::FrontEnd::parse_script(
+                &submilli_engine::EngineFrontEnd,
+                consumer_source.to_string(),
+                FileId(0),
+            )
+            .check(&request)
+            .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+
+            let mut ast = checked.typed_ast;
+            for id in ast.expr_ids().unwrap() {
+                match &mut ast.try_expr_mut(id).unwrap().kind {
+                    TypedExprKind::Call { mangled, .. }
+                    | TypedExprKind::FunctionRef { mangled, .. } => {
+                        for (placeholder, public_name) in RENAMES {
+                            if *mangled == submilli_engine::mangle::package_symbol(PKG, placeholder)
+                            {
+                                *mangled =
+                                    submilli_engine::mangle::package_symbol(PKG, public_name);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let all_deps: Vec<_> = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(std::iter::once(&package.declaration))
+                .collect();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                consumer_source,
+                "hash-exports.ts",
+                FileId(0),
+                &ast,
+                &all_deps,
+            )
+            .unwrap();
+
+            let cfg = RuntimeConfig::default();
+            let engine = cfg.engine().unwrap();
+            let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+            data.install_type_info(generated.type_info);
+            let mut store = cfg.store_async(&engine, data).unwrap();
+            let mut linker = wasmtime::Linker::new(&engine);
+            let package_module = wasmtime::Module::new(&engine, &package.wasm).unwrap();
+            pollster::block_on(async {
+                submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                submilli_engine::runtime::install_package_modules_async(
+                    &mut linker,
+                    &mut store,
+                    &[submilli_engine::runtime::LinkedPackageModule {
+                        module: &package_module,
+                        declaration: &package.declaration,
+                        type_info: &package.type_info,
+                    }],
+                )
+                .await
+                .unwrap();
+                let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let inst = submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                    .await
+                    .unwrap();
+                submilli_engine::dispatch_main_async(&mut store, &inst)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    assert_eq!(output, "1 x a cl cl pct true");
+}
+
+/// SUB-2639: dynamic member dispatch must escape `#`/`%` in member names and
+/// must not expose compiler-only `#`-prefixed `ObjectConstructor` helpers.
+#[test]
+fn dynamic_member_dispatch_cannot_forge_vtable_or_internal_prelude_helpers() {
+    let source = r##"
+        interface Forged {
+            "foo#toString"(): string;
+            "%23toJson"(value: unknown): string;
+            "#toJson"(value: unknown): string;
+        }
+
+        function forge(_v: unknown): Forged {
+            return {
+                "foo#toString": (): string => "dummy",
+                "%23toJson": (_value: unknown): string => "dummy",
+                "#toJson": (_value: unknown): string => "dummy",
+            };
+        }
+
+        function probe(name: string, run: () => string): string {
+            try {
+                return "ok:" + run();
+            } catch (error) {
+                return error instanceof TypeError ? name + ":TypeError" : name + ":other";
+            }
+        }
+
+        function main(): string {
+            const forgedObj = forge({});
+            const forgedCtor = forge(Object);
+            return [
+                probe("vtable", () => forgedObj["foo#toString"]()),
+                probe("pct", () => forgedCtor["%23toJson"]({ a: 1 })),
+                probe("hash", () => forgedCtor["#toJson"]({ a: 1 })),
+            ].join("|");
+        }
+    "##;
+
+    let output = run(source, |ast| {
+        let forge_mangled = submilli_engine::mangle::package_symbol("main", "forge");
+        let mut rewritten = 0usize;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr(id).unwrap();
+            let target_ty = expr.ty.clone();
+            if let TypedExprKind::Call { mangled, args, .. } = &expr.kind
+                && *mangled == forge_mangled
+            {
+                let value = args[0];
+                rewrite_unchecked_cast(ast, id, value, target_ty);
+                rewritten += 1;
+            }
+        }
+        assert_eq!(rewritten, 2);
+    });
+    assert_eq!(output, "vtable:TypeError|pct:TypeError|hash:TypeError");
 }

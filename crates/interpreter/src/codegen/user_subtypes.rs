@@ -369,7 +369,7 @@ pub(super) fn emit_grown_object_to_json(
     original_len: u32,
 ) -> Result<(), CompilerFailure> {
     let dynamic_serializer = symbols
-        .prelude_func_idx("ObjectConstructor##toJson")
+        .prelude_member_idx("ObjectConstructor", "#toJson")
         .ok_or_else(|| internal_failure("the dynamic object serializer is not imported"))?;
     function.instruction(&Instruction::LocalGet(0));
     function.instruction(&Instruction::RefCastNonNull(HeapType::Concrete(

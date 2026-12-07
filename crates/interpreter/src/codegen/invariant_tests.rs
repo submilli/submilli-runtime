@@ -193,7 +193,10 @@ fn structural_symbols(with_walk_guard: bool) -> SymbolTable {
     symbols.record_global(crate::mangle::prelude("object_vtable"), 1);
     symbols.record_func(crate::mangle::prelude("string_concat"), 0);
     symbols.record_func(crate::mangle::prelude("string_eq"), 1);
-    symbols.record_func(crate::mangle::prelude("ObjectConstructor##toJson"), 2);
+    symbols.record_func(
+        crate::mangle::extend(&crate::mangle::prelude("ObjectConstructor"), "#toJson"),
+        2,
+    );
     symbols.record_optional_field_name_type(99);
     symbols
 }
