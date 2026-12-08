@@ -3999,7 +3999,12 @@ function main(): string {
     fn main_body_call_targets(bytes: &[u8]) -> Vec<u32> {
         let main_idx = main_export_func_idx(bytes).expect("main exported");
         let body_idx = (main_idx - imported_func_count(bytes)) as usize;
+        let overflow_idx = imported_func_idx(bytes, "submilli:prelude#__throw_stack_overflow");
+        // Exclude the unconditional stack-guard prologue call.
         body_call_targets(bytes, body_idx)
+            .into_iter()
+            .filter(|&idx| idx != overflow_idx)
+            .collect()
     }
 
     fn main_export_func_idx(bytes: &[u8]) -> Option<u32> {
