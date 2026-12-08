@@ -341,6 +341,13 @@ impl SymbolTable {
         self.func_idx(&crate::mangle::prelude(symbol))
     }
 
+    pub fn prelude_member_idx(&self, interface: &str, member: &str) -> Option<u32> {
+        self.func_idx(&crate::mangle::extend(
+            &crate::mangle::prelude(interface),
+            member,
+        ))
+    }
+
     pub fn prelude_global_idx(&self, symbol: &str) -> Option<u32> {
         self.global_idx(&crate::mangle::prelude(symbol))
     }

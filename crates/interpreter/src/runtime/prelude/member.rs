@@ -17,6 +17,7 @@ pub(crate) fn functions(
     super::package_declaration()
         .values
         .values()
+        .filter(|symbol| is_public_prelude_member(symbol))
         .filter_map(|symbol| {
             let key = symbol.mangled_name.as_str();
             let wasmtime::Extern::Func(function) =
@@ -37,6 +38,7 @@ pub(crate) fn constants(
     super::package_declaration()
         .values
         .values()
+        .filter(|symbol| is_public_prelude_member(symbol))
         .filter_map(|symbol| {
             let key = symbol.mangled_name.as_str();
             let wasmtime::Extern::Global(global) =
@@ -47,6 +49,13 @@ pub(crate) fn constants(
             Some((key.to_owned(), global))
         })
         .collect()
+}
+
+/// `#`-prefixed prelude member names (such as `ObjectConstructor`'s `#toJson`
+/// and `#getField`) are compiler-internal helpers excluded from dynamic member
+/// dispatch.
+fn is_public_prelude_member(symbol: &crate::ValueSymbol) -> bool {
+    !crate::mangle::last_segment(&symbol.mangled_name).starts_with('#')
 }
 
 pub(super) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
@@ -128,7 +137,9 @@ async fn lookup(caller: &mut Caller<'_, StoreData>, params: &[Val]) -> wasmtime:
             } else {
                 name.as_str()
             };
-        format!("{interface}#{member_name}")
+        crate::mangle::extend_name(&interface, member_name)
+            .as_str()
+            .to_owned()
     };
     let key = Val::AnyRef(Some(
         host::write_submilli_string_struct(caller, &key)?.to_anyref(),
@@ -589,7 +600,9 @@ fn builtin_method_value(
         crate::runtime::fuel::COPY,
         interface.len().saturating_add(name.len()) as u64,
     )?;
-    let key = format!("{interface}#{name}");
+    let key = crate::mangle::extend_name(interface, name)
+        .as_str()
+        .to_owned();
     if let Some(global) = caller.data().builtin_method_values.get(&key).copied() {
         return Ok(global.get(&mut *caller));
     }
@@ -801,12 +814,12 @@ async fn read_builtin_property(
     let key_len = interface.len().saturating_add(name.len()).saturating_add(1) as u64;
     crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::COPY, key_len)?;
     crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::HASH, key_len)?;
-    let key = format!("{interface}#{name}");
+    let key = crate::mangle::extend_name(interface, name);
     if let Some(global) = caller
         .data()
         .host_abi
         .as_ref()
-        .and_then(|abi| abi.member_constants.get(&key))
+        .and_then(|abi| abi.member_constants.get(key.as_str()))
         .copied()
     {
         let value = global.get(&mut *caller);

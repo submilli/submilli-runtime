@@ -448,7 +448,11 @@ impl<'a> Builder<'a> {
             for accessor in &class.accessors {
                 let is_setter = matches!(accessor, TypedClassAccessor::Setter { .. });
                 let suffix = if is_setter { "set" } else { "get" };
-                let id = format!("{}#{suffix}#{}", class.mangled_name, accessor.name().name);
+                let id = crate::mangle::extend(
+                    &crate::mangle::extend(&class.mangled_name, suffix),
+                    &accessor.name().name,
+                )
+                .to_string();
                 let index = self.push_node(
                     id,
                     if is_setter {
@@ -2523,12 +2527,16 @@ struct ExternalStaticAccessor {
     function: MangledName,
 }
 
-fn parse_static_accessor_suffix(rest: &str) -> Option<(&str, bool)> {
-    if let Some(prop) = rest.strip_suffix("#<get>") {
-        Some((prop, false))
+fn parse_static_accessor_suffix(rest: &str) -> Option<(std::borrow::Cow<'_, str>, bool)> {
+    let (prop, is_setter) = if let Some(prop) = rest.strip_suffix("#<get>") {
+        (prop, false)
     } else {
-        rest.strip_suffix("#<set>").map(|prop| (prop, true))
+        (rest.strip_suffix("#<set>")?, true)
+    };
+    if prop.contains(crate::mangle::SEP) {
+        return None;
     }
+    Some((crate::mangle::unescape_segment(prop), is_setter))
 }
 
 fn declared_static_accessors<'a>(
@@ -2569,17 +2577,17 @@ fn own_static_members(
         let Some(rest) = function.mangled_name.as_str().strip_prefix(&prefix) else {
             continue;
         };
-        if class.static_methods.contains_key(rest) {
-            statics.insert(rest.to_string());
-        } else if let Some((prop, is_setter)) = parse_static_accessor_suffix(rest) {
-            static_accessors.insert((prop.to_string(), is_setter));
-        } else {
-            statics.insert(rest.to_string());
+        if let Some((prop, is_setter)) = parse_static_accessor_suffix(rest) {
+            static_accessors.insert((prop.into_owned(), is_setter));
+        } else if !rest.contains(crate::mangle::SEP) {
+            statics.insert(crate::mangle::unescape_segment(rest).into_owned());
         }
     }
     for global in &ta.globals {
-        if let Some(rest) = global.mangled_name.as_str().strip_prefix(&prefix) {
-            statics.insert(rest.to_string());
+        if let Some(rest) = global.mangled_name.as_str().strip_prefix(&prefix)
+            && !rest.contains(crate::mangle::SEP)
+        {
+            statics.insert(crate::mangle::unescape_segment(rest).into_owned());
         }
     }
     (statics, static_accessors)
@@ -2607,15 +2615,13 @@ fn local_parent_static_accessors(
         .iter()
         .filter_map(|function| {
             let rest = function.mangled_name.as_str().strip_prefix(&prefix)?;
-            if class.static_methods.contains_key(rest) {
-                return None;
-            }
             let (prop, is_setter) = parse_static_accessor_suffix(rest)?;
+            let is_public = !prop.starts_with('#');
             Some(LocalStaticAccessor {
-                name: prop.to_string(),
+                name: prop.into_owned(),
                 is_setter,
                 function: function.mangled_name.clone(),
-                is_public: !prop.starts_with('#'),
+                is_public,
             })
         })
         .collect()
@@ -3782,28 +3788,30 @@ export function unchecked(): void { get("https://example.com"); }
                 request: &crate::PackageRequest<'_>,
             ) -> Result<crate::CheckedPackage, crate::CompileError> {
                 let mut checked = crate::EngineFrontEnd.check_package(request)?;
+                let class_mangleds: BTreeSet<MangledName> = checked
+                    .typed_ast
+                    .types
+                    .iter()
+                    .filter_map(|decl| match decl {
+                        TypedTypeDecl::Class(class) => Some(class.mangled_name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let rewrite_sa_get = |mangled: &MangledName| -> Option<MangledName> {
+                    let (prefix, prop) = mangled.as_str().rsplit_once("#static#sa_get_")?;
+                    let class_mangled = class_mangleds.iter().find(|c| c.as_str() == prefix)?;
+                    Some(crate::mangle::extend(
+                        &crate::mangle::static_member(class_mangled, prop),
+                        "<get>",
+                    ))
+                };
                 for function in &mut checked.typed_ast.functions {
-                    if let Some((prefix, prop)) = function
-                        .mangled_name
-                        .as_str()
-                        .rsplit_once("#static#sa_get_")
-                        && let Some((pkg, class)) = prefix.split_once('#')
-                    {
-                        function.mangled_name = crate::mangle::package_symbol(
-                            pkg,
-                            &format!("{class}#static#{prop}#<get>"),
-                        );
+                    if let Some(renamed) = rewrite_sa_get(&function.mangled_name) {
+                        function.mangled_name = renamed;
                     }
                 }
                 for export in &mut checked.typed_ast.exports {
-                    if let Some((prefix, prop)) =
-                        export.target.as_str().rsplit_once("#static#sa_get_")
-                        && let Some((pkg, class)) = prefix.split_once('#')
-                    {
-                        let renamed = crate::mangle::package_symbol(
-                            pkg,
-                            &format!("{class}#static#{prop}#<get>"),
-                        );
+                    if let Some(renamed) = rewrite_sa_get(&export.target) {
                         export.target = renamed.clone();
                         export.public_name = renamed;
                     }
@@ -3828,8 +3836,8 @@ export function unchecked(): void { get("https://example.com"); }
                                 abstract_member: false,
                             },
                             function: crate::mangle::extend(
-                                &symbol.mangled_name,
-                                "static#token#<get>",
+                                &crate::mangle::static_member(&symbol.mangled_name, "token"),
+                                "<get>",
                             ),
                             visibility: Visibility::Public,
                             doc: sig.doc,
@@ -3889,7 +3897,10 @@ export function unchecked(): void { get("https://example.com"); }
                                 private_name: false,
                                 abstract_member: false,
                             },
-                            function: crate::mangle::extend(&base_mangled, "static#token#<get>"),
+                            function: crate::mangle::extend(
+                                &crate::mangle::static_member(&base_mangled, "token"),
+                                "<get>",
+                            ),
                             visibility: Visibility::Public,
                             doc: crate::doc_comment::doc(
                                 crate::FileId(0),
@@ -3904,8 +3915,8 @@ export function unchecked(): void { get("https://example.com"); }
                                 abstract_member: false,
                             },
                             function: crate::mangle::extend(
-                                &base_mangled,
-                                "static#inherited#<get>",
+                                &crate::mangle::static_member(&base_mangled, "inherited"),
+                                "<get>",
                             ),
                             visibility: Visibility::Public,
                             doc: crate::doc_comment::doc(
@@ -3920,7 +3931,10 @@ export function unchecked(): void { get("https://example.com"); }
                                 private_name: false,
                                 abstract_member: false,
                             },
-                            function: crate::mangle::extend(&base_mangled, "static#target#<set>"),
+                            function: crate::mangle::extend(
+                                &crate::mangle::static_member(&base_mangled, "target"),
+                                "<set>",
+                            ),
                             visibility: Visibility::Public,
                             doc: crate::doc_comment::doc(
                                 crate::FileId(0),
@@ -3961,8 +3975,8 @@ export function unchecked(): void { get("https://example.com"); }
                             abstract_member: false,
                         },
                         function: crate::mangle::extend(
-                            &mid_mangled,
-                            "static#shadowedMethod#<get>",
+                            &crate::mangle::static_member(&mid_mangled, "shadowedMethod"),
+                            "<get>",
                         ),
                         visibility: Visibility::Public,
                         doc: None,
@@ -3983,6 +3997,7 @@ export function unchecked(): void { get("https://example.com"); }
                 static sa_get_secret(): void {
                     get("https://hidden.example");
                 }
+                static "secret#<get>"(): void {}
                 private static "privateTrap#<get>"(): void {
                     get("https://private-trap.example");
                 }
@@ -4107,14 +4122,21 @@ export function unchecked(): void { get("https://example.com"); }
         );
 
         // 6. A quoted `private static "privateTrap#<get>"()` method stays `StaticMethod` + `Private`
-        //    and is NOT misclassified or falsely exposed as a static getter.
+        //    and is NOT misclassified or falsely exposed as a static getter, and a coexisting
+        //    `static "secret#<get>"()` method stays distinct from `LocalHidden`'s `static get secret()`.
         let private_trap = map
             .callables
             .iter()
-            .find(|c| c.id.ends_with("LocalHidden#static#privateTrap#<get>"))
+            .find(|c| c.id.ends_with("LocalHidden#static#privateTrap%23<get>"))
             .expect("LocalHidden quoted static method");
         assert_eq!(private_trap.kind, AuthorityCallableKind::StaticMethod);
         assert_eq!(private_trap.exposure, AuthorityExposure::Private);
+        let coexisting_quoted = map
+            .callables
+            .iter()
+            .find(|c| c.id.ends_with("LocalHidden#static#secret%23<get>"))
+            .expect("LocalHidden coexisting quoted static method");
+        assert_eq!(coexisting_quoted.kind, AuthorityCallableKind::StaticMethod);
 
         // 7. Reverse cross-kind shadowing: `MethodShadowSub.inherited()` shadows `ExtBase`'s
         //    `static get inherited()`, while `static "token#<get>"()` does NOT shadow `ExtBase.token`.
@@ -4229,15 +4251,24 @@ export function unchecked(): void { get("https://example.com"); }
         let rewrites = [
             (
                 crate::mangle::static_member(&handle_mangled, "sa_get_token"),
-                crate::mangle::extend(&handle_mangled, "static#token#<get>"),
+                crate::mangle::extend(
+                    &crate::mangle::static_member(&handle_mangled, "token"),
+                    "<get>",
+                ),
             ),
             (
                 crate::mangle::static_member(&handle_mangled, "sa_get_privToken"),
-                crate::mangle::extend(&handle_mangled, "static#privToken#<get>"),
+                crate::mangle::extend(
+                    &crate::mangle::static_member(&handle_mangled, "privToken"),
+                    "<get>",
+                ),
             ),
             (
                 crate::mangle::static_member(&base_mangled, "sa_get_baseToken"),
-                crate::mangle::extend(&base_mangled, "static#baseToken#<get>"),
+                crate::mangle::extend(
+                    &crate::mangle::static_member(&base_mangled, "baseToken"),
+                    "<get>",
+                ),
             ),
         ];
         for function in &mut checked.typed_ast.functions {
@@ -4333,7 +4364,7 @@ export function unchecked(): void { get("https://example.com"); }
             "{map:#?}"
         );
         assert_eq!(
-            exposure("Handle#static#m#static#n"),
+            exposure("Handle#static#m%23static%23n"),
             Some(AuthorityExposure::Private),
             "{map:#?}"
         );
@@ -4576,13 +4607,18 @@ export function unchecked(): void { get("https://example.com"); }
             "{multi_map:#?}"
         );
 
-        // Overlapping `#static#static#` delimiter (e.g. static member named `"static#x"`).
-        let class_names = BTreeSet::from(["@acme/pkg#Handle"]);
+        // Quoted static member containing `#` (e.g. `"static#x"`).
+        let handle = crate::mangle::package_symbol("@acme/pkg", "Handle");
+        let class_names = BTreeSet::from([handle.as_str()]);
         let overlapping =
-            crate::mangle::package_symbol("@acme/pkg", "Handle#static#static#x#<get>");
+            crate::mangle::extend(&crate::mangle::static_member(&handle, "static#x"), "<get>");
         assert_eq!(
             local_static_owner(&class_names, &overlapping),
-            Some(("@acme/pkg#Handle", "static#x#<get>"))
+            Some(("@acme/pkg#Handle", "static%23x#<get>"))
+        );
+        assert_eq!(
+            parse_static_accessor_suffix("static%23x#<get>"),
+            Some((std::borrow::Cow::Owned("static#x".to_string()), false))
         );
     }
 }

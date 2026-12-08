@@ -1356,7 +1356,11 @@ impl ClassPlan {
             // A subclass of a built-in class inherits the universal slots the
             // host implements: `Error`'s `toString` and `hash` (its `equals` is
             // identity), and all four of a host class's (`Map`, `RegExp`).
-            let error = prelude_ancestor(ctx.symbols, class.struct_type_idx, &["Error"]);
+            let error = prelude_ancestor(
+                ctx.symbols,
+                class.struct_type_idx,
+                &[PreludeClass::Root("Error")],
+            );
             let host = prelude_ancestor(ctx.symbols, class.struct_type_idx, &HOST_CLASSES);
             let inherited = error.as_ref().or(host.as_ref());
             let ancestor_slot = |ancestor: &MangledName, slot: u32, arity: u32, fn_type: u32| {
@@ -3093,25 +3097,53 @@ fn stub_body() -> Function {
 /// The built-in collection classes, whose checks validate their entries.
 pub(crate) const BUILTIN_COLLECTIONS: [&str; 2] = ["Map", "Set"];
 
+/// A prelude class identified structurally so namespaced entries (`Temporal.*`)
+/// compose with [`crate::mangle::extend`] instead of embedding `#` in one segment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PreludeClass {
+    Root(&'static str),
+    Member(&'static str, &'static str),
+}
+
+impl PreludeClass {
+    pub(crate) fn mangled(self) -> MangledName {
+        match self {
+            Self::Root(name) => crate::mangle::prelude(name),
+            Self::Member(parent, child) => {
+                crate::mangle::extend(&crate::mangle::prelude(parent), child)
+            }
+        }
+    }
+
+    pub(crate) fn class_ref(self) -> crate::Type {
+        match self {
+            Self::Root(name) => crate::Type::prelude_class(name, Vec::new()),
+            Self::Member(_, child) => {
+                crate::Type::class_ref(crate::Package::prelude(), child, self.mangled(), Vec::new())
+            }
+        }
+    }
+}
+
 /// The prelude classes the host implements (`runtime::host_class`). Their
 /// state is an internal slot, not data fields, so a script subclass inherits
 /// their universal slots rather than the structural ones, and their getters
 /// (`Map#size`, `RegExp#source`, `Temporal.PlainDate#year`), which nothing
 /// can shadow, are read through the vtable.
-pub(crate) const HOST_CLASSES: [&str; 13] = [
-    "Map",
-    "Set",
-    "RegExp",
-    "TextEncoder",
-    "TextDecoder",
-    "Temporal#Instant",
-    "Temporal#Duration",
-    "Temporal#ZonedDateTime",
-    "Temporal#PlainDate",
-    "Temporal#PlainTime",
-    "Temporal#PlainDateTime",
-    "Temporal#PlainYearMonth",
-    "Temporal#PlainMonthDay",
+pub(crate) const HOST_CLASSES: [PreludeClass; 13] = [
+    PreludeClass::Root("Map"),
+    PreludeClass::Root("Set"),
+    PreludeClass::Root("RegExp"),
+    PreludeClass::Root("TextEncoder"),
+    PreludeClass::Root("TextDecoder"),
+    PreludeClass::Member("Temporal", "Instant"),
+    PreludeClass::Member("Temporal", "Duration"),
+    PreludeClass::Member("Temporal", "ZonedDateTime"),
+    PreludeClass::Member("Temporal", "PlainDate"),
+    PreludeClass::Member("Temporal", "PlainTime"),
+    PreludeClass::Member("Temporal", "PlainDateTime"),
+    PreludeClass::Member("Temporal", "PlainYearMonth"),
+    PreludeClass::Member("Temporal", "PlainMonthDay"),
 ];
 
 /// The prelude class among `candidates` that the class with struct
@@ -3119,11 +3151,11 @@ pub(crate) const HOST_CLASSES: [&str; 13] = [
 pub(crate) fn prelude_ancestor(
     symbols: &SymbolTable,
     struct_idx: u32,
-    candidates: &[&str],
+    candidates: &[PreludeClass],
 ) -> Option<MangledName> {
     candidates
         .iter()
-        .map(|name| crate::mangle::prelude(name))
+        .map(|candidate| candidate.mangled())
         .find(|ancestor| {
             symbols
                 .class_struct_type_idx(ancestor)
@@ -3374,7 +3406,7 @@ fn emit_object_vtable_slot_body(
 /// and getters, so structural views and dynamically added fields use the same rules.
 fn emit_class_to_json_body(symbols: &SymbolTable) -> Result<Function, CompilerFailure> {
     let serializer = symbols
-        .prelude_func_idx("ObjectConstructor##toJson")
+        .prelude_member_idx("ObjectConstructor", "#toJson")
         .ok_or_else(|| internal_failure("the object serializer is not imported"))?;
     let mut f = Function::new([]);
     f.instruction(&Instruction::LocalGet(0));

@@ -35,11 +35,11 @@ fn seed_dependencies(dependencies: &[&crate::PackageDeclaration], flow: &mut Flo
         }
         for (name, signature) in &dependency.runtime_functions {
             if signature.ret == Type::Unknown {
-                let name = name.as_str().rsplit('#').next().unwrap_or_default();
+                let name = crate::mangle::last_segment(name);
                 if let Some(field) = name.strip_prefix("get ") {
                     flow.widened.insert(Place::Field(field.to_owned()));
                 } else {
-                    flow.widened.insert(Place::Method(name.to_owned()));
+                    flow.widened.insert(Place::Method(name.into_owned()));
                 }
             }
         }

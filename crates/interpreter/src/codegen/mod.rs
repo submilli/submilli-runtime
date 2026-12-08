@@ -2876,13 +2876,12 @@ pub(crate) mod tests {
             .chain(internal_defs.iter())
             .cloned()
             .collect();
+        let get_field =
+            crate::mangle::extend(&crate::mangle::prelude("ObjectConstructor"), "#getField");
         for declaration in &mut dependencies {
-            declaration.values.retain(|_, value| {
-                !value
-                    .mangled_name
-                    .as_str()
-                    .ends_with("ObjectConstructor##getField")
-            });
+            declaration
+                .values
+                .retain(|_, value| value.mangled_name != get_field);
         }
         let refs: Vec<_> = dependencies.iter().collect();
         let error = codegen_with_type_info(source, "record.ts", crate::FileId(0), &ta, &refs)
