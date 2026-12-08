@@ -13722,3 +13722,288 @@ fn dynamic_member_dispatch_cannot_forge_vtable_or_internal_prelude_helpers() {
     });
     assert_eq!(output, "vtable:TypeError|pct:TypeError|hash:TypeError");
 }
+
+#[test]
+fn field_read_off_bare_alias_reference_host_call_loads_and_runs() {
+    // SUB-2634: a host function's result typed by a bare `Type::AliasRef`
+    // (such as `submilli:human#Answer`, an alias of `ChoiceAnswer | TextAnswer`)
+    // lowers to `(ref null $Object)`. Field reads, optional chains, writes,
+    // postfix updates, and interface properties directly off that call must
+    // cast/dispatch cleanly without Wasm validation errors.
+    let source = r#"
+import { ask } from "submilli:human";
+import { URL, parse } from "submilli:url";
+
+interface ChoiceLike { kind: "choice"; answer: string; answeredBy: string }
+interface TextLike { kind: "text"; answer: string; answeredBy: string }
+type LocalAnswer = ChoiceLike | TextLike;
+type BoxAlias = { n: number };
+type TextAlias = string;
+interface Greeter {
+    greet(name: string): string;
+}
+type BytesAlias = Uint8Array;
+type PairAlias = [number, string];
+type GreeterAlias = Greeter;
+type UrlAlias = URL;
+type MatchAlias = RegExpExecArray;
+
+function makeAnswer(a: string): LocalAnswer {
+    return { kind: "text", answer: a, answeredBy: "bob" };
+}
+function makeMaybeAnswer(a: string): LocalAnswer | null {
+    return makeAnswer(a);
+}
+function makeBox(n: number): BoxAlias {
+    return { n };
+}
+function makeText(): TextAlias {
+    return "  hi  ";
+}
+function makeMaybeText(): TextAlias | null {
+    return makeText();
+}
+function makeBytes(): BytesAlias {
+    return new Uint8Array(3);
+}
+function makePair(): PairAlias {
+    return [7, "pair"];
+}
+function makeGreeter(): GreeterAlias {
+    return { greet: (name: string) => `hi ${name}` };
+}
+function makeMaybeGreeter(): GreeterAlias | null {
+    return makeGreeter();
+}
+function makeUrl(): UrlAlias {
+    return parse("https://example.com/path");
+}
+function makeMaybeUrl(): UrlAlias | null {
+    return makeUrl();
+}
+function makeMatch(): MatchAlias {
+    return /b/.exec("abc")!;
+}
+
+function main(): string {
+    let askResult = "";
+    try {
+        askResult = ask({ text: "q?", answer: "text" }).answer;
+    } catch (e) {
+        askResult = "c";
+    }
+    let askBy = "";
+    try {
+        askBy = ask({ text: "q?", answer: "text" }).answeredBy;
+    } catch (e) {
+        askBy = "b";
+    }
+    const localAns = makeAnswer("ok").answer;
+    const localOpt = makeMaybeAnswer("opt")?.answer ?? "bad";
+    const box = makeBox(10);
+    box.n = 20;
+    const prev = box.n++;
+    const textLen = makeText().length;
+    const optTextLen = makeMaybeText()?.length ?? -1;
+    const optTrim = makeMaybeText()?.trim() ?? "";
+    const bytesLen = makeBytes().length;
+    const pairLen = makePair().length;
+    const pairSliceLen = makePair().slice(0).length;
+    const greetVal = makeGreeter().greet("a");
+    const optGreetVal = makeMaybeGreeter()?.greet("b") ?? "";
+    const host = makeUrl().host;
+    const optHost = makeMaybeUrl()?.host ?? "";
+    const matchSliceLen = makeMatch().slice(0).length;
+    const matchIdx = makeMatch().index;
+    return `${askResult}|${askBy}|${localAns}|${localOpt}|${prev}|${box.n}|${textLen}|${optTextLen}|${optTrim}|${bytesLen}|${pairLen}|${pairSliceLen}|${greetVal}|${optGreetVal}|${host}|${optHost}|${matchSliceLen}|${matchIdx}`;
+}
+"#;
+    let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (mut ast, diagnostics) =
+                submilli_engine::compile::typecheck_to_typed_ast(source, FileId(0));
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            let answer_ref = Type::AliasRef {
+                package: submilli_engine::Package("submilli:human".into()),
+                name: "Answer".into(),
+                mangled: submilli_engine::mangle::package_symbol("submilli:human", "Answer"),
+                args: Vec::new(),
+            };
+            let local_answer_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "LocalAnswer".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "LocalAnswer"),
+                args: Vec::new(),
+            };
+            let box_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "BoxAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "BoxAlias"),
+                args: Vec::new(),
+            };
+            let text_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "TextAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "TextAlias"),
+                args: Vec::new(),
+            };
+            let bytes_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "BytesAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "BytesAlias"),
+                args: Vec::new(),
+            };
+            let pair_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "PairAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "PairAlias"),
+                args: Vec::new(),
+            };
+            let greeter_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "GreeterAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "GreeterAlias"),
+                args: Vec::new(),
+            };
+            let url_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "UrlAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "UrlAlias"),
+                args: Vec::new(),
+            };
+            let match_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "MatchAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "MatchAlias"),
+                args: Vec::new(),
+            };
+            let mut rewritten = 0usize;
+            let ids: Vec<_> = ast.expr_ids().unwrap().collect();
+            for id in ids {
+                let expr = ast.try_expr_mut(id).unwrap();
+                match &expr.kind {
+                    TypedExprKind::Call { mangled, .. } => {
+                        let bare = match mangled.as_str() {
+                            "submilli:human#ask" => answer_ref.clone(),
+                            "main#makeAnswer" => local_answer_ref.clone(),
+                            "main#makeMaybeAnswer" => {
+                                Type::Union(vec![local_answer_ref.clone(), Type::Null])
+                            }
+                            "main#makeBox" => box_ref.clone(),
+                            "main#makeText" => text_ref.clone(),
+                            "main#makeMaybeText" => Type::Union(vec![text_ref.clone(), Type::Null]),
+                            "main#makeBytes" => bytes_ref.clone(),
+                            "main#makePair" => pair_ref.clone(),
+                            "main#makeGreeter" => greeter_ref.clone(),
+                            "main#makeMaybeGreeter" => {
+                                Type::Union(vec![greeter_ref.clone(), Type::Null])
+                            }
+                            "main#makeUrl" => url_ref.clone(),
+                            "main#makeMaybeUrl" => Type::Union(vec![url_ref.clone(), Type::Null]),
+                            "main#makeMatch" => match_ref.clone(),
+                            _ => continue,
+                        };
+                        expr.ty = bare;
+                        rewritten += 1;
+                    }
+                    TypedExprKind::LocalRef { ident, .. } if ident.name == "box" => {
+                        expr.ty = box_ref.clone();
+                        rewritten += 1;
+                    }
+                    _ => {}
+                }
+            }
+            let stmt_ids: Vec<_> = ast.stmt_ids().unwrap().collect();
+            for id in stmt_ids {
+                if let TypedStmtKind::Const { name, ty, .. } =
+                    &mut ast.try_stmt_mut(id).unwrap().kind
+                    && name.name == "box"
+                {
+                    *ty = box_ref.clone();
+                }
+            }
+            assert!(
+                rewritten >= 8,
+                "expected expressions to rewrite, got {rewritten}"
+            );
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let dependencies = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(stdlib.iter())
+                .collect::<Vec<_>>();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                source,
+                "typed-values.ts",
+                FileId(0),
+                &ast,
+                &dependencies,
+            )
+            .unwrap();
+            let compiled = submilli_engine::CompiledScript {
+                wasm: generated.wasm,
+                type_info: generated.type_info,
+                warnings: vec![],
+                timings: Default::default(),
+            };
+            pollster::block_on(RuntimeConfig::default().run_compiled(&compiled))
+                .expect("valid typed program loads and runs")
+                .value
+                .expect("main returns a value")
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        output,
+        "c|b|ok|opt|20|21|6|6|hi|3|2|2|hi a|hi b|example.com|example.com|1|1"
+    );
+}
+
+#[test]
+fn checked_cast_of_regex_match_to_interface_without_groups_loads_and_runs() {
+    // SUB-2466: an interface narrowing test carrying `RegExpMatch` without a
+    // `groups` member (and with no index signature anywhere in the program)
+    // must validate the match's own fields and import record helpers.
+    let source = r#"
+interface Hit { index: number; input: string }
+interface HasIndex { index: number; length: number }
+
+function main(): string {
+    const u: unknown = /b/.exec("abc");
+    const h = u as Hit;
+    const hi = u as HasIndex;
+    return `${h.index + h.input.length}|${hi.index + hi.length}`;
+}
+"#;
+    let output = run(source, |ast| {
+        let mut saw_regexp_match = 0usize;
+        for test in ast.runtime_type_tests.values_mut() {
+            if let submilli_engine::FieldNarrowingTest::Interface(iface) = test
+                && !iface.members.contains_key("groups")
+                && iface.members.contains_key("index")
+            {
+                assert!(
+                    iface
+                        .non_shape_carriers
+                        .contains(&submilli_engine::InterfaceCarrier::RegExpMatch),
+                    "expected RegExpMatch carrier for interface with index; members={:?}, carriers={:?}",
+                    iface.members.keys().collect::<Vec<_>>(),
+                    iface.non_shape_carriers,
+                );
+                saw_regexp_match += 1;
+            }
+        }
+        assert!(
+            saw_regexp_match >= 2,
+            "expected Hit and HasIndex to carry RegExpMatch"
+        );
+    });
+    assert_eq!(output, "4|2");
+}

@@ -2844,10 +2844,13 @@ pub(crate) fn field_write_needs_dynamic_receiver(ty: &Type) -> bool {
 pub(crate) fn may_hold_builtin_value(receiver_ty: &Type) -> bool {
     match receiver_ty.lowered() {
         // A hybrid (`F & { label: string }`) is a callable object shape,
-        // erased to `$Object`.
-        Type::Object { .. } | Type::InterfaceRef { .. } | Type::Unknown | Type::Intersection(_) => {
-            true
-        }
+        // erased to `$Object`. A bare `AliasRef` likewise lowers to
+        // `(ref null $Object)` and may resolve to an object, union, or built-in.
+        Type::Object { .. }
+        | Type::InterfaceRef { .. }
+        | Type::AliasRef { .. }
+        | Type::Unknown
+        | Type::Intersection(_) => true,
         Type::Union(_) => true,
         _ => false,
     }

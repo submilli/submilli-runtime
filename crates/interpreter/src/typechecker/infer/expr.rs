@@ -556,6 +556,18 @@ pub(super) fn spread_element_type(peeled_source: &Type) -> Option<Type> {
     }
 }
 
+/// Whether `ty` carries `Type::Error` anywhere in its structure.
+pub(super) fn type_contains_error(ty: &Type) -> bool {
+    let mut stack = vec![ty];
+    while let Some(current) = stack.pop() {
+        if matches!(current, Type::Error) {
+            return true;
+        }
+        crate::type_size::for_each_child(current, |child| stack.push(child));
+    }
+    false
+}
+
 /// Does `ty` carry an unresolved `TypeVar` anywhere in its structure? Used to spot
 /// a generic receiver (e.g. `new Map()` with no resolvable element types) whose
 /// parameters must be pinned by the enclosing call — from its arguments or its
@@ -4676,6 +4688,7 @@ impl Inferer<'_> {
         check: Type,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        self.record_runtime_type_test(&check)?;
         let value = self
             .typed_ast
             .try_push_expr(TypedExpr {
@@ -4735,8 +4748,10 @@ impl Inferer<'_> {
             }
         };
         // Every expression records a runtime test for its type when it is
-        // pushed; this argument has no expression, so record it here.
+        // pushed; this argument has no expression, so record both the declared
+        // type and its reduced cast-check shape here.
         self.record_runtime_type_test(ty)?;
+        self.record_runtime_type_test(&check)?;
         self.typed_ast.finalizer_argument = Some(crate::FinalizerArgumentCheck {
             target: ty.clone(),
             check,
@@ -4783,6 +4798,7 @@ impl Inferer<'_> {
             match check {
                 Ok(check) => {
                     self.record_runtime_type_test(&param.ty)?;
+                    self.record_runtime_type_test(&check)?;
                     arguments.push(crate::FunctionArgumentCheck::Checked(Box::new(
                         crate::FinalizerArgumentCheck {
                             target: param.ty.clone(),
@@ -10994,11 +11010,19 @@ impl Inferer<'_> {
                 crate::ObjectLiteralMember::Spread { value, .. }
                 | crate::ObjectLiteralMember::Computed { value, .. } => (*value, None),
             };
-            let signature = match self.ast.try_expr(value).map_err(super::arena_failure)?.kind {
-                ExprKind::FunctionExpression { function, .. } => {
-                    Some(self.function_expression_signature(function, None)?)
+            let signature = match &self.ast.try_expr(value).map_err(super::arena_failure)?.kind {
+                ExprKind::FunctionExpression { name, function, .. } => {
+                    let self_name = name.clone();
+                    let function = *function;
+                    Some(
+                        self.function_expression_signature(function, self_name.as_ref(), None)?
+                            .callable,
+                    )
                 }
-                ExprKind::Arrow { .. } => Some(self.function_expression_signature(value, None)?),
+                ExprKind::Arrow { .. } => Some(
+                    self.function_expression_signature(value, None, None)?
+                        .callable,
+                ),
                 _ => None,
             };
             if let Some(ty) = signature {
@@ -11232,31 +11256,57 @@ impl Inferer<'_> {
         expected: Option<&Type>,
         keeps_returned_literals: bool,
     ) -> Result<(ExprId, Type), CompilerFailure> {
-        let signature = self.function_expression_signature(function, expected)?;
-        self.scopes.push();
-        if let Some(name) = &name {
-            self.scopes
-                .insert(name.name.clone(), signature, true, name.span);
+        if !matches!(
+            self.ast
+                .try_expr(function)
+                .map_err(super::arena_failure)?
+                .kind,
+            ExprKind::Arrow { .. }
+        ) {
+            return Err(super::inference_failure(
+                "function expression wraps its function body",
+            ));
         }
         let previous_hint = self.object_this_hint.take();
         // With neither a `this` annotation nor an object literal to bind it,
         // `this` has no receiver to name, so a use is rejected as it is
         // outside a class (tsc: implicitly `any`).
-        let receiver = this_type
+        let receiver = match this_type
             .as_ref()
             .map(|ty| self.resolve_type(ty))
-            .transpose()?
-            .or_else(|| previous_hint.clone());
+            .transpose()
+        {
+            Ok(explicit) => explicit.or_else(|| previous_hint.clone()),
+            Err(failure) => {
+                self.object_this_hint = previous_hint;
+                return Err(failure);
+            }
+        };
         let previous_this = std::mem::replace(&mut self.function_this, receiver.clone());
         let previous_class = self.current_class.take();
         let previous_static = self.current_static.take();
-        self.next_function_keeps_returned_literals = keeps_returned_literals;
-        let (id, ty) = self.infer_expr(function, expected)?;
+        self.scopes.push();
+        let previous_pre_inferred = self.pre_inferred_default_params.take();
+        let result = (|| -> Result<(ExprId, Type), CompilerFailure> {
+            if let Some(name) = &name {
+                let signature =
+                    self.function_expression_signature(function, Some(name), expected)?;
+                self.scopes
+                    .insert(name.name.clone(), signature.callable, true, name.span);
+                if let Some(defaults) = signature.body_param_defaults {
+                    self.pre_inferred_default_params = Some(defaults);
+                }
+            }
+            self.next_function_keeps_returned_literals = keeps_returned_literals;
+            self.infer_expr(function, expected)
+        })();
+        self.pre_inferred_default_params = previous_pre_inferred;
+        self.scopes.pop();
         self.function_this = previous_this;
         self.object_this_hint = previous_hint;
         self.current_class = previous_class;
         self.current_static = previous_static;
-        self.scopes.pop();
+        let (id, ty) = result?;
         self.typed_ast
             .closure_this
             .insert(id, receiver.unwrap_or(Type::Unknown));
@@ -11269,76 +11319,321 @@ impl Inferer<'_> {
     fn function_expression_signature(
         &mut self,
         function: ExprId,
+        self_name: Option<&Ident>,
         expected: Option<&Type>,
-    ) -> Result<Type, CompilerFailure> {
+    ) -> Result<FunctionExpressionSignature, CompilerFailure> {
+        let arrow_node = self.ast.try_expr(function).map_err(super::arena_failure)?;
+        let arrow_span = arrow_node.span;
         let ExprKind::Arrow {
             generics,
             params,
             return_type,
             type_predicate,
             ..
-        } = self
-            .ast
-            .try_expr(function)
-            .map_err(super::arena_failure)?
-            .kind
-            .clone()
+        } = arrow_node.kind.clone()
         else {
             return Err(super::inference_failure(
                 "function expression wraps its function body",
             ));
         };
+        let immediately_invoked = self.immediately_invoked == Some(arrow_span);
+        let invoked_types: Vec<Option<Type>> = self
+            .invoked_parameter_types
+            .as_ref()
+            .filter(|(span, _)| *span == arrow_span)
+            .map_or_else(Vec::new, |(_, types)| types.clone());
+        let cast_hint = expected.is_none().then(|| {
+            self.cast_operand
+                .as_ref()
+                .filter(|(span, _)| *span == arrow_span)
+                .map(|(_, ty)| ty.clone())
+        });
+        let cast_hint = cast_hint.flatten();
+        let signature_expected = expected.or(cast_hint.as_ref());
         // A generic function expression's annotations name its own type
-        // parameters, which its signature binds.
-        let own = self.push_function_type_generics(&generics)?;
-        let declared = self.declared_function_type(
+        // parameters. Bind them as rigid `GenericParam`s with their constraints
+        // (mirroring `infer_generic_arrow`) so constrained defaults and
+        // same-named generic helper calls probe identically to the body, then
+        // erase those `GenericParam`s back to `TypeVar`s after popping.
+        let own = self.push_rigid_function_generics(&generics)?;
+        let effective_expected = if own.is_some() {
+            None
+        } else {
+            signature_expected
+        };
+        let ran_outside_trial = !self.prebinding_parameter_types;
+        let declared = self.declared_function_signature(
             &params,
             return_type.as_ref(),
             type_predicate.as_ref(),
-            if own.is_some() { None } else { expected },
+            effective_expected,
+            &invoked_types,
+            super::param_defaults::TrialMode::ClosureDefault {
+                span: arrow_span,
+                immediately_invoked,
+            },
+            false,
+            |this| {
+                if let Some(self_name) = self_name {
+                    let placeholder = this.function_expression_placeholder_type(
+                        &params,
+                        return_type.as_ref(),
+                        type_predicate.as_ref(),
+                        effective_expected,
+                        &invoked_types,
+                    )?;
+                    let placeholder = match &own {
+                        Some(own) => {
+                            let erased = super::generic::erase_listed_generic_params(
+                                &placeholder,
+                                &own.own_ids,
+                            );
+                            this.with_function_generics(erased, &own.parameters)
+                        }
+                        None => placeholder,
+                    };
+                    this.scopes
+                        .insert(self_name.name.clone(), placeholder, true, self_name.span);
+                }
+                Ok(())
+            },
         );
         if own.is_some() {
             self.pop_body_generics();
         }
         let declared = declared?;
-        Ok(match own {
-            Some(own) => self.with_function_generics(declared, &own),
-            None => declared,
+        let body_param_defaults = if self_name.is_some()
+            && ran_outside_trial
+            && params.iter().any(|p| p.ty.is_none() && p.default.is_some())
+            && let Type::Function {
+                params: body_params,
+                ..
+            } = &declared.body_expected
+        {
+            let entries = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    (p.ty.is_none() && p.default.is_some()).then(|| {
+                        let raw = body_params.get(i).cloned().unwrap_or(Type::Error);
+                        let ty = match &own {
+                            Some(own) => {
+                                super::generic::erase_listed_generic_params(&raw, &own.own_ids)
+                            }
+                            None => raw,
+                        };
+                        PreInferredDefaultParam {
+                            ty,
+                            skip_relower: declared
+                                .inferred_from_default
+                                .get(i)
+                                .copied()
+                                .unwrap_or(false),
+                        }
+                    })
+                })
+                .collect();
+            Some(PreInferredDefaultParams {
+                span: arrow_span,
+                generic_names: own
+                    .as_ref()
+                    .map_or_else(Vec::new, |own| own.parameters.names.clone()),
+                entries,
+            })
+        } else {
+            None
+        };
+        let callable = match own {
+            Some(own) => {
+                let erased =
+                    super::generic::erase_listed_generic_params(&declared.callable, &own.own_ids);
+                self.with_function_generics(erased, &own.parameters)
+            }
+            None => declared.callable,
+        };
+        Ok(FunctionExpressionSignature {
+            callable,
+            body_param_defaults,
         })
     }
 
-    /// The type a function's own declaration gives it: its annotated parameter
-    /// and return types, with any it leaves out taken from `expected`.
-    pub(super) fn declared_function_type(
+    /// Lightweight placeholder signature for a named function expression's own
+    /// `self` binding inside its parameter-default trial (explicit annotations
+    /// and contextual/invoked hints kept; unannotated parameters default to
+    /// `unknown`).
+    fn function_expression_placeholder_type(
         &mut self,
         params: &[ParamDecl],
         return_type: Option<&TypeAnnotation>,
         type_predicate: Option<&crate::TypePredicateAnnotation>,
         expected: Option<&Type>,
+        invoked_types: &[Option<Type>],
     ) -> Result<Type, CompilerFailure> {
         let has_rest = params.last().is_some_and(|param| param.rest);
         let hint = self.contextual_function_hint(expected, params.len(), has_rest);
-        let param_types: Vec<Type> = params
+        let mut param_types = Vec::with_capacity(params.len());
+        for (index, param) in params.iter().enumerate() {
+            let base = if let Some(ty) = param.ty.as_ref() {
+                self.resolve_type(ty)?
+            } else if let Some(hint_ty) = hint.as_ref().and_then(|h| h.params.get(index)) {
+                hint_ty.clone()
+            } else if let Some(Some(invoked_ty)) = invoked_types.get(index) {
+                invoked_ty.clone()
+            } else {
+                Type::Unknown
+            };
+            let is_optional = param.is_omittable()
+                || (param.ty.is_none()
+                    && !param.rest
+                    && hint.as_ref().is_some_and(|h| h.is_param_optional(index)));
+            param_types.push(crate::ObjectField::widen_optional(is_optional, base));
+        }
+        let predicate = type_predicate
+            .map(|predicate| {
+                let signature_params = params
+                    .iter()
+                    .zip(&param_types)
+                    .map(|(param, ty)| crate::Param::new(param.name.name.clone(), ty.clone()))
+                    .collect::<Vec<_>>();
+                self.resolve_type_predicate(predicate, &signature_params)
+            })
+            .transpose()?
+            .flatten();
+        let ret = return_type
+            .map(|ty| self.resolve_type(ty))
+            .transpose()?
+            .or_else(|| hint.as_ref().map(|h| h.ret.clone()))
+            .unwrap_or(Type::Unknown);
+        let optional = params
+            .iter()
+            .enumerate()
+            .rev()
+            .skip_while(|(_, p)| p.rest)
+            .take_while(|(index, p)| {
+                p.is_omittable()
+                    || (p.ty.is_none()
+                        && hint.as_ref().is_some_and(|h| h.is_param_optional(*index)))
+            })
+            .count();
+        Ok(Type::Function {
+            generics: Default::default(),
+            params: param_types,
+            ret: Box::new(type_predicate.map_or(ret, |pred| pred.kind().return_type())),
+            predicate: predicate.map(Box::new),
+            has_rest,
+            optional,
+        })
+    }
+
+    /// The type a function's own declaration gives it: its annotated parameter
+    /// and return types, with any it leaves out taken from `expected` or from
+    /// a parameter's default initializer.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn declared_function_signature(
+        &mut self,
+        params: &[ParamDecl],
+        return_type: Option<&TypeAnnotation>,
+        type_predicate: Option<&crate::TypePredicateAnnotation>,
+        expected: Option<&Type>,
+        invoked_types: &[Option<Type>],
+        trial_mode: super::param_defaults::TrialMode,
+        allow_nested_trial: bool,
+        seed_trial: impl FnOnce(&mut Self) -> Result<(), CompilerFailure>,
+    ) -> Result<DeclaredFunctionSignature, CompilerFailure> {
+        let has_rest = params.last().is_some_and(|param| param.rest);
+        let hint = self.contextual_function_hint(expected, params.len(), has_rest);
+        // Resolve explicit annotations outside any trial so diagnostics on
+        // unknown types are preserved.
+        let sources: Vec<ParamTypeSource> = params
             .iter()
             .enumerate()
             .map(|(index, param)| {
-                let resolved = param
-                    .ty
-                    .as_ref()
-                    .map(|ty| self.resolve_type(ty))
-                    .transpose()?
-                    .or_else(|| {
-                        hint.as_ref()
-                            .and_then(|hint| hint.params.get(index).cloned())
-                    })
-                    .unwrap_or(Type::Error);
-                let is_optional = param.is_omittable()
-                    || (param.ty.is_none()
-                        && !param.rest
-                        && hint.as_ref().is_some_and(|h| h.is_param_optional(index)));
-                Ok::<_, CompilerFailure>(crate::ObjectField::widen_optional(is_optional, resolved))
+                if let Some(ty) = param.ty.as_ref() {
+                    Ok(ParamTypeSource::Annotated(self.resolve_type(ty)?))
+                } else if let Some(hint_ty) = hint.as_ref().and_then(|hint| hint.params.get(index))
+                {
+                    Ok(ParamTypeSource::Hint(hint_ty.clone()))
+                } else if let Some(Some(invoked_ty)) = invoked_types.get(index) {
+                    Ok(ParamTypeSource::Hint(invoked_ty.clone()))
+                } else if let Some(default) = param.default {
+                    Ok(ParamTypeSource::Default(default))
+                } else {
+                    Ok(ParamTypeSource::Missing)
+                }
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, CompilerFailure>>()?;
+        // Nested trials stay bounded: function expressions skip nested trials
+        // (since `infer_arrow` still infers their defaults), while nested
+        // `function` declarations run once and pass `inferred_from_default` so
+        // `define_nested_function` skips re-lowering inside the trial.
+        let needs_default_trial = (allow_nested_trial || !self.prebinding_parameter_types)
+            && sources
+                .iter()
+                .any(|source| matches!(source, ParamTypeSource::Default(_)));
+        if needs_default_trial && self.prebinding_parameter_types && !self.type_limits.spend_work(1)
+        {
+            let span = params.first().map(|p| p.name.span);
+            return self.type_size_checkpoint(span).and_then(|()| {
+                let failure = super::inference_failure("parameter default trial budget exhausted");
+                Err(match span {
+                    Some(span) => failure.with_span(span),
+                    None => failure,
+                })
+            });
+        }
+        let (resolved_params, inferred_from_default): (Vec<Type>, Vec<bool>) =
+            if needs_default_trial {
+                self.with_expression_trial(|this| {
+                    this.prebinding_parameter_types = true;
+                    this.scopes.push();
+                    seed_trial(this)?;
+                    this.scopes.push();
+                    // Pre-seed parameter and destructured binding names before
+                    // entering `trial_mode`'s narrow boundary so shadowed outer
+                    // bindings do not synthesize unused narrow sources.
+                    this.preseed_parameter_names(params)?;
+                    this.with_trial(trial_mode, |this| {
+                        this.probe_declared_function_defaults(params, &sources)
+                    })
+                })?
+            } else {
+                let resolved = sources
+                    .iter()
+                    .map(|source| match source {
+                        ParamTypeSource::Annotated(ty) | ParamTypeSource::Hint(ty) => {
+                            Ok(ty.clone())
+                        }
+                        ParamTypeSource::Default(default) => Ok(
+                            super::forward_globals::stated_literal_type(self.ast, *default)?
+                                .map_or(Type::Error, |ty| ty.widen_literal()),
+                        ),
+                        ParamTypeSource::Missing => Ok(Type::Error),
+                    })
+                    .collect::<Result<Vec<_>, CompilerFailure>>()?;
+                let from_default = vec![false; params.len()];
+                (resolved, from_default)
+            };
+        let mut param_types = Vec::with_capacity(params.len());
+        let mut body_param_types = Vec::with_capacity(params.len());
+        for (index, ((param, source), resolved)) in
+            params.iter().zip(&sources).zip(resolved_params).enumerate()
+        {
+            let is_optional = param.is_omittable()
+                || (param.ty.is_none()
+                    && !param.rest
+                    && hint.as_ref().is_some_and(|h| h.is_param_optional(index)));
+            let callable_param = crate::ObjectField::widen_optional(is_optional, resolved.clone());
+            // Keep unannotated defaulted parameters unwidened in the body's
+            // expected signature so `infer_arrow` records the default's type as
+            // the parameter's authored write type rather than `T | undefined`.
+            let body_param = if matches!(source, ParamTypeSource::Default(_)) {
+                resolved
+            } else {
+                callable_param.clone()
+            };
+            param_types.push(callable_param);
+            body_param_types.push(body_param);
+        }
         let predicate = type_predicate
             .as_ref()
             .map(|predicate| {
@@ -11367,14 +11662,131 @@ impl Inferer<'_> {
                         && hint.as_ref().is_some_and(|h| h.is_param_optional(*index)))
             })
             .count();
-        Ok(Type::Function {
+        let ret_box = Box::new(type_predicate.map_or(ret, |pred| pred.kind().return_type()));
+        let predicate_box = predicate.map(Box::new);
+        let callable = Type::Function {
             generics: Default::default(),
             params: param_types,
-            ret: Box::new(type_predicate.map_or(ret, |pred| pred.kind().return_type())),
-            predicate: predicate.map(Box::new),
+            ret: ret_box.clone(),
+            predicate: predicate_box.clone(),
             has_rest,
             optional,
+        };
+        let body_expected = Type::Function {
+            generics: Default::default(),
+            params: body_param_types,
+            ret: ret_box,
+            predicate: predicate_box,
+            has_rest,
+            optional,
+        };
+        Ok(DeclaredFunctionSignature {
+            callable,
+            body_expected,
+            inferred_from_default,
         })
+    }
+
+    /// Resolve parameter types inside a trial scope whose parameter and
+    /// destructured binding names have already been pre-seeded with
+    /// `Type::Error`, re-probing errored forward defaults to a bounded fixpoint.
+    fn probe_declared_function_defaults(
+        &mut self,
+        params: &[ParamDecl],
+        sources: &[ParamTypeSource],
+    ) -> Result<(Vec<Type>, Vec<bool>), CompilerFailure> {
+        let mut resolved = Vec::with_capacity(params.len());
+        let mut from_default = Vec::with_capacity(params.len());
+        let mut default_indices = Vec::new();
+        for (index, (param, source)) in params.iter().zip(sources).enumerate() {
+            let (ty, skip_relower) = match source {
+                ParamTypeSource::Annotated(ty) | ParamTypeSource::Hint(ty) => (ty.clone(), false),
+                ParamTypeSource::Default(default) => {
+                    default_indices.push((index, *default));
+                    let (ty, wrote_binding) = self.probe_default_isolating_writes(*default)?;
+                    (ty, !wrote_binding)
+                }
+                ParamTypeSource::Missing => (Type::Error, false),
+            };
+            let in_scope = crate::ObjectField::widen_optional(
+                param.optional && param.default.is_none(),
+                ty.clone(),
+            );
+            self.scopes
+                .insert(param.name.name.clone(), in_scope, false, param.name.span);
+            self.infer_parameter_destructuring(param, &mut Vec::new())?;
+            resolved.push(ty);
+            from_default.push(skip_relower);
+        }
+        for _ in 0..default_indices.len() {
+            let mut changed = false;
+            for &(index, default) in &default_indices {
+                if !type_contains_error(&resolved[index]) {
+                    continue;
+                }
+                let (ty, wrote_binding) = self.probe_default_isolating_writes(default)?;
+                if ty != resolved[index] {
+                    resolved[index] = ty.clone();
+                    from_default[index] = !wrote_binding;
+                    let param = &params[index];
+                    self.scopes
+                        .insert(param.name.name.clone(), ty, false, param.name.span);
+                    self.infer_parameter_destructuring(param, &mut Vec::new())?;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Ok((resolved, from_default))
+    }
+
+    /// Bind a generic function literal's type parameters as rigid
+    /// `GenericParam`s (preserving their resolved constraints and source-name
+    /// mappings in `body_instantiations`). Callers must pair a `Some` result
+    /// with `pop_body_generics()`.
+    fn push_rigid_function_generics(
+        &mut self,
+        generics: &[crate::TypeParameterAnnotation],
+    ) -> Result<Option<RigidFunctionGenerics>, CompilerFailure> {
+        let Some(parameters) = self.push_function_type_generics(generics)? else {
+            return Ok(None);
+        };
+        self.pop_body_generics();
+        let own = self.push_body_generics(parameters.clone())?;
+        if let Some(frame) = self.body_instantiations.last_mut() {
+            for (annotation, name) in generics.iter().zip(&parameters.names) {
+                if let Some(param) = own.get(name) {
+                    frame.insert(annotation.name.clone(), param.clone());
+                }
+            }
+        }
+        let own_ids: BTreeMap<u32, String> = own
+            .values()
+            .filter_map(|param| match param {
+                Type::GenericParam { id, name } => Some((*id, name.clone())),
+                _ => None,
+            })
+            .collect();
+        Ok(Some(RigidFunctionGenerics {
+            parameters,
+            own,
+            own_ids,
+        }))
+    }
+
+    /// Infer an unannotated parameter's `default` type in an isolated narrowing
+    /// frame (matching `lower_default_capturing_writes`) and report whether
+    /// evaluating `default` wrote to any in-scope binding.
+    pub(super) fn probe_default_isolating_writes(
+        &mut self,
+        default: ExprId,
+    ) -> Result<(Type, bool), CompilerFailure> {
+        self.push_narrow_frame(super::narrowing::NarrowEnv::new());
+        let probed = self.parameter_default_type(default);
+        let (_, assigned) = self.pop_narrow_frame_capture()?;
+        Ok((probed?, !assigned.is_empty()))
     }
 
     /// Contextual parameter and return types from `expected`, looking through
@@ -11488,19 +11900,34 @@ impl Inferer<'_> {
         keeps_returned_literals: bool,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
-        let Some(parameters) = self.push_function_type_generics(generics)? else {
+        let Some(RigidFunctionGenerics {
+            parameters,
+            own,
+            own_ids,
+        }) = self.push_rigid_function_generics(generics)?
+        else {
             return Err(super::inference_failure(
                 "a generic arrow has type parameters",
             ));
         };
-        self.pop_body_generics();
-        // The body sees each parameter, under its source name, as a fresh
-        // `GenericParam` named by its (possibly renamed) contract name.
-        let own = self.push_body_generics(parameters.clone())?;
-        if let Some(frame) = self.body_instantiations.last_mut() {
-            for (annotation, name) in generics.iter().zip(&parameters.names) {
-                if let Some(param) = own.get(name) {
-                    frame.insert(annotation.name.clone(), param.clone());
+        // Pre-inferred default types were erased back to signature `TypeVar`s
+        // when `function_expression_signature` popped its generics; remap them
+        // onto this body's rigid `GenericParam`s (`own`) before inferring.
+        if let Some(pre) = self.pre_inferred_default_params.as_mut()
+            && pre.span == span
+        {
+            let map: BTreeMap<String, Type> = pre
+                .generic_names
+                .iter()
+                .zip(&parameters.names)
+                .filter_map(|(old_name, new_name)| {
+                    own.get(new_name).map(|ty| (old_name.clone(), ty.clone()))
+                })
+                .collect();
+            if !map.is_empty() {
+                for entry in pre.entries.iter_mut().flatten() {
+                    entry.ty =
+                        super::generic::substitute_or_record(&entry.ty, &map, &self.type_limits);
                 }
             }
         }
@@ -11517,13 +11944,6 @@ impl Inferer<'_> {
         );
         self.pop_body_generics();
         let (mut kind, ty, _) = inferred?;
-        let own_ids: BTreeMap<u32, String> = own
-            .values()
-            .filter_map(|param| match param {
-                Type::GenericParam { id, name } => Some((*id, name.clone())),
-                _ => None,
-            })
-            .collect();
         for id in self
             .typed_ast
             .expr_ids()
@@ -11596,6 +12016,30 @@ impl Inferer<'_> {
         keeps_returned_literals: bool,
         span: Span,
     ) -> Result<(TypedExprKind, Type, bool), CompilerFailure> {
+        self.infer_arrow_with_inferred_defaults(
+            params,
+            return_ty_ann,
+            type_predicate,
+            body,
+            expected,
+            &[],
+            keeps_returned_literals,
+            span,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn infer_arrow_with_inferred_defaults(
+        &mut self,
+        params: Vec<ParamDecl>,
+        return_ty_ann: Option<TypeAnnotation>,
+        type_predicate: Option<crate::TypePredicateAnnotation>,
+        body: ArrowBody,
+        expected: Option<&Type>,
+        pre_inferred_defaults: &[bool],
+        keeps_returned_literals: bool,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type, bool), CompilerFailure> {
         if let Some(spans) = self.soft_context_function_spans.as_mut() {
             spans.push(span);
         }
@@ -11625,11 +12069,25 @@ impl Inferer<'_> {
         let hint_owned = self.contextual_function_hint(expected, params.len(), arrow_rest);
 
         let invoked_types = self.take_invoked_parameter_types(span);
+        let pre_inferred_param_defaults = match self.pre_inferred_default_params.take() {
+            Some(pre) if pre.span == span => pre.entries,
+            other => {
+                self.pre_inferred_default_params = other;
+                Vec::new()
+            }
+        };
         self.scopes.push();
+        let has_unannotated_default = params.iter().any(|p| p.ty.is_none() && p.default.is_some());
+        if has_unannotated_default {
+            self.preseed_parameter_names(&params)?;
+        }
         let mut typed_params: Vec<TypedParam> = Vec::with_capacity(params.len());
+        let mut inferred_from_default: Vec<bool> = Vec::with_capacity(params.len());
+        let mut probed_default_indices: Vec<(usize, ExprId)> = Vec::new();
         let mut params_reported = false;
         for (i, p) in params.iter().enumerate() {
             let ann_ty = p.ty.as_ref().map(|t| self.resolve_type(t)).transpose()?;
+            let mut from_default = pre_inferred_defaults.get(i).copied().unwrap_or(false);
             let ty = match (&ann_ty, hint_owned.as_ref()) {
                 (Some(t), Some(hint)) => {
                     let hp = &hint.params;
@@ -11695,10 +12153,21 @@ impl Inferer<'_> {
                     ty
                 }
                 (None, None) if p.default.is_some() => {
-                    let default = p.default.ok_or_else(|| {
-                        super::inference_failure("default parameter lost its initializer")
-                    })?;
-                    self.parameter_default_type(default)?
+                    if let Some(Some(pre)) = pre_inferred_param_defaults.get(i).cloned() {
+                        from_default = pre.skip_relower;
+                        pre.ty
+                    } else {
+                        let default = p.default.ok_or_else(|| {
+                            super::inference_failure("default parameter lost its initializer")
+                        })?;
+                        let (ty, wrote_binding) =
+                            self.with_closure_default_trial(span, immediately_invoked, |this| {
+                                this.probe_default_isolating_writes(default)
+                            })?;
+                        from_default = !wrote_binding;
+                        probed_default_indices.push((i, default));
+                        ty
+                    }
                 }
                 (None, None) => {
                     // A generic expected type gives no parameter types: the
@@ -11729,8 +12198,20 @@ impl Inferer<'_> {
                 p.name.span,
                 &crate::ObjectField::widen_optional(p.optional, ty.clone()),
             );
+            let in_scope =
+                crate::ObjectField::widen_optional(p.optional && p.default.is_none(), ty.clone());
             self.scopes
-                .insert(p.name.name.clone(), ty.clone(), false, p.name.span);
+                .insert(p.name.name.clone(), in_scope, false, p.name.span);
+            if has_unannotated_default {
+                self.predeclare_parameter_destructuring(
+                    std::slice::from_ref(p),
+                    super::param_defaults::TrialMode::ClosureDefault {
+                        span,
+                        immediately_invoked,
+                    },
+                )?;
+            }
+            inferred_from_default.push(from_default);
             typed_params.push(TypedParam {
                 name: p.name.clone(),
                 optional: is_optional,
@@ -11741,6 +12222,46 @@ impl Inferer<'_> {
                 rest: p.rest,
                 default: is_optional.then_some(crate::DefaultValue::Undefined),
             });
+        }
+        // Re-probe any unannotated default whose pass-1 type carried `Error`
+        // (e.g. a forward closure default `(a = () => b, b = 1)` or reverse
+        // chain `(a = () => b(), b = () => c, c = 1)`) to a bounded fixpoint
+        // now that all parameters and destructured bindings are in scope.
+        for _ in 0..probed_default_indices.len() {
+            let mut changed = false;
+            for &(idx, default) in &probed_default_indices {
+                if !type_contains_error(&typed_params[idx].ty) {
+                    continue;
+                }
+                let (ty, wrote_binding) =
+                    self.with_closure_default_trial(span, immediately_invoked, |this| {
+                        this.probe_default_isolating_writes(default)
+                    })?;
+                let p = &params[idx];
+                let is_optional = typed_params[idx].optional;
+                let widened = crate::ObjectField::widen_optional(is_optional, ty.clone());
+                if widened != typed_params[idx].ty {
+                    self.record_authored_parameter_type(
+                        p.name.span,
+                        &crate::ObjectField::widen_optional(p.optional, ty.clone()),
+                    );
+                    self.scopes
+                        .insert(p.name.name.clone(), ty, false, p.name.span);
+                    self.predeclare_parameter_destructuring(
+                        std::slice::from_ref(p),
+                        super::param_defaults::TrialMode::ClosureDefault {
+                            span,
+                            immediately_invoked,
+                        },
+                    )?;
+                    inferred_from_default[idx] = !wrote_binding;
+                    typed_params[idx].ty = widened;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
         }
 
         self.scopes.pop();
@@ -11829,7 +12350,15 @@ impl Inferer<'_> {
             .iter()
             .map(|p| p.ty.clone())
             .collect::<Vec<_>>();
-        let default_prologue = self.infer_parameter_defaults(&params, &input_types)?;
+        let default_prologue = self.infer_parameter_defaults_with_inferred(
+            &params,
+            &input_types,
+            &inferred_from_default,
+            super::param_defaults::TrialMode::ClosureDefault {
+                span,
+                immediately_invoked,
+            },
+        )?;
         // Fresh narrowing stack for the body, seeded with the `const`-rooted
         // narrowings that legally cross the boundary. Params must already be in
         // scope so a shadowed root is rejected. `pending_joins` is deliberately
@@ -15292,6 +15821,7 @@ impl Inferer<'_> {
                     return Ok((TypedExprKind::Null, Type::Error));
                 }
             };
+            self.record_runtime_type_test(&shape)?;
             Some(Box::new(shape))
         };
         Ok((
@@ -16670,6 +17200,50 @@ struct ArrowContext {
     /// The function type standing for that context when `expected` gives
     /// none.
     own_expected: Option<Type>,
+}
+
+enum ParamTypeSource {
+    Annotated(Type),
+    Hint(Type),
+    Default(ExprId),
+    Missing,
+}
+
+/// A function declaration's callable signature alongside the expected signature
+/// for inferring its own body. Unannotated defaulted parameters stay unwidened
+/// in `body_expected` so `infer_arrow` keeps their authored write type
+/// excluding `undefined`.
+pub(super) struct DeclaredFunctionSignature {
+    pub(super) callable: Type,
+    pub(super) body_expected: Type,
+    pub(super) inferred_from_default: Vec<bool>,
+}
+
+#[derive(Clone)]
+pub(super) struct PreInferredDefaultParam {
+    pub(super) ty: Type,
+    pub(super) skip_relower: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct PreInferredDefaultParams {
+    pub(super) span: Span,
+    pub(super) generic_names: Vec<String>,
+    pub(super) entries: Vec<Option<PreInferredDefaultParam>>,
+}
+
+struct RigidFunctionGenerics {
+    parameters: crate::GenericParameters,
+    own: BTreeMap<String, Type>,
+    own_ids: BTreeMap<u32, String>,
+}
+
+struct FunctionExpressionSignature {
+    callable: Type,
+    /// Pre-inferred unannotated default parameter entries keyed to the wrapped
+    /// arrow's span so `infer_arrow` uses the exact same parameter types as the
+    /// `self` binding.
+    body_param_defaults: Option<PreInferredDefaultParams>,
 }
 
 struct ContextualFunctionHint {

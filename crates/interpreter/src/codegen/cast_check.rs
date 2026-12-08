@@ -467,8 +467,25 @@ fn emit_structural_test_inner(
             more_indexes,
         } => {
             if let Some(crate::FieldNarrowingTest::Interface(test)) =
-                ctx.ta.runtime_type_tests.get(ty)
+                ctx.ta.runtime_type_tests.get(ty.peel())
             {
+                // `ty.peel()` keeps `reduce_cast_target`'s normalized, enum-reduced
+                // `Type::Object` field checks, whereas `InterfaceRef`-only carriers
+                // such as `FunctionAny` live on the original interface's descriptor.
+                let mut augmented;
+                let test = if reduced_interface_admits_closure(ctx.ta, ty)
+                    && !test
+                        .non_shape_carriers
+                        .contains(&crate::InterfaceCarrier::FunctionAny)
+                {
+                    augmented = test.clone();
+                    augmented
+                        .non_shape_carriers
+                        .insert(crate::InterfaceCarrier::FunctionAny);
+                    &augmented
+                } else {
+                    test
+                };
                 return emit_interface_test_inner(
                     emitter,
                     ctx,
@@ -1762,12 +1779,12 @@ fn emit_non_shape_interface_test(
                 )?;
             }
             InterfaceCarrier::RegExpMatch => {
-                emit_regexp_array_test(emitter, ctx, value_local, test, validator_state)?;
+                emit_regexp_array_test(emitter, ctx, value_local, true, validator_state)?;
                 emit_ref_test(emitter, value_local, intr.regex_match_box);
                 emitter.instruction(Instruction::I32And);
             }
             InterfaceCarrier::RegExpMatchArray => {
-                emit_regexp_array_test(emitter, ctx, value_local, test, validator_state)?;
+                emit_regexp_array_test(emitter, ctx, value_local, false, validator_state)?;
             }
             InterfaceCarrier::RegExp
             | InterfaceCarrier::TemporalInstant
@@ -1818,11 +1835,14 @@ fn emit_non_shape_interface_test(
 
 /// The whole match, captures and named groups remain mutable through widened
 /// aliases, so a checked cast validates their contents even on a branded result.
+/// Tests the match carrier's own fields (`groups`, and `index`/`input` when
+/// `require_exec_metadata` holds for `RegExpExecArray`), independent of which
+/// members the target interface declares.
 fn emit_regexp_array_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     value_local: u32,
-    test: &crate::InterfaceNarrowingTest,
+    require_exec_metadata: bool,
     validator_state: Option<ValidatorState>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     emit_structural_test_inner(
@@ -1872,32 +1892,22 @@ fn emit_regexp_array_test(
     super::function_emitter::expr::emit_undefined(emitter, ctx)?;
     emitter.emit_end();
     emitter.instruction(Instruction::LocalSet(groups_local));
-    let groups = test
-        .members
-        .get("groups")
-        .ok_or_else(|| crate::codegen::internal_failure("regex array declares groups"))?;
+    let groups_ty = crate::runtime::prelude::regex::groups_type();
     emit_structural_test_inner(
         emitter,
         ctx,
         groups_local,
-        &groups.ty,
+        &groups_ty,
         &mut std::collections::BTreeSet::new(),
         validator_state,
     )?;
-    // Exec results require index/input; MatchArray permits their absence.
-    let required = [("index", 1), ("input", 2)]
-        .into_iter()
-        .filter(|(name, _)| {
-            test.members
-                .get(*name)
-                .is_some_and(|field| !field.optional && !admits_undefined(&field.ty))
-        })
-        .fold(0, |mask, (_, bit)| mask | bit);
-    if required != 0 {
+    // Exec results require index (bit 1) and input (bit 2); MatchArray permits their absence.
+    if require_exec_metadata {
+        const EXEC_REQUIRED_METADATA: i32 = 1 | 2;
         emitter.instruction(Instruction::LocalGet(flags));
-        emitter.instruction(Instruction::I32Const(required));
+        emitter.instruction(Instruction::I32Const(EXEC_REQUIRED_METADATA));
         emitter.instruction(Instruction::I32And);
-        emitter.instruction(Instruction::I32Const(required));
+        emitter.instruction(Instruction::I32Const(EXEC_REQUIRED_METADATA));
         emitter.instruction(Instruction::I32Eq);
         emitter.instruction(Instruction::I32And);
     }

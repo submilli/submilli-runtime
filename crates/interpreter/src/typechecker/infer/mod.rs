@@ -198,6 +198,7 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
         soft_context_function_spans: None,
         invoked_return_hint: None,
         invoked_parameter_types: None,
+        pre_inferred_default_params: None,
         invoked_argument_memo: None,
         type_queries_see_narrowing: false,
         parameters_typed_by_arguments: Default::default(),
@@ -581,6 +582,7 @@ fn infer_package_with_rules<'a>(
         soft_context_function_spans: None,
         invoked_return_hint: None,
         invoked_parameter_types: None,
+        pre_inferred_default_params: None,
         invoked_argument_memo: None,
         type_queries_see_narrowing: false,
         parameters_typed_by_arguments: Default::default(),
@@ -971,6 +973,10 @@ pub(super) struct Inferer<'a> {
     /// with arguments, and the type each argument gives its unannotated
     /// parameter there (see `Inferer::invoked_argument_types`).
     invoked_parameter_types: Option<(Span, Vec<Option<Type>>)>,
+    /// Unannotated defaulted parameter types already inferred by
+    /// `function_expression_signature` for a named function expression so
+    /// `infer_arrow` uses the exact same parameter types as the `self` binding.
+    pre_inferred_default_params: Option<expr::PreInferredDefaultParams>,
     /// The type each argument gave its parameter that way, while the
     /// outermost such call is inferred (see
     /// `Inferer::infer_call_typing_invoked_parameters`).

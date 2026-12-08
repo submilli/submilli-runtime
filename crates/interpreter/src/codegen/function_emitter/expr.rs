@@ -1190,6 +1190,7 @@ fn emit_interface_property(
     }
     if let Some(struct_idx) = inline_length_struct_idx(ctx, iface, &name.name)? {
         emit_receiver(emitter, ctx, *receiver)?;
+        cast::emit_alias_reference_as_body(emitter, ctx, recv_ty)?;
         emit_inline_length(emitter, ctx, struct_idx);
         return Ok(());
     }
@@ -1200,9 +1201,10 @@ fn emit_interface_property(
         )
     })?;
     emit_receiver(emitter, ctx, *receiver)?;
+    let recv_ty = cast::emit_alias_reference_as_body(emitter, ctx, recv_ty)?;
     // Primitive Direct receivers (Array, Uint8Array, etc.) already have
     // non-null Wasm types; the rest are coerced for the getter.
-    if receiver_needs_non_null(recv_ty) {
+    if receiver_needs_non_null(&recv_ty) {
         emitter.instruction(Instruction::RefAsNonNull);
     }
     emitter.instruction(Instruction::Call(func_idx));
@@ -1242,13 +1244,17 @@ fn is_static_binding_read(
     )
 }
 
-/// Whether a receiver lowers to `(ref null $Object)` — an interface, or an
-/// erased type parameter bounded by one — so it needs `ref.as_non_null` before
-/// a direct getter or method wrapper, which takes `(ref $Object)`.
+/// Whether a receiver lowers to `(ref null $Object)` — an interface, a bare
+/// alias reference (`Type::AliasRef`), or an erased type parameter bounded by
+/// one — so it needs `ref.as_non_null` before a direct getter or method
+/// wrapper, which takes `(ref $Object)`.
 fn receiver_needs_non_null(recv_ty: &Type) -> bool {
     matches!(
         recv_ty.lowered(),
-        Type::InterfaceRef { .. } | Type::GenericParam { .. } | Type::TypeVar(_)
+        Type::InterfaceRef { .. }
+            | Type::AliasRef { .. }
+            | Type::GenericParam { .. }
+            | Type::TypeVar(_)
     )
 }
 
@@ -4405,6 +4411,7 @@ fn emit_chain_access(
                 return cast::emit_cast_to(emitter, ctx, result_ty);
             }
             if let Some(struct_idx) = inline_length_struct_idx(ctx, iface, &name.name)? {
+                cast::emit_alias_reference_as_body(emitter, ctx, receiver_ty)?;
                 emit_inline_length(emitter, ctx, struct_idx);
                 return Ok(());
             }
@@ -4414,7 +4421,8 @@ fn emit_chain_access(
                     "interface property getter recorded during the dependency-import pass",
                 )
             })?;
-            if receiver_needs_non_null(receiver_ty) {
+            let receiver_ty = cast::emit_alias_reference_as_body(emitter, ctx, receiver_ty)?;
+            if receiver_needs_non_null(&receiver_ty) {
                 emitter.instruction(Instruction::RefAsNonNull);
             }
             emitter.instruction(Instruction::Call(func_idx));
@@ -4483,10 +4491,11 @@ fn emit_chain_access(
             // once, to the whole chain), so it is `call_ret_ty` verbatim:
             // a nullable `T | null` from `at` is the wrapper's real
             // return and must reach the next step still nullable.
+            let receiver_ty = cast::emit_alias_reference_as_body(emitter, ctx, receiver_ty)?;
             emit_method_call_with_receiver_on_stack(
                 emitter,
                 ctx,
-                receiver_ty,
+                &receiver_ty,
                 iface,
                 member.key(),
                 args,
@@ -7143,7 +7152,9 @@ fn emit_method_call_with_receiver_on_stack(
         emit_discarded_call_arguments(emitter, ctx, span)?;
     }
     crate::codegen::field_guards::attach(emitter, ctx, &concrete_receiver)?;
-    if recv_ty.is_regexp_match_array() && *iface == crate::mangle::prelude("Array") {
+    let is_regexp_match_array = recv_ty.is_regexp_match_array()
+        || cast::expand_alias_ref(ctx, recv_ty)?.is_some_and(|body| body.is_regexp_match_array());
+    if is_regexp_match_array && *iface == crate::mangle::prelude("Array") {
         cast::emit_cast_to(emitter, ctx, &Type::Array(Box::new(Type::regexp_element())))?;
     }
     if let Some(func_idx) = direct_function {
@@ -7269,6 +7280,7 @@ fn emit_method_call_with_receiver_on_stack(
             return Ok(());
         }
         emit_vtable_dispatch_on_object_stack(emitter, ctx, slot);
+        cast::emit_coerce_to_slot(emitter, ctx, &Type::String, call_ret_ty)?;
         return Ok(());
     }
     // shape-based dispatch for user-declared interface
@@ -7280,8 +7292,10 @@ fn emit_method_call_with_receiver_on_stack(
     // function-typed field. Reuses the `$ObjectShape` field-name scan
     // machinery and the closure ABI. A union of the interface's instances
     // (`Box<number> | Box<string>`) holds a value of the interface either way.
-    if matches!(recv_ty.lowered(), Type::InterfaceRef { .. })
-        || recv_ty.interface_instance_union_members().is_some()
+    if matches!(
+        recv_ty.lowered(),
+        Type::InterfaceRef { .. } | Type::AliasRef { .. }
+    ) || recv_ty.interface_instance_union_members().is_some()
     {
         emit_generic_interface_method_via_shape(
             emitter,
@@ -7664,22 +7678,15 @@ pub(in crate::codegen) fn emit_unwrap_hybrid(
     emitter.emit_end();
 }
 
-/// Map a built-in method name to its slot index in the universal
-/// `$VTable`. The four-slot layout (toString / toJson / equals /
-/// hash) is hard-coded everywhere in the runtime — see
-/// [`crate::codegen::intrinsics::IntrinsicTypeIndices`] — and stays
-/// hardcoded here until per-interface vtables make slot
-/// indices interface-relative.
-///
-/// Returns `None` for any name not in the four-slot table; the
-/// caller treats `None` as "no vtable dispatch path for this
-/// method".
+/// Map a universal string-returning vtable method name to its slot index in
+/// `$VTable`. Only `toString` (slot 0) and `toJson` (slot 1) have the
+/// `(ref $Object) -> (ref $string)` signature that `emit_vtable_dispatch_on_object_stack`
+/// invokes; user interface methods named `equals` or `hash` dispatch by name
+/// like any other method.
 fn vtable_slot_for_method(method: &str) -> Option<u32> {
     match method {
         "toString" => Some(0),
         "toJson" => Some(1),
-        "equals" => Some(2),
-        "hash" => Some(3),
         _ => None,
     }
 }
