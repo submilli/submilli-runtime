@@ -40,15 +40,20 @@ class EntryKey {
 class RaisingDestination {
   set value(value: number) { RAISE; }
 }
-class ViaGetter {
+class ViaToJson {
   // The `if` keeps the `return` reachable when RAISE is a `throw`.
-  get value(): number { if (true) { RAISE; } return 0; }
+  toJson(): string { if (true) { RAISE; } return "{}"; }
+}
+// Wrapping `ViaToJson` forces `JSON.stringify` through the host
+// `ObjectConstructor#toJson` serializer before re-entering guest `toJson`.
+class JsonHolder {
+  item: ViaToJson = new ViaToJson();
 }
 "#;
 
-/// The ways a program hands a closure or getter to a host function, each
-/// wrapped in a `try`/`catch` whose handler returns normally. `RAISE` stands
-/// for the call that reaches the limit, here and in the prelude.
+/// The ways a program hands a closure, setter, or serializer hook to a host
+/// function, each wrapped in a `try`/`catch` whose handler returns normally.
+/// `RAISE` stands for the call that reaches the limit, here and in the prelude.
 const CALLBACK_SITES: &[(&str, &str)] = &[
     (
         "direct call",
@@ -136,8 +141,8 @@ const CALLBACK_SITES: &[(&str, &str)] = &[
            return "done";"#,
     ),
     (
-        "a getter under JSON.stringify",
-        r#"try { return JSON.stringify(new ViaGetter()); } catch (e) { return "caught"; }"#,
+        "a toJson override under JSON.stringify",
+        r#"try { return JSON.stringify(new JsonHolder()); } catch (e) { return "caught"; }"#,
     ),
     (
         "a finally around the callback",
