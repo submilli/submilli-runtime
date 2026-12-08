@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "6c6850faf9df2bd2d92fc67e0b0d3783c101ad2e8fa981a76d52188a60ec66ed"
+  contentHash: "53e79d32164f879e3a18a6845be3827b6c37389cb8fce01e24ba481430a56df1"
   confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
@@ -103,7 +103,7 @@ function models(): Model[];
 
 The typed form, `call<Verdict>`, sends a JSON Schema for `Verdict` with
 the request and checks the response against it field by field, so the
-value it returns has that shape. One capability covers all three; a call
+value it returns has that shape. One capability covers all three. A call
 that sends `files` also needs `fs.read` for each file it names:
 
 ```sh
@@ -195,7 +195,7 @@ inside the program. The verdict alone came out, in the shape the
 program declared: `call<Verdict>` checks the response against `Verdict`
 field by field, and a response that is not JSON or does not fit is
 `ok: false` with `reason: "invalid-output"`. `texts` returns each
-answer as text; a text completion cut off at the output limit or stopped
+answer as text. A text completion cut off at the output limit or stopped
 by a content filter has `ok: false` and still carries its `text`, and one
 failed prompt never fails the batch.
 
