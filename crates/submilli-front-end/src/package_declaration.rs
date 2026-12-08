@@ -53,7 +53,10 @@ pub struct PackageDeclaration {
     pub runtime_functions: BTreeMap<crate::MangledName, RuntimeFunction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub runtime_globals: BTreeMap<crate::MangledName, Type>,
-    /// Also used as the Wasm import-module name when codegen imports symbols from this package.
+    /// The package this declaration describes. Own symbols import from this
+    /// module name; re-exported symbols of another package carry that declaring
+    /// package's mangled name (`@t/base#C`, `@t/base#double`) and codegen
+    /// imports them from the package named by their mangled name.
     pub package_name: String,
     /// `Some` for a virtual package (`@mcp/<server>` or `@tools`). Its functions
     /// resolve to `TypedExprKind::VirtualCall` and dispatch through one host fn
@@ -62,8 +65,13 @@ pub struct PackageDeclaration {
     /// matching on the package name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_dispatch: Option<VirtualDispatch>,
+    /// Exported functions and variables. A re-export of another package's value
+    /// keeps that declaring package's mangled name and gets no `ExportEntry` on
+    /// the re-exporting package's `TypedAst`.
     pub values: BTreeMap<String, ValueSymbol>,
-    /// Named declarations only (interfaces, enums, aliases). Anonymous structural shapes live on `shapes`.
+    /// Named declarations (classes, interfaces, enums, aliases). Anonymous
+    /// structural shapes live on `shapes`. A re-export of another package's
+    /// type or class keeps that declaring package's mangled name.
     pub types: BTreeMap<String, TypeSymbol>,
     /// Compiler-only declarations used to reconstruct hidden runtime classes.
     /// These names never enter source imports or rendered package declarations.

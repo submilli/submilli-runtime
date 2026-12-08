@@ -335,11 +335,7 @@ impl CodegenAnalysis {
             if !visited.insert(parent) {
                 continue;
             }
-            let Some(symbol) = dependencies
-                .iter()
-                .flat_map(|package| package.runtime_types.values().chain(package.types.values()))
-                .find(|symbol| &symbol.mangled_name == parent)
-            else {
+            let Some(symbol) = super::find_dependency_type_symbol(dependencies, parent) else {
                 continue;
             };
             let crate::TypeKind::Class {
@@ -2236,14 +2232,20 @@ fn find_dependency_function_signature(
         }
         Ok(None)
     }
-    for defs in dependencies {
-        let min_generic_count = defs
-            .runtime_functions
-            .get(mangled)
-            .map_or(0, |runtime| runtime.generic_count);
-        if let Some(signature) = search(&defs.values, &defs.namespaces, mangled, min_generic_count)?
-        {
-            return Ok(Some(signature));
+    for owning_pass in [true, false] {
+        for defs in dependencies {
+            if super::is_owning_declaration(defs, mangled) != owning_pass {
+                continue;
+            }
+            let min_generic_count = defs
+                .runtime_functions
+                .get(mangled)
+                .map_or(0, |runtime| runtime.generic_count);
+            if let Some(signature) =
+                search(&defs.values, &defs.namespaces, mangled, min_generic_count)?
+            {
+                return Ok(Some(signature));
+            }
         }
     }
     Ok(None)
@@ -2333,39 +2335,34 @@ fn collect_class_constructors(
     }
     // A package's classes include those it doesn't export, which an exported
     // class may extend.
-    for dependency in dependencies {
-        for symbol in dependency
-            .runtime_types
-            .values()
-            .chain(dependency.types.values())
-        {
-            let crate::TypeKind::Class {
-                constructor,
-                extends,
-                generics,
-                ..
-            } = &symbol.kind
-            else {
-                continue;
-            };
-            if out.contains_key(&symbol.mangled_name) {
-                continue;
-            }
-            out.insert(
-                symbol.mangled_name.clone(),
-                ClassConstructor {
-                    name: symbol.name.clone(),
-                    params: constructor.iter().map(|param| param.ty.clone()).collect(),
-                    argument_metadata: crate::codegen::call_arguments::param_metadata(
-                        constructor,
-                        None,
-                        None,
-                    )?,
-                    extends: extends.clone(),
-                    type_parameters: generics.names.clone(),
-                },
-            );
+    for (mangled, selected) in super::select_dependency_type_symbols(dependencies) {
+        let symbol = selected.symbol;
+        let crate::TypeKind::Class {
+            constructor,
+            extends,
+            generics,
+            ..
+        } = &symbol.kind
+        else {
+            continue;
+        };
+        if out.contains_key(mangled) {
+            continue;
         }
+        out.insert(
+            mangled.clone(),
+            ClassConstructor {
+                name: symbol.name.clone(),
+                params: constructor.iter().map(|param| param.ty.clone()).collect(),
+                argument_metadata: crate::codegen::call_arguments::param_metadata(
+                    constructor,
+                    None,
+                    None,
+                )?,
+                extends: extends.clone(),
+                type_parameters: generics.names.clone(),
+            },
+        );
     }
     Ok(out)
 }
@@ -2376,16 +2373,15 @@ fn class_value_constructor_type(
     class: &crate::MangledName,
     constructor: &ClassConstructor,
 ) -> Type {
-    let package = class
-        .as_str()
-        .rsplit_once('#')
-        .map_or("", |(package, _)| package);
+    let package = crate::mangle::package_of(class)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_default();
     Type::Function {
         generics: Default::default(),
         params: constructor.params.clone(),
         optional: 0,
         ret: Box::new(Type::class_ref(
-            crate::Package(package.to_string()),
+            crate::Package(package),
             &constructor.name,
             class.clone(),
             Vec::new(),

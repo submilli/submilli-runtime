@@ -1416,7 +1416,10 @@ pub struct InternalModuleExports {
 }
 
 /// A public export: maps a package-public mangled name onto the internal symbol
-/// it refers to. In single-file packages `public_name == target`.
+/// of this package's own tree that it refers to. In single-file packages
+/// `public_name == target`. Re-exports of another package's class, function, or
+/// variable live only in `PackageDeclaration` under that declaring package's
+/// mangled name and produce no `ExportEntry` here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportEntry {
     pub public_name: MangledName,

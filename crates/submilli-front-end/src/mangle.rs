@@ -163,6 +163,19 @@ pub fn host(host_module: &str, symbol: &str) -> MangledName {
     package_symbol(host_module, symbol)
 }
 
+/// The package that declares `name` (`@t/base` for `@t/base#C` and
+/// `mod:@t/base#internal#C` alike), unescaped back to its source package name.
+/// Returns `None` if `name` has no non-empty package segment before `#`.
+pub fn package_of(name: &MangledName) -> Option<Cow<'_, str>> {
+    let raw = name.as_str();
+    let without_prefix = raw.strip_prefix(MODULE_PREFIX).unwrap_or(raw);
+    let (package, _) = without_prefix.split_once(SEP)?;
+    if package.is_empty() {
+        return None;
+    }
+    Some(unescape_segment(package))
+}
+
 /// The final segment of `name`, unescaped back to its source text.
 pub fn last_segment(name: &MangledName) -> Cow<'_, str> {
     let raw = name
@@ -356,5 +369,52 @@ mod tests {
         assert_eq!(unescape_segment("%2x"), "%2x");
         assert_eq!(unescape_segment("%%23"), "%#");
         assert_eq!(unescape_segment("%%25"), "%%");
+    }
+
+    #[test]
+    fn package_of_extracts_declaring_package() {
+        assert_eq!(
+            package_of(&package_symbol("@t/base", "C")).as_deref(),
+            Some("@t/base")
+        );
+        assert_eq!(
+            package_of(&package_module_symbol("@t/base", "internal/sub", "C")).as_deref(),
+            Some("@t/base")
+        );
+        assert_eq!(
+            package_of(&static_member(&package_symbol("@t/base", "C"), "n")).as_deref(),
+            Some("@t/base")
+        );
+        assert_eq!(
+            package_of(&static_member(
+                &package_module_symbol("@t/base", "internal", "C"),
+                "n"
+            ))
+            .as_deref(),
+            Some("@t/base")
+        );
+        assert_eq!(
+            package_of(&closure_cache(&package_symbol("@t/base", "double"))).as_deref(),
+            Some("@t/base")
+        );
+        assert_eq!(
+            package_of(&prelude("Error")).as_deref(),
+            Some(PRELUDE_PACKAGE)
+        );
+        assert_eq!(
+            package_of(&extend(&prelude("String"), "concat")).as_deref(),
+            Some(PRELUDE_PACKAGE)
+        );
+        assert_eq!(
+            package_of(&package_symbol("pkg#with%chars", "sym")).as_deref(),
+            Some("pkg#with%chars")
+        );
+        assert_eq!(
+            package_of(&package_module_symbol("pkg#with%chars", "a#b", "sym")).as_deref(),
+            Some("pkg#with%chars")
+        );
+        assert_eq!(package_of(&MangledName("bare".to_string())), None);
+        assert_eq!(package_of(&MangledName("#sym".to_string())), None);
+        assert_eq!(package_of(&MangledName("mod:#sym".to_string())), None);
     }
 }
