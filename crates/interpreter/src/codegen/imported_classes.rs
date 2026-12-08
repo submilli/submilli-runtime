@@ -85,7 +85,7 @@ pub struct ImportedSlot {
 /// has to cross the package boundary.
 struct ClassInfo<'a> {
     generics: &'a [String],
-    package: &'a str,
+    package: Cow<'a, str>,
     compiled_class: bool,
     runtime_generics: &'a BTreeSet<MangledName>,
     name: &'a str,
@@ -209,8 +209,8 @@ fn vtable_methods(class: &ClassInfo<'_>) -> BTreeMap<String, VtableMethod> {
 /// package for user classes and prelude-declared (host-implemented) classes
 /// alike: `Error`'s constructor/ctor-init are Rust host fns registered under
 /// `submilli:prelude`.
-fn host_module_for<'a>(class: &ClassInfo<'a>) -> &'a str {
-    class.package
+fn host_module_for<'a>(class: &'a ClassInfo<'_>) -> &'a str {
+    class.package.as_ref()
 }
 
 /// Reconstruct every imported class reachable from this module: emit its rec
@@ -401,47 +401,55 @@ fn collect_class_info<'a>(
     dependencies: &'a [&'a crate::PackageDeclaration],
 ) -> BTreeMap<MangledName, ClassInfo<'a>> {
     let mut info = BTreeMap::new();
-    for defs in dependencies {
-        for sym in defs.runtime_types.values().chain(defs.types.values()) {
-            if let TypeKind::Class {
-                generics,
-                extends,
-                fields,
-                narrowing_checks,
-                methods,
-                accessors,
-                constructor,
-                statics,
-                static_visibility,
-                static_fields,
-                static_accessors,
-                ..
-            } = &sym.kind
-            {
-                info.insert(
-                    sym.mangled_name.clone(),
-                    ClassInfo {
-                        generics,
-                        runtime_generics: &defs.runtime_generics,
-                        package: defs.package_name.as_str(),
-                        compiled_class: defs.runtime_types.contains_key(sym.mangled_name.as_str()),
-                        name: sym.name.as_str(),
-                        mangled: &sym.mangled_name,
-                        // Layout and vtables depend on the parent's name;
-                        // concrete arguments travel in the instance context.
-                        extends: extends.as_ref().map(|e| e.parent.clone()),
-                        fields,
-                        narrowing_checks,
-                        methods,
-                        constructor,
-                        accessors,
-                        statics,
-                        static_visibility,
-                        static_fields,
-                        static_accessors,
-                    },
-                );
-            }
+    for (mangled, selected) in super::select_dependency_type_symbols(dependencies) {
+        let defs = selected.package;
+        let sym = selected.symbol;
+        if let TypeKind::Class {
+            generics,
+            extends,
+            fields,
+            narrowing_checks,
+            methods,
+            accessors,
+            constructor,
+            statics,
+            static_visibility,
+            static_fields,
+            static_accessors,
+            ..
+        } = &sym.kind
+        {
+            let package = super::import_module_for(defs, mangled);
+            // An owning declaration's `runtime_types` is authoritative, but a
+            // re-exporting declaration omits foreign `runtime_types`; when the
+            // owner is absent from `dependencies`, non-host foreign classes are
+            // still compiled guest classes while host classes stay non-compiled.
+            let compiled_class = defs.runtime_types.contains_key(mangled.as_str())
+                || (!super::is_owning_declaration(defs, mangled)
+                    && !super::is_host_package(package.as_ref()));
+            info.insert(
+                mangled.clone(),
+                ClassInfo {
+                    generics,
+                    runtime_generics: &defs.runtime_generics,
+                    package,
+                    compiled_class,
+                    name: sym.name.as_str(),
+                    mangled,
+                    // Layout and vtables depend on the parent's name;
+                    // concrete arguments travel in the instance context.
+                    extends: extends.as_ref().map(|e| e.parent.clone()),
+                    fields,
+                    narrowing_checks,
+                    methods,
+                    constructor,
+                    accessors,
+                    statics,
+                    static_visibility,
+                    static_fields,
+                    static_accessors,
+                },
+            );
         }
     }
     info
@@ -947,7 +955,7 @@ fn reconstruct_one(
     symbols.record_imported_fn(ctor_mangled, ctor_idx, ctor_param_tys, class_ref, false);
     // A host constructor can't fill its own defaults, so an argument that is
     // `undefined` takes the declared default at the call, as a host method's does.
-    let host_defaults = super::is_host_package(class.package).then(|| {
+    let host_defaults = super::is_host_package(host_module_for(class)).then(|| {
         class
             .constructor
             .iter()
@@ -1206,5 +1214,119 @@ mod tests {
             needed_in_topo_order(&info, &ta, &usage),
             Err(CompilerFailure::Internal { .. })
         ));
+    }
+
+    #[test]
+    fn collect_class_info_prefers_owning_declaration_and_mangled_package() {
+        let base_modules = [
+            PackageSourceModule {
+                path: crate::ModulePath::from("internal"),
+                source: r#"
+                    export class Inner {
+                        static tag: string = "inner";
+                        get(): number { return 7; }
+                    }
+                "#,
+            },
+            PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source: r#"
+                    export { Inner } from "./internal";
+                    export class C {
+                        static n: number = 1;
+                        static id<T>(x: T): T { return x; }
+                        get(): number { return 2; }
+                    }
+                "#,
+            },
+        ];
+        let base = compile_package_checked(
+            "@t/base",
+            crate::ModulePath::from("lib"),
+            &base_modules,
+            &[],
+        )
+        .unwrap()
+        .declaration;
+        let c_mangled = mangled(&base, "C");
+        let inner_mangled = mangled(&base, "Inner");
+
+        // Re-exporting package holds `@t/base`'s classes under `@t/base`'s
+        // mangled names, without `@t/base`'s runtime_types or runtime_generics.
+        let mut mid = crate::PackageDeclaration::with_package("@t/mid");
+        let mut mid_c = base.types["C"].clone();
+        mid_c.name = "MidC".to_string();
+        mid.types.insert("MidC".to_string(), mid_c);
+        mid.types
+            .insert("Inner".to_string(), base.types["Inner"].clone());
+
+        for deps in [[&base, &mid], [&mid, &base]] {
+            let info = collect_class_info(&deps);
+            let c_info = &info[&c_mangled];
+            assert_eq!(host_module_for(c_info), "@t/base");
+            assert!(c_info.compiled_class);
+            assert!(c_info.statics.contains_key("id"));
+            assert!(c_info.static_fields.contains_key("n"));
+            assert!(
+                c_info
+                    .runtime_generics
+                    .contains(&crate::mangle::static_member(&c_mangled, "id"))
+            );
+
+            let inner_info = &info[&inner_mangled];
+            assert_eq!(host_module_for(inner_info), "@t/base");
+            assert!(inner_info.compiled_class);
+            assert!(inner_info.static_fields.contains_key("tag"));
+        }
+
+        // Even without `@t/base` in the slice, `package` comes from the mangled
+        // name, compiled guest classes stay marked compiled, and re-exported
+        // host classes stay non-compiled.
+        let (prelude, _, _) = crate::runtime::prelude::cached_runtime_package_declarations();
+        let error_sym = prelude[0].types["Error"].clone();
+        let error_mangled = error_sym.mangled_name.clone();
+        mid.types.insert("Error".to_string(), error_sym);
+        let mid_only = [&mid];
+        let info_mid_only = collect_class_info(&mid_only);
+        assert_eq!(host_module_for(&info_mid_only[&c_mangled]), "@t/base");
+        assert!(info_mid_only[&c_mangled].compiled_class);
+        assert_eq!(host_module_for(&info_mid_only[&inner_mangled]), "@t/base");
+        assert!(info_mid_only[&inner_mangled].compiled_class);
+        assert_eq!(
+            host_module_for(&info_mid_only[&error_mangled]),
+            crate::mangle::PRELUDE_PACKAGE
+        );
+        assert!(!info_mid_only[&error_mangled].compiled_class);
+
+        // Combined `@functions` declaration owns `@functions/<name>` symbols
+        // even when a non-owning declaration precedes it, imports from
+        // `@functions`, and preserves statics from `types` over `runtime_types`.
+        let mut fn_decl = crate::PackageDeclaration::with_package("@functions");
+        let mut fn_class = base.types["C"].clone();
+        fn_class.mangled_name = crate::mangle::package_symbol("@functions/worker", "C");
+        let mut fn_runtime_class = fn_class.clone();
+        if let TypeKind::Class {
+            statics,
+            static_fields,
+            ..
+        } = &mut fn_runtime_class.kind
+        {
+            statics.clear();
+            static_fields.clear();
+        }
+        fn_decl
+            .runtime_types
+            .insert(fn_class.mangled_name.to_string(), fn_runtime_class);
+        fn_decl.types.insert("C".to_string(), fn_class.clone());
+        let mut non_owner = crate::PackageDeclaration::with_package("@t/reexporter");
+        non_owner.types.insert("C".to_string(), fn_class.clone());
+        for fn_deps in [[&fn_decl, &non_owner], [&non_owner, &fn_decl]] {
+            let fn_info = collect_class_info(&fn_deps);
+            let worker_c = &fn_info[&fn_class.mangled_name];
+            assert_eq!(host_module_for(worker_c), "@functions");
+            assert!(worker_c.compiled_class);
+            assert!(worker_c.statics.contains_key("id"));
+            assert!(worker_c.static_fields.contains_key("n"));
+        }
     }
 }

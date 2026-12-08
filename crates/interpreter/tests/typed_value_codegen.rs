@@ -14007,3 +14007,631 @@ function main(): string {
     });
     assert_eq!(output, "4|2");
 }
+
+/// SUB-2675 / CD-041: a package's `PackageDeclaration` may hold another
+/// package's re-exported class, function, or variable under that declaring
+/// package's mangled name (`@t/base#C`, `mod:@t/base#internal#Inner`,
+/// `@t/base#double`, `@t/base#counter`) with no `ExportEntry` of its own.
+/// Codegen imports each symbol from its declaring package, deduplicates across
+/// re-exporting declarations in any dependency order, and shares one function,
+/// one closure cache, one live global, and one nominal class identity.
+#[test]
+fn reexported_package_class_function_and_variable_keep_declaring_package_identity() {
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(|| {
+            use submilli_engine::FrontEnd;
+            use submilli_engine::compile::{
+                PackageSourceModule, compile_package_checked, compile_package_with_transitive,
+            };
+
+            let base_modules = [
+                PackageSourceModule {
+                    path: submilli_engine::ModulePath::from("internal"),
+                    source: r#"
+                        export class Inner {
+                            static tag: string = "base";
+                            get(): number { return 5; }
+                        }
+                    "#,
+                },
+                PackageSourceModule {
+                    path: submilli_engine::ModulePath::from("lib"),
+                    source: r#"
+                        export { Inner } from "./internal";
+                        export class C {
+                            static n: number = 1;
+                            static plusTen(): number { return C.n + 10; }
+                            static id<T>(x: T): T { return x; }
+                            get(): number { return 2; }
+                        }
+                        export class StaticOnly {
+                            static factor: number = 3;
+                            static scale(n: number): number { return n * StaticOnly.factor; }
+                        }
+                        export function double(n: number): number { return n * 2; }
+                        export function id<T>(x: T): T { return x; }
+                        export let counter: number = 0;
+                        export function bump(): void { counter = counter + 1; }
+                        export function getBaseDouble(): (n: number) => number { return double; }
+                    "#,
+                },
+            ];
+            let base = compile_package_checked(
+                "@t/base",
+                submilli_engine::ModulePath::from("lib"),
+                &base_modules,
+                &[],
+            )
+            .unwrap();
+
+            // `@t/mid` uses `double` and `C` internally and re-exports `@t/base`'s
+            // symbols solely via `PackageDeclaration` (no `ExportEntry` for them).
+            let mid_modules = [PackageSourceModule {
+                path: submilli_engine::ModulePath::from("lib"),
+                source: r#"
+                    import { C, double } from "@t/base";
+                    export function quad(n: number): number { return double(double(n)); }
+                    export function getMidDouble(): (n: number) => number { return double; }
+                    export function makeC(): C { return new C(); }
+                "#,
+            }];
+            let mut mid = compile_package_checked(
+                "@t/mid",
+                submilli_engine::ModulePath::from("lib"),
+                &mid_modules,
+                &[&base.declaration],
+            )
+            .unwrap();
+            for name in ["double", "id", "counter", "bump"] {
+                mid.declaration
+                    .values
+                    .insert(name.to_string(), base.declaration.values[name].clone());
+            }
+            // Also re-export a host function (`submilli:number#parseInt`, which
+            // carries a host parameter default for `radix`) under `@t/mid` so
+            // codegen must still route it to `submilli:number` with host defaults.
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let number_decl = host
+                .iter()
+                .find(|d| d.package_name == "submilli:number")
+                .unwrap();
+            let mut mid_parse_int = number_decl.values["parseInt"].clone();
+            mid_parse_int.name = "midParseInt".to_string();
+            mid.declaration
+                .values
+                .insert("midParseInt".to_string(), mid_parse_int);
+            // Also re-export the same function under an alias to verify deduplication.
+            let mut mid_double = base.declaration.values["double"].clone();
+            mid_double.name = "midDouble".to_string();
+            mid.declaration
+                .values
+                .insert("midDouble".to_string(), mid_double);
+            for name in ["C", "Inner", "StaticOnly"] {
+                mid.declaration
+                    .types
+                    .insert(name.to_string(), base.declaration.types[name].clone());
+            }
+            let mut mid_c = base.declaration.types["C"].clone();
+            mid_c.name = "MidC".to_string();
+            mid.declaration.types.insert("MidC".to_string(), mid_c);
+            let mut mid_type_c = base.declaration.types["C"].clone();
+            mid_type_c.name = "MidTypeC".to_string();
+            mid_type_c.type_only = true;
+            mid.declaration
+                .types
+                .insert("MidTypeC".to_string(), mid_type_c);
+
+            // 3-hop re-exporting package `@t/top` holding `@t/base`'s symbols through `@t/mid`.
+            let top_modules = [PackageSourceModule {
+                path: submilli_engine::ModulePath::from("lib"),
+                source: r#"
+                    export function topOwn(): number { return 9; }
+                "#,
+            }];
+            let mut top = compile_package_with_transitive(
+                "@t/top",
+                submilli_engine::ModulePath::from("lib"),
+                &top_modules,
+                &[&mid.declaration],
+                &[&base.declaration],
+            )
+            .unwrap();
+            for name in ["double", "counter", "bump"] {
+                top.declaration
+                    .values
+                    .insert(name.to_string(), base.declaration.values[name].clone());
+            }
+            top.declaration
+                .types
+                .insert("C".to_string(), base.declaration.types["C"].clone());
+
+            // `EngineFrontEnd` builds the exact `TypedAst` that `ts-rust` emits
+            // for imports through `@t/mid` and `@t/top`: every reference to
+            // `@t/base`'s symbols carries `@t/base`'s mangled names. We then
+            // pass `mid.declaration` and `top.declaration` (holding `@t/base`'s
+            // symbols under `@t/base`'s mangled names) alongside `base.declaration`
+            // to codegen in every order.
+            let consumer_source = r#"
+                import {
+                    C,
+                    MidC,
+                    Inner,
+                    StaticOnly,
+                    double,
+                    midDouble,
+                    id,
+                    midParseInt,
+                    counter,
+                    bump,
+                    quad,
+                    getMidDouble,
+                    makeC,
+                } from "@t/mid";
+                import { double as dTop, C as CTop, topOwn } from "@t/top";
+                import {
+                    C as CBase,
+                    double as dBase,
+                    getBaseDouble,
+                } from "@t/base";
+
+                class Sub extends C {
+                    get(): number { return super.get() + 10; }
+                }
+
+                function applyId(f: (x: string) => string): string {
+                    return f("gen");
+                }
+
+                function main(): string {
+                    bump();
+                    const sub = new Sub();
+                    const inner = new Inner();
+                    return [
+                        `${double(4)}`,
+                        `${midDouble(4)}`,
+                        `${dTop(4)}`,
+                        `${quad(1)}`,
+                        `${counter}`,
+                        `${double === dBase}`,
+                        `${double === midDouble}`,
+                        `${double === dTop}`,
+                        `${getMidDouble() === getBaseDouble()}`,
+                        `${new C() instanceof CBase}`,
+                        `${new MidC() instanceof CTop}`,
+                        `${makeC() instanceof CBase}`,
+                        `${C.n}`,
+                        `${C.plusTen()}`,
+                        `${C.id("ok")}`,
+                        `${new C().get()}`,
+                        `${sub.get()}`,
+                        `${sub instanceof CBase}`,
+                        `${Inner.tag}`,
+                        `${inner.get()}`,
+                        `${topOwn()}`,
+                        `${id<string>("top")}`,
+                        `${applyId(id)}`,
+                        `${StaticOnly.scale(4)}`,
+                        `${midParseInt("42")}`,
+                    ].join(" ");
+                }
+            "#;
+
+            let prelude_refs: Vec<_> = prelude.iter().collect();
+            let host_refs: Vec<_> = host.iter().collect();
+            let direct_deps = [&base.declaration, &mid.declaration, &top.declaration];
+            let parsed =
+                submilli_engine::EngineFrontEnd.parse_script(consumer_source.to_owned(), FileId(0));
+            let request = submilli_engine::ScriptRequest {
+                dependencies: &direct_deps,
+                ..submilli_engine::ScriptRequest::new(&prelude_refs, &host_refs)
+            };
+            let checked = parsed.check(&request).unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let ast = submilli_engine::desugar(
+                submilli_engine::capture(checked.typed_ast).unwrap(),
+                FileId(0),
+            )
+            .unwrap();
+
+            // Verify every dependency order (including `@t/mid` placed before
+            // `host` so `submilli:number#parseInt` sees `@t/mid` first) produces
+            // identical, single-owner imports and runs.
+            let orders: Vec<Vec<&submilli_engine::PackageDeclaration>> = vec![
+                prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain([&base.declaration, &mid.declaration, &top.declaration])
+                    .collect(),
+                prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain([&top.declaration, &mid.declaration, &base.declaration])
+                    .collect(),
+                std::iter::once(&mid.declaration)
+                    .chain(prelude)
+                    .chain(host)
+                    .chain(internal)
+                    .chain([&base.declaration, &top.declaration])
+                    .collect(),
+            ];
+            let mut results = Vec::new();
+            for all_deps in orders {
+                let generated = submilli_engine::codegen::codegen_with_type_info(
+                    consumer_source,
+                    "reexport-consumer.ts",
+                    FileId(0),
+                    &ast,
+                    &all_deps,
+                )
+                .unwrap();
+
+                let cfg = RuntimeConfig::default();
+                let engine = cfg.engine().unwrap();
+                let base_module = wasmtime::Module::new(&engine, &base.wasm).unwrap();
+                let mid_module = wasmtime::Module::new(&engine, &mid.wasm).unwrap();
+                let top_module = wasmtime::Module::new(&engine, &top.wasm).unwrap();
+                let consumer_module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+
+                // Every `@t/base` symbol must be imported exclusively from `@t/base`,
+                // and re-exported `submilli:number#parseInt` from `submilli:number`.
+                let mut seen_imports = std::collections::BTreeSet::new();
+                for import in consumer_module.imports() {
+                    let key = (import.module().to_string(), import.name().to_string());
+                    assert!(
+                        seen_imports.insert(key.clone()),
+                        "duplicate Wasm import: {key:?}"
+                    );
+                    if import.name().starts_with("@t/base#")
+                        || import.name().starts_with("mod:@t/base#")
+                    {
+                        assert_eq!(
+                            import.module(),
+                            "@t/base",
+                            "re-exported base symbol `{}` imported from `{}` instead of `@t/base`",
+                            import.name(),
+                            import.module()
+                        );
+                    }
+                    if import.name() == "submilli:number#parseInt" {
+                        assert_eq!(import.module(), "submilli:number");
+                    }
+                }
+
+                let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+                data.install_type_info(generated.type_info);
+                let mut store = cfg.store_async(&engine, data).unwrap();
+                let mut linker = wasmtime::Linker::new(&engine);
+                let run_out = pollster::block_on(async {
+                    submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                        .await
+                        .unwrap();
+                    submilli_engine::runtime::install_package_modules_async(
+                        &mut linker,
+                        &mut store,
+                        &[
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &base_module,
+                                declaration: &base.declaration,
+                                type_info: &base.type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &mid_module,
+                                declaration: &mid.declaration,
+                                type_info: &mid.type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &top_module,
+                                declaration: &top.declaration,
+                                type_info: &top.type_info,
+                            },
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                    let inst = submilli_engine::instantiate_program_async(
+                        &linker,
+                        &mut store,
+                        &consumer_module,
+                    )
+                    .await
+                    .unwrap();
+                    submilli_engine::dispatch_main_async(&mut store, &inst)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                results.push(run_out);
+            }
+            results
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    for result in &output {
+        assert_eq!(
+            result,
+            "8 8 8 4 1 true true true true true true true 1 11 ok 2 12 true base 5 9 top gen 12 42"
+        );
+    }
+}
+
+/// SUB-2675 / CD-041: when `@t/base` lowers a function, global, or class
+/// constructor via `runtime_functions`/`runtime_globals` and `@t/mid`
+/// re-exports it without copying `@t/base`'s runtime tables, codegen must
+/// consult `@t/base`'s declaration even when `@t/mid` precedes `@t/base` in
+/// `dependencies` (as happens when `@t/base` is a transitive dependency).
+#[test]
+fn reexported_runtime_widened_symbols_use_declaring_package_runtime_signatures() {
+    let results = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(|| {
+            use submilli_engine::FrontEnd;
+            use submilli_engine::compile::{PackageSourceModule, compile_package_checked};
+
+            // A function whose runtime ABI differs from its authored signature
+            // (a runtime_values-widened return type + an overloaded declaration
+            // whose compiled implementation has a distinct runtime signature),
+            // a mutable global, and a class read as a constructor value.
+            let base_modules = [PackageSourceModule {
+                path: submilli_engine::ModulePath::from("lib"),
+                source: r#"
+                    export function fmt(x: number | string, y?: number): string {
+                        if (typeof x === "number") {
+                            return `n:${x}`;
+                        }
+                        return `s:${x}:${y ?? 0}`;
+                    }
+
+                    export function widened(flag: boolean): number {
+                        const obj: { v: number | string } = { v: 7 };
+                        const alias = obj;
+                        if (typeof obj.v === "number") {
+                            if (flag) {
+                                alias.v = "changed";
+                            }
+                            return obj.v;
+                        }
+                        return 0;
+                    }
+
+                    export let slot: string | number = 1;
+                    export function flip(): void {
+                        slot = "two";
+                    }
+
+                    export class Box {
+                        readonly value: number;
+                        constructor(v: number) {
+                            this.value = v;
+                        }
+                    }
+                "#,
+            }];
+            let mut base = compile_package_checked(
+                "@t/base",
+                submilli_engine::ModulePath::from("lib"),
+                &base_modules,
+                &[],
+            )
+            .unwrap();
+            let fmt_mangled = submilli_engine::mangle::package_symbol("@t/base", "fmt");
+            let widened_mangled = submilli_engine::mangle::package_symbol("@t/base", "widened");
+            assert!(
+                base.declaration
+                    .runtime_functions
+                    .contains_key(&fmt_mangled),
+                "base declaration must record runtime_functions for fmt"
+            );
+            assert_eq!(
+                base.declaration
+                    .runtime_functions
+                    .get(&widened_mangled)
+                    .map(|sig| &sig.ret),
+                Some(&Type::Unknown),
+                "base declaration must record runtime-widened return for widened()"
+            );
+
+            // Give `fmt` an overloaded authored view whose merged ABI differs
+            // from its compiled implementation (`runtime_functions`), matching
+            // what `ts-rust` emits for overloaded functions.
+            if let submilli_engine::ValueKind::Function {
+                overloads,
+                params,
+                ret,
+                ..
+            } = &mut base.declaration.values.get_mut("fmt").unwrap().kind
+            {
+                *params = vec![submilli_engine::Param::new("x", Type::Number)];
+                *overloads = vec![submilli_engine::MethodOverload {
+                    generics: Default::default(),
+                    params: vec![
+                        submilli_engine::Param::new("x", Type::String),
+                        submilli_engine::Param::new("y", Type::Number),
+                    ],
+                    ret: Type::String,
+                    predicate: None,
+                }];
+                *ret = Type::String;
+            }
+
+            let mid_modules = [PackageSourceModule {
+                path: submilli_engine::ModulePath::from("lib"),
+                source: r#"export const midTag: string = "mid";"#,
+            }];
+            let mut mid = compile_package_checked(
+                "@t/mid",
+                submilli_engine::ModulePath::from("lib"),
+                &mid_modules,
+                &[&base.declaration],
+            )
+            .unwrap();
+            // Copy ONLY the public symbols (not runtime_functions/runtime_globals/
+            // runtime_types/closure_caches), matching CD-041.
+            for name in ["fmt", "widened", "slot", "flip"] {
+                mid.declaration
+                    .values
+                    .insert(name.to_string(), base.declaration.values[name].clone());
+            }
+            mid.declaration
+                .types
+                .insert("Box".to_string(), base.declaration.types["Box"].clone());
+
+            let consumer_source = r#"
+                import { fmt, widened, slot, flip, midTag } from "@t/mid";
+                import { Box } from "@t/base";
+
+                function fmtMarker(_x: number): string {
+                    return "";
+                }
+
+                function boxMarker(): unknown {
+                    return 0;
+                }
+
+                function constructMarker(_ctor: unknown, v: number): Box {
+                    return new Box(v);
+                }
+
+                function callFn(f: (x: number) => string): string {
+                    return f(7);
+                }
+
+                function callWidened(f: (flag: boolean) => number): number {
+                    return f(false);
+                }
+
+                function makeWith(ctor: unknown): Box {
+                    return constructMarker(ctor, 42);
+                }
+
+                function main(): string {
+                    const before = `${slot}`;
+                    flip();
+                    const after = `${slot}`;
+                    const direct = fmt("hi", 3);
+                    const viaVal = callFn(fmtMarker);
+                    const w1 = widened(false);
+                    const w2 = callWidened(widened);
+                    const b1 = new Box(5);
+                    const b2 = makeWith(boxMarker());
+                    return `${midTag} ${before} ${after} ${direct} ${viaVal} ${w1} ${w2} ${b1.value} ${b2.value} ${b2 instanceof Box}`;
+                }
+            "#;
+
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let prelude_refs: Vec<_> = prelude.iter().collect();
+            let host_refs: Vec<_> = host.iter().collect();
+            let parsed = submilli_engine::EngineFrontEnd
+                .parse_script(consumer_source.to_owned(), FileId(0));
+            let direct_deps = [&mid.declaration, &base.declaration];
+            let request = submilli_engine::ScriptRequest {
+                dependencies: &direct_deps,
+                ..submilli_engine::ScriptRequest::new(&prelude_refs, &host_refs)
+            };
+            let checked = parsed.check(&request).unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let mut ast = checked.typed_ast;
+            // Lower `fmtMarker` -> `FunctionRef(@t/base#fmt)` and `boxMarker()`
+            // -> `ClassValue(@t/base#Box)`, matching what `ts-rust` emits for an
+            // overloaded function value and a class read as a constructor value.
+            let fmt_marker = submilli_engine::mangle::package_symbol("main", "fmtMarker");
+            let box_mangled = submilli_engine::mangle::package_symbol("@t/base", "Box");
+            let mut rewrote_fmt = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr_mut(id).unwrap();
+                if let TypedExprKind::FunctionRef { mangled, .. } = &mut expr.kind
+                    && *mangled == fmt_marker
+                {
+                    *mangled = fmt_mangled.clone();
+                    rewrote_fmt += 1;
+                }
+            }
+            assert_eq!(rewrote_fmt, 1);
+            assert_eq!(
+                class_value_markers(&mut ast, &[("boxMarker", box_mangled)]),
+                2
+            );
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+
+            let mut out = Vec::new();
+            for order in [
+                [&mid.declaration, &base.declaration],
+                [&base.declaration, &mid.declaration],
+            ] {
+                let all_deps: Vec<_> = prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain(order)
+                    .collect();
+                let generated = submilli_engine::codegen::codegen_with_type_info(
+                    consumer_source,
+                    "reexport-runtime-sig.ts",
+                    FileId(0),
+                    &ast,
+                    &all_deps,
+                )
+                .unwrap();
+
+                let cfg = RuntimeConfig::default();
+                let engine = cfg.engine().unwrap();
+                let base_module = wasmtime::Module::new(&engine, &base.wasm).unwrap();
+                let mid_module = wasmtime::Module::new(&engine, &mid.wasm).unwrap();
+                let consumer_module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+                data.install_type_info(generated.type_info);
+                let mut store = cfg.store_async(&engine, data).unwrap();
+                let mut linker = wasmtime::Linker::new(&engine);
+                let run_out = pollster::block_on(async {
+                    submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                        .await
+                        .unwrap();
+                    submilli_engine::runtime::install_package_modules_async(
+                        &mut linker,
+                        &mut store,
+                        &[
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &base_module,
+                                declaration: &base.declaration,
+                                type_info: &base.type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &mid_module,
+                                declaration: &mid.declaration,
+                                type_info: &mid.type_info,
+                            },
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                    let inst = submilli_engine::instantiate_program_async(
+                        &linker,
+                        &mut store,
+                        &consumer_module,
+                    )
+                    .await
+                    .unwrap();
+                    submilli_engine::dispatch_main_async(&mut store, &inst)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                out.push(run_out);
+            }
+            out
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    for result in &results {
+        assert_eq!(result, "mid 1 two s:hi:3 n:7 7 7 5 42 true");
+    }
+}

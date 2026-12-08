@@ -96,6 +96,143 @@ pub(crate) fn is_resultless(owner: &str, ret: &Type) -> bool {
     ret.is_void() && is_host_package(owner)
 }
 
+/// Whether `defs` is the declaration of the package that owns `mangled`
+/// (`@t/base` for `@t/base#C` and `mod:@t/base#internal#C` alike).
+///
+/// `@functions` is the one aggregator whose combined declaration owns every
+/// `@functions/<name>#…` and `mod:@functions/<name>#…` symbol forwarded onto
+/// `"@functions"` in the linker.
+pub(crate) fn is_owning_declaration(defs: &PackageDeclaration, mangled: &MangledName) -> bool {
+    let Some(owner) = crate::mangle::package_of(mangled) else {
+        return false;
+    };
+    owner.as_ref() == defs.package_name.as_str()
+        || (defs.package_name == crate::functions::FUNCTIONS_PACKAGE
+            && owner.starts_with(crate::functions::FUNCTIONS_MODULE_PREFIX))
+}
+
+/// The Wasm module name codegen imports `mangled` from when `defs` is the
+/// chosen declaration holding it.
+///
+/// A package's declaration may hold another package's re-exported class,
+/// function, or variable under that declaring package's mangled name
+/// (SUB-2675), so the import module comes from `mangled` unless `defs` itself
+/// owns it (which also keeps `@functions/<name>` imports on `"@functions"`).
+pub(crate) fn import_module_for<'a>(
+    defs: &'a PackageDeclaration,
+    mangled: &'a MangledName,
+) -> Cow<'a, str> {
+    if is_owning_declaration(defs, mangled) {
+        return Cow::Borrowed(defs.package_name.as_str());
+    }
+    crate::mangle::package_of(mangled).unwrap_or(Cow::Borrowed(defs.package_name.as_str()))
+}
+
+/// Precedence when selecting one `TypeSymbol` across dependency declarations.
+/// Derived `Ord` compares fields top-to-bottom: owning package first, then
+/// public `types` (which preserve statics) over `runtime_types`, then
+/// value-bearing exports over `type_only` aliases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TypeSymbolPriority {
+    owning_package: bool,
+    public: bool,
+    value_bearing: bool,
+}
+
+impl TypeSymbolPriority {
+    pub(crate) fn of(defs: &PackageDeclaration, symbol: &crate::TypeSymbol, public: bool) -> Self {
+        Self {
+            owning_package: is_owning_declaration(defs, &symbol.mangled_name),
+            public,
+            value_bearing: !symbol.type_only,
+        }
+    }
+}
+
+pub(crate) struct SelectedTypeSymbol<'a> {
+    pub package: &'a PackageDeclaration,
+    pub symbol: &'a crate::TypeSymbol,
+}
+
+/// Inserts `(priority, item)` under `mangled` when absent or strictly higher
+/// priority than the existing entry (preserving first-seen on ties).
+pub(crate) fn insert_higher_priority<'a, P: Ord, T>(
+    selected: &mut BTreeMap<&'a MangledName, (P, T)>,
+    mangled: &'a MangledName,
+    priority: P,
+    item: T,
+) {
+    match selected.entry(mangled) {
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            entry.insert((priority, item));
+        }
+        std::collections::btree_map::Entry::Occupied(mut entry) => {
+            if priority > entry.get().0 {
+                entry.insert((priority, item));
+            }
+        }
+    }
+}
+
+/// Selects the authoritative `TypeSymbol` for each mangled type across
+/// `dependencies` according to [`TypeSymbolPriority`].
+pub(crate) fn select_dependency_type_symbols<'a>(
+    dependencies: &'a [&'a PackageDeclaration],
+) -> BTreeMap<&'a MangledName, SelectedTypeSymbol<'a>> {
+    let mut selected: BTreeMap<&'a MangledName, (TypeSymbolPriority, SelectedTypeSymbol<'a>)> =
+        BTreeMap::new();
+    for defs in dependencies {
+        for (public, symbol) in defs
+            .runtime_types
+            .values()
+            .map(|sym| (false, sym))
+            .chain(defs.types.values().map(|sym| (true, sym)))
+        {
+            let priority = TypeSymbolPriority::of(defs, symbol, public);
+            insert_higher_priority(
+                &mut selected,
+                &symbol.mangled_name,
+                priority,
+                SelectedTypeSymbol {
+                    package: defs,
+                    symbol,
+                },
+            );
+        }
+    }
+    selected
+        .into_iter()
+        .map(|(mangled, (_, entry))| (mangled, entry))
+        .collect()
+}
+
+/// Finds the authoritative `TypeSymbol` for `mangled` across `dependencies`,
+/// preferring the owning package's declaration and public `types` over
+/// `runtime_types`.
+pub(crate) fn find_dependency_type_symbol<'a>(
+    dependencies: &'a [&'a PackageDeclaration],
+    mangled: &MangledName,
+) -> Option<&'a crate::TypeSymbol> {
+    let mut best: Option<(TypeSymbolPriority, &'a crate::TypeSymbol)> = None;
+    for defs in dependencies {
+        for (public, symbol) in defs
+            .types
+            .values()
+            .map(|sym| (true, sym))
+            .chain(defs.runtime_types.values().map(|sym| (false, sym)))
+        {
+            if &symbol.mangled_name != mangled {
+                continue;
+            }
+            let priority = TypeSymbolPriority::of(defs, symbol, public);
+            if best.is_none_or(|(best_priority, _)| priority > best_priority) {
+                best = Some((priority, symbol));
+            }
+        }
+    }
+    best.map(|(_, symbol)| symbol)
+}
+
 /// Allocates the next index in a WebAssembly index space. Like arena IDs,
 /// `u32::MAX` itself is never allocated.
 pub(crate) fn next_index(counter: &mut u32) -> Result<u32, CompilerFailure> {
@@ -154,6 +291,9 @@ fn record_function_value_tags(defs: &PackageDeclaration, symbols: &mut SymbolTab
         symbols: &mut SymbolTable,
     ) {
         for value in values.values() {
+            if !is_owning_declaration(defs, &value.mangled_name) {
+                continue;
+            }
             let ty = match &value.kind {
                 ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => ty,
                 ValueKind::Function { .. } => continue,
@@ -350,6 +490,7 @@ fn import_value_symbol(
     symbols: &mut SymbolTable,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     use wasm_encoder::{EntityType, GlobalType, ValType};
+    let import_module = import_module_for(defs, &value.mangled_name);
     match &value.kind {
         ValueKind::Function {
             overloads,
@@ -366,7 +507,7 @@ fn import_value_symbol(
             // fns take/return `$rawString` (codegen re-wraps at the boundary).
             // Every other host package speaks the real `$string`/`$Array` ABI,
             // so it goes through the normal `value_type` path, same as user modules.
-            let raw_string_abi = defs.package_name.as_str() == crate::runtime::JSON_MODULE_NAME;
+            let raw_string_abi = import_module.as_ref() == crate::runtime::JSON_MODULE_NAME;
             let (mut param_types, result_types): (Vec<ValType>, Vec<ValType>) = if raw_string_abi {
                 json_host_signature(name, &abi_params, symbols, intrinsics)?
             } else {
@@ -375,7 +516,7 @@ fn import_value_symbol(
                         .iter()
                         .map(|p| symbols.value_type(&p.ty))
                         .collect::<Result<_, _>>()?,
-                    if is_resultless(&defs.package_name, &abi_ret) {
+                    if is_resultless(import_module.as_ref(), &abi_ret) {
                         vec![]
                     } else {
                         symbols.wasm_result(&abi_ret)?
@@ -388,7 +529,7 @@ fn import_value_symbol(
                     .insert(value.mangled_name.clone());
                 param_types.push(runtime_descriptors::environment_type(symbols)?);
             }
-            if is_host_package(&defs.package_name) {
+            if is_host_package(import_module.as_ref()) {
                 symbols.record_host_parameter_defaults(
                     *next_func_idx,
                     abi_params
@@ -401,7 +542,7 @@ fn import_value_symbol(
                 || {
                     format!(
                         "the host function `{}` of package `{}`",
-                        value.name, defs.package_name
+                        value.name, import_module
                     )
                 },
                 &param_types,
@@ -411,7 +552,7 @@ fn import_value_symbol(
             }
             types.ty().function(param_types, result_types);
             import_section.import(
-                defs.package_name.as_str(),
+                import_module.as_ref(),
                 value.mangled_name.as_str(),
                 EntityType::Function(sig_idx),
             );
@@ -454,7 +595,7 @@ fn import_value_symbol(
                 shared: false,
             };
             import_section.import(
-                defs.package_name.as_str(),
+                import_module.as_ref(),
                 value.mangled_name.as_str(),
                 EntityType::Global(global_ty),
             );
@@ -1524,6 +1665,7 @@ fn codegen_inner(
         if *dispatch == crate::Dispatch::VTable {
             continue;
         }
+        let import_module = import_module_for(defs, &ty_sym.mangled_name);
         // Record dispatch so emit_method_call can branch without re-walking dependencies.
         symbols.record_iface_dispatch(ty_sym.mangled_name.clone(), *dispatch);
         let intrinsic_bigint_ref = ValType::Ref(RefType {
@@ -1563,7 +1705,7 @@ fn codegen_inner(
             // (stdlib host methods like `File#close`) import here.
             // The receiver, when the method has one, is a Wasm parameter
             // without a default.
-            let host_defaults = is_host_package(&defs.package_name).then(|| {
+            let host_defaults = is_host_package(import_module.as_ref()).then(|| {
                 std::iter::repeat_n(None, usize::from(receiver_wasm.is_some()))
                     .chain(sig.params.iter().map(|param| param.default.clone()))
                     .collect::<Vec<_>>()
@@ -1590,12 +1732,7 @@ fn codegen_inner(
                 symbols.record_host_parameter_defaults(next_func_idx, defaults);
             }
             check_function_parameters(
-                || {
-                    format!(
-                        "the host method `{mangled}` of package `{}`",
-                        defs.package_name
-                    )
-                },
+                || format!("the host method `{mangled}` of package `{import_module}`"),
                 &params,
             )?;
             let results: Vec<ValType> = abi.ret.into_iter().collect();
@@ -1603,7 +1740,7 @@ fn codegen_inner(
             crate::codegen::next_index(&mut next_type_idx)?;
             types.ty().function(params, results);
             import_section.import(
-                defs.package_name.as_str(),
+                import_module.as_ref(),
                 mangled.as_str(),
                 EntityType::Function(sig_idx),
             );
@@ -1637,7 +1774,7 @@ fn codegen_inner(
                 // global rather than a getter function. Mutable to match the
                 // prelude's value-global exports (const-ness is typecheck-enforced).
                 import_section.import(
-                    defs.package_name.as_str(),
+                    import_module.as_ref(),
                     mangled.as_str(),
                     EntityType::Global(wasm_encoder::GlobalType {
                         val_type: symbols.value_type(&sig.ty)?,
@@ -1655,7 +1792,7 @@ fn codegen_inner(
             crate::codegen::next_index(&mut next_type_idx)?;
             types.ty().function(params, results);
             import_section.import(
-                defs.package_name.as_str(),
+                import_module.as_ref(),
                 mangled.as_str(),
                 EntityType::Function(sig_idx),
             );
