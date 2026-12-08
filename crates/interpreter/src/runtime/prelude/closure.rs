@@ -110,7 +110,7 @@ impl Closure {
             .map_err(crate::runtime::host::fatal_host_error)?;
         call_args.push(self.env);
         call_args.extend_from_slice(args);
-        self.func.call_async(&mut *caller, &call_args, out).await
+        crate::runtime::stack::call_guest_async(caller, self.func, &call_args, out).await
     }
 
     /// Invoke a callback on already-boxed args and discard its completion value.

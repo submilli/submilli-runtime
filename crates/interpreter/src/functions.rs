@@ -812,7 +812,9 @@ pub async fn install_functions_async(
     crate::stdlib::functions::install(linker)?;
     for func in &set.functions {
         store.data_mut().install_type_info(func.type_info.clone());
-        let outcome = linker.instantiate_async(&mut *store, &func.module).await;
+        let outcome =
+            crate::runtime::stack::instantiate_top_level_async(linker, &mut *store, &func.module)
+                .await;
         let instance = name_failing_initializer(store, "function", &func.name, outcome)?;
         linker.instance(&mut *store, &func.module_name, instance)?;
         for export in func.module.exports() {
@@ -943,7 +945,9 @@ pub async fn invoke_function_async<S: AsRef<str>>(
         .map_err(classify_function_error)?;
 
     store.data_mut().install_type_info(func.type_info.clone());
-    let init_outcome = linker.instantiate_async(&mut *store, &func.module).await;
+    let init_outcome =
+        crate::runtime::stack::instantiate_top_level_async(&linker, &mut *store, &func.module)
+            .await;
     let instance = name_failing_initializer(store, "function", &func.name, init_outcome)
         .map_err(classify_function_error)?;
 
@@ -1006,9 +1010,13 @@ pub async fn invoke_function_async<S: AsRef<str>>(
         })?;
 
     let mut out = [Val::null_any_ref()];
-    let call_outcome = invoke_fn
-        .call_async(&mut *store, &checked_vals, &mut out)
-        .await;
+    let call_outcome = crate::runtime::stack::call_top_level_async(
+        &mut *store,
+        invoke_fn,
+        &checked_vals,
+        &mut out,
+    )
+    .await;
     call_outcome.map_err(|error| classify_function_error(exec::uncaught_error(store, error)))?;
 
     let slot = host::abi_arg(&out, 0).map_err(classify_function_error)?;
@@ -1470,12 +1478,20 @@ async fn check_single_argument(
             )))
         })?;
     let mut checked = [Val::null_any_ref()];
-    let outcome = check_fn
-        .call_async(&mut *store, &[raw_value], &mut checked)
-        .await;
+    let outcome = crate::runtime::stack::call_top_level_async(
+        &mut *store,
+        check_fn,
+        &[raw_value],
+        &mut checked,
+    )
+    .await;
     outcome.map_err(
         |error| match classify_function_error(exec::uncaught_error(store, error)) {
-            FunctionError::Failed(err) if err.is::<ThrownError>() => {
+            FunctionError::Failed(err)
+                if err
+                    .downcast_ref::<ThrownError>()
+                    .is_some_and(|thrown| !thrown.stack_exhausted) =>
+            {
                 FunctionError::InvalidArguments(format!(
                     "invalid argument `{}` (position {}) for function `{}`: {err}",
                     param.name,

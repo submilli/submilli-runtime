@@ -60,7 +60,7 @@ fn deep_reentry_under_a_raised_stack_leaves_the_server_running() {
     let _ = server.wait();
     assert!(still_running, "the server process died");
     assert!(
-        response.contains("call stack exhausted"),
-        "expected the run to end at the stack limit, got: {response}"
+        response.contains("Maximum call stack size exceeded"),
+        "expected the run to end at the stack limit with RangeError, got: {response}"
     );
 }

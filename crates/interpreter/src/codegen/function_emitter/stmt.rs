@@ -1040,6 +1040,7 @@ pub(super) fn emit_try(
         .symbols
         .error_tag_idx()
         .ok_or_else(|| crate::codegen::internal_failure("error tag registered"))?;
+    let saved_stack = crate::codegen::stack_guard::emit_save(emitter, ctx)?;
     emitter.emit_block(BlockType::Empty);
     emitter.emit_block(BlockType::Result(ValType::Ref(RefType {
         nullable: false,
@@ -1062,6 +1063,7 @@ pub(super) fn emit_try(
         heap_type: HeapType::Concrete(error_idx),
     }))?;
     emitter.instruction(Instruction::LocalSet(err_stash));
+    crate::codegen::stack_guard::emit_restore(emitter, ctx, saved_stack);
     emit_catch_dispatch(emitter, ctx, catches, err_stash)?;
     emitter.emit_end();
     Ok(())

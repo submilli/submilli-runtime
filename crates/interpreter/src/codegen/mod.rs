@@ -45,6 +45,7 @@ mod runtime_descriptors;
 pub(crate) mod template_objects;
 pub(crate) use runtime_descriptors::entry_type_arguments;
 mod runtime_values;
+pub(crate) mod stack_guard;
 pub mod string_pool;
 pub mod symbol_table;
 mod this_binding;
@@ -765,6 +766,7 @@ pub struct CodegenCtx<'a> {
     pub validator_bodies: &'a recursive_validators::ValidatorBodies,
     pub type_info: &'a crate::TypeInfoTable,
     pub package_string_global_idx: Option<u32>,
+    pub(crate) arities: Option<&'a stack_guard::ModuleArities>,
     failure: std::cell::Cell<Option<CompilerFailure>>,
     /// Inline structural-test steps the current runtime check may still
     /// emit; see [`crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS`].
@@ -1498,6 +1500,34 @@ fn codegen_inner(
     );
     symbols.record_global(undefined_value, next_global_idx);
     crate::codegen::next_index(&mut next_global_idx)?;
+    // Soft call-stack budget global and overflow throw helper: imported
+    // unconditionally so every module shares one stack budget and throws a
+    // catchable `RangeError("Maximum call stack size exceeded")` before the
+    // engine traps with `Trap::StackOverflow`.
+    let stack_remaining_global_idx = next_global_idx;
+    import_section.import(
+        crate::runtime::prelude::MODULE_NAME,
+        crate::runtime::stack::stack_remaining_name().as_str(),
+        EntityType::Global(GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        }),
+    );
+    crate::codegen::next_index(&mut next_global_idx)?;
+    let throw_stack_overflow_type_idx = next_type_idx;
+    types
+        .ty()
+        .function(Vec::<ValType>::new(), Vec::<ValType>::new());
+    crate::codegen::next_index(&mut next_type_idx)?;
+    let throw_stack_overflow_func_idx = next_func_idx;
+    import_section.import(
+        crate::runtime::prelude::MODULE_NAME,
+        crate::runtime::stack::throw_stack_overflow_name().as_str(),
+        EntityType::Function(throw_stack_overflow_type_idx),
+    );
+    crate::codegen::next_index(&mut next_func_idx)?;
+    symbols.set_stack_guard(stack_remaining_global_idx, throw_stack_overflow_func_idx);
     if dependency_usage.uses_bigint() {
         let mangled = crate::mangle::prelude("bigint_vtable");
         import_section.import(
@@ -2485,6 +2515,9 @@ fn codegen_inner(
         });
     }
 
+    let module_arities =
+        stack_guard::ModuleArities::from_sections(&types, &import_section, &functions)?;
+
     let ctx = CodegenCtx {
         ta,
         strings: &pool,
@@ -2496,6 +2529,7 @@ fn codegen_inner(
         validator_bodies: &validator_bodies,
         type_info: &type_info,
         package_string_global_idx: pkg_string_global_idx,
+        arities: Some(&module_arities),
         failure: std::cell::Cell::new(None),
         validator_steps_left: std::cell::Cell::new(
             crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS,
@@ -6491,16 +6525,16 @@ function main(): void {
 
     #[test]
     fn raw_trap_renders_an_error_header() {
+        // Fuel exhaustion is a raw engine trap (unlike call-stack overflow,
+        // which throws a catchable `RangeError`).
         let cfg = crate::runtime::RuntimeConfig {
-            max_wasm_stack: 64 * 1024,
+            fuel: 1024,
             ..Default::default()
         };
-        let dump = run_main_with_cfg_expecting_trap(
-            &cfg,
-            "function rec(): void { rec(); } function main(): void { rec(); }",
-        );
+        let dump =
+            run_main_with_cfg_expecting_trap(&cfg, "function main(): void { while (true) { } }");
         assert!(
-            dump.starts_with("error: call stack exhausted\n"),
+            dump.starts_with("error: fuel exhausted\n"),
             "expected an `error:` header naming the trap, got:\n{dump}",
         );
     }
@@ -6541,18 +6575,54 @@ function main(): void {
 
     #[test]
     fn stack_overflow_traps_with_label() {
+        // Test the engine-level `Trap::StackOverflow` backtrace formatting directly
+        // via a raw Wasm module (Submilli-compiled modules throw catchable RangeError).
         let cfg = crate::runtime::RuntimeConfig {
-            max_wasm_stack: 64 * 1024,
+            max_wasm_stack: 4096,
             ..Default::default()
         };
-        let dump = run_main_with_cfg_expecting_trap(
-            &cfg,
-            "function rec(): void { rec(); } \
-             function main(): void { rec(); }",
+        let engine = cfg.engine().expect("engine");
+        let mut store = cfg.store(&engine, ()).expect("store");
+        let wat = "(module (func $rec (export \"main\") (call $rec)))";
+        let buf = wast::parser::ParseBuffer::new(wat).expect("wat tokens");
+        let mut parsed = wast::parser::parse::<wast::Wat>(&buf).expect("parse wat");
+        let bytes = parsed.encode().expect("encode wat");
+        let module = wasmtime::Module::new(&engine, &bytes).expect("raw wat module");
+        let inst = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate");
+        let main = inst.get_func(&mut store, "main").expect("main");
+        let err = main
+            .call(&mut store, &[], &mut [])
+            .expect_err("raw Wasm recursion should hit Trap::StackOverflow");
+        let (sources, file) = crate::Sources::single("script.subm", "").unwrap();
+        let dump = crate::render_backtrace(&err, &sources, file, crate::BacktraceMode::Full)
+            .expect("backtrace present");
+        assert!(
+            dump.starts_with("error: call stack exhausted\n"),
+            "expected an `error:` header naming the trap, got:\n{dump}",
         );
         assert!(
             dump.contains("[stack overflow]"),
             "expected stack-overflow label, got:\n{dump}",
+        );
+    }
+
+    #[test]
+    fn uncaught_stack_overflow_renders_range_error_header() {
+        let cfg = crate::runtime::RuntimeConfig {
+            max_wasm_stack: 64 * 1024,
+            ..Default::default()
+        };
+        let source = "function rec(): void { rec(); } function main(): void { rec(); }";
+        let bytes = compile(source);
+        let (mut store, inst) = link_consumer_with(&cfg, &bytes);
+        let err = pollster::block_on(crate::runtime::dispatch_main_async(&mut store, &inst))
+            .expect_err("expected uncaught RangeError");
+        let (sources, file) = crate::Sources::single("script.subm", source).unwrap();
+        let dump = crate::render_backtrace(&err, &sources, file, crate::BacktraceMode::Full)
+            .expect("backtrace present");
+        assert!(
+            dump.starts_with("error: RangeError: Maximum call stack size exceeded\n"),
+            "expected RangeError header, got:\n{dump}",
         );
     }
 

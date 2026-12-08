@@ -279,7 +279,7 @@ async fn call_vtable_slot(
         fuel::charge_call(&mut *caller)?;
         std::pin::Pin::from(body(caller, args, &mut out)).await?;
     } else {
-        func.call_async(&mut *caller, args, &mut out).await?;
+        crate::runtime::stack::call_guest_async(caller, func, args, &mut out).await?;
     }
     let [result] = out;
     Ok(result)

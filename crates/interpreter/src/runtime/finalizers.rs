@@ -140,11 +140,15 @@ pub async fn invoke_finalizer_async(
         .map_err(classify)?;
 
     let mut argument = [Val::null_any_ref()];
-    let checked = check
-        .call_async(&mut *store, &[unknown], &mut argument)
-        .await;
+    let checked =
+        crate::runtime::stack::call_top_level_async(&mut *store, check, &[unknown], &mut argument)
+            .await;
     checked.map_err(|error| match classify(exec::uncaught_error(store, error)) {
-        FinalizerError::Failed(error) if error.is::<ThrownError>() => {
+        FinalizerError::Failed(error)
+            if error
+                .downcast_ref::<ThrownError>()
+                .is_some_and(|thrown| !thrown.stack_exhausted) =>
+        {
             FinalizerError::IncompatibleArgument(error.to_string())
         }
         other => other,
@@ -154,9 +158,13 @@ pub async fn invoke_finalizer_async(
     // Package exports use the erased ABI: boxed parameters and one boxed
     // result, `undefined` for a `void` function.
     let mut returned = vec![Val::null_any_ref(); finalizer.ty(&*store).results().len()];
-    let ran = finalizer
-        .call_async(&mut *store, &[key, argument], &mut returned)
-        .await;
+    let ran = crate::runtime::stack::call_top_level_async(
+        &mut *store,
+        finalizer,
+        &[key, argument],
+        &mut returned,
+    )
+    .await;
     ran.map_err(|error| classify(exec::uncaught_error(store, error)))
 }
 

@@ -899,7 +899,7 @@ fn closure_slot(
                     args.push(Val::AnyRef(None));
                 }
                 let mut out = [Val::AnyRef(None)];
-                body.call_async(&mut caller, &args, &mut out).await?;
+                crate::runtime::stack::call_guest_async(&mut caller, body, &args, &mut out).await?;
                 *crate::runtime::host::abi_result(results, 0)? = box_result(&mut caller, out[0])?;
                 Ok(())
             })

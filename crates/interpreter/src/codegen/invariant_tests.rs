@@ -36,6 +36,7 @@ pub(super) fn with_context_and_strings<T>(
         validator_bodies: &validator_bodies,
         type_info: &type_info,
         package_string_global_idx: None,
+        arities: None,
         failure: std::cell::Cell::new(None),
         validator_steps_left: std::cell::Cell::new(
             crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS,

@@ -1409,7 +1409,7 @@ impl ClassPlan {
                 // present own data fields (skipping methods and accessors).
                 emit_object_vtable_slot_body(ctx.symbols, intrinsics, 2, 2, intrinsics.equals_fn)?
             } else {
-                let equals = emit_class_equals_body(field_count, intrinsics);
+                let equals = emit_class_equals_body(ctx.symbols, field_count, intrinsics);
                 super::check_generated_body(&equals, "equals", describe_class)?;
                 equals
             };
@@ -1425,7 +1425,7 @@ impl ClassPlan {
             } else if !class.abstract_fields.is_empty() {
                 emit_object_vtable_slot_body(ctx.symbols, intrinsics, 3, 1, intrinsics.hash_fn)?
             } else {
-                let hash = emit_class_hash_body(field_count, intrinsics);
+                let hash = emit_class_hash_body(ctx.symbols, field_count, intrinsics);
                 super::check_generated_body(&hash, "hash", describe_class)?;
                 hash
             };
@@ -2817,7 +2817,22 @@ fn emit_vtable_slot_thunk(
     } else {
         Vec::new()
     };
+    let local_count: usize = locals.iter().map(|(n, _)| *n as usize).sum();
+    let param_count = slot_arity
+        .saturating_add(1)
+        .saturating_add(usize::from(vslot.abi.types));
+    let max_operands = own_fixed
+        .max(slot_fixed)
+        .saturating_add(usize::from(own_has_rest))
+        .saturating_add(6);
     let mut f = Function::new(locals);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(
+        &mut f,
+        ctx.symbols,
+        param_count,
+        local_count,
+        max_operands,
+    );
 
     if slot_has_rest {
         let slot_raw = first_local;
@@ -2967,6 +2982,9 @@ fn emit_vtable_slot_thunk(
         }
     }
     f.instruction(&Instruction::Call(target_func));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     super::check_generated_body(&f, &vslot.name, || format!("the class `{}`", class.name))?;
     Ok(f)
@@ -3189,6 +3207,13 @@ fn emit_ancestor_slot_body(
         ))
     })?;
     let mut body = Function::new([]);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(
+        &mut body,
+        symbols,
+        arity as usize,
+        0,
+        (arity as usize).saturating_add(2),
+    );
     for param in 0..arity {
         body.instruction(&Instruction::LocalGet(param));
     }
@@ -3198,6 +3223,9 @@ fn emit_ancestor_slot_body(
         field_index: slot,
     });
     body.instruction(&Instruction::CallRef(slot_fn_type));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut body);
+    }
     body.instruction(&Instruction::End);
     Ok(body)
 }
@@ -3212,7 +3240,11 @@ fn emit_ancestor_slot_body(
 /// `0..n_fields` are compared: the payload's trailing slots hold per-instance
 /// method closures, whose reference-identity equals would break field-equal
 /// instances.
-fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Function {
+fn emit_class_equals_body(
+    symbols: &SymbolTable,
+    n_fields: u32,
+    intrinsics: IntrinsicTypeIndices,
+) -> Function {
     // Locals layout (after 2 params):
     //   2: $elem_a    (ref null $Object)
     //   3: $elem_b    (ref null $Object)
@@ -3237,6 +3269,11 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
         ]
     };
     let mut f = Function::new(locals);
+    let stack_guard = if n_fields == 0 {
+        None
+    } else {
+        super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 2, 6, 5)
+    };
     let (a, b) = (0u32, 1u32);
     let (a_fields, b_fields) = (6u32, 7u32);
 
@@ -3245,7 +3282,7 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
     f.instruction(&Instruction::RefEq);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(&mut f, stack_guard);
     f.instruction(&Instruction::End);
 
     for operand in [a, b] {
@@ -3259,7 +3296,7 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(&mut f, stack_guard);
     f.instruction(&Instruction::End);
 
     if n_fields > 0 {
@@ -3277,11 +3314,14 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
             f.instruction(&Instruction::LocalSet(dest));
         }
         for slot in 0..n_fields {
-            emit_payload_slot_equals(&mut f, slot, intrinsics);
+            emit_payload_slot_equals(&mut f, slot, intrinsics, stack_guard);
         }
     }
 
     f.instruction(&Instruction::I32Const(1));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     f
 }
@@ -3290,7 +3330,12 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
 /// (optional fields store `null`): both null → equal, one null → return 0,
 /// else dispatch the element's own `vtable.equals`. Uses the fixed locals
 /// documented there.
-fn emit_payload_slot_equals(f: &mut Function, slot: u32, intrinsics: IntrinsicTypeIndices) {
+fn emit_payload_slot_equals(
+    f: &mut Function,
+    slot: u32,
+    intrinsics: IntrinsicTypeIndices,
+    stack_guard: Option<super::stack_guard::FrameGuard>,
+) {
     let (elem_a, elem_b, elem_a_nn, eq_fn) = (2u32, 3u32, 4u32, 5u32);
     let (a_fields, b_fields) = (6u32, 7u32);
 
@@ -3309,14 +3354,14 @@ fn emit_payload_slot_equals(f: &mut Function, slot: u32, intrinsics: IntrinsicTy
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(f, stack_guard);
     f.instruction(&Instruction::End);
     f.instruction(&Instruction::Else);
     f.instruction(&Instruction::LocalGet(elem_b));
     f.instruction(&Instruction::RefIsNull);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(f, stack_guard);
     f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::LocalGet(elem_a));
@@ -3340,7 +3385,7 @@ fn emit_payload_slot_equals(f: &mut Function, slot: u32, intrinsics: IntrinsicTy
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(f, stack_guard);
     f.instruction(&Instruction::End);
     f.instruction(&Instruction::End);
 }
@@ -3389,6 +3434,13 @@ fn emit_object_vtable_slot_body(
         .prelude_global_idx("object_vtable")
         .ok_or_else(|| internal_failure("object_vtable is not imported from the prelude"))?;
     let mut f = Function::new([]);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(
+        &mut f,
+        symbols,
+        arity as usize,
+        0,
+        (arity as usize).saturating_add(2),
+    );
     for param in 0..arity {
         f.instruction(&Instruction::LocalGet(param));
     }
@@ -3398,6 +3450,9 @@ fn emit_object_vtable_slot_body(
         field_index: slot,
     });
     f.instruction(&Instruction::CallRef(slot_fn_type));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -3409,8 +3464,12 @@ fn emit_class_to_json_body(symbols: &SymbolTable) -> Result<Function, CompilerFa
         .prelude_member_idx("ObjectConstructor", "#toJson")
         .ok_or_else(|| internal_failure("the object serializer is not imported"))?;
     let mut f = Function::new([]);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 1, 0, 2);
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::Call(serializer));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -3419,7 +3478,11 @@ fn emit_class_to_json_body(symbols: &SymbolTable) -> Result<Function, CompilerFa
 /// hashed through its own `vtable.hash` (null slot → 0) — the same recipe as
 /// the structural `emit_subtype_hash_body`, so the `equals`-implies-equal-hash
 /// contract holds: `equals` compares exactly these slots by vtable dispatch.
-fn emit_class_hash_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Function {
+fn emit_class_hash_body(
+    symbols: &SymbolTable,
+    n_fields: u32,
+    intrinsics: IntrinsicTypeIndices,
+) -> Function {
     const FNV_BASIS: i32 = 0x811c9dc5_u32.cast_signed();
     const FNV_PRIME: i32 = 0x01000193;
 
@@ -3450,6 +3513,7 @@ fn emit_class_hash_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Func
         (1, ref_to(intrinsics.hash_fn)),
     ];
     let mut f = Function::new(locals);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 1, 5, 4);
     let (fields_arr, hash, elem, elem_nn, hash_fn) = (1u32, 2u32, 3u32, 4u32, 5u32);
 
     f.instruction(&Instruction::LocalGet(0));
@@ -3502,6 +3566,9 @@ fn emit_class_hash_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Func
     }
 
     f.instruction(&Instruction::LocalGet(hash));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     f
 }
