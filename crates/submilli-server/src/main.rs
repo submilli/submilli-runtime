@@ -211,8 +211,8 @@ pub struct Cli {
     #[arg(long, value_name = "FUEL", value_parser = count::parse_count)]
     max_execution_fuel: Option<u64>,
 
-    /// Wasm stack one execution may use, in kibibytes; deeper recursion ends
-    /// with `call stack exhausted`. [default: 512]
+    /// Wasm stack one execution may use, in kibibytes; deeper recursion throws
+    /// a catchable `RangeError: Maximum call stack size exceeded`. [default: 8192]
     /// Env: `$SUBMILLI_MAX_EXECUTION_STACK`, which outranks the config file.
     #[arg(long, value_name = "KIBIBYTES")]
     max_execution_stack: Option<u64>,

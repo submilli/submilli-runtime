@@ -370,9 +370,7 @@ async fn call_bound_builtin(
             _ => Val::null_any_ref(),
         })
         .collect();
-    function
-        .call_async(&mut *caller, &inputs, &mut outputs)
-        .await?;
+    crate::runtime::stack::call_guest_async(caller, function, &inputs, &mut outputs).await?;
     match outputs.first().copied() {
         Some(result) => box_result(caller, result),
         None => super::undefined::value(caller),

@@ -136,6 +136,8 @@ pub struct SymbolTable {
     closure_vtable_global_idx: Option<u32>,
     /// The sole exception tag's index, recorded at import emission.
     error_tag_idx: Option<u32>,
+    /// Unconditional prelude imports for the soft call-stack guard.
+    stack_guard: Option<crate::codegen::stack_guard::StackGuardImports>,
     /// Each top-level function or class-constructor adapter's function index,
     /// closure ABI signature, and rest flag.
     adapters: BTreeMap<MangledName, FunctionAdapter>,
@@ -869,6 +871,17 @@ impl SymbolTable {
 
     pub fn set_error_tag_idx(&mut self, idx: u32) {
         self.error_tag_idx = Some(idx);
+    }
+
+    pub fn stack_guard(&self) -> Option<crate::codegen::stack_guard::StackGuardImports> {
+        self.stack_guard
+    }
+
+    pub fn set_stack_guard(&mut self, stack_remaining_global: u32, throw_overflow_func: u32) {
+        self.stack_guard = Some(crate::codegen::stack_guard::StackGuardImports {
+            stack_remaining_global,
+            throw_overflow_func,
+        });
     }
 
     pub fn record_adapter(&mut self, mangled: MangledName, adapter: FunctionAdapter) {
