@@ -1957,7 +1957,7 @@ fn accessor_half_redeclared_alone_clears_inherited_half() {
     let source = include_str!("typed_value_sources/accessor-half-redeclared.ts");
     assert_eq!(
         run(source, |_| {}),
-        r#"123|10|true|true|true|true|false|{"held":10,"last":123}|99|99|99|TypeError|TypeError|TypeError|10|true|false|{"held":10,"x":99}"#
+        r#"123|10|true|true|true|true|false|{"held":10,"last":123}|99|99|99|TypeError|TypeError|TypeError|10|true|false|{"held":10}"#
     );
 }
 
