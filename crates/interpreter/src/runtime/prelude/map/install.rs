@@ -469,10 +469,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("Map"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: crate::GenericParameters::unconstrained(vec![
-                    "K".to_string(),
-                    "V".to_string(),
-                ]),
+                generics: crate::GenericParameters {
+                    names: vec!["K".to_string(), "V".to_string()],
+                    constraints: Box::new(BTreeMap::new()),
+                    defaults: Box::new(BTreeMap::from([
+                        ("K".to_string(), Type::Unknown),
+                        ("V".to_string(), Type::Unknown),
+                    ])),
+                },
                 fields: BTreeMap::from([
                     (
                         MAP_DATA.to_string(),

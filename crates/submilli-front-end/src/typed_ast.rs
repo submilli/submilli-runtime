@@ -1867,6 +1867,7 @@ fn runtime_type_is_testable_inner(ty: &Type, allow_recursive_ref: bool) -> bool 
         | Type::String
         | Type::StringLiteral(_)
         | Type::BigInt
+        | Type::BigIntLiteral(_)
         | Type::Uint8Array
         | Type::Unknown
         | Type::Function { .. }

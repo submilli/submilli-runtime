@@ -90,6 +90,26 @@ impl BigIntPool {
     }
 }
 
+/// Parse a canonical bigint literal's decimal digits (optional leading `-`,
+/// as stored in [`crate::Type::BigIntLiteral`]) into its `$bigint` sign
+/// (`-1`, `0`, or `1`) and little-endian `u64` magnitude limbs.
+pub(crate) fn parse_signed_decimal_limbs(digits: &str) -> Result<(i32, Vec<u64>), CompilerFailure> {
+    let (negative, magnitude) = match digits.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, digits),
+    };
+    check_decimal_digits(magnitude)?;
+    let limbs = decimal_to_limbs(magnitude);
+    let sign = if limbs.is_empty() {
+        0
+    } else if negative {
+        -1
+    } else {
+        1
+    };
+    Ok((sign, limbs))
+}
+
 /// The lexer emits sign-free decimal digits; anything else is corrupt typed input.
 fn check_decimal_digits(digits: &str) -> Result<(), CompilerFailure> {
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -100,8 +120,9 @@ fn check_decimal_digits(digits: &str) -> Result<(), CompilerFailure> {
     Ok(())
 }
 
-// intern_digits validates a nonempty ASCII decimal string before calling; BigUint
-// parsing has no digit/empty-input error for that language and no fixed-width limit.
+// Callers validate a nonempty ASCII decimal string via `check_decimal_digits`
+// before calling; BigUint parsing has no digit/empty-input error for that
+// language and no fixed-width limit.
 fn decimal_to_limbs(digits: &str) -> Vec<u64> {
     use num_bigint::BigUint;
     use num_traits::Zero;

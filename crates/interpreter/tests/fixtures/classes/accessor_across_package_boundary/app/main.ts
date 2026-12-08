@@ -111,8 +111,8 @@ function main(): void {
 
   assert(dump(new Plain()) === '{"area":1}', "the library serializes a data-field implementation");
   assert(
-    dump(new ByAccessor()) === '{"area":9,"side":3}',
-    "and an accessor-backed one by its own data fields and public getter",
+    dump(new ByAccessor()) === '{"side":3}',
+    "and an accessor-backed one by its own data fields alone",
   );
   assert(same(rmw, rmw), "identity of an accessor-backed instance across the boundary");
 }

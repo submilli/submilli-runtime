@@ -485,7 +485,7 @@ impl ClassPlan {
             for (m, _, accessor) in &sorted_methods {
                 let param_tys: Vec<crate::Type> = m.params.iter().map(|p| p.ty.clone()).collect();
                 let argument_metadata = if accessor.is_none() {
-                    let key = crate::mangle::extend(&decl.mangled_name, &m.name.name);
+                    let key = method_export_name(&decl.mangled_name, &m.name.name);
                     super::call_arguments::typed_metadata(
                         &m.params,
                         symbols.authored_fn_param_types(&key),
@@ -2032,7 +2032,7 @@ impl ClassPlan {
                 let idx = symbols
                     .class_method_func_idx(&class.mangled, &method.name)
                     .ok_or_else(|| internal_failure("a class method body was not allocated"))?;
-                out.push((crate::mangle::extend(&class.mangled, &method.name), idx));
+                out.push((method_export_name(&class.mangled, &method.name), idx));
             }
         }
         Ok(out)
@@ -2271,6 +2271,13 @@ fn defines_uninitialized_abstract_slot(
 /// `get foo`/`set foo`), so no user method can collide with it.
 pub(crate) fn vtable_global_export_name(mangled: &MangledName) -> MangledName {
     crate::mangle::extend(mangled, "vtable global")
+}
+
+/// Export/linker name of a user/package class method body, kept in its own
+/// `#method#` segment so methods named `constructor`, `constructor_init`,
+/// `static`, or `vtable global` never collide with other class exports.
+pub(crate) fn method_export_name(class: &MangledName, name: &str) -> MangledName {
+    crate::mangle::extend(&crate::mangle::extend(class, "method"), name)
 }
 
 /// Internal name of the vtable method an accessor property's getter lowers to.

@@ -670,7 +670,7 @@ fn reconstruct_one(
         let argument_metadata = match class.methods.get(name) {
             Some(sig) if method.accessor.is_none() => super::call_arguments::param_metadata(
                 &sig.params,
-                symbols.authored_fn_param_types(&crate::mangle::extend(mangled, name)),
+                symbols.authored_fn_param_types(&super::classes::method_export_name(mangled, name)),
                 Some(validator_bodies),
             )?,
             _ => None,
@@ -1000,6 +1000,7 @@ fn reconstruct_one(
 
     // Own method bodies — reuse the slot's `((ref $Object), params...) -> ret`
     // sig. A local subclass's vtable global `ref.func`s the inherited ones.
+    let is_host = super::is_host_package(host_module_for(class));
     for name in methods
         .keys()
         .chain(cleared_own_methods.iter().map(|(name, _)| name))
@@ -1007,7 +1008,11 @@ fn reconstruct_one(
         let sig = symbols
             .class_method_sig(mangled, name)
             .ok_or_else(|| internal_failure("an imported class's own method has no signature"))?;
-        let method_mangled = crate::mangle::extend(mangled, name);
+        let method_mangled = if is_host {
+            crate::mangle::extend(mangled, name)
+        } else {
+            super::classes::method_export_name(mangled, name)
+        };
         imports.import(
             host_module_for(class),
             method_mangled.as_str(),
