@@ -496,7 +496,7 @@ fn emit_expr_value(
                 .ok_or_else(|| crate::codegen::internal_failure("delete field name collected"))?;
             let delete = ctx
                 .symbols
-                .prelude_func_idx("ObjectConstructor##deleteField")
+                .prelude_member_idx("ObjectConstructor", "#deleteField")
                 .ok_or_else(|| {
                     crate::codegen::internal_failure("delete field host function collected")
                 })?;
@@ -914,7 +914,7 @@ fn emit_static_value(
     super::emit_inline_string_literal(emitter, ctx, tag)?;
     let helper = ctx
         .symbols
-        .prelude_func_idx("ObjectConstructor##staticValue")
+        .prelude_member_idx("ObjectConstructor", "#staticValue")
         .ok_or_else(|| crate::codegen::internal_failure("the static value helper is imported"))?;
     emitter.instruction(Instruction::Call(helper));
     Ok(())
@@ -934,7 +934,7 @@ fn emit_class_value(
     emit_adapter_closure(emitter, ctx, &constructor)?;
     let helper = ctx
         .symbols
-        .prelude_func_idx("ObjectConstructor##classValue")
+        .prelude_member_idx("ObjectConstructor", "#classValue")
         .ok_or_else(|| crate::codegen::internal_failure("the class value helper is imported"))?;
     emitter.instruction(Instruction::Call(helper));
     let object = ctx
@@ -1326,7 +1326,8 @@ fn emit_index_access(
         let key = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::String)?)?;
         emitter.instruction(Instruction::LocalTee(key));
         let Some(symbol) = ctx.require(
-            ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
+            ctx.symbols
+                .prelude_member_idx("ObjectConstructor", "#getField"),
             "dynamic read imported",
         ) else {
             return Ok(());
@@ -1542,7 +1543,8 @@ fn emit_checked_record_read(
             match probe.record {
                 Some(record) => {
                     let Some(has_field) = ctx.require(
-                        ctx.symbols.prelude_func_idx("ObjectConstructor##hasField"),
+                        ctx.symbols
+                            .prelude_member_idx("ObjectConstructor", "#hasField"),
                         "record key probe imported",
                     ) else {
                         return Ok(());
@@ -1589,7 +1591,8 @@ fn emit_checked_record_read(
         // the record doesn't have is missing there.
         if let Some(record) = probe.record {
             let Some(has_field) = ctx.require(
-                ctx.symbols.prelude_func_idx("ObjectConstructor##hasField"),
+                ctx.symbols
+                    .prelude_member_idx("ObjectConstructor", "#hasField"),
                 "record key probe imported",
             ) else {
                 return Ok(());
@@ -1994,7 +1997,8 @@ fn emit_field_access(
         emitter.instruction(Instruction::GlobalGet(symbol));
         let key = KeyOperand::Global(symbol);
         let Some(symbol) = ctx.require(
-            ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
+            ctx.symbols
+                .prelude_member_idx("ObjectConstructor", "#getField"),
             "record read imported",
         ) else {
             return Ok(());
@@ -3861,7 +3865,7 @@ fn emit_object_spread(
         .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
     let merge = ctx
         .symbols
-        .prelude_func_idx("ObjectConstructor##spread")
+        .prelude_member_idx("ObjectConstructor", "#spread")
         .ok_or_else(|| crate::codegen::internal_failure("spread helper collected"))?;
     let null_object = Instruction::RefNull(HeapType::Concrete(intrinsics.object));
     emitter.instruction(null_object.clone());
@@ -4212,7 +4216,8 @@ fn emit_chain_access(
                 emitter.instruction(Instruction::GlobalGet(symbol));
                 let key = KeyOperand::Global(symbol);
                 let Some(symbol) = ctx.require(
-                    ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
+                    ctx.symbols
+                        .prelude_member_idx("ObjectConstructor", "#getField"),
                     "record read imported",
                 ) else {
                     return Ok(());
@@ -4284,7 +4289,8 @@ fn emit_chain_access(
                 let key = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::String)?)?;
                 emitter.instruction(Instruction::LocalTee(key));
                 let Some(symbol) = ctx.require(
-                    ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
+                    ctx.symbols
+                        .prelude_member_idx("ObjectConstructor", "#getField"),
                     "record read imported",
                 ) else {
                     return Ok(());
@@ -5073,7 +5079,8 @@ fn emit_in_operator(
     )?;
     emitter.instruction(Instruction::LocalGet(key));
     let Some(symbol) = ctx.require(
-        ctx.symbols.prelude_func_idx("ObjectConstructor##hasField"),
+        ctx.symbols
+            .prelude_member_idx("ObjectConstructor", "#hasField"),
         "presence helper imported",
     ) else {
         return Ok(());
@@ -5300,7 +5307,7 @@ pub(crate) fn emit_object_field_write_by_name(
     emitter.instruction(Instruction::LocalGet(value_local));
     let insert = ctx
         .symbols
-        .prelude_func_idx("ObjectConstructor##insertField")
+        .prelude_member_idx("ObjectConstructor", "#insertField")
         .ok_or_else(|| {
             crate::codegen::internal_failure("field insertion helper is not imported")
         })?;
@@ -5534,7 +5541,7 @@ fn emit_dynamic_property_read(
         .ok_or_else(|| crate::codegen::internal_failure("property name collected"))?;
     let getter = ctx
         .symbols
-        .prelude_func_idx("ObjectConstructor##getField")
+        .prelude_member_idx("ObjectConstructor", "#getField")
         .ok_or_else(|| crate::codegen::internal_failure("dynamic property getter collected"))?;
     emitter.instruction(Instruction::GlobalGet(name));
     emitter.instruction(Instruction::Call(getter));
@@ -8522,7 +8529,7 @@ fn emit_intrinsic_call(
             cast::emit_coerce_to_slot(emitter, ctx, message_type, &Type::String)?;
             let ctor_idx = ctx
                 .symbols
-                .func_idx(&crate::mangle::prelude("Error#constructor"))
+                .prelude_member_idx("Error", "constructor")
                 .ok_or_else(|| {
                     crate::codegen::internal_failure("Error#constructor exported from prelude")
                 })?;
@@ -8570,7 +8577,7 @@ fn emit_intrinsic_call(
             emit_expr(emitter, ctx, *value)?;
             let function = ctx
                 .symbols
-                .prelude_func_idx("ObjectConstructor##toObject")
+                .prelude_member_idx("ObjectConstructor", "#toObject")
                 .ok_or_else(|| {
                     crate::codegen::internal_failure("object conversion helper collected")
                 })?;
@@ -9287,7 +9294,8 @@ fn emit_computed_object(
         return Ok(());
     };
     let Some(merge) = ctx.require(
-        ctx.symbols.prelude_func_idx("ObjectConstructor##spread"),
+        ctx.symbols
+            .prelude_member_idx("ObjectConstructor", "#spread"),
         "spread helper imported",
     ) else {
         return Ok(());
@@ -9325,7 +9333,8 @@ fn emit_computed_object(
                         .ty,
                 )?;
                 let Some(symbol) = ctx.require(
-                    ctx.symbols.prelude_func_idx("ObjectConstructor##setField"),
+                    ctx.symbols
+                        .prelude_member_idx("ObjectConstructor", "#setField"),
                     "dynamic write imported",
                 ) else {
                     return Ok(());
@@ -9396,7 +9405,8 @@ fn emit_record_postfix_on_stack(
     emitter.instruction(Instruction::LocalGet(object));
     emitter.instruction(Instruction::LocalGet(key));
     let Some(symbol) = ctx.require(
-        ctx.symbols.prelude_func_idx("ObjectConstructor##getField"),
+        ctx.symbols
+            .prelude_member_idx("ObjectConstructor", "#getField"),
         "record read imported",
     ) else {
         return Ok(());
@@ -9425,7 +9435,8 @@ fn emit_record_postfix_on_stack(
     emitter.instruction(Instruction::LocalGet(key));
     emitter.instruction(Instruction::LocalGet(updated));
     let Some(symbol) = ctx.require(
-        ctx.symbols.prelude_func_idx("ObjectConstructor##setField"),
+        ctx.symbols
+            .prelude_member_idx("ObjectConstructor", "#setField"),
         "record write imported",
     ) else {
         return Ok(());

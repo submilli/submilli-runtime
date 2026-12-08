@@ -263,13 +263,16 @@ impl CodegenAnalysis {
         for name in [
             "__value_defaults_fit",
             "__value_invoke_defaults",
-            "Number#toString",
             "string_concat",
         ] {
             analysis
                 .dependency_usage
                 .note_value(crate::mangle::prelude(name));
         }
+        analysis.dependency_usage.note_member(crate::mangle::extend(
+            &crate::mangle::prelude("Number"),
+            "toString",
+        ));
 
         Ok(analysis)
     }
@@ -452,7 +455,7 @@ impl CodegenAnalysis {
                     .iter()
                     .filter_map(cast_check::carrier_class)
                 {
-                    self.visit_type(&Type::prelude_class(class, Vec::new()))?;
+                    self.visit_type(&class.class_ref())?;
                 }
             }
             crate::FieldNarrowingTest::NonNull

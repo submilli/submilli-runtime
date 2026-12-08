@@ -715,7 +715,7 @@ fn emit_builtin_field_store(
         .ok_or_else(|| crate::codegen::internal_failure("written field name interned"))?;
     let set_field = ctx
         .symbols
-        .prelude_func_idx("ObjectConstructor##setField")
+        .prelude_member_idx("ObjectConstructor", "#setField")
         .ok_or_else(|| crate::codegen::internal_failure("dynamic write imported"))?;
     emitter.instruction(Instruction::LocalGet(recv));
     emitter.instruction(Instruction::GlobalGet(key));
@@ -779,7 +779,8 @@ fn emit_assign_index(
                 .ty,
         )?;
         let Some(symbol) = ctx.require(
-            ctx.symbols.prelude_func_idx("ObjectConstructor##setField"),
+            ctx.symbols
+                .prelude_member_idx("ObjectConstructor", "#setField"),
             "dynamic write imported",
         ) else {
             return Ok(());

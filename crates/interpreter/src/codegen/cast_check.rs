@@ -427,7 +427,7 @@ fn emit_structural_test_inner(
             emit_inline_string_checked(emitter, ctx, &domain)?;
             let helper = ctx
                 .symbols
-                .prelude_func_idx("ObjectConstructor##matchesKeyDomain")
+                .prelude_member_idx("ObjectConstructor", "#matchesKeyDomain")
                 .ok_or_else(|| crate::codegen::internal_failure("template matcher imported"))?;
             emitter.instruction(Instruction::Call(helper));
             emitter.emit_else();
@@ -1548,8 +1548,18 @@ fn emit_interface_test_inner(
     // entries alone: its methods alone would satisfy an `Iterable<T>`.
     let collection_carriers = has_collection_carrier(test);
     if collection_carriers {
-        emit_builtin_instance_test(emitter, ctx, value_local, "Map")?;
-        emit_builtin_instance_test(emitter, ctx, value_local, "Set")?;
+        emit_builtin_instance_test(
+            emitter,
+            ctx,
+            value_local,
+            crate::codegen::classes::PreludeClass::Root("Map"),
+        )?;
+        emit_builtin_instance_test(
+            emitter,
+            ctx,
+            value_local,
+            crate::codegen::classes::PreludeClass::Root("Set"),
+        )?;
         emitter.instruction(Instruction::I32Or);
         emitter.emit_if(BlockType::Result(ValType::I32));
         emit_non_shape_interface_test(
@@ -1732,7 +1742,12 @@ fn emit_non_shape_interface_test(
             InterfaceCarrier::BigInt => emit_ref_test(emitter, value_local, intr.bigint),
             InterfaceCarrier::Uint8Array => emit_ref_test(emitter, value_local, intr.uint8_array),
             InterfaceCarrier::MapAny => {
-                emit_builtin_instance_test(emitter, ctx, value_local, "Map")?;
+                emit_builtin_instance_test(
+                    emitter,
+                    ctx,
+                    value_local,
+                    crate::codegen::classes::PreludeClass::Root("Map"),
+                )?;
             }
             InterfaceCarrier::Map(key, value) => {
                 emit_map_carrier_test(
@@ -1746,7 +1761,12 @@ fn emit_non_shape_interface_test(
                 )?;
             }
             InterfaceCarrier::SetAny => {
-                emit_builtin_instance_test(emitter, ctx, value_local, "Set")?;
+                emit_builtin_instance_test(
+                    emitter,
+                    ctx,
+                    value_local,
+                    crate::codegen::classes::PreludeClass::Root("Set"),
+                )?;
             }
             InterfaceCarrier::Set(element) => {
                 emit_set_carrier_test(
@@ -1982,36 +2002,48 @@ pub(crate) fn has_collection_carrier(test: &crate::InterfaceNarrowingTest) -> bo
 /// The prelude class a carrier is the nominal test of, `instanceof` that
 /// class: `RegExp` and the Temporal classes, whose carriers stay in the
 /// contract though a front end tests the classes with `InstanceOf`.
-pub(crate) fn carrier_class(carrier: &crate::InterfaceCarrier) -> Option<&'static str> {
+pub(crate) fn carrier_class(
+    carrier: &crate::InterfaceCarrier,
+) -> Option<crate::codegen::classes::PreludeClass> {
     use crate::InterfaceCarrier;
+    use crate::codegen::classes::PreludeClass;
     Some(match carrier {
-        InterfaceCarrier::RegExp => "RegExp",
-        InterfaceCarrier::TemporalInstant => "Temporal#Instant",
-        InterfaceCarrier::TemporalDuration => "Temporal#Duration",
-        InterfaceCarrier::TemporalZonedDateTime => "Temporal#ZonedDateTime",
-        InterfaceCarrier::TemporalPlainDate => "Temporal#PlainDate",
-        InterfaceCarrier::TemporalPlainTime => "Temporal#PlainTime",
-        InterfaceCarrier::TemporalPlainDateTime => "Temporal#PlainDateTime",
-        InterfaceCarrier::TemporalPlainYearMonth => "Temporal#PlainYearMonth",
-        InterfaceCarrier::TemporalPlainMonthDay => "Temporal#PlainMonthDay",
+        InterfaceCarrier::RegExp => PreludeClass::Root("RegExp"),
+        InterfaceCarrier::TemporalInstant => PreludeClass::Member("Temporal", "Instant"),
+        InterfaceCarrier::TemporalDuration => PreludeClass::Member("Temporal", "Duration"),
+        InterfaceCarrier::TemporalZonedDateTime => {
+            PreludeClass::Member("Temporal", "ZonedDateTime")
+        }
+        InterfaceCarrier::TemporalPlainDate => PreludeClass::Member("Temporal", "PlainDate"),
+        InterfaceCarrier::TemporalPlainTime => PreludeClass::Member("Temporal", "PlainTime"),
+        InterfaceCarrier::TemporalPlainDateTime => {
+            PreludeClass::Member("Temporal", "PlainDateTime")
+        }
+        InterfaceCarrier::TemporalPlainYearMonth => {
+            PreludeClass::Member("Temporal", "PlainYearMonth")
+        }
+        InterfaceCarrier::TemporalPlainMonthDay => {
+            PreludeClass::Member("Temporal", "PlainMonthDay")
+        }
         _ => return None,
     })
 }
 
 /// Whether the value is an instance of the prelude class `class` (`Map`,
-/// `Set`, `RegExp`) or a subclass: the nominal `instanceof` walk.
+/// `Set`, `RegExp`, `Temporal.*`) or a subclass: the nominal `instanceof` walk.
 fn emit_builtin_instance_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     value_local: u32,
-    class: &str,
+    class: crate::codegen::classes::PreludeClass,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let mangled = class.mangled();
     let vtable = ctx
         .symbols
-        .class_vtable_global_idx(&crate::mangle::prelude(class))
+        .class_vtable_global_idx(&mangled)
         .ok_or_else(|| {
             crate::codegen::internal_failure(format!(
-                "the `{class}` class is imported for its test"
+                "the `{mangled}` class is imported for its test"
             ))
         })?;
     emitter.instruction(Instruction::LocalGet(value_local));
@@ -2050,10 +2082,15 @@ fn emit_builtin_state_test(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     value_local: u32,
-    class: &str,
+    class: &'static str,
     state_type: u32,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_builtin_instance_test(emitter, ctx, value_local, class)?;
+    emit_builtin_instance_test(
+        emitter,
+        ctx,
+        value_local,
+        crate::codegen::classes::PreludeClass::Root(class),
+    )?;
     emitter.emit_if(BlockType::Result(ValType::I32));
     emit_builtin_state(emitter, ctx, value_local)?;
     emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(state_type)));
@@ -2579,7 +2616,7 @@ fn emit_type_error_from_message_checked(
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let new_idx = ctx
         .symbols
-        .prelude_func_idx("TypeError#constructor")
+        .prelude_member_idx("TypeError", "constructor")
         .ok_or_else(|| {
             crate::codegen::internal_failure("TypeError#constructor imported from prelude")
         })?;
@@ -3139,7 +3176,7 @@ fn emit_index_conformance(
     emitter.instruction(Instruction::LocalGet(object));
     let Some(symbol) = ctx.require(
         ctx.symbols
-            .prelude_func_idx("ObjectConstructor##recordValues"),
+            .prelude_member_idx("ObjectConstructor", "#recordValues"),
         "record validator imported",
     ) else {
         return Ok(());
