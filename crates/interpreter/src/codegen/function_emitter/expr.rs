@@ -3087,30 +3087,64 @@ fn emit_index_postfix(
     }
     // GetValue and PutValue each convert the original property key. Conversion
     // can mutate the array, so reload the backing storage for the write.
-    let (backing, position, _) = emit_index_location(
-        emitter,
-        ctx,
-        receiver_local,
-        key,
-        &ctx.ta
-            .try_expr(index)
-            .map_err(crate::codegen::arena_failure)?
-            .ty,
-        is_uint8,
-        &receiver_name(ctx.ta, receiver)?,
-        if is_uint8 {
-            IndexAccess::FixedWrite
-        } else {
-            IndexAccess::Write
-        },
-    )?;
-    emitter.instruction(Instruction::LocalGet(backing));
-    emitter.instruction(Instruction::LocalGet(position));
-    emitter.instruction(Instruction::LocalGet(updated));
+    let key_ty = &ctx
+        .ta
+        .try_expr(index)
+        .map_err(crate::codegen::arena_failure)?
+        .ty;
     if is_uint8 {
+        let uint8_idx = ctx
+            .symbols
+            .uint8_array_type_idx()
+            .ok_or_else(|| crate::codegen::internal_failure("Uint8Array declared"))?;
+        emitter.instruction(Instruction::LocalGet(receiver_local));
+        crate::codegen::cast_check::emit_operation_cast_on_stack(
+            emitter,
+            ctx,
+            &Type::Unknown,
+            &Type::Uint8Array,
+        )?;
+        emitter.instruction(Instruction::StructGet {
+            struct_type_index: uint8_idx,
+            field_index: 1,
+        });
+        let put_backing = emitter.add_anonymous_local(ValType::Ref(RefType {
+            nullable: false,
+            heap_type: HeapType::Concrete(raw_type),
+        }))?;
+        emitter.instruction(Instruction::LocalSet(put_backing));
+        emitter.instruction(Instruction::LocalGet(key));
+        emit_index_number(emitter, ctx, key_ty)?;
+        let operand = stash_index_operand(emitter)?;
+        let len_local = emitter.add_anonymous_local(ValType::I32)?;
+        emitter.instruction(Instruction::LocalGet(put_backing));
+        emitter.instruction(Instruction::ArrayLen);
+        emitter.instruction(Instruction::LocalSet(len_local));
+        crate::codegen::bounds::emit_index_in_range(emitter, len_local, operand);
+        emitter.emit_if(BlockType::Empty);
+        emitter.instruction(Instruction::LocalGet(put_backing));
+        emitter.instruction(Instruction::LocalGet(operand));
+        emitter.instruction(Instruction::I32TruncSatF64U);
+        emitter.instruction(Instruction::LocalGet(updated));
         emitter.instruction(Instruction::I32TruncSatF64S);
+        emitter.instruction(Instruction::ArraySet(raw_type));
+        emitter.emit_end();
+    } else {
+        let (backing, position, _) = emit_index_location(
+            emitter,
+            ctx,
+            receiver_local,
+            key,
+            key_ty,
+            false,
+            &receiver_name(ctx.ta, receiver)?,
+            IndexAccess::Write,
+        )?;
+        emitter.instruction(Instruction::LocalGet(backing));
+        emitter.instruction(Instruction::LocalGet(position));
+        emitter.instruction(Instruction::LocalGet(updated));
+        emitter.instruction(Instruction::ArraySet(raw_type));
     }
-    emitter.instruction(Instruction::ArraySet(raw_type));
     emitter.instruction(Instruction::LocalGet(old));
     Ok(())
 }
@@ -7143,7 +7177,17 @@ fn emit_method_call_with_receiver_on_stack(
         return cast::emit_cast_to(emitter, ctx, call_ret_ty);
     }
     let direct_key = member.symbol(iface);
-    let direct_function = ctx.symbols.func_idx(&direct_key);
+    // A class's entry constructor is recorded in `top_level_fns` under
+    // `<class>#constructor`. Don't let that direct lookup hijack an instance
+    // method named `constructor` (from a computed `["constructor"]()` method),
+    // which dispatches through the class's method slot below.
+    let is_class_instance_method = matches!(
+        member,
+        crate::MemberKey::Named(method) if ctx.symbols.class_method_slot(iface, method).is_some()
+    );
+    let direct_function = (!is_class_instance_method)
+        .then(|| ctx.symbols.func_idx(&direct_key))
+        .flatten();
     // The live signature fallback evaluates the authored arguments itself.
     if args.is_empty()
         && (direct_function.is_some() || matches!(member, crate::MemberKey::Named(_)))
@@ -8596,6 +8640,12 @@ fn emit_intrinsic_call(
                 ));
             }
             emit_expr(emitter, ctx, args[0])?;
+            let arg_ty = &ctx
+                .ta
+                .try_expr(args[0])
+                .map_err(crate::codegen::arena_failure)?
+                .ty;
+            cast::emit_coerce_to_slot(emitter, ctx, arg_ty, &Type::String)?;
             // The arg is `(ref $string)`; the host fn takes
             // `(ref $rawString)`. Pull the raw array out via slot 1.
             let string_type_idx = ctx

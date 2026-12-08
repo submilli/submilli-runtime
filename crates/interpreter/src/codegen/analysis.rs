@@ -1412,7 +1412,7 @@ impl CodegenAnalysis {
                     self.dependency_usage.collect_json_host_values();
                 }
             }
-            TypedExprKind::IntrinsicCall { kind, .. } => match kind {
+            TypedExprKind::IntrinsicCall { kind, args } => match kind {
                 Intrinsic::JsonParse => {
                     self.dependency_usage.collect_json_host_values();
                 }
@@ -1425,6 +1425,15 @@ impl CodegenAnalysis {
                 Intrinsic::BigIntFromString => {
                     self.dependency_usage
                         .collect_bigint_host_value("fromString");
+                    if let Some(&arg) = args.first()
+                        && matches!(
+                            ta.try_expr(arg).map_err(crate::codegen::arena_failure)?.ty,
+                            Type::Unknown
+                        )
+                    {
+                        self.dependency_usage
+                            .note_value(crate::mangle::prelude("__value_to_string"));
+                    }
                 }
                 Intrinsic::ToString => {
                     self.dependency_usage

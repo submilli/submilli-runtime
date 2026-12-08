@@ -16655,6 +16655,7 @@ fn unsupported_cast_target_reason(
         Type::Number
         | Type::NumberLiteral(_)
         | Type::BigInt
+        | Type::BigIntLiteral(_)
         | Type::String
         | Type::StringLiteral(_)
         | Type::Boolean
@@ -16666,10 +16667,6 @@ fn unsupported_cast_target_reason(
         | Type::Function { .. }
         | Type::Unknown
         | Type::NonPrimitive => None,
-        Type::BigIntLiteral(_) => Some(
-            "bigint literal types aren't supported as `as` targets — cast to `bigint` \
-             and compare the value",
-        ),
         Type::Object {
             fields,
             index,

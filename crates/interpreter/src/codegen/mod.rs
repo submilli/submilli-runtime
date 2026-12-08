@@ -2725,7 +2725,7 @@ fn record_authored_param_types(
         if let crate::TypedTypeDecl::Class(class) = decl {
             for method in &class.methods {
                 symbols.record_authored_fn_param_types(
-                    crate::mangle::extend(&class.mangled_name, &method.name.name),
+                    classes::method_export_name(&class.mangled_name, &method.name.name),
                     method.params.iter().map(|p| p.ty.clone()).collect(),
                 );
             }
@@ -2751,7 +2751,7 @@ fn record_authored_param_types(
                 continue;
             };
             for (name, method) in methods {
-                let key = crate::mangle::extend(&symbol.mangled_name, name);
+                let key = classes::method_export_name(&symbol.mangled_name, name);
                 if defs.runtime_functions.contains_key(&key) {
                     symbols.record_authored_fn_param_types(
                         key,

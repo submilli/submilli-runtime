@@ -14635,3 +14635,391 @@ fn reexported_runtime_widened_symbols_use_declaring_package_runtime_signatures()
         assert_eq!(result, "mid 1 two s:hi:3 n:7 7 7 5 42 true");
     }
 }
+
+fn rewrite_nn_return_cast(ast: &mut TypedAst, use_refined: bool, narrow_call_to_number: bool) {
+    let t_param = ast
+        .functions
+        .iter()
+        .find(|f| f.name.name == "nn")
+        .unwrap()
+        .params[0]
+        .ty
+        .clone();
+    let target = if use_refined {
+        Type::Refined {
+            original: Box::new(t_param),
+            ty: Box::new(Type::empty_object()),
+        }
+    } else {
+        Type::Intersection(vec![t_param, Type::empty_object()])
+    };
+    ast.functions
+        .iter_mut()
+        .find(|f| f.name.name == "nn")
+        .unwrap()
+        .return_type = target.clone();
+    if narrow_call_to_number {
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if let TypedExprKind::GenericCall { return_cast, .. } = &mut expr.kind {
+                *return_cast = Some(Type::Number);
+                expr.ty = Type::Number;
+            }
+        }
+    }
+    for id in ast.stmt_ids().unwrap() {
+        let stmt = ast.try_stmt(id).unwrap();
+        if let TypedStmtKind::Return(Some(val)) = stmt.kind {
+            let val_expr = ast.try_expr(val).unwrap().clone();
+            if matches!(val_expr.kind, TypedExprKind::LocalRef { .. }) {
+                let cast_id = ast
+                    .try_push_expr(TypedExpr {
+                        kind: TypedExprKind::Cast {
+                            value: val,
+                            target_ty: target.clone(),
+                            check: Some(Box::new(target.clone())),
+                        },
+                        span: val_expr.span,
+                        ty: target.clone(),
+                    })
+                    .unwrap();
+                ast.try_stmt_mut(id).unwrap().kind = TypedStmtKind::Return(Some(cast_id));
+            }
+        }
+    }
+}
+
+fn rename_ctor_placeholder_method(ast: &mut TypedAst) {
+    for decl in &mut ast.types {
+        if let submilli_engine::TypedTypeDecl::Class(class) = decl {
+            for m in &mut class.methods {
+                if m.name.name == "ctor_placeholder" {
+                    m.name.name = "constructor".into();
+                }
+            }
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr_mut(id).unwrap();
+        if let TypedExprKind::MethodCall {
+            member: submilli_engine::Member::Named(ident),
+            ..
+        } = &mut expr.kind
+            && ident.name == "ctor_placeholder"
+        {
+            ident.name = "constructor".into();
+        }
+    }
+}
+
+#[test]
+fn cast_null_to_generic_non_nullable_throws_type_error() {
+    // SUB-2465: Checked casts to `T & {}` (both `Type::Refined` and
+    // `Type::Intersection`) reject `null`, `undefined`, and values outside `T`
+    // with a catchable `TypeError` instead of trapping on `null reference`.
+    let make_source = |arg: &str| {
+        format!(
+            r#"
+            function nn<T>(x: T): T {{
+                return x;
+            }}
+            function main(): number {{
+                try {{
+                    const v = nn<number | null>({arg});
+                    return v === null ? 1 : v;
+                }} catch (e) {{
+                    return e instanceof TypeError ? 2 : 3;
+                }}
+            }}
+            "#
+        )
+    };
+
+    for use_refined in [true, false] {
+        for (arg, expected) in [
+            ("null", "2"),
+            ("5", "5"),
+            ("\"hi\" as unknown as number | null", "2"),
+        ] {
+            let source = make_source(arg);
+            let actual = run(&source, move |ast| {
+                rewrite_nn_return_cast(ast, use_refined, true);
+            });
+            assert_eq!(actual, expected, "use_refined={use_refined}, arg={arg}");
+        }
+    }
+
+    // Undefined is also rejected with TypeError.
+    let undef_source = r#"
+        function nn<T>(x: T): T {
+            return x;
+        }
+        function main(): number {
+            try {
+                nn<number | undefined>(undefined);
+                return 1;
+            } catch (e) {
+                return e instanceof TypeError ? 2 : 3;
+            }
+        }
+    "#;
+    assert_eq!(
+        run(undef_source, |ast| {
+            rewrite_nn_return_cast(ast, true, true);
+        }),
+        "2"
+    );
+}
+
+#[test]
+fn class_method_named_constructor_or_constructor_init_loads_and_dispatches() {
+    // SUB-2490: Computed prototype methods named `constructor` or
+    // `constructor_init` must neither duplicate the constructor's Wasm export
+    // nor be hijacked by the constructor's `top_level_fns` entry at call sites.
+    let source = r#"
+        class C {
+            v: number = 2;
+            ctor_placeholder(): number {
+                return 1;
+            }
+            constructor_init(): number {
+                return 3;
+            }
+        }
+        function main(): string {
+            const c = new C();
+            return String(c.ctor_placeholder()) + " " + String(c.v) + " " + String(c.constructor_init());
+        }
+    "#;
+    assert_eq!(run(source, rename_ctor_placeholder_method), "1 2 3");
+}
+
+#[test]
+fn checked_cast_empty_object_and_non_primitive_with_unknown_in_runtime_type_tests() {
+    // SUB-2465: When `unknown` is registered in `runtime_type_tests` (e.g. via
+    // `unknown[]`), checked casts to `{}`, `object`, and `T & {}` must not be
+    // shadowed by `Shape(Type::Unknown)`.
+    let source = r#"
+        function nn<T>(x: T): T {
+            return x;
+        }
+        function main(): string {
+            const keepUnknown: unknown[] = [1, "a", null];
+            const out: string[] = [String(keepUnknown.length)];
+            const uNull: unknown = null;
+            const uUndef: unknown = undefined;
+            const uNum: unknown = 5;
+            const uObj: unknown = { a: 1 };
+            try {
+                const _a: {} = uNull as {};
+                out.push("empty-null-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "empty-null-te" : "empty-null-other");
+            }
+            try {
+                const _b: {} = uUndef as {};
+                out.push("empty-undef-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "empty-undef-te" : "empty-undef-other");
+            }
+            const okEmpty: {} = uNum as {};
+            out.push(String(okEmpty));
+            try {
+                const _c: object = uNum as object;
+                out.push("obj-num-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "obj-num-te" : "obj-num-other");
+            }
+            try {
+                const _d: object = uNull as object;
+                out.push("obj-null-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "obj-null-te" : "obj-null-other");
+            }
+            const okObj: object = uObj as object;
+            out.push(JSON.stringify(okObj));
+            try {
+                nn<number | null>(null);
+                out.push("refined-null-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "refined-null-te" : "refined-null-other");
+            }
+            out.push(String(nn<number | null>(7)));
+            return out.join("|");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            rewrite_nn_return_cast(ast, true, false);
+        }),
+        "3|empty-null-te|empty-undef-te|5|obj-num-te|obj-null-te|{\"a\":1}|refined-null-te|7"
+    );
+}
+
+#[test]
+fn cross_package_class_method_named_constructor_and_constructor_init() {
+    // SUB-2490: Exporting a class with a `constructor(x: number)` plus methods
+    // named `constructor` and `constructor_init` must not collide in
+    // `runtime_functions`, Wasm exports, or consumer imports/subclasses.
+    use submilli_engine::FrontEnd;
+    use submilli_engine::front_end::EngineFrontEnd;
+    use submilli_engine::runtime::{
+        LinkedPackageModule, RuntimeConfig, StoreData, Vfs, install_package_modules_async,
+        install_runtime_async, install_tenant_limits,
+    };
+    use submilli_engine::{
+        ModulePath, PackageSourceModule, Sources, compile_package, dispatch_main_async,
+    };
+    use wasmtime::{Linker, Module};
+
+    let lib_name = "@test/ctor-method-base";
+    let base_source = r#"
+        /** Base class with computed `constructor` and `constructor_init` methods. */
+        export class Base {
+            v: number;
+            constructor(x: number) {
+                this.v = x;
+            }
+            ctor_placeholder(): number {
+                return this.v + 1;
+            }
+            constructor_init(): number {
+                return this.v + 2;
+            }
+        }
+    "#;
+    let consumer_source = r#"
+        import { Base } from "@test/ctor-method-base";
+
+        class Sub extends Base {
+            constructor(x: number) {
+                super(x * 2);
+            }
+        }
+
+        function main(): string {
+            const b = new Base(10);
+            const s = new Sub(10);
+            return [
+                String(b.v),
+                String(b.ctor_placeholder()),
+                String(b.constructor_init()),
+                String(s.v),
+                String(s.ctor_placeholder()),
+                String(s.constructor_init()),
+            ].join("|");
+        }
+    "#;
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let runtime_deps: Vec<_> = prelude.iter().chain(host).chain(internal).collect();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib_refs: Vec<_> = stdlib.iter().collect();
+
+            let lib_modules = [PackageSourceModule {
+                path: ModulePath::from("lib"),
+                source: base_source,
+            }];
+            let mut lib_decl =
+                compile_package(lib_name, ModulePath::from("lib"), &lib_modules, &[])
+                    .expect("placeholder lib package compiles")
+                    .declaration;
+            let (mut lib_ast, lib_diags) = submilli_engine::compile::typecheck_package_to_typed_ast(
+                lib_name,
+                ModulePath::from("lib"),
+                &lib_modules,
+            );
+            assert!(lib_diags.is_empty(), "{lib_diags:?}");
+            rename_ctor_placeholder_method(&mut lib_ast);
+            let lib_ast =
+                submilli_engine::desugar(submilli_engine::capture(lib_ast).unwrap(), FileId(0))
+                    .unwrap();
+            let (lib_sources, _) = Sources::single("lib.ts", base_source).unwrap();
+            let lib_gen = submilli_engine::codegen::codegen_package_with_type_info(
+                &lib_sources,
+                FileId(0),
+                &lib_ast,
+                &runtime_deps,
+            )
+            .unwrap();
+            lib_decl.runtime_functions = lib_gen.runtime_functions;
+
+            // Typecheck consumer against `ctor_placeholder`, then rename both
+            // the declaration and the consumer AST to `constructor` before codegen.
+            let deps_slice = [&lib_decl];
+            let mut request = submilli_engine::front_end::script_request(&stdlib_refs);
+            request.dependencies = &deps_slice;
+            let checked = EngineFrontEnd
+                .parse_script(consumer_source.to_string(), FileId(0))
+                .check(&request)
+                .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let mut app_ast = checked.typed_ast;
+            rename_ctor_placeholder_method(&mut app_ast);
+            for sym in lib_decl
+                .types
+                .values_mut()
+                .chain(lib_decl.runtime_types.values_mut())
+            {
+                if let submilli_engine::TypeKind::Class { methods, .. } = &mut sym.kind
+                    && let Some(sig) = methods.remove("ctor_placeholder")
+                {
+                    methods.insert("constructor".into(), sig);
+                }
+            }
+
+            let app_ast =
+                submilli_engine::desugar(submilli_engine::capture(app_ast).unwrap(), FileId(0))
+                    .unwrap();
+            let mut app_deps = runtime_deps;
+            app_deps.push(&lib_decl);
+            let app_gen = submilli_engine::codegen::codegen_with_type_info(
+                consumer_source,
+                "app.ts",
+                FileId(0),
+                &app_ast,
+                &app_deps,
+            )
+            .unwrap();
+
+            let config = RuntimeConfig::default();
+            let engine = config.engine_async().unwrap();
+            let data = StoreData::with_vfs("cross-pkg".into(), Vfs::none());
+            let mut store = config.store_async(&engine, data).unwrap();
+            install_tenant_limits(&mut store);
+            let mut linker = Linker::new(&engine);
+            let lib_mod = Module::new(&engine, &lib_gen.wasm).unwrap();
+            let app_mod = Module::new(&engine, &app_gen.wasm).unwrap();
+            let linked = [LinkedPackageModule {
+                module: &lib_mod,
+                declaration: &lib_decl,
+                type_info: &lib_gen.type_info,
+            }];
+            pollster::block_on(async {
+                install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                install_package_modules_async(&mut linker, &mut store, &linked)
+                    .await
+                    .unwrap();
+                store
+                    .data_mut()
+                    .install_type_info(app_gen.type_info.clone());
+                let instance = linker
+                    .instantiate_async(&mut store, &app_mod)
+                    .await
+                    .unwrap();
+                dispatch_main_async(&mut store, &instance)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(output, "10|11|12|20|21|22");
+}

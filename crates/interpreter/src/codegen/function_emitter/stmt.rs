@@ -1,7 +1,7 @@
 use crate::codegen::CodegenCtx;
 use crate::codegen::bounds::receiver_name;
 use crate::codegen::bounds::{
-    emit_checked_index, emit_checked_index_with_length, stash_array_length, stash_index_operand,
+    emit_checked_index_with_length, stash_array_length, stash_index_operand,
 };
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::init_guard;
@@ -866,18 +866,21 @@ fn emit_uint8_index_store(
         field_index: 1,
     });
     emitter.instruction(Instruction::LocalSet(raw_local));
-    let idx_local = emit_checked_index(
-        emitter,
-        ctx,
-        raw_local,
-        idx_f64_local,
-        &receiver_name(ctx.ta, receiver)?,
-        IndexAccess::FixedWrite,
-    )?;
+    // Typed arrays have a fixed length: writes outside `0..length` or at a
+    // non-integer index do nothing (JS IntegerIndexedElementSet), after
+    // evaluating receiver, index, and value.
+    let len_local = emitter.add_anonymous_local(ValType::I32)?;
     emitter.instruction(Instruction::LocalGet(raw_local));
-    emitter.instruction(Instruction::LocalGet(idx_local));
+    emitter.instruction(Instruction::ArrayLen);
+    emitter.instruction(Instruction::LocalSet(len_local));
+    crate::codegen::bounds::emit_index_in_range(emitter, len_local, idx_f64_local);
+    emitter.emit_if(BlockType::Empty);
+    emitter.instruction(Instruction::LocalGet(raw_local));
+    emitter.instruction(Instruction::LocalGet(idx_f64_local));
+    emitter.instruction(Instruction::I32TruncSatF64U);
     emitter.instruction(Instruction::LocalGet(value_local));
     emitter.instruction(Instruction::ArraySet(raw_uint8_idx));
+    emitter.emit_end();
     Ok(())
 }
 

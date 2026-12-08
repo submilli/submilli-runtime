@@ -1109,6 +1109,10 @@ pub(crate) fn read_boxed_number(
     let st = any
         .as_struct(&mut *caller)?
         .ok_or_else(|| type_error(format!("{context}: expected a boxed number")))?;
+    let boxed_number = intrinsic_types(&mut *caller)?.boxed_number.clone();
+    if !st.matches_ty(&*caller, &boxed_number)? {
+        return Err(type_error(format!("{context}: expected a boxed number")));
+    }
     match st.field(&mut *caller, 1)? {
         Val::F64(bits) => Ok(f64::from_bits(bits)),
         other => Err(wasmtime::Error::msg(format!(

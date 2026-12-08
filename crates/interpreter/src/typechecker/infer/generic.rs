@@ -18,6 +18,16 @@ use super::{Inferer, type_limit_at};
 use crate::type_size::{TypeBudget, TypeLimits, TypeTooLarge, map_children};
 use crate::typechecker::type_param_substitution::{CloseMatch, TypeParamSubstitution, UnifyError};
 
+/// Number of leading type parameters that must be supplied before trailing
+/// defaults can fill the rest.
+pub(super) fn required_type_argument_count(generics: &crate::GenericParameters) -> usize {
+    generics
+        .names
+        .iter()
+        .rposition(|param| !generics.defaults.contains_key(param))
+        .map_or(0, |index| index + 1)
+}
+
 /// What a receiver-less generic call is calling. Only diagnostics differ: a
 /// constructor has to be described as one, because `function Box<T>(…)` is not
 /// a form anyone can write and `Box<string>(…)` without `new` is two more
@@ -816,18 +826,26 @@ impl Inferer<'_> {
             .collect();
 
         if let Some(targs) = &type_args {
-            if targs.len() != sig.generics.len() && !(array_flat && targs.len() == 1) {
+            let required = required_type_argument_count(&sig.generics);
+            if (targs.len() < required || targs.len() > sig.generics.len())
+                && !(array_flat && targs.len() == 1)
+            {
                 let help = self.format_signature(SignatureKind::Method {
                     receiver_ty: &receiver_ty,
                     member: key,
                     sig: &sig,
                 });
+                let expected = if required == sig.generics.len() {
+                    format!("{}", sig.generics.len())
+                } else {
+                    format!("{required}-{}", sig.generics.len())
+                };
                 self.error_with_help(
                     span,
                     format!(
                         "{} expects {} type argument(s), got {}",
                         key.describe(),
-                        sig.generics.len(),
+                        expected,
                         targs.len(),
                     ),
                     vec![help],
@@ -843,6 +861,8 @@ impl Inferer<'_> {
                     "D".into(),
                     Type::NumberLiteral(crate::types::LiteralF64(1.0)),
                 );
+            } else if targs.len() >= required && targs.len() < sig.generics.len() {
+                self.fill_default_type_arguments(&sig.generics, targs.len(), &mut sub, span)?;
             }
         }
 
@@ -1488,6 +1508,30 @@ impl Inferer<'_> {
             )],
         );
         Ok(Err(()))
+    }
+
+    /// Fill trailing omitted type parameters from `generics.defaults`, applying
+    /// earlier bindings in `sub` as each default is resolved.
+    pub(super) fn fill_default_type_arguments(
+        &mut self,
+        generics: &crate::GenericParameters,
+        provided: usize,
+        sub: &mut TypeParamSubstitution,
+        span: Span,
+    ) -> Result<(), CompilerFailure> {
+        for param_name in &generics.names[provided..] {
+            let default = generics.defaults.get(param_name).ok_or_else(|| {
+                super::inference_failure(
+                    "required count ensures every omitted trailing parameter has a default",
+                )
+            })?;
+            let applied = sub
+                .apply(default, &self.type_limits)
+                .map_err(type_limit_at(span))?;
+            let normalized = self.normalize_at(&applied, span)?;
+            sub.insert(param_name.clone(), normalized);
+        }
+        Ok(())
     }
 
     /// Bind uninferred parameters to their substituted constraints, resolving
@@ -3282,15 +3326,21 @@ impl Inferer<'_> {
         let checked = crate::stdlib::checked_call::checked_call(&mangled);
 
         if let Some(targs) = &type_args {
-            if targs.len() != generics.len() {
+            let required = required_type_argument_count(&generics);
+            if targs.len() < required || targs.len() > generics.len() {
                 let help =
                     self.generic_callee_lift(callee, &callee_ident, &generics, &params, &ret);
+                let expected = if required == generics.len() {
+                    format!("{}", generics.len())
+                } else {
+                    format!("{required}-{}", generics.len())
+                };
                 self.error_with_help(
                     span,
                     format!(
                         "{} expects {} type argument(s), got {}",
                         callee.subject(&callee_ident.name, &generics),
-                        generics.len(),
+                        expected,
                         targs.len(),
                     ),
                     vec![help],
@@ -3300,6 +3350,9 @@ impl Inferer<'_> {
             for (name, annot) in generics.iter().zip(targs.iter()) {
                 let resolved = self.resolve_call_type_argument(annot, &subject)?;
                 sub.insert(name.clone(), resolved);
+            }
+            if targs.len() >= required && targs.len() < generics.len() {
+                self.fill_default_type_arguments(&generics, targs.len(), &mut sub, span)?;
             }
         }
 

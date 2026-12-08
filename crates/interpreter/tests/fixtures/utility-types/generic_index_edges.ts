@@ -40,7 +40,8 @@ function main(): void {
   assert(fails(() => write(xs, -1, 0)) === "range" && fails(() => write(xs, 3, 0)) === "range", "writes stay in range");
   const bytes = new Uint8Array(2);
   write(bytes, 1, 300);
-  assert(bytes[1] === 44 && fails(() => write(bytes, 2, 1)) === "range", "byte writes wrap and stay in range");
+  write(bytes, 2, 1);
+  assert(bytes[1] === 44 && bytes[0] === 0 && bytes.length === 2, "byte writes wrap and ignore out-of-range indices");
   const date = Temporal.PlainDate.from("2024-01-02");
   assert(read(date, "year") === 2024 && read(Temporal.Duration.from({ hours: 2 }), "hours") === 2, "Temporal getters");
   assert(typeof read(date, "add") === "function", "Temporal methods can be read by name");

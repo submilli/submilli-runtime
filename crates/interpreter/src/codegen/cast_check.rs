@@ -261,419 +261,455 @@ fn emit_structural_test_inner(
     ctx.charge_validator_step(emitter)?;
     let checkpoint = diagnostic::checkpoint(emitter, ctx);
     let i32_block = BlockType::Result(ValType::I32);
-    match ty.lowered() {
-        Type::Union(members) => {
-            let union = diagnostic::union_start(emitter, ctx, members);
-            let mut first = true;
-            for m in members {
-                diagnostic::union_next(emitter, ctx);
-                emit_structural_test_inner(
-                    emitter,
-                    ctx,
-                    value_local,
-                    m,
-                    interface_stack,
-                    validator_state,
-                )?;
-                diagnostic::union_keep(emitter, ctx, union);
-                if first {
-                    first = false;
-                } else {
-                    emitter.instruction(Instruction::I32Or);
-                }
-            }
-            if first {
-                emitter.instruction(Instruction::I32Const(0));
-            }
-            diagnostic::union_end(emitter, ctx, union)?;
-        }
-        // Resolved intersection bases can retain compound property meets
-        // (arrays, recursive interfaces, or indexed objects). Every operand
-        // must accept the same value; don't erase these validator constraints.
-        Type::Intersection(members) => {
-            emit_intersection_members_test(
-                emitter,
-                ctx,
-                value_local,
-                members,
-                ty.is_callable_intersection(),
-                |emitter, member| {
+    // A refined type parameter (e.g. `T & {}`) must satisfy both its refinement
+    // shape and `T`'s runtime descriptor. Test the refinement shape first so `{}`
+    // rejects `null`/`undefined` before calling `T`'s descriptor.
+    if let Some((original, inner)) = refined_type_param(ty) {
+        emit_structural_test_inner(
+            emitter,
+            ctx,
+            value_local,
+            inner,
+            interface_stack,
+            validator_state,
+        )?;
+        emitter.emit_if(i32_block);
+        emit_structural_test_inner(
+            emitter,
+            ctx,
+            value_local,
+            original,
+            interface_stack,
+            validator_state,
+        )?;
+        emitter.emit_else();
+        emitter.instruction(Instruction::I32Const(0));
+        emitter.emit_end();
+    } else {
+        match ty.lowered() {
+            Type::Union(members) => {
+                let union = diagnostic::union_start(emitter, ctx, members);
+                let mut first = true;
+                for m in members {
+                    diagnostic::union_next(emitter, ctx);
                     emit_structural_test_inner(
                         emitter,
                         ctx,
                         value_local,
-                        member,
+                        m,
                         interface_stack,
                         validator_state,
-                    )
-                },
-            )?;
-        }
-        Type::Null => {
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefIsNull);
-        }
-        Type::Undefined | Type::Void => {
-            emitter.instruction(Instruction::LocalGet(value_local));
-            crate::codegen::function_emitter::expr::emit_is_undefined(emitter, ctx)?;
-        }
-        // `{}` holds every value but `null` and `undefined`.
-        Type::Unknown if ty.is_empty_object() => {
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefIsNull);
-            emitter.instruction(Instruction::LocalGet(value_local));
-            crate::codegen::function_emitter::expr::emit_is_undefined(emitter, ctx)?;
-            emitter.instruction(Instruction::I32Or);
-            emitter.instruction(Instruction::I32Eqz);
-        }
-        // `object` holds every value but the primitives, `null` and `undefined`.
-        Type::Unknown if matches!(ty.peel(), Type::NonPrimitive) => {
-            crate::codegen::function_emitter::expr::emit_is_non_primitive(
-                emitter,
-                ctx,
-                value_local,
-                crate::codegen::function_emitter::expr::Closures::AreObjects,
-            )?;
-        }
-        Type::Unknown => emitter.instruction(Instruction::I32Const(1)),
-        Type::Number => emit_ref_test(emitter, value_local, boxed_number_idx(ctx)?),
-        Type::Boolean => emit_ref_test(emitter, value_local, boxed_boolean_idx(ctx)?),
-        Type::String => emit_ref_test(emitter, value_local, string_idx(ctx)?),
-        Type::NumberEnum { .. } | Type::StringEnum { .. } => {
-            if let Some(crate::FieldNarrowingTest::Shape(members)) =
-                ctx.ta.runtime_type_tests.get(ty.lowered())
-                && members.lowered() != ty.lowered()
-            {
-                emit_structural_test_inner(
+                    )?;
+                    diagnostic::union_keep(emitter, ctx, union);
+                    if first {
+                        first = false;
+                    } else {
+                        emitter.instruction(Instruction::I32Or);
+                    }
+                }
+                if first {
+                    emitter.instruction(Instruction::I32Const(0));
+                }
+                diagnostic::union_end(emitter, ctx, union)?;
+            }
+            // Resolved intersection bases can retain compound property meets
+            // (arrays, recursive interfaces, or indexed objects). Every operand
+            // must accept the same value; don't erase these validator constraints.
+            Type::Intersection(members) => {
+                emit_intersection_members_test(
                     emitter,
                     ctx,
                     value_local,
                     members,
-                    interface_stack,
-                    validator_state,
+                    ty.is_callable_intersection(),
+                    |emitter, member| {
+                        emit_structural_test_inner(
+                            emitter,
+                            ctx,
+                            value_local,
+                            member,
+                            interface_stack,
+                            validator_state,
+                        )
+                    },
                 )?;
-            } else {
-                emit_representation_test(emitter, ctx, value_local, ty)?;
             }
-        }
-        Type::BigInt => emit_ref_test(
-            emitter,
-            value_local,
-            ctx.symbols
-                .bigint_type_idx()
-                .ok_or_else(|| crate::codegen::internal_failure("$BigInt intrinsic registered"))?,
-        ),
-        Type::Uint8Array => emit_ref_test(
-            emitter,
-            value_local,
-            ctx.symbols.uint8_array_type_idx().ok_or_else(|| {
-                crate::codegen::internal_failure("$Uint8Array intrinsic registered")
-            })?,
-        ),
-        Type::Function { has_rest, .. } => {
-            emit_function_structural_test(emitter, ctx, value_local, ty, *has_rest)?;
-        }
-        // Generic leaves use the caller's concrete predicate when available.
-        // Legacy entry points without descriptors retain their erased checks.
-        Type::TypeVar(name) | Type::GenericParam { name, .. } => {
-            super::runtime_descriptors::test_parameter(emitter, ctx, name, value_local)?;
-        }
-        Type::NumberLiteral(n) => {
-            let boxed = boxed_number_idx(ctx)?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(boxed)));
-            emitter.emit_if(i32_block);
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(boxed)));
-            emitter.instruction(Instruction::StructGet {
-                struct_type_index: boxed,
-                field_index: 1,
-            });
-            emitter.instruction(Instruction::F64Const(n.0.into()));
-            emitter.instruction(Instruction::F64Eq);
-            emitter.emit_else();
-            emitter.instruction(Instruction::I32Const(0));
-            emitter.emit_end();
-        }
-        Type::BooleanLiteral(value) => {
-            let boxed = boxed_boolean_idx(ctx)?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(boxed)));
-            emitter.emit_if(i32_block);
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(boxed)));
-            emitter.instruction(Instruction::StructGet {
-                struct_type_index: boxed,
-                field_index: 1,
-            });
-            emitter.instruction(Instruction::I32Const(i32::from(*value)));
-            emitter.instruction(Instruction::I32Eq);
-            emitter.emit_else();
-            emitter.instruction(Instruction::I32Const(0));
-            emitter.emit_end();
-        }
-        Type::TemplateLiteral { .. } => {
-            let string = string_idx(ctx)?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(string)));
-            emitter.emit_if(i32_block);
-            emitter.instruction(Instruction::LocalGet(value_local));
-            let domain = serde_json::to_string(&crate::property_keys::runtime_domain(ty).map_err(
-                |error| error.into_failure(crate::compiler_error::CompilerStage::Codegen, None),
-            )?)
-            .map_err(|error| {
-                crate::codegen::internal_failure(format!("could not encode template type: {error}"))
-            })?;
-            emit_inline_string_checked(emitter, ctx, &domain)?;
-            let helper = ctx
-                .symbols
-                .prelude_member_idx("ObjectConstructor", "#matchesKeyDomain")
-                .ok_or_else(|| crate::codegen::internal_failure("template matcher imported"))?;
-            emitter.instruction(Instruction::Call(helper));
-            emitter.emit_else();
-            emitter.instruction(Instruction::I32Const(0));
-            emitter.emit_end();
-        }
-        Type::StringLiteral(s) => {
-            let str_idx = string_idx(ctx)?;
-            let intr = ctx
-                .symbols
-                .intrinsic_type_indices()
-                .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(str_idx)));
-            emitter.emit_if(i32_block);
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(str_idx)));
-            emitter.instruction(Instruction::StructGet {
-                struct_type_index: str_idx,
-                field_index: 1,
-            });
-            let raw_local = emitter.add_anonymous_local(ValType::Ref(RefType {
-                nullable: false,
-                heap_type: HeapType::Concrete(intr.raw_string),
-            }))?;
-            emitter.instruction(Instruction::LocalSet(raw_local));
-            crate::codegen::function_emitter::json::emit_raw_string_matches_literal(
-                emitter, intr, raw_local, s,
-            );
-            emitter.emit_else();
-            emitter.instruction(Instruction::I32Const(0));
-            emitter.emit_end();
-        }
-        Type::Object {
-            fields,
-            index,
-            more_indexes,
-        } => {
-            if let Some(crate::FieldNarrowingTest::Interface(test)) =
-                ctx.ta.runtime_type_tests.get(ty.peel())
-            {
-                // `ty.peel()` keeps `reduce_cast_target`'s normalized, enum-reduced
-                // `Type::Object` field checks, whereas `InterfaceRef`-only carriers
-                // such as `FunctionAny` live on the original interface's descriptor.
-                let mut augmented;
-                let test = if reduced_interface_admits_closure(ctx.ta, ty)
-                    && !test
-                        .non_shape_carriers
-                        .contains(&crate::InterfaceCarrier::FunctionAny)
-                {
-                    augmented = test.clone();
-                    augmented
-                        .non_shape_carriers
-                        .insert(crate::InterfaceCarrier::FunctionAny);
-                    &augmented
-                } else {
-                    test
-                };
-                return emit_interface_test_inner(
+            Type::Null => {
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefIsNull);
+            }
+            Type::Undefined | Type::Void => {
+                emitter.instruction(Instruction::LocalGet(value_local));
+                crate::codegen::function_emitter::expr::emit_is_undefined(emitter, ctx)?;
+            }
+            // `{}` holds every value but `null` and `undefined`.
+            Type::Unknown if ty.peel().is_empty_object() => {
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefIsNull);
+                emitter.instruction(Instruction::LocalGet(value_local));
+                crate::codegen::function_emitter::expr::emit_is_undefined(emitter, ctx)?;
+                emitter.instruction(Instruction::I32Or);
+                emitter.instruction(Instruction::I32Eqz);
+            }
+            // `object` holds every value but the primitives, `null` and `undefined`.
+            Type::Unknown if matches!(ty.peel(), Type::NonPrimitive) => {
+                crate::codegen::function_emitter::expr::emit_is_non_primitive(
                     emitter,
                     ctx,
                     value_local,
-                    ty,
-                    test,
-                    interface_stack,
-                    validator_state,
-                );
-            }
-            let shape_idx = ctx.symbols.object_shape_type_idx().ok_or_else(|| {
-                crate::codegen::internal_failure("$ObjectShape intrinsic registered")
-            })?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(shape_idx)));
-            emitter.emit_if(i32_block);
-            let obj_local = emitter.add_anonymous_local(ValType::Ref(RefType {
-                nullable: false,
-                heap_type: HeapType::Concrete(shape_idx),
-            }))?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(shape_idx)));
-            emitter.instruction(Instruction::LocalSet(obj_local));
-            let field_local =
-                emitter.add_anonymous_local(scratch_object_ty(object_idx_of(ctx)?))?;
-            emitter.instruction(Instruction::I32Const(1)); // accumulator
-            for ordered in diagnostic::check_order(emitter, fields) {
-                emit_field_conformance(
-                    emitter,
-                    ctx,
-                    FieldConformanceLocals {
-                        object: obj_local,
-                        field: field_local,
-                    },
-                    ordered,
-                    interface_stack,
-                    validator_state,
+                    crate::codegen::function_emitter::expr::Closures::AreObjects,
                 )?;
-                emitter.instruction(Instruction::I32And);
             }
-            // Each property must fit every signature whose key matches its name.
-            for index in crate::stored_index_signatures(index, more_indexes) {
-                emit_index_conformance(
-                    emitter,
-                    ctx,
-                    obj_local,
-                    index,
-                    interface_stack,
-                    validator_state,
-                )?;
-                emitter.instruction(Instruction::I32And);
+            Type::Unknown => emitter.instruction(Instruction::I32Const(1)),
+            Type::Number => emit_ref_test(emitter, value_local, boxed_number_idx(ctx)?),
+            Type::Boolean => emit_ref_test(emitter, value_local, boxed_boolean_idx(ctx)?),
+            Type::String => emit_ref_test(emitter, value_local, string_idx(ctx)?),
+            Type::NumberEnum { .. } | Type::StringEnum { .. } => {
+                if let Some(crate::FieldNarrowingTest::Shape(members)) =
+                    ctx.ta.runtime_type_tests.get(ty.lowered())
+                    && members.lowered() != ty.lowered()
+                {
+                    emit_structural_test_inner(
+                        emitter,
+                        ctx,
+                        value_local,
+                        members,
+                        interface_stack,
+                        validator_state,
+                    )?;
+                } else {
+                    emit_representation_test(emitter, ctx, value_local, ty)?;
+                }
             }
-            emitter.emit_else();
-            if reduced_interface_admits_closure(ctx.ta, ty) {
-                let intr = ctx
-                    .symbols
-                    .intrinsic_type_indices()
-                    .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-                emit_ref_test(emitter, value_local, intr.closure);
-            } else {
-                emitter.instruction(Instruction::I32Const(0));
+            Type::BigInt => emit_ref_test(
+                emitter,
+                value_local,
+                ctx.symbols.bigint_type_idx().ok_or_else(|| {
+                    crate::codegen::internal_failure("$BigInt intrinsic registered")
+                })?,
+            ),
+            Type::BigIntLiteral(digits) => {
+                emit_bigint_literal_test(emitter, ctx, value_local, digits)?;
             }
-            emitter.emit_end();
-        }
-        Type::Array(elem) => {
-            emit_elements_test(
+            Type::Uint8Array => emit_ref_test(
                 emitter,
-                ctx,
                 value_local,
-                elem,
-                interface_stack,
-                validator_state,
-                None,
-            )?;
-        }
-        Type::Tuple(elems) => {
-            emit_tuple_test(
-                emitter,
-                ctx,
-                value_local,
-                elems,
-                interface_stack,
-                validator_state,
-            )?;
-        }
-        // Type operators (`keyof T`, `T[K]`, mapped, conditional and
-        // types) and a utility over `T` are erased like `T`, with
-        // no descriptor of their own to test against (casts to them are
-        // rejected at typecheck, SUB-2152), so a read guard over one admits the
-        // value. So does one codegen instantiated (`Partial<{ a: number }>` for
-        // a generic class's field): it has no type table to evaluate it with.
-        // An intersection with a primitive member never gets here: `lowered()`,
-        // which this match is on, reads it as that primitive.
-        operator if operator.is_utility_application() || operator.is_type_operator() => {
-            emitter.instruction(Instruction::I32Const(1));
-        }
-        // Recursion back-edge: delegate to the alias's generated validator, which
-        // re-enters this test on the alias body. Terminates on the finite value.
-        Type::AliasRef { .. } => {
-            let func_idx = ctx
-                .symbols
-                .runtime_validator_idx(ty.lowered())
-                .ok_or_else(|| {
-                    crate::codegen::internal_failure(
-                        "recursive runtime validator pre-allocated during discovery",
-                    )
-                })?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            let visited = emit_validator_state(emitter, ctx, validator_state)?;
-            super::runtime_descriptors::validator_environment(emitter, ctx, ty)?;
-            emitter.instruction(Instruction::Call(func_idx));
-            diagnostic::load_recursive(emitter, ctx, visited);
-        }
-        Type::InterfaceRef { .. } => emit_interface_ref_test(
-            emitter,
-            ctx,
-            value_local,
-            ty,
-            interface_stack,
-            validator_state,
-        )?,
-        // A built-in collection's type arguments are its entries' types, which
-        // the check validates as an array's elements are; with none to check
-        // it tests the class alone.
-        Type::ClassRef { mangled, args, .. }
-            if is_builtin_collection(mangled) && args.iter().all(|arg| *arg == Type::Unknown) =>
-        {
-            let intrinsics = ctx
-                .symbols
-                .intrinsic_type_indices()
-                .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
-            let (class, state) = if *mangled == crate::mangle::prelude("Map") {
-                ("Map", intrinsics.map)
-            } else {
-                ("Set", intrinsics.set)
-            };
-            emit_builtin_state_test(emitter, ctx, value_local, class, state)?;
-        }
-        Type::ClassRef { mangled, args, .. }
-            if *mangled == crate::mangle::prelude("Map") && args.len() == 2 =>
-        {
-            emit_map_carrier_test(
-                emitter,
-                ctx,
-                value_local,
-                &args[0],
-                &args[1],
-                interface_stack,
-                validator_state,
-            )?;
-        }
-        Type::ClassRef { mangled, args, .. }
-            if *mangled == crate::mangle::prelude("Set") && args.len() == 1 =>
-        {
-            emit_set_carrier_test(
-                emitter,
-                ctx,
-                value_local,
-                &args[0],
-                interface_stack,
-                validator_state,
-            )?;
-        }
-        // Nominal, not structural: same-shape sibling classes canonicalize to one
-        // WasmGC type, so membership is the vtable-parent walk `instanceof` uses.
-        // Unreachable from `as` (class targets are rejected at typecheck); reached
-        // from the narrowed-field read guard.
-        Type::ClassRef { mangled, .. } => {
-            let vtable_global = ctx
-                .symbols
-                .class_vtable_global_idx(mangled)
-                .ok_or_else(|| crate::codegen::internal_failure("class vtable global recorded"))?;
-            emitter.instruction(Instruction::LocalGet(value_local));
-            cast::emit_nominal_instance_test(emitter, ctx, vtable_global)?;
-            if let Some(validator) = ctx.symbols.runtime_validator_idx(ty.lowered()) {
-                emitter.emit_if(BlockType::Result(ValType::I32));
+                ctx.symbols.uint8_array_type_idx().ok_or_else(|| {
+                    crate::codegen::internal_failure("$Uint8Array intrinsic registered")
+                })?,
+            ),
+            Type::Function { has_rest, .. } => {
+                emit_function_structural_test(emitter, ctx, value_local, ty, *has_rest)?;
+            }
+            // Generic leaves use the caller's concrete predicate when available.
+            // Legacy entry points without descriptors retain their erased checks.
+            Type::TypeVar(name) | Type::GenericParam { name, .. } => {
+                super::runtime_descriptors::test_parameter(emitter, ctx, name, value_local)?;
+            }
+            Type::NumberLiteral(n) => {
+                let boxed = boxed_number_idx(ctx)?;
                 emitter.instruction(Instruction::LocalGet(value_local));
-                let visited = emit_validator_state(emitter, ctx, validator_state)?;
-                super::runtime_descriptors::validator_environment(emitter, ctx, ty)?;
-                emitter.instruction(Instruction::Call(validator));
-                diagnostic::load_recursive(emitter, ctx, visited);
+                emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(boxed)));
+                emitter.emit_if(i32_block);
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(boxed)));
+                emitter.instruction(Instruction::StructGet {
+                    struct_type_index: boxed,
+                    field_index: 1,
+                });
+                emitter.instruction(Instruction::F64Const(n.0.into()));
+                emitter.instruction(Instruction::F64Eq);
                 emitter.emit_else();
                 emitter.instruction(Instruction::I32Const(0));
                 emitter.emit_end();
             }
+            Type::BooleanLiteral(value) => {
+                let boxed = boxed_boolean_idx(ctx)?;
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(boxed)));
+                emitter.emit_if(i32_block);
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(boxed)));
+                emitter.instruction(Instruction::StructGet {
+                    struct_type_index: boxed,
+                    field_index: 1,
+                });
+                emitter.instruction(Instruction::I32Const(i32::from(*value)));
+                emitter.instruction(Instruction::I32Eq);
+                emitter.emit_else();
+                emitter.instruction(Instruction::I32Const(0));
+                emitter.emit_end();
+            }
+            Type::TemplateLiteral { .. } => {
+                let string = string_idx(ctx)?;
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(string)));
+                emitter.emit_if(i32_block);
+                emitter.instruction(Instruction::LocalGet(value_local));
+                let domain = serde_json::to_string(
+                    &crate::property_keys::runtime_domain(ty).map_err(|error| {
+                        error.into_failure(crate::compiler_error::CompilerStage::Codegen, None)
+                    })?,
+                )
+                .map_err(|error| {
+                    crate::codegen::internal_failure(format!(
+                        "could not encode template type: {error}"
+                    ))
+                })?;
+                emit_inline_string_checked(emitter, ctx, &domain)?;
+                let helper = ctx
+                    .symbols
+                    .prelude_member_idx("ObjectConstructor", "#matchesKeyDomain")
+                    .ok_or_else(|| crate::codegen::internal_failure("template matcher imported"))?;
+                emitter.instruction(Instruction::Call(helper));
+                emitter.emit_else();
+                emitter.instruction(Instruction::I32Const(0));
+                emitter.emit_end();
+            }
+            Type::StringLiteral(s) => {
+                let str_idx = string_idx(ctx)?;
+                let intr = ctx
+                    .symbols
+                    .intrinsic_type_indices()
+                    .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(str_idx)));
+                emitter.emit_if(i32_block);
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(str_idx)));
+                emitter.instruction(Instruction::StructGet {
+                    struct_type_index: str_idx,
+                    field_index: 1,
+                });
+                let raw_local = emitter.add_anonymous_local(ValType::Ref(RefType {
+                    nullable: false,
+                    heap_type: HeapType::Concrete(intr.raw_string),
+                }))?;
+                emitter.instruction(Instruction::LocalSet(raw_local));
+                crate::codegen::function_emitter::json::emit_raw_string_matches_literal(
+                    emitter, intr, raw_local, s,
+                );
+                emitter.emit_else();
+                emitter.instruction(Instruction::I32Const(0));
+                emitter.emit_end();
+            }
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                if let Some(crate::FieldNarrowingTest::Interface(test)) =
+                    ctx.ta.runtime_type_tests.get(ty.peel())
+                {
+                    // `ty.peel()` keeps `reduce_cast_target`'s normalized, enum-reduced
+                    // `Type::Object` field checks, whereas `InterfaceRef`-only carriers
+                    // such as `FunctionAny` live on the original interface's descriptor.
+                    let mut augmented;
+                    let test = if reduced_interface_admits_closure(ctx.ta, ty)
+                        && !test
+                            .non_shape_carriers
+                            .contains(&crate::InterfaceCarrier::FunctionAny)
+                    {
+                        augmented = test.clone();
+                        augmented
+                            .non_shape_carriers
+                            .insert(crate::InterfaceCarrier::FunctionAny);
+                        &augmented
+                    } else {
+                        test
+                    };
+                    return emit_interface_test_inner(
+                        emitter,
+                        ctx,
+                        value_local,
+                        ty,
+                        test,
+                        interface_stack,
+                        validator_state,
+                    );
+                }
+                let shape_idx = ctx.symbols.object_shape_type_idx().ok_or_else(|| {
+                    crate::codegen::internal_failure("$ObjectShape intrinsic registered")
+                })?;
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(shape_idx)));
+                emitter.emit_if(i32_block);
+                let obj_local = emitter.add_anonymous_local(ValType::Ref(RefType {
+                    nullable: false,
+                    heap_type: HeapType::Concrete(shape_idx),
+                }))?;
+                emitter.instruction(Instruction::LocalGet(value_local));
+                emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(shape_idx)));
+                emitter.instruction(Instruction::LocalSet(obj_local));
+                let field_local =
+                    emitter.add_anonymous_local(scratch_object_ty(object_idx_of(ctx)?))?;
+                emitter.instruction(Instruction::I32Const(1)); // accumulator
+                for ordered in diagnostic::check_order(emitter, fields) {
+                    emit_field_conformance(
+                        emitter,
+                        ctx,
+                        FieldConformanceLocals {
+                            object: obj_local,
+                            field: field_local,
+                        },
+                        ordered,
+                        interface_stack,
+                        validator_state,
+                    )?;
+                    emitter.instruction(Instruction::I32And);
+                }
+                // Each property must fit every signature whose key matches its name.
+                for index in crate::stored_index_signatures(index, more_indexes) {
+                    emit_index_conformance(
+                        emitter,
+                        ctx,
+                        obj_local,
+                        index,
+                        interface_stack,
+                        validator_state,
+                    )?;
+                    emitter.instruction(Instruction::I32And);
+                }
+                emitter.emit_else();
+                if reduced_interface_admits_closure(ctx.ta, ty) {
+                    let intr = ctx
+                        .symbols
+                        .intrinsic_type_indices()
+                        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+                    emit_ref_test(emitter, value_local, intr.closure);
+                } else {
+                    emitter.instruction(Instruction::I32Const(0));
+                }
+                emitter.emit_end();
+            }
+            Type::Array(elem) => {
+                emit_elements_test(
+                    emitter,
+                    ctx,
+                    value_local,
+                    elem,
+                    interface_stack,
+                    validator_state,
+                    None,
+                )?;
+            }
+            Type::Tuple(elems) => {
+                emit_tuple_test(
+                    emitter,
+                    ctx,
+                    value_local,
+                    elems,
+                    interface_stack,
+                    validator_state,
+                )?;
+            }
+            // Type operators (`keyof T`, `T[K]`, mapped, conditional and
+            // types) and a utility over `T` are erased like `T`, with
+            // no descriptor of their own to test against (casts to them are
+            // rejected at typecheck, SUB-2152), so a read guard over one admits the
+            // value. So does one codegen instantiated (`Partial<{ a: number }>` for
+            // a generic class's field): it has no type table to evaluate it with.
+            // An intersection with a primitive member never gets here: `lowered()`,
+            // which this match is on, reads it as that primitive.
+            operator if operator.is_utility_application() || operator.is_type_operator() => {
+                emitter.instruction(Instruction::I32Const(1));
+            }
+            // Recursion back-edge: delegate to the alias's generated validator, which
+            // re-enters this test on the alias body. Terminates on the finite value.
+            Type::AliasRef { .. } => {
+                let func_idx =
+                    ctx.symbols
+                        .runtime_validator_idx(ty.lowered())
+                        .ok_or_else(|| {
+                            crate::codegen::internal_failure(
+                                "recursive runtime validator pre-allocated during discovery",
+                            )
+                        })?;
+                emitter.instruction(Instruction::LocalGet(value_local));
+                let visited = emit_validator_state(emitter, ctx, validator_state)?;
+                super::runtime_descriptors::validator_environment(emitter, ctx, ty)?;
+                emitter.instruction(Instruction::Call(func_idx));
+                diagnostic::load_recursive(emitter, ctx, visited);
+            }
+            Type::InterfaceRef { .. } => emit_interface_ref_test(
+                emitter,
+                ctx,
+                value_local,
+                ty,
+                interface_stack,
+                validator_state,
+            )?,
+            // A built-in collection's type arguments are its entries' types, which
+            // the check validates as an array's elements are; with none to check
+            // it tests the class alone.
+            Type::ClassRef { mangled, args, .. }
+                if is_builtin_collection(mangled)
+                    && args.iter().all(|arg| *arg == Type::Unknown) =>
+            {
+                let intrinsics = ctx
+                    .symbols
+                    .intrinsic_type_indices()
+                    .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared"))?;
+                let (class, state) = if *mangled == crate::mangle::prelude("Map") {
+                    ("Map", intrinsics.map)
+                } else {
+                    ("Set", intrinsics.set)
+                };
+                emit_builtin_state_test(emitter, ctx, value_local, class, state)?;
+            }
+            Type::ClassRef { mangled, args, .. }
+                if *mangled == crate::mangle::prelude("Map") && args.len() == 2 =>
+            {
+                emit_map_carrier_test(
+                    emitter,
+                    ctx,
+                    value_local,
+                    &args[0],
+                    &args[1],
+                    interface_stack,
+                    validator_state,
+                )?;
+            }
+            Type::ClassRef { mangled, args, .. }
+                if *mangled == crate::mangle::prelude("Set") && args.len() == 1 =>
+            {
+                emit_set_carrier_test(
+                    emitter,
+                    ctx,
+                    value_local,
+                    &args[0],
+                    interface_stack,
+                    validator_state,
+                )?;
+            }
+            // Nominal, not structural: same-shape sibling classes canonicalize to one
+            // WasmGC type, so membership is the vtable-parent walk `instanceof` uses.
+            // Unreachable from `as` (class targets are rejected at typecheck); reached
+            // from the narrowed-field read guard.
+            Type::ClassRef { mangled, .. } => {
+                let vtable_global =
+                    ctx.symbols
+                        .class_vtable_global_idx(mangled)
+                        .ok_or_else(|| {
+                            crate::codegen::internal_failure("class vtable global recorded")
+                        })?;
+                emitter.instruction(Instruction::LocalGet(value_local));
+                cast::emit_nominal_instance_test(emitter, ctx, vtable_global)?;
+                if let Some(validator) = ctx.symbols.runtime_validator_idx(ty.lowered()) {
+                    emitter.emit_if(BlockType::Result(ValType::I32));
+                    emitter.instruction(Instruction::LocalGet(value_local));
+                    let visited = emit_validator_state(emitter, ctx, validator_state)?;
+                    super::runtime_descriptors::validator_environment(emitter, ctx, ty)?;
+                    emitter.instruction(Instruction::Call(validator));
+                    diagnostic::load_recursive(emitter, ctx, visited);
+                    emitter.emit_else();
+                    emitter.instruction(Instruction::I32Const(0));
+                    emitter.emit_end();
+                }
+            }
+            // Rejected at typecheck (`unsupported_cast_target_reason`); defensive 0.
+            _ => emitter.instruction(Instruction::I32Const(0)),
         }
-        // Rejected at typecheck (`unsupported_cast_target_reason`); defensive 0.
-        _ => emitter.instruction(Instruction::I32Const(0)),
     }
     diagnostic::finish(
         emitter,
@@ -785,6 +821,21 @@ fn emit_function_structural_test(
     Ok(())
 }
 
+fn is_type_param(ty: &Type) -> bool {
+    matches!(ty, Type::GenericParam { .. } | Type::TypeVar(_))
+}
+
+fn refined_type_param(ty: &Type) -> Option<(&Type, &Type)> {
+    let Type::Refined {
+        original,
+        ty: inner,
+    } = ty.without_aliases()
+    else {
+        return None;
+    };
+    is_type_param(original.peel()).then_some((original, inner))
+}
+
 /// Pushes i32 1 if `value_local` passes every member of `members`, handling
 /// rest-parameter overloads inside callable intersections via
 /// [`emit_callable_intersection_rest_member_test`] and delegating every other
@@ -800,8 +851,22 @@ fn emit_intersection_members_test(
         &Type,
     ) -> Result<(), crate::compiler_error::CompilerFailure>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emitter.instruction(Instruction::I32Const(1));
-    for member in members {
+    // Evaluate concrete members (such as `{}` / `null` / `undefined`) before
+    // generic type-parameter descriptors, short-circuiting on the first failure.
+    let ordered = members
+        .iter()
+        .filter(|member| !is_type_param(member.lowered()))
+        .chain(
+            members
+                .iter()
+                .filter(|member| is_type_param(member.lowered())),
+        );
+    let i32_block = BlockType::Result(ValType::I32);
+    let mut emitted = 0usize;
+    for member in ordered {
+        if emitted > 0 {
+            emitter.emit_if(i32_block);
+        }
         if callable_intersection
             && let Type::Function {
                 params,
@@ -822,8 +887,102 @@ fn emit_intersection_members_test(
         } else {
             emit_member(emitter, member)?;
         }
-        emitter.instruction(Instruction::I32And);
+        emitted += 1;
     }
+    if emitted == 0 {
+        emitter.instruction(Instruction::I32Const(1));
+    } else {
+        for _ in 1..emitted {
+            emitter.emit_else();
+            emitter.instruction(Instruction::I32Const(0));
+            emitter.emit_end();
+        }
+    }
+    Ok(())
+}
+
+/// Pushes i32 1 if `value_local` is a `$bigint` equal to `digits`, 0 otherwise.
+fn emit_bigint_literal_test(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    value_local: u32,
+    digits: &str,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let (expected_sign, expected_limbs) =
+        crate::codegen::bigint_pool::parse_signed_decimal_limbs(digits)?;
+    let expected_len = crate::codegen::wasm_u32(expected_limbs.len())?;
+    let bigint_idx = ctx
+        .symbols
+        .bigint_type_idx()
+        .ok_or_else(|| crate::codegen::internal_failure("$BigInt intrinsic registered"))?;
+    let raw_bigint_idx = ctx
+        .symbols
+        .raw_bigint_type_idx()
+        .ok_or_else(|| crate::codegen::internal_failure("$rawBigInt intrinsic registered"))?;
+    let i32_block = BlockType::Result(ValType::I32);
+
+    emitter.instruction(Instruction::LocalGet(value_local));
+    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(bigint_idx)));
+    emitter.emit_if(i32_block);
+
+    let bigint_local = emitter.add_anonymous_local(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: HeapType::Concrete(bigint_idx),
+    }))?;
+    emitter.instruction(Instruction::LocalGet(value_local));
+    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(bigint_idx)));
+    emitter.instruction(Instruction::LocalTee(bigint_local));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: bigint_idx,
+        field_index: 1,
+    });
+    emitter.instruction(Instruction::I32Const(expected_sign));
+    emitter.instruction(Instruction::I32Eq);
+    emitter.emit_if(i32_block);
+
+    emitter.instruction(Instruction::LocalGet(bigint_local));
+    emitter.instruction(Instruction::StructGet {
+        struct_type_index: bigint_idx,
+        field_index: 2,
+    });
+    if expected_limbs.is_empty() {
+        // Zero has sign == 0 and length == 0; nothing further to compare.
+        emitter.instruction(Instruction::ArrayLen);
+        emitter.instruction(Instruction::I32Const(0));
+        emitter.instruction(Instruction::I32Eq);
+    } else {
+        ctx.charge_validator_steps(emitter, u64::from(expected_len))?;
+        let limbs_local = emitter.add_anonymous_local(ValType::Ref(RefType {
+            nullable: false,
+            heap_type: HeapType::Concrete(raw_bigint_idx),
+        }))?;
+        emitter.instruction(Instruction::LocalTee(limbs_local));
+        emitter.instruction(Instruction::ArrayLen);
+        emitter.instruction(Instruction::I32Const(expected_len.cast_signed()));
+        emitter.instruction(Instruction::I32Eq);
+        emitter.emit_if(i32_block);
+        emitter.instruction(Instruction::I32Const(1));
+        for (index, &limb) in expected_limbs.iter().enumerate() {
+            let slot = crate::codegen::wasm_u32(index)?;
+            emitter.instruction(Instruction::LocalGet(limbs_local));
+            emitter.instruction(Instruction::I32Const(slot.cast_signed()));
+            emitter.instruction(Instruction::ArrayGet(raw_bigint_idx));
+            emitter.instruction(Instruction::I64Const(limb.cast_signed()));
+            emitter.instruction(Instruction::I64Eq);
+            emitter.instruction(Instruction::I32And);
+        }
+        emitter.emit_else();
+        emitter.instruction(Instruction::I32Const(0));
+        emitter.emit_end();
+    }
+
+    emitter.emit_else();
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.emit_end();
+
+    emitter.emit_else();
+    emitter.instruction(Instruction::I32Const(0));
+    emitter.emit_end();
     Ok(())
 }
 
@@ -953,6 +1112,41 @@ fn emit_checked_value_test(
         emitter.instruction(Instruction::I32Const(0));
         return Ok(());
     }
+    // Handle refinements, `{}`, `object`, bigint literals, and type parameters
+    // before consulting `runtime_type_tests` on `target_ty.lowered()`: `{}`,
+    // `object`, and `T & {}` all lower to `Type::Unknown`, and a refined
+    // `T & X` or `(A & B)` lowers to `X`, which would otherwise shadow the
+    // outer constraint when `X` or `unknown` has a registered shape test.
+    if let Type::Refined { original, ty } = target_ty.without_aliases()
+        && let Type::Intersection(members) = original.peel()
+    {
+        emit_all_members_test(
+            emitter,
+            ctx,
+            scratch,
+            members,
+            original.is_callable_intersection(),
+        )?;
+        emit_checked_value_test(emitter, ctx, scratch, ty)?;
+        emitter.instruction(Instruction::I32And);
+        return Ok(());
+    }
+    if let Some((original, inner)) = refined_type_param(target_ty) {
+        emit_checked_value_test(emitter, ctx, scratch, inner)?;
+        emitter.emit_if(BlockType::Result(ValType::I32));
+        emit_checked_value_test(emitter, ctx, scratch, original)?;
+        emitter.emit_else();
+        emitter.instruction(Instruction::I32Const(0));
+        emitter.emit_end();
+        return Ok(());
+    }
+    if target_ty.peel().is_empty_object()
+        || matches!(target_ty.peel(), Type::NonPrimitive)
+        || matches!(target_ty.lowered(), Type::BigIntLiteral(_))
+        || is_type_param(target_ty.lowered())
+    {
+        return emit_structural_test(emitter, ctx, scratch, target_ty, target_ty);
+    }
     match ctx.ta.runtime_type_tests.get(target_ty.lowered()) {
         Some(crate::FieldNarrowingTest::Interface(test)) => {
             emit_interface_test(emitter, ctx, scratch, target_ty, test)?;
@@ -972,22 +1166,6 @@ fn emit_checked_value_test(
                 members,
                 target_ty.is_callable_intersection(),
             )?;
-        }
-        // This front end keeps an intersection of interfaces as the original
-        // of a refinement whose shape is its representation: both must hold.
-        // `peel` leaves a brand to the shape's test, as above.
-        _ if let Type::Refined { original, ty } = target_ty.without_aliases()
-            && let Type::Intersection(members) = original.peel() =>
-        {
-            emit_all_members_test(
-                emitter,
-                ctx,
-                scratch,
-                members,
-                original.is_callable_intersection(),
-            )?;
-            emit_checked_value_test(emitter, ctx, scratch, ty)?;
-            emitter.instruction(Instruction::I32And);
         }
         // A function that declares fewer parameters than the target, or
         // trailing defaults, still fits when its adapter can stand for the

@@ -4672,7 +4672,10 @@ mod tests {
     #[test]
     fn builtin_docs_print_a_built_in_class_without_its_internal_slot() {
         let docs = builtin_docs("Map").expect("Map built-in");
-        assert!(docs.contains("class Map<K, V> {"), "{docs}");
+        assert!(
+            docs.contains("class Map<K = unknown, V = unknown> {"),
+            "{docs}"
+        );
         assert!(docs.contains("  constructor(entries?: "), "{docs}");
         assert!(docs.contains("  static groupBy<K, T>("), "{docs}");
         assert!(!docs.contains("[[MapData]]"), "{docs}");
@@ -9090,7 +9093,7 @@ mod tests {
                 "unexpected `declare class {name}` colliding with `const {name}`:\n{lib}"
             );
         }
-        for name in ["Error", "Map<K, V>", "Set<T>"] {
+        for name in ["Error", "Map<K = unknown, V = unknown>", "Set<T = unknown>"] {
             assert!(
                 lib.contains(&format!("declare class {name} {{\n")),
                 "expected `{name}` to remain a class:\n{lib}"
