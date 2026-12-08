@@ -184,7 +184,9 @@ export class StagehandSession {
 
     /**
      * Return the browser stored for this runtime session, or start one and store it.
-     * Needs `stagehand.start`, including when a stored browser is reused. A new browser
+     * Persists and reuses the same live browser across multiple `run` calls in one
+     * agent session so active tabs, login state, and modals stay intact. Needs
+     * `stagehand.start`, including when a stored browser is reused. A new browser
      * is started only when nothing reusable is stored. Closing the runtime session ends it.
      * @param options Options used only when a new browser is started. The start grant still sees them.
      * @returns The current browser.
@@ -438,7 +440,12 @@ export class StagehandSession {
     }
 
     /**
-     * End this browser. A missing browser is not an error.
+     * End this browser permanently and clear the stored session. A missing browser
+     * is not an error. Do not call `end()` in a `finally` block at the end of
+     * intermediate exploratory `run` calls (mid-login, mid-2FA, or mid-checkout),
+     * because it destroys active tabs and modals and forces a cold restart on the
+     * next `run` call. Call `end()` once when the whole task finishes or stops, or
+     * in one outer `finally` when the entire end-to-end flow runs in a single program.
      * @capability browserbase.com/stagehand {}
      */
     end(): void {
