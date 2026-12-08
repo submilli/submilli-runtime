@@ -16,7 +16,7 @@ provides:
   description: Use the model to perform one browser action described in natural language, such as "click the Sign in button". The instruction is not code or a CSS selector. A false `success` flag is returned, not thrown. Use `replay` for an observed selector.
   fields: {}
 - name: browserbase.com/stagehand.start
-  description: Return the browser stored for this runtime session, or start one and store it. Needs `stagehand.start`, including when a stored browser is reused. A new browser is started only when nothing reusable is stored. Closing the runtime session ends it.
+  description: Return the browser stored for this runtime session, or start one and store it. Persists and reuses the same live browser across multiple `run` calls in one agent session so active tabs, login state, and modals stay intact. Needs `stagehand.start`, including when a stored browser is reused. A new browser is started only when nothing reusable is stored. Closing the runtime session ends it.
   fields:
     contextId:
       type: string
