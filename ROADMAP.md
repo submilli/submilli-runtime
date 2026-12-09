@@ -2,11 +2,11 @@
 
 ![Submilli: what’s next](.github/assets/roadmap.svg)
 
-We want agents to carry out longer tasks, recover when things go wrong, and get cheaper, faster, and more predictable the more they run. These are four areas we plan to build in Submilli.
+We want agents to carry out longer tasks and recover when things go wrong. These are two areas we plan to build in Submilli Runtime, the open source runtime in this repository. Self-improving business agents and a hosted service have shipped in Submilli Agents, our hosted product. See [Shipped](#shipped).
 
-| [Durability](#durability) | [Submilli Registry](#submilli-registry) | [Self-improving business agents](#self-improving-business-agents) | [Managed cloud](#managed-cloud) |
-| :--- | :--- | :--- | :--- |
-| Continue after a fix | Discover and share Packages | Run known flows without tokens | Run without managing servers |
+| [Durability](#durability) | [Submilli Registry](#submilli-registry) |
+| :--- | :--- |
+| Continue after a fix | Discover and share Packages |
 
 > [!NOTE]
 > **Planned direction, no fixed dates.** Scope and order may change. The planned examples below describe intended behavior. See the [documentation](https://submilli.ai/docs/) and [release notes](https://github.com/submilli/submilli-runtime/releases) for what is available today.
@@ -37,27 +37,31 @@ We plan Submilli Registry, a public registry for [Packages](https://submilli.ai/
 
 ---
 
-## Self-improving business agents
-
-**Run known flows as code, and call a model only for new cases.**
-
-An agent solves tasks by writing code. We plan to keep the code that works and turn it into reusable utilities. For each incoming case, the agent would pick the right utility and run it as deterministic code, without spending tokens. It would fall back to a model only for new cases outside its known flows. The more the agent runs, the more flows it could run as code, so it would get cheaper, faster, and more predictable.
-
-**Example:** A support agent answers refund requests. A model writes the code for the first ones. Later requests of the same kind run that code directly, and a request that matches no known flow goes to the model.
-
----
-
-## Managed cloud
-
-**Run Submilli without operating the servers yourself.**
-
-We plan a hosted service alongside the open source runtime, with a free tier and managed operation, scaling, and support.
-
-The goal is to take the Blueprints and Packages you use locally into a hosted environment, while keeping permissions and resource limits under your control.
-
----
-
 ## Shipped
+
+### Submilli Agents (hosted)
+
+**Run agents inside Submilli without operating the servers yourself.**
+
+Submilli Agents is our hosted product. It is built on the same execution foundation as Submilli Runtime. Agents run inside Submilli under the rules you set, with approvals and audit views. It has a limited free tier. Submilli Agents Enterprise can also run in your own cloud account. See [submilli.ai](https://submilli.ai/).
+
+Submilli Runtime stays open source, free, and self-hosted.
+
+---
+
+### Self-improving business agents
+
+**Run known flows as saved code, and call the model for new cases.**
+
+This shipped in Submilli Agents, the hosted product. It is not part of Submilli Runtime, the open source runtime in this repository.
+
+A learner agent reviews an agent's runs. Today it runs on a schedule, nightly. It proposes saved code, called Functions, and changes to the agent's instructions and triggers. A space admin approves each proposal. Approved code starts on trial, and the model reviews each result. After the trial, the code runs on its own.
+
+After that, a matching run started by a schedule or webhook runs the saved code with no call to the agent's model. If the code fails, the model finishes the run. Chat runs still start with the model. New cases still go to the model.
+
+**Example:** A support agent handles refund requests that arrive by webhook. The learner sees the same steps repeat and proposes a Function, and an admin approves it. After its trial, matching requests run that code, and a request it does not cover goes to the model.
+
+---
 
 ### Ask human
 
