@@ -15023,3 +15023,598 @@ fn cross_package_class_method_named_constructor_and_constructor_init() {
         .unwrap();
     assert_eq!(output, "10|11|12|20|21|22");
 }
+
+/// SUB-2676: a package class whose static setter writes its own static field
+/// widens that static field global in `runtime_globals`. A consumer reading
+/// the static field must lower `TypeKind::Class::static_fields` from
+/// `runtime_globals` so its global import and function return types match the
+/// producer for both primitive (`number`) and reference (`string`) fields.
+#[test]
+fn static_setter_writes_static_field_across_package_boundary() {
+    let package_source = r#"
+        export class Settings {
+            static level: number = 1;
+
+            static sa_set_named(v: string): void {
+                Settings.level = v.length;
+            }
+        }
+
+        export class Base {
+            static t: string = "bt";
+
+            static sa_set_shown(v: string): void {
+                Base.t = v;
+            }
+        }
+    "#;
+
+    let compile_pkg = |front_end: &dyn submilli_engine::FrontEnd| {
+        let modules = [submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source: package_source,
+        }];
+        let stdlib = submilli_engine::Stdlib::core().package_declarations();
+        let stdlib: Vec<_> = stdlib.iter().collect();
+        let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+        let package_modules = submilli_engine::compile::package_modules(&sources);
+        let runtime = submilli_engine::runtime_declarations();
+        let config = std::collections::BTreeMap::new();
+        submilli_engine::compile::compile_package_request(
+            front_end,
+            &submilli_engine::PackageRequest {
+                name: "@test/lib",
+                root_module: &submilli_engine::ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib,
+                dependencies: &[],
+                transitive: &[],
+                config: Some(&config),
+                surface: submilli_engine::PackageSurface::Public,
+            },
+        )
+        .expect("compile static-setter-writes-field package")
+    };
+
+    let package = compile_pkg(&StaticAccessorsFrontEnd);
+    let placeholder_declaration = compile_pkg(&submilli_engine::EngineFrontEnd).declaration;
+
+    let run_consumer = |consumer_source: &'static str, expected_rewrites: usize| {
+        let package_decl = package.declaration.clone();
+        let package_wasm = package.wasm.clone();
+        let package_type_info = package.type_info.clone();
+        let placeholder_decl = placeholder_declaration.clone();
+        std::thread::Builder::new()
+            .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+            .spawn(move || {
+                let (prelude, host, internal) =
+                    submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+                let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+                let stdlib: Vec<_> = stdlib.iter().collect();
+                let dependencies = [&placeholder_decl];
+                let mut request = submilli_engine::script_request(&stdlib);
+                request.dependencies = &dependencies;
+                let checked = submilli_engine::FrontEnd::parse_script(
+                    &submilli_engine::EngineFrontEnd,
+                    consumer_source.to_string(),
+                    FileId(0),
+                )
+                .check(&request)
+                .unwrap();
+                assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+
+                let mut ast = checked.typed_ast;
+                let mut rewritten = 0usize;
+                for id in ast.expr_ids().unwrap() {
+                    if let TypedExprKind::Call { mangled, .. } =
+                        &mut ast.try_expr_mut(id).unwrap().kind
+                        && let Some(renamed) = remap_static_accessor_mangled(mangled)
+                    {
+                        *mangled = renamed;
+                        rewritten += 1;
+                    }
+                }
+                assert_eq!(rewritten, expected_rewrites);
+
+                let ast =
+                    submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                        .unwrap();
+                let all_deps: Vec<_> = prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain(std::iter::once(&package_decl))
+                    .collect();
+                let generated = submilli_engine::codegen::codegen_with_type_info(
+                    consumer_source,
+                    "static-setter-writes-field.ts",
+                    FileId(0),
+                    &ast,
+                    &all_deps,
+                )
+                .unwrap();
+
+                let cfg = RuntimeConfig::default();
+                let engine = cfg.engine().unwrap();
+                let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+                data.install_type_info(generated.type_info);
+                let mut store = cfg.store_async(&engine, data).unwrap();
+                let mut linker = wasmtime::Linker::new(&engine);
+                let package_module = wasmtime::Module::new(&engine, &package_wasm).unwrap();
+                pollster::block_on(async {
+                    submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                        .await
+                        .unwrap();
+                    submilli_engine::runtime::install_package_modules_async(
+                        &mut linker,
+                        &mut store,
+                        &[submilli_engine::runtime::LinkedPackageModule {
+                            module: &package_module,
+                            declaration: &package_decl,
+                            type_info: &package_type_info,
+                        }],
+                    )
+                    .await
+                    .unwrap();
+                    let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                    let inst =
+                        submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                            .await
+                            .unwrap();
+                    submilli_engine::dispatch_main_async(&mut store, &inst)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+
+    // Direct numeric field return (used to fail Wasm load: expected ref, found f64).
+    assert_eq!(
+        run_consumer(
+            r#"
+                import { Settings } from "@test/lib";
+                function main(): number { return Settings.level; }
+            "#,
+            0,
+        ),
+        "1"
+    );
+
+    // Full SUB-2676 script: read before, write via static setter, read after.
+    assert_eq!(
+        run_consumer(
+            r#"
+                import { Settings } from "@test/lib";
+                function main(): string {
+                    const before = Settings.level;
+                    Settings.sa_set_named("abc");
+                    return `${before} ${Settings.level}`;
+                }
+            "#,
+            1,
+        ),
+        "1 3"
+    );
+
+    // String static field symptom from SUB-2676 comment (used to fail linking
+    // with "imported global type mismatch").
+    assert_eq!(
+        run_consumer(
+            r#"
+                import { Base } from "@test/lib";
+                function main(): string { return Base.t; }
+            "#,
+            0,
+        ),
+        "bt"
+    );
+
+    assert_eq!(
+        run_consumer(
+            r#"
+                import { Base } from "@test/lib";
+                function main(): string {
+                    const before = Base.t;
+                    Base.sa_set_shown("updated");
+                    return `${before} ${Base.t}`;
+                }
+            "#,
+            1,
+        ),
+        "bt updated"
+    );
+}
+
+/// SUB-2357: writing a named property onto an intersection containing a built-in
+/// array (`number[] & { tag?: string }`, `string[] & { tag?: string }`, tuples,
+/// array-intersection unions, and aliased array intersections) via `AssignField`,
+/// `AssignIndex` (string literal, literal union, or string enum), or
+/// `PostfixUnary` is rejected at type check, while `length` and canonical index
+/// writes keep working.
+#[test]
+fn array_intersection_named_property_write_reports_a_typecheck_error() {
+    let tag_object = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "tag".to_string(),
+            submilli_engine::ObjectField {
+                ty: Type::String,
+                optional: true,
+                readonly: false,
+                method: false,
+            },
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let number_array_intersection = Type::intersection(vec![
+        Type::Array(Box::new(Type::Number)),
+        tag_object.clone(),
+    ]);
+    let string_array_intersection = Type::intersection(vec![
+        Type::Array(Box::new(Type::String)),
+        tag_object.clone(),
+    ]);
+    let tuple_intersection = Type::intersection(vec![
+        Type::Tuple(submilli_engine::TupleType {
+            elements: vec![Type::Number, Type::String],
+            optional: 0,
+            variadic: None,
+        }),
+        tag_object.clone(),
+    ]);
+    let union_of_array_intersections = Type::union(vec![
+        number_array_intersection.clone(),
+        string_array_intersection.clone(),
+    ]);
+    let alias_mangled = submilli_engine::mangle::package_symbol("main", "TaggedNumbers");
+    let aliased_array_intersection = Type::AliasRef {
+        package: submilli_engine::Package("main".to_string()),
+        name: "TaggedNumbers".to_string(),
+        mangled: alias_mangled,
+        args: Vec::new(),
+    };
+
+    for (label, receiver_ty) in [
+        (
+            "number[] & { tag?: string }",
+            number_array_intersection.clone(),
+        ),
+        ("string[] & { tag?: string }", string_array_intersection),
+        ("[number, string] & { tag?: string }", tuple_intersection),
+        ("union of array intersections", union_of_array_intersections),
+        ("aliased array intersection", aliased_array_intersection),
+    ] {
+        let source = r#"
+            type TaggedNumbers = number[];
+            function write(a: unknown, v: string): void {}
+            function f(x: unknown): number {
+                write(x, "t");
+                return 0;
+            }
+            function main(): number {
+                return f([1, 2, 3]);
+            }
+        "#;
+        submilli_engine::compiler_thread::run(|| {
+            let (mut ast, diagnostics) =
+                submilli_engine::compile::typecheck_to_typed_ast(source, FileId(0));
+            assert!(diagnostics.is_empty(), "{label}: {diagnostics:?}");
+            for decl in &mut ast.types {
+                if let submilli_engine::TypedTypeDecl::Alias(alias) = decl
+                    && alias.name.name == "TaggedNumbers"
+                {
+                    alias.ty = number_array_intersection.clone();
+                }
+            }
+            for id in ast.expr_ids().unwrap() {
+                if matches!(
+                    &ast.try_expr(id).unwrap().kind,
+                    TypedExprKind::LocalRef { ident, .. } if ident.name == "x"
+                ) {
+                    ast.try_expr_mut(id).unwrap().ty = receiver_ty.clone();
+                }
+            }
+            assert_eq!(replace_field_write_markers(&mut ast, "tag"), 1);
+            let diagnostics = submilli_engine::typechecker::rules::check_script_submilli(&ast, &[])
+                .expect("check array intersection write");
+            assert!(
+                diagnostics.iter().any(|diagnostic| {
+                    diagnostic.severity == submilli_engine::Severity::Error
+                        && diagnostic
+                            .message
+                            .contains("cannot assign to named property `tag` on an array")
+                }),
+                "{label}: expected array named-property error, got {diagnostics:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Writing `"0"`, `"length"`, or a narrowed string-enum member (`Keys.Len`)
+    // via `AssignIndex` stays allowed; writing `"tag"`, a literal union
+    // `"tag" | "extra"`, or a full string enum `Keys` onto
+    // `number[] & { tag?: string }` is rejected.
+    let index_source = r#"
+        enum Keys { Len = "length", Tag = "tag" }
+        function f(
+            x: Record<string, unknown>,
+            u: "tag" | "extra",
+            k: Keys,
+            lenKey: Keys.Len,
+        ): void {
+            x["0"] = 1;
+            x["length"] = 1;
+            x[lenKey] = 1;
+            x["tag"] = "t";
+            x[u] = "t";
+            x[k] = "t";
+            x[Keys.Tag] = "t";
+        }
+        function main(): void {
+            f({}, "tag", Keys.Tag, Keys.Len);
+        }
+    "#;
+    submilli_engine::compiler_thread::run(|| {
+        let (mut ast, diagnostics) =
+            submilli_engine::compile::typecheck_to_typed_ast(index_source, FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        for id in ast.expr_ids().unwrap() {
+            if matches!(
+                &ast.try_expr(id).unwrap().kind,
+                TypedExprKind::LocalRef { ident, .. } if ident.name == "x"
+            ) {
+                ast.try_expr_mut(id).unwrap().ty = number_array_intersection.clone();
+            }
+        }
+        let diagnostics = submilli_engine::typechecker::rules::check_script_submilli(&ast, &[])
+            .expect("check AssignIndex on array intersection");
+        assert_eq!(
+            diagnostics.len(),
+            4,
+            "expected exactly 4 named-index diagnostics (allowing \"0\" and \"length\"), got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().all(|diagnostic| {
+                diagnostic.severity == submilli_engine::Severity::Error
+                    && diagnostic
+                        .message
+                        .contains("cannot assign to named property `")
+                    && diagnostic.message.contains("on an array")
+            }),
+            "{diagnostics:?}"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // `AssignField` for `length` stays allowed, while `PostfixUnary(Field)` for
+    // a named property (`x.count++`) is rejected on an array intersection.
+    let field_and_postfix = r#"
+        function write(a: unknown, v: unknown): void {}
+        function f(x: { count: number }): number {
+            write(x, 1);
+            return x.count++;
+        }
+        function main(): number {
+            return f({ count: 0 });
+        }
+    "#;
+    submilli_engine::compiler_thread::run(|| {
+        let (mut ast, diagnostics) =
+            submilli_engine::compile::typecheck_to_typed_ast(field_and_postfix, FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        for id in ast.expr_ids().unwrap() {
+            if matches!(
+                &ast.try_expr(id).unwrap().kind,
+                TypedExprKind::LocalRef { ident, .. } if ident.name == "x"
+            ) {
+                ast.try_expr_mut(id).unwrap().ty = number_array_intersection.clone();
+            }
+        }
+        assert_eq!(replace_field_write_markers(&mut ast, "length"), 1);
+        let diagnostics = submilli_engine::typechecker::rules::check_script_submilli(&ast, &[])
+            .expect("check length write and postfix field write on array intersection");
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "expected only postfix `count` diagnostic (length allowed), got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("cannot assign to named property `count` on an array"),
+            "{diagnostics:?}"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// SUB-2391: `Object.assign` onto an array (including an array intersection)
+/// rejects sources with own enumerable named properties for both scripts and
+/// packages, while allowing package classes with only non-enumerable prototype
+/// accessors (`get`/`set`).
+#[test]
+fn object_assign_named_property_onto_array_reports_a_typecheck_error() {
+    let script_source = r#"
+        function f(a: unknown): void {
+            Object.assign(a, { extra: 3 });
+        }
+        function main(): void {
+            f([1, 2]);
+        }
+    "#;
+    let array_intersection = Type::intersection(vec![
+        Type::Array(Box::new(Type::Number)),
+        Type::Object {
+            fields: std::collections::BTreeMap::from([(
+                "tag".to_string(),
+                submilli_engine::ObjectField {
+                    ty: Type::String,
+                    optional: true,
+                    readonly: false,
+                    method: false,
+                },
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+    ]);
+    submilli_engine::compiler_thread::run(|| {
+        let (mut ast, diagnostics) =
+            submilli_engine::compile::typecheck_to_typed_ast(script_source, FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        for id in ast.expr_ids().unwrap() {
+            if matches!(
+                &ast.try_expr(id).unwrap().kind,
+                TypedExprKind::LocalRef { ident, .. } if ident.name == "a"
+            ) {
+                ast.try_expr_mut(id).unwrap().ty = array_intersection.clone();
+            }
+        }
+        let diagnostics = submilli_engine::typechecker::rules::check_script_submilli(&ast, &[])
+            .expect("check Object.assign onto array intersection");
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.severity == submilli_engine::Severity::Error
+                    && diagnostic.message.contains(
+                        "cannot assign named property `extra` onto an array with `Object.assign`",
+                    )
+            }),
+            "{diagnostics:?}"
+        );
+
+        // Also verify optional-chained `ObjectConstructor#assign` (which an
+        // alternate front end can emit as `TypedChainPart::MethodCall`).
+        let mut optional_chain_ast = ast.clone();
+        let mut wrapped = 0usize;
+        for id in optional_chain_ast.expr_ids().unwrap() {
+            let expr = optional_chain_ast.try_expr(id).unwrap().clone();
+            if let TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                member,
+                type_args,
+                args,
+                ..
+            } = expr.kind
+            {
+                optional_chain_ast.try_expr_mut(id).unwrap().kind = TypedExprKind::OptionalChain {
+                    base: receiver,
+                    parts: vec![submilli_engine::TypedChainPart::MethodCall {
+                        iface,
+                        member,
+                        type_args,
+                        args: args.into_iter().map(|arg| arg.expr).collect(),
+                        optional: true,
+                        result_ty: expr.ty,
+                        span: expr.span,
+                    }],
+                };
+                wrapped += 1;
+            }
+        }
+        assert_eq!(wrapped, 1);
+        let diagnostics =
+            submilli_engine::typechecker::rules::check_script_submilli(&optional_chain_ast, &[])
+                .expect("check optional-chained Object.assign onto array");
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.severity == submilli_engine::Severity::Error
+                    && diagnostic.message.contains(
+                        "cannot assign named property `extra` onto an array with `Object.assign`",
+                    )
+            }),
+            "{diagnostics:?}"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // Package path (`check_package_submilli` / `Declared::Symbol`): a package
+    // class with only prototype accessors (`OnlyGetter`) is allowed as a source
+    // for `Object.assign(array, ...)`, whereas a package class with an own data
+    // field (`WithField`) is rejected.
+    let compile_pkg = |source: &str| {
+        let modules = [submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source,
+        }];
+        let stdlib = submilli_engine::Stdlib::core().package_declarations();
+        let stdlib: Vec<_> = stdlib.iter().collect();
+        let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+        let package_modules = submilli_engine::compile::package_modules(&sources);
+        let runtime = submilli_engine::runtime_declarations();
+        let config = std::collections::BTreeMap::new();
+        submilli_engine::compile::compile_package_request(
+            &submilli_engine::EngineFrontEnd,
+            &submilli_engine::PackageRequest {
+                name: "@test/assign-arr",
+                root_module: &submilli_engine::ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib,
+                dependencies: &[],
+                transitive: &[],
+                config: Some(&config),
+                surface: submilli_engine::PackageSurface::Public,
+            },
+        )
+    };
+
+    let allowed_pkg = compile_pkg(
+        r#"
+            export class OnlyGetter {
+                get extra(): number {
+                    return 1;
+                }
+            }
+
+            export function copyGetter(): number {
+                const a: number[] = [1, 2];
+                Object.assign(a, new OnlyGetter());
+                return a.length;
+            }
+        "#,
+    );
+    assert!(
+        allowed_pkg.is_ok(),
+        "package class with only prototype getter should be allowed in Object.assign onto array: {:?}",
+        allowed_pkg.err()
+    );
+
+    let rejected_pkg = compile_pkg(
+        r#"
+            export class WithField {
+                extra: number = 1;
+            }
+
+            export function copyField(): number {
+                const a: number[] = [1, 2];
+                Object.assign(a, new WithField());
+                return a.length;
+            }
+        "#,
+    );
+    let err = rejected_pkg.expect_err("package class with enumerable field must be rejected");
+    assert!(
+        err.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity == submilli_engine::Severity::Error
+                && diagnostic.message.contains(
+                    "cannot assign named property `extra` onto an array with `Object.assign`",
+                )
+        }),
+        "{:?}",
+        err.diagnostics
+    );
+}

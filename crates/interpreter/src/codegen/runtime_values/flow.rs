@@ -203,7 +203,15 @@ fn connect_statements(
                 }
             }
             TypedStmtKind::AssignGlobal { mangled, value, .. } => {
-                flow.value(*value, Place::Global(mangled.clone()));
+                // Only widen globals defined by this module; imported globals
+                // keep the physical Wasm type exported by their producer.
+                if ast
+                    .globals
+                    .iter()
+                    .any(|global| &global.mangled_name == mangled)
+                {
+                    flow.value(*value, Place::Global(mangled.clone()));
+                }
             }
             TypedStmtKind::AssignIndex { value, .. } => flow.value(*value, Place::Element),
             TypedStmtKind::AssignField { name, value, .. }
@@ -570,7 +578,13 @@ fn connect_expression(
                 mangled, target_ty, ..
             } => {
                 flow.edge(Place::Global(mangled.clone()), target.clone());
-                flow.value(id, Place::Global(mangled.clone()));
+                if ast
+                    .globals
+                    .iter()
+                    .any(|global| &global.mangled_name == mangled)
+                {
+                    flow.value(id, Place::Global(mangled.clone()));
+                }
                 if target_ty != &ast.try_expr(id).map_err(crate::codegen::arena_failure)?.ty {
                     flow.widened.insert(target);
                 }

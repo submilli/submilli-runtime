@@ -110,6 +110,7 @@ pub(crate) fn lower_declaration(
             constructor,
             accessors,
             statics,
+            static_fields,
             static_accessors,
             ..
         } = &mut symbol.kind
@@ -136,6 +137,14 @@ pub(crate) fn lower_declaration(
             {
                 set_params(&mut method.params, &signature.params)?;
                 method.ret = signature.ret.clone();
+            }
+        }
+        for (name, field) in static_fields {
+            if let Some(runtime) = source
+                .runtime_globals
+                .get(&crate::mangle::static_member(&symbol.mangled_name, name))
+            {
+                field.ty = runtime.clone();
             }
         }
         if let Some(signature) = source
