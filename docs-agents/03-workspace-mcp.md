@@ -1,5 +1,5 @@
 ---
-title: "Connect Claude Code, Cursor, or Codex over Workspace MCP"
+title: "Connect Codex, Claude Code, or Cursor over Workspace MCP"
 description: "Connect your coding agent to a Submilli Agents workspace over Streamable HTTP MCP, complete scoped OAuth 2.1 consent, and verify access."
 slug: agents/workspace-mcp
 docType: how-to
@@ -10,7 +10,7 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "42a09fc99ec1e9703db0cac0d1aecfa396615761cde89a09b8633cfd57c229a9"
+  contentHash: "615247267932a12d10130fce33011308e970ece4a31d4d000cc83e3543971785"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
@@ -20,7 +20,7 @@ Submilli Agents uses MCP in two distinct directions. This guide configures inbou
 
 Before you begin, confirm two prerequisites:
 
-- Your workspace has `[mcp] enabled = true` (enabled by default on hosted workspaces at `agents.submilli.ai`).
+- On hosted workspaces at `agents.submilli.ai`, Workspace MCP is enabled by default. On a self-hosted workspace, confirm `[mcp] enabled = true` in `node.toml`.
 - You hold a registered `User` account with OIDC browser sign-in and at least one workspace or Space role for the Spaces you want to reach. Non-interactive automation can also send a service-account token (`Authorization: Bearer sma_...`), though two sensitive scopes (`sessions:chat` and `access:manage`) require an explicit browser OAuth grant.
 
 ## Use your coding agent
@@ -96,7 +96,7 @@ Open Cursor Settings, go to **Tools and MCP**, and start OAuth sign-in for `subm
 When your client opens a browser tab, the workspace signs you in through your OIDC provider and shows the consent form. Consent requests expire after 10 minutes and can be allowed or denied once.
 
 - Resource definitions and session metadata (`resources:read`) are always included.
-- Nine optional checkboxes appear whenever the client asks for them (`resources:apply`, `resources:delete`, `access:manage`, `proposals:read`, `proposals:decide`, `triggers:run-api`, `sessions:chat`, `transcripts:read`, and `volumes:read`). Clients that omit `scope` ask for all ten scopes. By default, only `resources:apply` and `transcripts:read` start ticked unless workspace configuration changes `[mcp.oauth] default_scopes`. Configuration never preselects the other seven scopes, though reconnecting the same client remembers choices from your latest active grant.
+- Nine optional checkboxes appear whenever the client asks for them (`resources:apply`, `resources:delete`, `access:manage`, `proposals:read`, `proposals:decide`, `triggers:run-api`, `sessions:chat`, `transcripts:read`, and `volumes:read`). Clients that omit `scope` ask for all ten scopes. On a first connection, only `resources:apply` and `transcripts:read` start ticked, and `[mcp.oauth] default_scopes` in `node.toml` can only narrow those two defaults (it never preselects the other seven scopes). When you reconnect the same client later, the form remembers the scopes from your latest active grant.
 - Under Spaces, pick at least one Space where you hold a role, **Global resources**, or both. Spaces created later stay hidden until you authorize the client again.
 - Delegated consent only narrows your live workspace and Space roles. It never adds authority your account lacks.
 
@@ -108,32 +108,6 @@ Issued credentials follow fixed lifetimes and audience rules:
 - Application grants expire after 30 days.
 
 To inspect or revoke a grant, open the account menu in the Console and choose **Connected applications**, or call `POST /oauth/revoke`. Revocation takes effect on the next MCP call, even for access tokens that have not expired. Removing a `User` or changing role bindings also applies on the next request.
-
-## What Workspace MCP exposes in v0.1.54
-
-Workspace MCP serves 31 tools across 10 OAuth scopes, filtered dynamically in `tools/list` by your token's scopes and live roles. See the [Workspace MCP tools reference](/docs/agents/reference/workspace-mcp/) for each tool's arguments and return schema.
-
-| Area | Tools | Required scope |
-| --- | --- | --- |
-| Access and diagnostics | `get_mcp_access`, `list_capabilities`, `get_space_attention` | `resources:read` |
-| Resource catalog reads | `list_resource_kinds`, `describe_resource_kind`, `list_resources`, `get_resource`, `list_resource_revisions`, `get_resource_revision` | `resources:read` |
-| Resource catalog writes | `dry_run_resources`, `apply_resources`, `delete_resource` | `resources:apply` or `resources:delete` (plus explicit OAuth `access:manage` for users, groups, service accounts, and role bindings) |
-| Learner proposals | `list_proposals`, `get_proposal`, `approve_proposal`, `deny_proposal` | `proposals:read` or `proposals:decide` (`approve_proposal` also requires `resources:apply`) |
-| Delegated `useChat` sessions | `list_chat_channels`, `open_session`, `send_message`, `close_chat_session` | `sessions:chat` (explicit OAuth only) |
-| API triggers and starts | `start_api_run`, `get_api_run_status`, `get_trigger_starts` | `triggers:run-api` to start, `resources:read` to poll status and starts |
-| Sessions and transcripts | `list_sessions`, `get_session`, `get_session_totals`, `read_transcript`, `list_code_executions` | `resources:read` for metadata and totals, `transcripts:read` for transcripts, executions, and `function` filtering |
-| Volumes | `list_volume_files`, `read_volume_file`, `download_volume` | `volumes:read` |
-
-## Boundaries and exclusions
-
-Even with all ten scopes checked, Workspace MCP enforces clear limits:
-
-- Secret values stay redacted (`value_set: true`) on resource reads.
-- No MCP tool approves, denies, or answers pending runtime permission approvals or `submilli:human` questions (though `send_message` on a `useChat` session can answer a non-sensitive in-chat question).
-- No MCP tool deletes a `Space`. Editing an existing `Space` requires both global `resources:apply` and selection of that Space. Creating a new `Space` requires global `resources:apply` with `status.revision: "0"` and does not add the new Space to your current grant.
-- Agents requiring ephemeral `session` secrets cannot be opened with `open_session` or started with `start_api_run` over MCP.
-- `open_session` never returns a raw `sct_` chat token, so the client cannot outlive its MCP OAuth grant.
-- Service-account `sma_` Bearer tokens are refused on `sessions:chat` tools and on `access:manage` writes.
 
 ## Verify the connection
 
@@ -179,7 +153,7 @@ Inspect the structured tool payloads returned by your client:
 }
 ```
 
-3. `list_resources` returns an `items` array and a `next_after` pagination cursor:
+3. `list_resources` returns an `items` array and a `next_after` pagination cursor. This excerpt shows the metadata fields (real responses also include each document's `spec` and `status`):
 
 ```json
 {
@@ -195,6 +169,32 @@ Inspect the structured tool payloads returned by your client:
 ```
 
 If your Space has no agents yet, `items` is `[]` and `next_after` is `null`. Seeing all three structured payloads confirms network reachability, OAuth consent, and live role evaluation for your Space.
+
+## What Workspace MCP exposes in v0.1.54
+
+Workspace MCP serves 31 tools across 10 OAuth scopes, filtered dynamically in `tools/list` by your token's scopes and live roles. See the [Workspace MCP tools reference](/docs/agents/reference/workspace-mcp/) for each tool's arguments and return schema.
+
+| Area | Tools | Required scope |
+| --- | --- | --- |
+| Access and diagnostics | `get_mcp_access`, `list_capabilities`, `get_space_attention` | `resources:read` |
+| Resource catalog reads | `list_resource_kinds`, `describe_resource_kind`, `list_resources`, `get_resource`, `list_resource_revisions`, `get_resource_revision` | `resources:read` |
+| Resource catalog writes | `dry_run_resources`, `apply_resources`, `delete_resource` | `resources:apply` or `resources:delete` (plus explicit OAuth `access:manage` for users, groups, service accounts, and role bindings) |
+| Learner proposals | `list_proposals`, `get_proposal`, `approve_proposal`, `deny_proposal` | `proposals:read` or `proposals:decide` (`approve_proposal` also requires `resources:apply`) |
+| Delegated `useChat` sessions | `list_chat_channels`, `open_session`, `send_message`, `close_chat_session` | `sessions:chat` (explicit OAuth only) |
+| API triggers and starts | `start_api_run`, `get_api_run_status`, `get_trigger_starts` | `triggers:run-api` to start, `resources:read` to poll status and starts |
+| Sessions and transcripts | `list_sessions`, `get_session`, `get_session_totals`, `read_transcript`, `list_code_executions` | `resources:read` for metadata and totals, `transcripts:read` for transcripts, executions, and `function` filtering |
+| Volumes | `list_volume_files`, `read_volume_file`, `download_volume` | `volumes:read` |
+
+## Boundaries and exclusions
+
+Even with all ten scopes checked, Workspace MCP enforces clear limits:
+
+- Secret values stay redacted (`value_set: true`) on resource reads.
+- No MCP tool approves, denies, or answers pending runtime permission approvals or `submilli:human` questions (though `send_message` on a `useChat` session can answer a non-sensitive in-chat question).
+- No MCP tool deletes a `Space`. Editing an existing `Space` requires both global `resources:apply` and selection of that Space. Creating a new `Space` requires global `resources:apply` with `status.revision` omitted or `"0"` (the create-only precondition) and does not add the new Space to your current grant.
+- Agents requiring ephemeral `session` secrets cannot be opened with `open_session` or started with `start_api_run` over MCP.
+- `open_session` never returns a raw `sct_` chat token, so the client cannot outlive its MCP OAuth grant.
+- Service-account `sma_` Bearer tokens are refused on `sessions:chat` tools and on `access:manage` writes.
 
 ## Next steps
 

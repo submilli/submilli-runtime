@@ -1,13 +1,15 @@
 ---
 title: Submilli Runtime
 slug: ""
-description: Your agent writes the code. You write the rules. WebAssembly isolation, per-argument permissions, durable execution, audit trail, and an agentic standard library.
+docType: explanation
+product: runtime
+description: Run agent-written TypeScript from your own agent framework in an open-source Apache-2.0 WebAssembly sandbox with per-argument Blueprint permissions, durable execution, and a structured audit trail.
 hero:
   title: Submilli Runtime
   tagline: >-
-    Your agent writes the code. You write the rules. WebAssembly isolation,
-    per-argument permissions, durable execution, audit trail, and an agentic
-    standard library.
+    Run agent-written TypeScript from your own agent framework in an
+    open-source Apache-2.0 WebAssembly sandbox with per-argument Blueprint
+    permissions, durable execution, and a structured audit trail.
   actions:
     - text: Start the quickstart
       link: /docs/quickstart

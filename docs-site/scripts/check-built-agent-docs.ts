@@ -60,7 +60,7 @@ assert.ok(docsHome.includes('data-product-switch="agents"') && docsHome.includes
 
 const runtimeHome = await readFile(new URL('docs/runtime/index.html', directory), 'utf8');
 assert.ok(runtimeHome.includes('Submilli Runtime'));
-assert.ok(runtimeHome.includes('Your agent writes the code. You write the rules. WebAssembly isolation, per-argument permissions, durable execution, audit trail, and an agentic standard library.'));
+assert.ok(runtimeHome.includes('Run agent-written TypeScript from your own agent framework in an open-source Apache-2.0 WebAssembly sandbox with per-argument Blueprint permissions, durable execution, and a structured audit trail.'));
 assert.ok(!runtimeHome.includes('most complete and powerful'), 'Runtime home must not use promotional superlatives');
 assert.ok(!runtimeHome.includes('rel="prev"'), '/docs/runtime/ must not paginate back into Agents');
 

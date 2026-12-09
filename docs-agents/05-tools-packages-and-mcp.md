@@ -10,7 +10,7 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "ba6f5f95dadd112329577477bd8c7280227de87129435d8ab1f6931552280d28"
+  contentHash: "6e0c408792cbb93ebacd78495dc44ca7dd36970404232e1606f4d243acbc7173"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
@@ -31,18 +31,18 @@ If your editor or terminal is connected over [Workspace MCP](/docs/agents/worksp
 Read https://submilli.ai/docs/agents/tools-and-mcp/ and
 https://submilli.ai/docs/agents/reference/resources/ as the source.
 
-Ask me for my space name, agent name, and which capability I want to attach
+Ask me for my space name, agent name, and which Capability I want to attach
 (a granted Package, an outbound McpServer under spec.mcp, a Volume mount, or
 an auth_proxy rule with a Secret). Do not invent names or ask me to paste raw
 secret values.
 
 Call list_resources with granted_to for my space to see what is already
-granted, and call list_capabilities to inspect available capability names and
+granted, and call list_capabilities to inspect available Capability names and
 filter fields. Draft the updated YAML, run dry_run_resources, and show me the
 dry-run outcomes and permission findings before asking to apply.
 ```
 
-After applying your changes, run [Verify attached capabilities](#verify-attached-capabilities).
+After applying your changes, run [Verify attached Capabilities](#verify-attached-capabilities).
 
 ## Attach a Package
 
@@ -144,9 +144,9 @@ spec:
 
 For `type: oauth`, workspace admins can call `POST /v1/mcp-servers/discover-oauth` with `{ "endpoint": "..." }` to discover protected-resource and authorization-server endpoints before writing the `McpServer` document.
 
-Second, a space admin binds the granted server under `Agent.spec.mcp.<alias>` and adds `mcp.<alias>` permission rules for `main`. The filter context exposes `server`, `tool`, and the tool's argument fields:
+Second, a space admin binds the granted server under `Agent.spec.mcp.<alias>` and adds `mcp.<alias>` permission rules for `main`. The filter context exposes `tool` (the MCP tool name) and `transport` (`"streamable_http"`):
 
-```yaml
+```yaml title="Agent (fragment)"
 spec:
   secrets:
     LINEAR_TOKEN: { secret: linear-api-token }
@@ -159,7 +159,7 @@ spec:
     default: deny
     main:
       - capability: mcp.linear
-        filter: 'tool == "list_issues" and team == "Billing"'
+        filter: 'tool == "list_issues" or tool == "get_issue"'
         action: allow
 ```
 
@@ -179,7 +179,7 @@ The runtime discovers tools live per request (10-second discovery timeout, 60-se
 
 ## Mount Volumes and set filesystem rules
 
-Each `Agent` requires `spec.root` set to `{ ephemeral: { size } }`, `{ per_session: { size } }`, or `{ volume: ... }`. To share files across sessions or mount read-only reference files, declare a space `Volume` (or a granted `GlobalVolume`) and mount it under `spec.mounts`:
+Each `Agent` requires `spec.root` set to `{ ephemeral: { size } }` (wiped after each program run), `{ per_session: { size } }` (kept for the life of one session), or `{ volume: ... }` (backed by a persistent Volume). To share files across sessions or mount read-only reference files, declare a space `Volume` (or a granted `GlobalVolume`) and mount it under `spec.mounts`:
 
 ```yaml
 apiVersion: agents.submilli.ai/v1
@@ -196,7 +196,7 @@ spec:
 
 Attach the Volume on the `Agent` and grant `fs.*` Capabilities (`fs.read`, `fs.write`, `fs.stat`, `fs.list`, `fs.mkdir`, `fs.remove`, `fs.move`) for the guest path:
 
-```yaml
+```yaml title="Agent (fragment)"
 spec:
   root:
     ephemeral: { size: 1Gi }
@@ -216,7 +216,7 @@ spec:
         action: allow
 ```
 
-Mounts hold hard directory and access bounds (`host_path` volumes can only be declared by the operator, and host paths never appear inside the sandbox). An agent mount can tighten `read_write` down to `read_only`, not the other way around. If the Volume includes `instructions`, the node appends that text to the agent's prompt.
+Mounts hold hard directory and access bounds (`host_path` volumes can only be declared by the operator, and host paths never appear inside the sandbox). An agent mount can narrow a `read_write` Volume to `read_only`, and cannot widen a `read_only` Volume to `read_write`. If the Volume includes `instructions`, the node appends that text to the agent's prompt.
 
 ## Wire sealed Secrets, OAuth, and `auth_proxy`
 
@@ -239,7 +239,7 @@ spec:
 
 Bind that secret on the `Agent` and pair an `auth_proxy` rule with an `http.*` allow rule (`auth_proxy` does not open network access on its own):
 
-```yaml
+```yaml title="Agent (fragment)"
 spec:
   secrets:
     BILLING_API_KEY: { secret: billing-api-key }
@@ -254,16 +254,16 @@ spec:
         action: allow
 ```
 
-Basic auth uses `auth: { basic: { username: "...", password: "SECRET_NAME" } }`, and custom `headers` or `query` maps accept `${secrets.NAME}` templates. Any host listed in `auth_proxy` requires HTTPS and refuses cross-origin redirects so credentials stay on the intended host.
+Basic auth uses `auth: { basic: { username: "...", password: "SECRET_NAME" } }`. Custom `headers` and `query` maps accept `${secrets.NAME}` placeholders. Proxied hosts require HTTPS and block cross-origin redirects so credentials do not leak to another domain.
 
-For third-party OAuth (`OAuthProvider` presets `slack`, `github`, `linear`, `notion`, `google`, or `custom`), bind secrets with `{ oauth: { provider: github, scopes: [repo], binding: per_user } }` or `per_session`. To share one admin-connected account across runs, create a `type: oauth_secret` Secret and connect it under **Setup** -> **Secrets** -> **OAuth connections**. When a caller supplies a per-run credential that should vanish after the session closes, declare `spec: { type: opaque, session: {} }`.
+For third-party OAuth (`OAuthProvider` presets `slack`, `github`, `linear`, `notion`, `google`, or `custom`), bind secrets with `{ oauth: { provider: github, scopes: [repo], binding: per_user } }` or `per_session`. If a team wants one shared admin-connected account across runs, define a `type: oauth_secret` Secret and link it under **Setup** -> **Secrets** -> **OAuth connections**. For per-run caller credentials that clear when the session ends, use `spec: { type: opaque, session: {} }`.
 
-## Verify attached capabilities
+## Verify attached Capabilities
 
-Check that the agent validates cleanly and reaches only the capabilities you granted:
+Check that the agent validates cleanly and reaches only the Capabilities you granted:
 
 1. Run a dry run (Console **Review**, `POST /v1/documents?dry_run=true`, or Workspace MCP `dry_run_resources`). Verify `status.validity.state` is `valid`, with no missing Space grants or rules pointing to unselected Packages.
-2. Call `list_capabilities` over Workspace MCP (passing `space` and `packages`) or `GET /v1/spaces/{space}/capabilities` to check exact capability names and filter fields.
+2. Call `list_capabilities` over Workspace MCP (passing `space` and `packages`) or `GET /v1/spaces/{space}/capabilities` to check exact Capability names and filter fields.
 3. Run one test turn in Console chat (or an API trigger) that calls the attached Package, `@mcp/<alias>` tool, or `/reports` mount. Open the session's **Steps** evidence pane and verify the executed TypeScript, the allowed Capability check, and the absence of raw secret values in the transcript.
 
 ## Next steps

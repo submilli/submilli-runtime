@@ -10,15 +10,15 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "02888b032a5973348e827d8d5e9dcfc19f807f194348120823b5a6a9fe8233b7"
+  contentHash: "55363a014155600bca59ac3e0b15cc40403576bec134bc2526893ef9670d123c"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
-In Submilli Agents, user-managed chat and autonomous agents ship with learning turned on by default (`spec.learning`). As an agent finishes real runs, its Learner inspects transcripts, failures, and feedback, then opens a `Proposal` when a repeating task can move into tested TypeScript code (`kind: Function`) or sharper instructions. Nothing in a Proposal changes your agent or trigger until a Space admin approves it.
+In Submilli Agents, chat and autonomous agents you create ship with learning turned on by default (`spec.learning`). As an agent finishes real runs, its Learner inspects transcripts, failures, and feedback, then opens a `Proposal` when a repeating task can move into tested TypeScript code (`kind: Function`) or sharper instructions. Nothing in a Proposal changes your agent or trigger until a **Space admin** approves it.
 
 Before you review a Proposal, confirm that you have:
 
-- `Space admin` role in the target Space (space users can read Proposals, while approving, denying, activating, deprecating, and reverting learner passes require `Space admin`).
+- The **Space admin** role in the target Space (Space users can read Proposals, while approving, denying, activating, deprecating, and reverting learner passes require **Space admin**).
 - An agent that has completed several runs and generated at least one pending Proposal under **Learning** -> **Proposals**.
 
 ## Use your coding agent
@@ -61,21 +61,27 @@ Use the decision bar at the bottom of the Proposal:
 
 ## Compare revisions in Track record and Side by side
 
-Once a Proposal has been applied, go to **Agents** -> `<your-agent>` -> **Activity** to check how the new revision holds up against live traffic.
+Once a Proposal finishes applying, go to **Agents** -> `<your-agent>` -> **Activity** to see what changed in production.
 
-Open **Track record** to view session outcomes, helpfulness ratings, cost per session, duration from start to close, and average cost per revision. Under **Revisions**, pick **Compare with revision X** to check whether the update actually cut cost or failures.
+**Track record** breaks down outcomes, ratings, duration, and spend by agent revision. Choose **Compare with revision X** under **Revisions** to check if spend or error rates moved after the change.
 
-Open **Side by side** when you want to put a **Before the change** session next to an **After the change** session. The page pairs their summary metrics with a step list for both runs and flags pairs whose tool calls took different paths so you can inspect the turn where behavior diverged.
+If you want to inspect two individual runs directly, open **Side by side** and pick one **Before the change** session and one **After the change** session. Both timelines line up next to each other so you can spot the exact step where tool calls or outputs differed.
 
 ## Monitor trial runs, activation, and fallbacks
 
-New and edited `Function` revisions start in `trial` so the agent's model verifies early runs first.
+New and edited `Function` revisions start in `trial`. Each bound trigger run executes the Function code first and hands the output to the agent's model to verify. Under **Learning** -> **Functions**, click the Function to check `Invocations`, `Failures`, `Fallbacks`, recent runs, and **Evidence** links (`<session-id> · #12`) back to the source transcript.
 
-While a revision stays on `trial`, a bound trigger runs the TypeScript code first and hands its return value to the agent's model for verification. Under **Learning** -> **Functions**, click the Function to watch its `Invocations`, `Failures`, and `Fallbacks`, check recent sessions, or follow `#seq-N` **Evidence** links back to the original transcript entries.
+After 3 clean trial runs with no errors, fallbacks, or negative ratings (the default learner playbook threshold), the learner calls `activate({ function, revision })` to promote it to `active`. Space admins can also promote a revision directly with **Activate** or `POST /v1/spaces/{space}/functions/{name}/activate`.
 
-Once clean `trial` runs build up, the learner can graduate that exact revision from `trial` to `active` by calling `activate({ function, revision })`. The default learner instructions wait for at least 3 passing runs with zero errors, fallbacks, or negative ratings before promoting. As a Space admin, you can also click **Activate** on the Function page (or call `POST /v1/spaces/{space}/functions/{name}/activate`) yourself at any time.
+An `active` Function finishes matching trigger runs without calling the agent's model. **Saved so far** on the Function and Proposal pages compares those runs against the pre-Function average. Any thrown error, bad argument, denied Capability, or `escalate(reason)` increments `Fallbacks` and lets the agent's model finish the turn.
 
-Once `active`, matching trigger runs that succeed skip the agent's model. Both the Function page and the accepted Proposal show **Saved so far**, comparing measured runs against the pre-Function average. Whenever the code throws, fails validation, hits a denied Capability, or calls `escalate(reason)`, `Fallbacks` goes up and the agent's model finishes the turn.
+## Verify the live Function
+
+Check that the approved Function handles real trigger traffic:
+
+1. Under **Learning** -> **Proposals**, check that the Proposal is **Applied** and all steps succeeded.
+2. Start a live run (click **Run now** on a schedule trigger, or send a test event to a webhook or API trigger).
+3. Open **Learning** -> **Functions** -> `<function-name>` and check that `Invocations` went up while `Failures` stayed at zero. Open the new session under **Recent sessions** to verify that a `trial` run passed model review or an `active` run completed without calling the agent's model.
 
 ## Roll back a Function or revert a learner run
 
@@ -83,15 +89,7 @@ Choose the undo path that matches the problem:
 
 - To stop future learner runs while keeping existing config, turn **Learning** off under **Agents** -> `<your-agent>` -> **Learning**. That writes `spec.learning: disabled` and pauses the learner's triggers.
 - To take a Function off live traffic, open **Learning** -> **Functions** -> `<function-name>`, choose **More actions** -> **Deprecate function** (or call `POST /v1/spaces/{space}/functions/{name}/deprecate`), and drop `spec.run.function` from the `Trigger`. Learners cannot reactivate a `deprecated` Function.
-- To undo the latest learner pass (Memory commits, unapproved Proposals, and fact cursor), open the learner's Agent page -> **Recent runs** -> **Revert run** (`POST /v1/sessions/{id}/revert-learner-run`). Automatic revert succeeds only when that run is the learner's most recent closed session, no learner run is open, none of its Proposals were approved, the learner curates at most one Memory, and no conflicting Memory edits landed afterward.
-
-## Verify the live Function
-
-Confirm that an approved Function is active and behaving as expected on real trigger traffic:
-
-1. Open the accepted Proposal under **Learning** -> **Proposals** and confirm its status is **Applied** with all document steps completed.
-2. Trigger one live run (select **Run now** on the autonomous agent page for a schedule trigger, or send a test event to a webhook or API trigger).
-3. Open **Learning** -> **Functions** -> `<function-name>` and confirm `Invocations` incremented while `Failures` stayed at zero. Open the new session under **Recent sessions** to check whether the `trial` model review succeeded or (once `active`) the turn finished without calling the agent's model.
+- To undo the latest learner pass (Memory commits, unapproved Proposals, and the learner's read watermark so the next run rereads that evidence), open **Learning** -> **Learners**, select the learner, and click **Revert run** under **Recent runs** (`POST /v1/sessions/{id}/revert-learner-run`). Automatic revert succeeds only when that run is the learner's most recent closed session, no learner run is open, none of its Proposals were approved, the learner curates at most one Memory, and no conflicting Memory edits landed afterward.
 
 ## Next steps
 

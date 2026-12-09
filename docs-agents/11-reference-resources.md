@@ -10,11 +10,11 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "1bef430ea7ee36fc09fd82ebc26e152852e429be677ee3043b799f47a1baf3a3"
+  contentHash: "d43f145ddc1f40d0545031022633231c3423925e044a5dafd021cee06448a895"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
-Submilli Agents stores workspace configuration as declarative YAML documents under `apiVersion: agents.submilli.ai/v1`. Applying a document creates an immutable revision. Unknown fields are rejected across `metadata` and `spec` structs (except `Agent.spec.permissions`, which maps arbitrary attached Package names as caller keys).
+Workspace configuration in Submilli Agents lives in YAML documents under `apiVersion: agents.submilli.ai/v1`. Each apply writes an immutable revision. The parser rejects unknown keys in `metadata` and `spec`, except under `Agent.spec.permissions` where attached Package names act as caller keys.
 
 ## Document envelope and quantities
 
@@ -31,9 +31,12 @@ status:
 
 - Multi-document streams separate YAML mapping documents with `---` and enforce strict YAML 1.2 booleans.
 - On read, `status` carries server-maintained fields such as `revision`, `validity` (`valid` or `invalid` with `reason`), `session_secrets`, `managed_by` (`operator` or `system`), `commit`, `content_hash`, `memories`, `skill_repository`, Skill metadata, or Function status (`state`, `runtime_version`, `requires`, `statistics`). On apply, only `status.revision` is read.
-- **Duration quantities** use `<u64>(ms|s|m|h)` with a positive integer and explicit unit (for example `500ms`, `30s`, `2h`).
-- **Byte quantities** use `<u64>` with an optional decimal (`K`, `M`, `G`, `T`) or binary (`Ki`, `Mi`, `Gi`, `Ti`) suffix (for example `256Mi`, `10Gi`).
-- **Count quantities** accept a positive integer or a string with `K`, `M`, `B`, or `T` suffix (for example `1B`, `1000000`).
+
+| Quantity | Format | Examples |
+| --- | --- | --- |
+| Duration | `<u64>(ms\|s\|m\|h)` with a positive integer and explicit unit | `500ms`, `30s`, `2h` |
+| Byte | `<u64>` with optional decimal (`K`, `M`, `G`, `T`) or binary (`Ki`, `Mi`, `Gi`, `Ti`) suffix | `256Mi`, `10Gi` |
+| Count | Positive integer or string with `K`, `M`, `B`, or `T` suffix | `1B`, `1000000` |
 
 ## All 27 shipped resource kinds (v0.1.54)
 
@@ -50,8 +53,8 @@ status:
 | `Package` | Global | `packages` | Yes | `grants.packages` |
 | `McpServer` | Global | `mcp-servers` | Yes | `grants.mcp_servers` |
 | `SkillRepository` | Global | `skill-repositories` | Yes | `grants.skill_repositories` |
-| `GlobalSecret` | Global | `global-secrets` | Yes | `grants.secrets` |
-| `GlobalVolume` | Global | `global-volumes` | Yes | `grants.volumes` |
+| `GlobalSecret` | Global | `global-secrets` | Yes (`env` or `file` only) | `grants.secrets` |
+| `GlobalVolume` | Global | `global-volumes` | Yes (`host_path` only) | `grants.volumes` |
 | `ClusterRoleBinding` | Global | `cluster-role-bindings` | Yes | No |
 | `User` | Global | `users` | Yes | No |
 | `Group` | Global | `groups` | Yes | No |
@@ -61,8 +64,8 @@ status:
 | `Trigger` | InSpace | `triggers` | No | N/A |
 | `ServiceAccount` | InSpace | `service-accounts` | No | N/A |
 | `SpaceRoleBinding` | InSpace | `space-role-bindings` | Yes | N/A |
-| `Secret` | InSpace | `secrets` | Yes | N/A |
-| `Volume` | InSpace | `volumes` | Yes | N/A |
+| `Secret` | InSpace | `secrets` | No | N/A |
+| `Volume` | InSpace | `volumes` | Yes (`host_path` only) | N/A |
 | `Memory` | InSpace | `memories` | No | N/A |
 | `Skill` | InSpace | `skills` | Yes | N/A |
 | `Function` | InSpace | `functions` | Yes | N/A |
@@ -98,7 +101,7 @@ Two related types are not catalog resource kinds:
 | `spec.llm_models` | No | Granted `Model` names callable through `submilli:llm`. |
 | `spec.embedding_models` | No | Granted `EmbeddingModel` names callable through `submilli:embedding`. |
 | `spec.model_settings` | No | `{ max_output_tokens?: u64 }`. |
-| `spec.execution` | No | `{ approval_timeout?, max_duration?, max_memory?, max_fuel?, max_output?, max_llm_tokens? }`. Defaults: `30s`, `256Mi`, `1B`, `1Mi`, `1M`, `approval_timeout` node default `86400s`. `max_duration` and `max_output` also accept `"unlimited"`. |
+| `spec.execution` | No | `{ approval_timeout?, max_duration?, max_memory?, max_fuel?, max_output?, max_llm_tokens? }`. Defaults: `approval_timeout` `86400s` (node default), `max_duration` `30s`, `max_memory` `256Mi`, `max_fuel` `1B`, `max_output` `1Mi`, `max_llm_tokens` `1M`. `max_duration` and `max_output` also accept `"unlimited"`. |
 | `spec.limits` | No | `{ max_session_state_bytes?, max_total_tokens?, max_model_calls_per_turn? }`. Defaults: 16 MiB state, no total token cap, 20 model calls per turn (accepts `"unlimited"`). |
 | `spec.root` | Yes | One-key map: `{ ephemeral: { size } }`, `{ per_session: { size } }`, or `{ volume: MountSpec }`. |
 | `spec.mounts` | No | Map of guest absolute path (under `/`) to `{ volume: { volume: string } \| { global_volume: string }, sub_path?, access: "read_only" \| "read_write" }`. |
@@ -160,8 +163,8 @@ Two related types are not catalog resource kinds:
 | `mcp_oauth_secret` | Global or InSpace | No (`Agent.spec.mcp` `connection` only) | Yes | `mcp_oauth: { server }` |
 | `oauth_client_secret` | Global only | No | No | `value`, `value_set: true`, or operator `env` / `file` |
 | `webhook_signing_secret` | Global only | No | No | `value`, `value_set: true`, or operator `env` / `file` |
-| `callback_signing_secret` | InSpace only | No | No | `value` or `value_set: true` |
-| `slack_app_token` | InSpace only | No | No | `value` or `value_set: true` |
+| `callback_signing_secret` | InSpace only | No | N/A | `value` or `value_set: true` |
+| `slack_app_token` | InSpace only | No | N/A | `value` or `value_set: true` |
 | `slack_bot_token` | InSpace only | Yes | N/A | `value` or `value_set: true` |
 
 ### `Volume` and `GlobalVolume`
@@ -207,7 +210,7 @@ Two related types are not catalog resource kinds:
 | Kind | Rules |
 | --- | --- |
 | `Package` | `metadata.name` is `"@scope/name"`, `spec.source` is `{ organization, repository, ref? }` (or node-declared `{ builtin: { name } }`), and optional `spec.settings: Record<string, string>` provides compile-time values for `src/config.ts`. |
-| `McpServer` | `spec.endpoint` (Streamable HTTP URL) and `spec.authentication` tagged by `type` (`none`, `bearer` filling `token`, `headers` with `${credentials.<slot>}` rejecting protocol headers, or `oauth` with `issuer`, `resource`, `authorization_endpoint`, `token_endpoint`, optional `scopes`, `client_auth`, plus either `client_id` + optional `client_secret` or `dynamic_registration: true` + `registration_endpoint`). |
+| `McpServer` | `spec.endpoint` (Streamable HTTP URL) and `spec.authentication` tagged by `type` (`none`, `bearer` with no extra fields because agents bind `credentials.token`, `headers` with nested `headers: Record<string, string>` using `${credentials.<slot>}` templates and rejecting protocol headers, or `oauth` with `issuer`, `resource`, `authorization_endpoint`, `token_endpoint`, optional `scopes`, `client_auth`, plus either `client_id` + optional `client_secret` or `dynamic_registration: true` + `registration_endpoint`). |
 | `SkillRepository` | `spec.github: { repository: "owner/repo" }` plus either `spec.commit` (full SHA) or `spec.tag` (existing tag only). |
 | `OAuthProvider` | `spec.preset` (`slack`, `linear`, `github`, `notion`, `google`, `custom`), optional `default_scopes`, `client_id`, `client_secret` (`GlobalSecret` of type `oauth_client_secret`), `dynamic_registration`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `pkce`, `client_auth`, `authorization_params`, `scope_parameter`, `scope_separator`, `token_request_encoding` (`form` or `json`), `token_response_field`, `assumed_lifetime_seconds` (`61` to `604800`), and `token_target` (`user` or `bot` for Slack). |
 | `Webhook` | Optional `spec.endpoint_id` (UUID, server-generated if omitted) plus either `spec.linear: { signing_secret }` or `spec.google_pubsub: { subscription, service_account_email, audience?, event_type_attribute?, concurrency_key_attribute? }`. |

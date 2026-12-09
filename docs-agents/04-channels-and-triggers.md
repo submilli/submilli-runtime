@@ -10,7 +10,7 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "a6c3ecb1ed7c2c0aee0c41a2950b5f2a4401669ebe9f82405c214bb506979382"
+  contentHash: "7c8e9bbc601b19265122d08c05ec76c38ce54b675e22695c334a9a1dfb50d98d"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
@@ -59,7 +59,7 @@ spec:
     instructions: Help Pied Piper staff check customer invoices and credits.
 ```
 
-Console channels bind `identity` and `email` from verified OIDC sign-in claims and reject caller overrides. Users need `Console user`, `Space user`, or `Space admin` in the Space to open sessions on the channel.
+Console channels populate the agent's `identity` and `email` variables from verified OIDC sign-in claims and reject caller overrides. Users need **Console user**, **Space user**, or **Space admin** in the Space to open sessions on the channel.
 
 ## Slack Socket Mode channel
 
@@ -162,7 +162,7 @@ Set `missed` to `skip`, `once` (default), or `all` to control catch-up after dow
 
 ## Webhook triggers (Linear and Google Cloud Pub/Sub)
 
-Webhooks use a two-step grant model. First, a workspace admin creates a global `Webhook` resource (`linear` with a `webhook_signing_secret` `GlobalSecret`, or `google_pubsub` with a Pub/Sub subscription and service account email) and grants it in `Space.spec.grants.webhooks`. The node exposes its verified receiver URL at `{public_url}/v1/webhooks/{endpoint_id}` and commits each verified delivery plus matching run requests in one transaction before returning HTTP `200`.
+Webhooks use a two-step grant model. First, a workspace admin creates a global `Webhook` resource (`linear` with a `webhook_signing_secret` `GlobalSecret`, or `google_pubsub` with a Pub/Sub subscription and service account email) and grants it in `Space.spec.grants.webhooks`. Read `status.endpoint_id` from the applied `Webhook` resource (or its Console page) to find the verified receiver URL `{public_url}/v1/webhooks/{endpoint_id}`. The node commits each verified delivery plus matching run requests in one transaction before returning HTTP `200`.
 
 Second, a space admin binds a `Trigger` to one or more event types on that granted webhook:
 
@@ -184,7 +184,7 @@ spec:
     prompt: Inspect the incoming Linear event, gather account context, and post next steps.
 ```
 
-Webhook deliveries queue by `(space, webhook, concurrency_key)` across subscribing triggers. Like schedule triggers, webhook triggers cannot supply ephemeral `session` secrets.
+Webhook deliveries queue by `(space, webhook, concurrency_key)` across subscribing triggers, where `concurrency_key` is a Linear thread or session key, or the configured Pub/Sub `concurrency_key_attribute`. Like schedule triggers, webhook triggers cannot supply ephemeral `session` secrets.
 
 ## Call an agent from your backend with an API trigger
 
@@ -206,7 +206,7 @@ spec:
     prompt: Review refund eligibility for customer ${vars.customerId} on invoice ${vars.invoiceId}.
 ```
 
-Start a run by sending `POST /v1/spaces/{space}/triggers/{name}/runs` with a principal that holds the `trigger_runner` role (even a `Space admin` needs `trigger_runner` bound to call this endpoint) and a required `Idempotency-Key` header:
+Start a run by sending `POST /v1/spaces/{space}/triggers/{name}/runs` with a principal that holds the `trigger_runner` role (even a **Space admin** needs `trigger_runner` bound to call this endpoint) and a required `Idempotency-Key` header:
 
 ```sh
 curl -sS -X POST "https://agents.submilli.ai/w/pied-piper/v1/spaces/pied-piper/triggers/refund-review/runs" \
@@ -221,16 +221,16 @@ curl -sS -X POST "https://agents.submilli.ai/w/pied-piper/v1/spaces/pied-piper/t
   }'
 ```
 
-The endpoint returns `201 Created` (`{"session": "<session-id>"}`) for a new run, or `200 OK` with the same session ID when the same caller retries the same `Idempotency-Key` and inputs. If the agent binds ephemeral `session` secrets, pass them inside `"secrets": { "NAME": "value" }` in the same JSON body. Missing or unexpected inputs return `400`.
+A new run comes back with `201 Created` and `{"session": "<session-id>"}`. Retrying with the same caller, `Idempotency-Key`, and inputs returns `200 OK` with that same session ID. Pass any ephemeral `session` secrets the agent expects inside `"secrets": { "NAME": "value" }` in the JSON body. Missing or unexpected inputs get HTTP `400`.
 
-Poll progress and pending questions with `GET /v1/spaces/{space}/triggers/{name}/runs/{session}`:
+Check run status and open questions with `GET /v1/spaces/{space}/triggers/{name}/runs/{session}`:
 
 ```sh
 curl -sS "https://agents.submilli.ai/w/pied-piper/v1/spaces/pied-piper/triggers/refund-review/runs/<session-id>" \
   -H "Authorization: Bearer $TRIGGER_RUNNER_TOKEN"
 ```
 
-The response reports `state` (`running`, `succeeded` with `result`, `inconclusive` with `answer`, `failed` with `reason`, or `cancelled`) alongside any pending `questions` array. Your backend can answer `to: "human"` questions on runs it started via `POST /v1/approvals/{id}/decision`, while `ask-admin` requests wait on a human approver in the Console **Approvals** queue.
+The JSON payload gives `state` (`running`, `succeeded` with `result`, `inconclusive` with `answer`, `failed` with `reason`, or `cancelled`) and a `questions` array when the run is paused. For `to: "human"` items on runs your backend started, post decisions to `POST /v1/approvals/{id}/decision`. `ask-admin` items wait on a human approver in the Console **Approvals** queue.
 
 :::note[API trigger callbacks in v0.1.54]
 `spec.api.callback` (`url` and `signing_secret`) is accepted and validated in `v0.1.54` YAML schemas, but outbound signed callback delivery is not yet wired. Poll `GET /v1/spaces/{space}/triggers/{name}/runs/{session}` to track completion and waits.
@@ -244,7 +244,9 @@ Verify that the entry point is valid and actually opens a session:
 2. Trigger one live check:
    - For Console chat, open **Agents** -> your agent -> **Chat** and send a test message.
    - For Slack, inspect `GET /v1/spaces/{space}/channels/{channel}/slack-status` (or the Console channel page) to confirm Socket Mode is connected, then mention the bot in an allowed channel.
+   - For embedded `useChat`, open a session with `POST /v1/sessions` and stream a test message to `POST /v1/sessions/{id}/chat` using the returned `sct_` token from an origin listed in `allowed_origins`.
    - For a schedule trigger, select **Run now** on the agent page (or `POST /v1/spaces/{space}/triggers/{name}/run`) and confirm a new session appears under **Activity** -> **Run history**.
+   - For a webhook trigger, send a real or test event from Linear or Google Cloud Pub/Sub to `{public_url}/v1/webhooks/{endpoint_id}`, then check `GET /v1/webhooks/{name}/history` (or the Console webhook page) and confirm a session starts under **Activity**.
    - For an API trigger, run the `POST .../runs` and `GET .../runs/{session}` `curl` commands and confirm `state` reaches `succeeded` (or pauses on a visible pending item in `questions`).
 
 ## Next steps

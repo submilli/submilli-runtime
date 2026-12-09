@@ -12,14 +12,8 @@ const { entry, sidebar } = Astro.locals.starlightRoute;
 const { data } = entry;
 const product = productForPathname(Astro.url.pathname);
 const isRuntimeHome = entry.id === 'runtime';
-const eyebrow = productLabel(product);
-const { title: rawTitle = data.title, tagline: rawTagline, actions: rawActions = [] } = data.hero || {};
-const title = isRuntimeHome
-	? 'Submilli Runtime'
-	: rawTitle;
-const tagline = isRuntimeHome
-	? 'Your agent writes the code. You write the rules. WebAssembly isolation, per-argument permissions, durable execution, audit trail, and an agentic standard library.'
-	: rawTagline;
+const { title = data.title, tagline, actions: rawActions = [] } = data.hero || {};
+const eyebrow = productLabel(product) === title ? 'Documentation' : productLabel(product);
 const actions = rawActions.map((action) => ({
 	...action,
 	link: isRuntimeHome ? rewriteRuntimeDocsHref(action.link) : action.link,

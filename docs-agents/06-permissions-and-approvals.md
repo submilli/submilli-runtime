@@ -10,20 +10,20 @@ sidebar:
 authorship:
   label: ai-generated
   confirmed: true
-  contentHash: "5577fc2678d13595325857853429ce0dacc2f2c6f7ad14fd05436179253f2023"
+  contentHash: "4a232854108c8ecfecee360fa23cb415098995485d10e5c41558c4f8dbc1a562"
   confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
-Prompt instructions tell a model what you hope it does, not what the runtime allows. When an agent issues refunds, calls internal APIs, or reads untrusted attachments, write explicit `spec.permissions` rules so the runtime enforces limits outside the model and pauses consequential calls for a person to approve.
+A model can ignore prompt instructions when untrusted input arrives. Put hard limits in `spec.permissions` instead, so the runtime checks each operation outside the model and stops sensitive calls until a person approves.
 
-Before you start, confirm that you have:
+You need two things before editing rules:
 
-- Space admin access to edit your `Agent` resource.
-- At least one user bound to `Approver`, `Space admin`, or `Workspace admin` if you plan to use `ask-admin` or autonomous trigger approvals.
+- **Space admin** access to edit your `Agent` resource.
+- At least one user bound to **Approver**, **Space admin**, or **Workspace admin** if you plan to use `ask-admin` or trigger approvals.
 
 ## Use your coding agent
 
-If your coding agent is connected over [Workspace MCP](/docs/agents/workspace-mcp/) with `resources:apply`, open a prefilled prompt to inspect Capabilities and draft permission rules with a dry run.
+If your coding agent is connected over [Workspace MCP](/docs/agents/workspace-mcp/) with `resources:apply`, use this prompt to inspect Capabilities and dry-run permission rules first.
 
 ```text agent-prompt
 Read https://submilli.ai/docs/agents/permissions-and-approvals/ and
@@ -34,7 +34,7 @@ denied, or gated with ask-human or ask-admin. Do not invent names or widen
 permissions beyond what I request.
 
 Call get_resource for the Agent and list_capabilities for the space and its
-packages so every capability name and filter field is verified. Draft the
+Packages so each Capability name and filter field is verified. Draft the
 updated spec.permissions block with default: deny, run dry_run_resources, and
 show me any permission_findings before asking to call apply_resources.
 ```
@@ -60,6 +60,8 @@ spec:
     customerId: { required: true }
   packages:
     - "@pied-piper/billing"
+  secrets:
+    BILLING_API_KEY: { secret: billing-api-key }
   permissions:
     default: deny
     main:
@@ -101,13 +103,13 @@ Where a pending prompt lands depends on the rule action and how the session star
 
 | Session origin | `ask-human` | `ask-admin` |
 | --- | --- | --- |
-| Console chat | Inline card in the conversation (and **Approvals**) | Console **Approvals** queue (human `Approver`, `Space admin`, or `Workspace admin`) |
+| Console chat | Inline card in the conversation (and **Approvals**) | Console **Approvals** queue (human **Approver**, **Space admin**, or **Workspace admin**) |
 | Slack channel or DM | Inline Block Kit card in the Slack thread (`Approve` / `Deny`, 100,000-byte detail cap) | Console **Approvals** queue |
 | Embedded `useChat` | Streamed `data-approval` event answered with the session's `sct_` chat token | Console **Approvals** queue |
 | Schedule or webhook trigger | Console **Approvals** queue | Console **Approvals** queue |
 | API trigger | Console **Approvals** queue, or decided via `POST /v1/approvals/{id}/decision` by the `trigger_runner` that started the run | Console **Approvals** queue (human approvers only) |
 
-Service accounts cannot decide admin queue approvals. Each approval authorizes one specific operation occurrence (`EffectId`) once. Repeating the same call asks again, while replaying a crashed turn reuses the recorded decision. If the person denies the request or the timeout expires, the runtime throws a catchable `PermissionDeniedError` inside the program.
+Service accounts cannot decide admin queue approvals. Each approval authorizes one specific call once. Repeating the same call asks again, while replaying a crashed turn reuses the recorded decision. If the person denies the request or the timeout expires, the runtime throws a catchable `PermissionDeniedError` inside the program.
 
 ## Handle upload-triggered approval escalation
 
@@ -115,7 +117,7 @@ When a user attaches a file or pastes an inline image in chat, the runtime treat
 
 - `http.post`, `http.put`, `http.patch`, `http.delete`, and `http.request`
 - `git.push` (refused outright because Git workers cannot suspend for consent)
-- `ws.exchange`, `tools.call`, `agent.run`, and any outbound `mcp.*` call
+- WebSocket exchanges (`ws.exchange`), enabled space tools (`tools.call`), sub-agent runs (`agent.run`), and any outbound `mcp.*` call
 
 Explicit `deny` rules stay denied. You do not need to write extra rules to enable this guard, and reviewers will see `session-holds-files` noted on the approval card.
 
@@ -142,6 +144,8 @@ function main(): string {
 }
 ```
 
+When the person declines, the timeout runs out, or the channel cannot show the prompt, `ask` throws `NoAnswerError` with `reason` set to `"declined"`, `"expired"`, or `"unanswerable"`.
+
 For one-time passcodes or temporary credentials, Package code (never `main`) can set `answer: "text"` with `sensitive: true` and no `initial` value:
 
 ```ts
@@ -158,25 +162,25 @@ export function requestVerificationCode(): string {
 }
 ```
 
-Sensitive questions carry three protections:
+Masked questions work differently from ordinary prompts:
 
-- Calls with `sensitive: true` from `main` are refused. Only Packages may prompt for masked secrets.
-- In Console chat and on **Approvals**, a sensitive question shows a masked input box and collapses to `••••` once submitted (ordinary chat messages cannot answer it). In Slack, replies posted in the thread are ignored. Clicking **Answer** opens a private Block Kit modal so the secret never enters channel history, and the closed card masks it as `••••`.
-- Sensitive answers stay out of transcripts, call logs, and API readbacks. The server seals them under a per-session data key and deletes them once the step records or the run ends.
+- `main` cannot set `sensitive: true`. Only Packages can ask for masked secrets.
+- Console chat and **Approvals** show a masked input box that collapses to `••••` after submission, and ordinary chat replies cannot answer the prompt. Slack ignores thread replies and collects the secret in a private Block Kit modal via **Answer** so it never lands in channel history.
+- The server seals the value under a per-session data key, leaves it out of transcripts, call logs, and API responses, and deletes it once the step finishes or the run closes.
 
 ## Review and decide requests in Console or Slack
 
-Pending approval requests live under **Work** -> **Approvals** in your Space, sorted in **Waiting on you** with the soonest deadline first.
+Pending approvals sit under **Work** -> **Approvals** in your Space, ordered in **Waiting on you** by soonest deadline.
 
-You do not have to read raw JSON just to understand a prompt. The card names the action in plain text, shows the agent's reason along with the arguments, and links straight to the session via **Open session**. When you need to audit policy details, open **Technical details** to check the Capability, caller, rule name, filter, and raw payload.
+You do not need to read raw JSON to decide a request. Each card names the action in plain text, shows the agent's reason and arguments, and links straight to the run via **Open session**. Open **Technical details** to check the Capability, caller, rule name, filter, and raw payload.
 
-Approve to let the paused program continue, or deny (optionally adding a note) to throw `PermissionDeniedError` inside the script. Older decisions stay searchable in **Earlier approvals** by status (`Approved`, `Answered`, `Denied`, `Expired`, `Cancelled`).
+Approving or answering resumes the paused program. Denying or declining (with an optional note) throws `PermissionDeniedError` for a permission rule or `NoAnswerError` for a `submilli:human` question. Past decisions stay searchable under **Earlier approvals** by status (`Approved`, `Answered`, `Denied`, `Expired`, `Cancelled`).
 
-For chat approvals in Slack, answer directly on the Block Kit card in the thread with **Approve** / **Deny** or **Answer** / **Decline**.
+In Slack, respond straight on the thread's Block Kit card with **Approve** / **Deny** or **Answer** / **Decline**.
 
 ## Verify rules and approval handling
 
-Before relying on these rules with real customers, run one allowed read, one gated refund, and one denied read:
+Test your rules before putting real customer traffic on them:
 
 1. Open a Console chat on `refund-assistant` with `customerId` set to `pied_piper`.
 2. In one message, ask the agent to list `pied_piper` charges, issue a `$50.00` refund (`amountCents: 5000`), and list `hooli` charges.
