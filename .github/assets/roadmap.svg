@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-labelledby="title desc">
   <title id="title">Submilli roadmap</title>
-  <desc id="desc">A dark banner with the Submilli mark and four connected nodes representing areas of planned work.</desc>
+  <desc id="desc">A dark banner with the Submilli mark and four connected nodes: two outlined nodes for planned work and two filled, checked nodes for shipped work.</desc>
   <defs>
     <radialGradient id="light" cx="85%" cy="40%" r="75%">
       <stop stop-color="#31415c" stop-opacity=".65"/>
@@ -23,11 +23,20 @@
   <g fill="#161718" stroke="#88e5ff" stroke-width="2">
     <rect x="823" y="67" width="54" height="54" rx="16"/>
     <rect x="1023" y="67" width="54" height="54" rx="16"/>
+  </g>
+  <g fill="#88e5ff" stroke="#88e5ff" stroke-width="2">
     <rect x="823" y="179" width="54" height="54" rx="16"/>
     <rect x="1023" y="179" width="54" height="54" rx="16"/>
   </g>
   <g fill="#c4e4f9">
     <circle cx="850" cy="94" r="5"/><circle cx="1050" cy="94" r="5"/>
-    <circle cx="850" cy="206" r="5"/><circle cx="1050" cy="206" r="5"/>
+  </g>
+  <g stroke="#131313" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M839 206 L847 214 L862 198"/>
+    <path d="M1039 206 L1047 214 L1062 198"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#b6b6b6" text-anchor="middle">
+    <text x="950" y="50">Planned</text>
+    <text x="950" y="262">Shipped</text>
   </g>
 </svg>
