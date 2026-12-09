@@ -30,16 +30,16 @@ type typeAlias2 = typeof varOfAliasedType2;
 
 
 function func(): typeAlias3 { return null; }
->func : () => typeAlias3
->     : ^^^^^^^^^^^^^^^^
+>func : () => any
+>     : ^^^^^^^^^
 
 let varOfAliasedType3 = func();
 >varOfAliasedType3 : any
 >                  : ^^^
 >func() : any
 >       : ^^^
->func : () => typeAlias3
->     : ^^^^^^^^^^^^^^^^
+>func : () => any
+>     : ^^^^^^^^^
 
 type typeAlias3 = typeof varOfAliasedType3;
 >typeAlias3 : any
@@ -67,12 +67,12 @@ interface Input {
 type R = ReturnType<typeof mul>;
 >R : any
 >  : ^^^
->mul : (input: Input) => R
->    : ^^^^^^^^^^^^^^^^^^^
+>mul : (input: Input) => any
+>    : ^^^^^^^^^^^^^^^^^^^^^
 
 function mul(input: Input): R {
->mul : (input: Input) => R
->    : ^^^^^^^^^^^^^^^^^^^
+>mul : (input: Input) => any
+>    : ^^^^^^^^^^^^^^^^^^^^^
 >input : Input
 >      : ^^^^^
 
@@ -99,12 +99,12 @@ function mul(input: Input): R {
 type R2 = ReturnType<typeof f>;
 >R2 : any
 >   : ^^^
->f : () => R2
->  : ^^^^^^^^
+>f : () => any
+>  : ^^^^^^^^^
 
 function f(): R2 { return 0; }
->f : () => R2
->  : ^^^^^^^^
+>f : () => any
+>  : ^^^^^^^^^
 >0 : 0
 >  : ^
 

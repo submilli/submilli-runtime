@@ -270,7 +270,7 @@ function f5<T extends Number>(x: T): void {
     let r1 = true ? 1 : x; // ok
 >r1 : number | T
 >   : ^^^^^^^^^^
->true ? 1 : x : T | 1
+>true ? 1 : x : 1 | T
 >             : ^^^^^
 >true : true
 >     : ^^^^
@@ -282,7 +282,7 @@ function f5<T extends Number>(x: T): void {
     let r1_2 = true ? x : 1; // ok
 >r1_2 : number | T
 >     : ^^^^^^^^^^
->true ? x : 1 : T | 1
+>true ? x : 1 : 1 | T
 >             : ^^^^^
 >true : true
 >     : ^^^^

@@ -1,4 +1,4 @@
-types: 53 of 106 tsc entries compared, 8 differ
+types: 53 of 104 tsc entries compared, 8 differ
 
 line 28: animal
   tsc:  { type: `${AnimalType.cat}`; meow: string; }

@@ -163,9 +163,9 @@ function f<T extends Foo, U extends Foo, V>(t: T, u: U, v: V): void {
 
     // ok
     let r6 = true ? v : new Foo();
->r6 : Foo | V
+>r6 : V | Foo
 >   : ^^^^^^^
->true ? v : new Foo() : Foo | V
+>true ? v : new Foo() : V | Foo
 >                     : ^^^^^^^
 >true : true
 >     : ^^^^
@@ -177,9 +177,9 @@ function f<T extends Foo, U extends Foo, V>(t: T, u: U, v: V): void {
 >    : ^^^^^^^^^^
 
     let r6_2 = true ? new Foo() : v;
->r6_2 : Foo | V
+>r6_2 : V | Foo
 >     : ^^^^^^^
->true ? new Foo() : v : Foo | V
+>true ? new Foo() : v : V | Foo
 >                     : ^^^^^^^
 >true : true
 >     : ^^^^

@@ -139,8 +139,8 @@ class DerivedC extends BaseC { // error
     createBaseInstance(): void { new BaseC(10); } // error
 >createBaseInstance : () => void
 >                   : ^^^^^^^^^^
->new BaseC(10) : any
->              : ^^^
+>new BaseC(10) : BaseC
+>              : ^^^^^
 >BaseC : typeof BaseC
 >      : ^^^^^^^^^^^^
 >10 : 10
@@ -149,8 +149,8 @@ class DerivedC extends BaseC { // error
     static staticBaseInstance(): void { new BaseC(11); } // error
 >staticBaseInstance : () => void
 >                   : ^^^^^^^^^^
->new BaseC(11) : any
->              : ^^^
+>new BaseC(11) : BaseC
+>              : ^^^^^
 >BaseC : typeof BaseC
 >      : ^^^^^^^^^^^^
 >11 : 11
@@ -170,10 +170,10 @@ let ba = new BaseA(1);
 
 /*pruned*/;            // error
 let bc = new BaseC(1); // error
->bc : any
->   : ^^^
->new BaseC(1) : any
->             : ^^^
+>bc : BaseC
+>   : ^^^^^
+>new BaseC(1) : BaseC
+>             : ^^^^^
 >BaseC : typeof BaseC
 >      : ^^^^^^^^^^^^
 >1 : 1

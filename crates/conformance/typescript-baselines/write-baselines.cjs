@@ -13,11 +13,11 @@
 // variable a value, and that changes what `tsc` infers from it.
 //
 // Usage: npm ci && node write-baselines.cjs [path substring]
-const ts = require("typescript");
+const ts = require("./ts-api.cjs");
 const fs = require("fs");
 const path = require("path");
 const { VIRTUAL_ROOT, moduleOfFileName, relativeSpecifier } = require("./case-files.cjs");
-const { OPTION_LINE, caseProgram, lineIndex, tscErrors } = require("./tsc-case.cjs");
+const { OPTION_LINE, caseProgram, errorsOfProgram, lineIndex } = require("./tsc-case.cjs");
 
 const casesDir = path.join(__dirname, "..", "typescript");
 function main() {
@@ -25,21 +25,30 @@ function main() {
   const files = args[0] === "--case-list"
     ? require("./case-list.cjs").readCaseList(args[1]).map((rel) => path.join(casesDir, rel))
     : findCases(casesDir).filter((file) => file.includes(args[0] ?? ""));
-  for (const file of files) writeBaselines(file);
+  try {
+    for (const file of files) writeBaselines(file);
+  } finally {
+    ts.closeApi();
+  }
 }
 
 function writeBaselines(file) {
   const text = fs.readFileSync(file, "utf8");
-  const { program, sourceFiles } = caseProgram(file, text);
-  const checker = program.getTypeChecker();
+  const { program, sourceFiles, checker, dispose } = caseProgram(file, text);
   const base = file.slice(0, -".ts".length);
+  try {
+    fs.writeFileSync(`${base}.types`, typesBaseline(file, text, sourceFiles, checker));
 
-  fs.writeFileSync(`${base}.types`, typesBaseline(file, text, sourceFiles, checker));
-
-  const errors = errorLines(file);
-  const errorsPath = `${base}.errors.txt`;
-  if (errors.length) fs.writeFileSync(errorsPath, errors.join("\n") + "\n");
-  else fs.rmSync(errorsPath, { force: true });
+    const name = path.basename(file);
+    const errors = errorsOfProgram(program, sourceFiles).map(
+      (e) => `${name}(${e.line},${e.column}): error TS${e.code}: ${e.message}`,
+    );
+    const errorsPath = `${base}.errors.txt`;
+    if (errors.length) fs.writeFileSync(errorsPath, errors.join("\n") + "\n");
+    else fs.rmSync(errorsPath, { force: true });
+  } finally {
+    dispose();
+  }
 }
 
 /** The baseline of the case `file`, whose text is `text`. A multi-file case has one:
@@ -67,56 +76,64 @@ function typesBaseline(file, text, sourceFiles, checker) {
 
 /** Adds the type entries of `sourceFile`'s nodes to `entries`, by line. */
 function collectEntries(sourceFile, checker, entries) {
+  const candidates = [];
   const visit = (node) => {
-    if (ts.isExpressionNode(node) || ts.isIdentifier(node) || ts.isDeclarationName(node)) {
-      const entry = typeEntry(node, sourceFile, checker);
-      if (entry) {
-        const [line, ...rest] = entry;
-        if (!entries.has(line)) entries.set(line, []);
-        entries.get(line).push(rest);
-      }
-    }
+    if (isCandidateNode(node)) candidates.push(node);
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-}
+  if (!candidates.length) return;
 
-// Mirrors the harness's `writeTypeOrSymbol`: a node that is part of a type, or an
-// identifier that names only a type, has no value type to report.
-function typeEntry(node, sourceFile, checker) {
-  if (ts.isPartOfTypeNode(node)) return undefined;
-  if (
-    ts.isIdentifier(node) &&
-    !(ts.getMeaningFromDeclaration(node.parent) & ts.SemanticMeaning.Value) &&
-    !(ts.isEntityNameExpression(node.parent) || ts.isPropertyAccessExpression(node.parent)) &&
-    !ts.isExpressionNode(node) &&
-    !ts.isDeclarationName(node)
-  ) {
-    return undefined;
+  const primaryTargets = candidates.map((node) =>
+    ts.isExpressionWithTypeArgumentsInClassExtendsClause(node.parent) ? node.parent : node,
+  );
+  const types = checker.getTypeAtLocation(primaryTargets);
+  const fallbackIndices = [];
+  const fallbackNodes = [];
+  for (let i = 0; i < candidates.length; i++) {
+    if (primaryTargets[i] !== candidates[i] && (!types[i] || (types[i].flags & ts.TypeFlags.Any))) {
+      fallbackIndices.push(i);
+      fallbackNodes.push(candidates[i]);
+    }
   }
-  const line = lineIndex(sourceFile, ts.skipTrivia(sourceFile.text, node.pos));
-  // A line break becomes a space, where TypeScript's harness drops it, so that
-  // `a` ⏎ `>= 1` reads `a >= 1` as the runner reads our side.
-  const text = ts.getSourceTextOfNodeFromSourceFile(sourceFile, node).replace(/\r?\n/g, " ");
-  let type = ts.isExpressionWithTypeArgumentsInClassExtendsClause(node.parent)
-    ? checker.getTypeAtLocation(node.parent)
-    : undefined;
-  if (!type || type.flags & ts.TypeFlags.Any) type = checker.getTypeAtLocation(node);
+  if (fallbackNodes.length) {
+    const fallbackTypes = checker.getTypeAtLocation(fallbackNodes);
+    for (let j = 0; j < fallbackIndices.length; j++) {
+      types[fallbackIndices[j]] = fallbackTypes[j];
+    }
+  }
+
   const flags = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.AllowUniqueESSymbolType;
+  const api = ts.getApi();
+  const formatted = api.batch(
+    ...types.map((type, i) => checker.typeToString.gen(type, candidates[i].parent, flags)),
+  );
   // A module's type names its file by absolute path; make it relative to the case,
   // so the baseline doesn't carry the path of the checkout that wrote it. A
   // multi-file case's files are under a virtual root: relative to the file.
   const checkoutPrefix = `import("${path.dirname(sourceFile.fileName)}/`;
-  const written = checker
-    .typeToString(type, node.parent, flags)
-    .replace(new RegExp(`import\\("${VIRTUAL_ROOT}/([^"]*)"`, "g"), (_, to) => `import("${relativeSpecifier(moduleOfFileName(sourceFile.fileName), to)}"`)
-    .replaceAll(checkoutPrefix, 'import("./');
-  return [line, text, written];
+  const virtualRe = new RegExp(`import\\("${VIRTUAL_ROOT}/([^"]*)"`, "g");
+  for (let i = 0; i < candidates.length; i++) {
+    const node = candidates[i];
+    const line = lineIndex(sourceFile, ts.skipTrivia(sourceFile.text, node.pos));
+    // A line break becomes a space, where TypeScript's harness drops it, so that
+    // `a` ⏎ `>= 1` reads `a >= 1` as the runner reads our side.
+    const text = ts.getSourceTextOfNodeFromSourceFile(sourceFile, node).replace(/\r?\n/g, " ");
+    const written = formatted[i]
+      .replace(virtualRe, (_, to) => `import("${relativeSpecifier(moduleOfFileName(sourceFile.fileName), to)}"`)
+      .replaceAll(checkoutPrefix, 'import("./');
+    if (!entries.has(line)) entries.set(line, []);
+    entries.get(line).push([text, written]);
+  }
 }
 
-function errorLines(file) {
-  const name = path.basename(file);
-  return tscErrors(file).map((e) => `${name}(${e.line},${e.column}): error TS${e.code}: ${e.message}`);
+// Mirrors the harness's `writeTypeOrSymbol`: expressions, identifiers, and
+// declaration names that are not part of a type or omitted array elements.
+function isCandidateNode(node) {
+  if (!(ts.isExpressionNode(node) || ts.isIdentifier(node) || ts.isDeclarationName(node))) {
+    return false;
+  }
+  return !(ts.isPartOfTypeNode(node) || ts.isOmittedExpression(node));
 }
 
 function findCases(dir) {

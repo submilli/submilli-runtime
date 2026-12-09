@@ -1,17 +1,5 @@
-types: 37 of 97 tsc entries compared, 4 differ
+types: 37 of 97 tsc entries compared, 1 differ
 
 line 28: x
   tsc:  Foo<string>
   ours: string | { x: Foo<string> }
-
-line 40: s
-  tsc:  string
-  ours: Strange<number>
-
-line 40: null as unknown as (Strange<number>)
-  tsc:  string
-  ours: Strange<number>
-
-line 41: s
-  tsc:  string
-  ours: Strange<number>

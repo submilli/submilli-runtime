@@ -1,9 +1,1 @@
-types: 22 of 41 tsc entries compared, 2 differ
-
-line 36: hasKind
-  tsc:  (entity: Entity, kind: Kind) => entity is Entity
-  ours: (arg0: Entity, arg1: Kind) => boolean
-
-line 43: hasKind
-  tsc:  (entity: Entity, kind: Kind) => entity is Entity
-  ours: (arg0: Entity, arg1: Kind) => boolean
+types: 21 of 42 tsc entries compared, 0 differ

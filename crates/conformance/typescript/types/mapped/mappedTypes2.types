@@ -289,9 +289,9 @@ function f4(): void {
 >      : ^^^^^
 
     const lengths = mapObject(rec, s => s.length);  // { foo: number, bar: number, baz: number }
->lengths : Record<"foo" | "bar" | "baz", number>
+>lengths : Record<"bar" | "baz" | "foo", number>
 >        : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->mapObject(rec, s => s.length) : Record<"foo" | "bar" | "baz", number>
+>mapObject(rec, s => s.length) : Record<"bar" | "baz" | "foo", number>
 >                              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >mapObject : <K extends string, T, U>(obj: Record<K, T>, f: (x: T) => U) => Record<K, U>
 >          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

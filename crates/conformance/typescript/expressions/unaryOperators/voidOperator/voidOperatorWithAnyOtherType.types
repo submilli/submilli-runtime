@@ -52,8 +52,8 @@ let ResultIsAny1 = void ANY1;
 >             : ^^^^^^^^^
 >void ANY1 : undefined
 >          : ^^^^^^^^^
->ANY1 : any
->     : ^^^
+>ANY1 : undefined
+>     : ^^^^^^^^^
 
 /*pruned*/;
 /*pruned*/;
@@ -168,8 +168,8 @@ let ResultIsAny19 = void (undefined + undefined);
 void ANY1;
 >void ANY1 : undefined
 >          : ^^^^^^^^^
->ANY1 : any
->     : ^^^
+>ANY1 : undefined
+>     : ^^^^^^^^^
 
 /*pruned*/;
 /*pruned*/;

@@ -1,7 +1,7 @@
 === typeFromPropertyAssignment29.ts ===
 function ExpandoDecl(n: number): string {
->ExpandoDecl : typeof ExpandoDecl
->            : ^^^^^^^^^^^^^^^^^^
+>ExpandoDecl : { (n: number): string; prop: number; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >n : number
 >  : ^^^^^^
 
@@ -21,8 +21,8 @@ ExpandoDecl.prop = 2
 >                     : ^
 >ExpandoDecl.prop : number
 >                 : ^^^^^^
->ExpandoDecl : typeof ExpandoDecl
->            : ^^^^^^^^^^^^^^^^^^
+>ExpandoDecl : { (n: number): string; prop: number; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >prop : number
 >     : ^^^^^^
 >2 : 2
@@ -33,8 +33,8 @@ ExpandoDecl.m = function(n: number) {
 >                                                          : ^^^^^^^^^^^^^^^^^^^^^
 >ExpandoDecl.m : (n: number) => number
 >              : ^^^^^^^^^^^^^^^^^^^^^
->ExpandoDecl : typeof ExpandoDecl
->            : ^^^^^^^^^^^^^^^^^^
+>ExpandoDecl : { (n: number): string; prop: number; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >m : (n: number) => number
 >  : ^^^^^^^^^^^^^^^^^^^^^
 >function(n: number) {     return n + 1; } : (n: number) => number
@@ -60,16 +60,16 @@ let n = ExpandoDecl.prop + ExpandoDecl.m(12) + ExpandoDecl(101).length
 >                                     : ^^^^^^
 >ExpandoDecl.prop : number
 >                 : ^^^^^^
->ExpandoDecl : typeof ExpandoDecl
->            : ^^^^^^^^^^^^^^^^^^
+>ExpandoDecl : { (n: number): string; prop: number; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >prop : number
 >     : ^^^^^^
 >ExpandoDecl.m(12) : number
 >                  : ^^^^^^
 >ExpandoDecl.m : (n: number) => number
 >              : ^^^^^^^^^^^^^^^^^^^^^
->ExpandoDecl : typeof ExpandoDecl
->            : ^^^^^^^^^^^^^^^^^^
+>ExpandoDecl : { (n: number): string; prop: number; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >m : (n: number) => number
 >  : ^^^^^^^^^^^^^^^^^^^^^
 >12 : 12
@@ -78,8 +78,8 @@ let n = ExpandoDecl.prop + ExpandoDecl.m(12) + ExpandoDecl(101).length
 >                        : ^^^^^^
 >ExpandoDecl(101) : string
 >                 : ^^^^^^
->ExpandoDecl : typeof ExpandoDecl
->            : ^^^^^^^^^^^^^^^^^^
+>ExpandoDecl : { (n: number): string; prop: number; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >101 : 101
 >    : ^^^
 >length : number
@@ -87,10 +87,10 @@ let n = ExpandoDecl.prop + ExpandoDecl.m(12) + ExpandoDecl(101).length
 
 
 const ExpandoExpr = function (n: number) {
->ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
->            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->function (n: number) {     return n.toString(); } : { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
->                                                  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>function (n: number) {     return n.toString(); } : { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
+>                                                  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >n : number
 >  : ^^^^^^
 
@@ -108,11 +108,11 @@ const ExpandoExpr = function (n: number) {
 ExpandoExpr.prop = { x: 2 }
 >ExpandoExpr.prop = { x: 2 } : { x: number; }
 >                            : ^^^^^^^^^^^^^^
->ExpandoExpr.prop : { x: number; y?: undefined; } | { y: string; x?: undefined; }
+>ExpandoExpr.prop : { x: number; y?: undefined; } | { x?: undefined; y: string; }
 >                 : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
->            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->prop : { x: number; y?: undefined; } | { y: string; x?: undefined; }
+>ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>prop : { x: number; y?: undefined; } | { x?: undefined; y: string; }
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >{ x: 2 } : { x: number; }
 >         : ^^^^^^^^^^^^^^
@@ -124,11 +124,11 @@ ExpandoExpr.prop = { x: 2 }
 ExpandoExpr.prop = { y: "" }
 >ExpandoExpr.prop = { y: "" } : { y: string; }
 >                             : ^^^^^^^^^^^^^^
->ExpandoExpr.prop : { x: number; y?: undefined; } | { y: string; x?: undefined; }
+>ExpandoExpr.prop : { x: number; y?: undefined; } | { x?: undefined; y: string; }
 >                 : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
->            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->prop : { x: number; y?: undefined; } | { y: string; x?: undefined; }
+>ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>prop : { x: number; y?: undefined; } | { x?: undefined; y: string; }
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >{ y: "" } : { y: string; }
 >          : ^^^^^^^^^^^^^^
@@ -142,8 +142,8 @@ ExpandoExpr.m = function(n: number) {
 >                                                          : ^^^^^^^^^^^^^^^^^^^^^
 >ExpandoExpr.m : (n: number) => number
 >              : ^^^^^^^^^^^^^^^^^^^^^
->ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
->            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >m : (n: number) => number
 >  : ^^^^^^^^^^^^^^^^^^^^^
 >function(n: number) {     return n + 1; } : (n: number) => number
@@ -173,11 +173,11 @@ let n_2 = (ExpandoExpr.prop.x || 0) + ExpandoExpr.m(12) + ExpandoExpr(101).lengt
 >                        : ^
 >ExpandoExpr.prop.x : undefined
 >                   : ^^^^^^^^^
->ExpandoExpr.prop : { y: string; x?: undefined; }
+>ExpandoExpr.prop : { x?: undefined; y: string; }
 >                 : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
->            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->prop : { y: string; x?: undefined; }
+>ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>prop : { x?: undefined; y: string; }
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : undefined
 >  : ^^^^^^^^^
@@ -187,8 +187,8 @@ let n_2 = (ExpandoExpr.prop.x || 0) + ExpandoExpr.m(12) + ExpandoExpr(101).lengt
 >                  : ^^^^^^
 >ExpandoExpr.m : (n: number) => number
 >              : ^^^^^^^^^^^^^^^^^^^^^
->ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
->            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >m : (n: number) => number
 >  : ^^^^^^^^^^^^^^^^^^^^^
 >12 : 12
@@ -197,8 +197,8 @@ let n_2 = (ExpandoExpr.prop.x || 0) + ExpandoExpr.m(12) + ExpandoExpr(101).lengt
 >                        : ^^^^^^
 >ExpandoExpr(101) : string
 >                 : ^^^^^^
->ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
->            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>ExpandoExpr : { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
+>            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >101 : 101
 >    : ^^^
 >length : number
@@ -206,10 +206,10 @@ let n_2 = (ExpandoExpr.prop.x || 0) + ExpandoExpr.m(12) + ExpandoExpr(101).lengt
 
 
 const ExpandoArrow = (n: number) => n.toString();
->ExpandoArrow : { (n: number): string; prop: number; m(n: number): number; }
->             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->(n: number) => n.toString() : { (n: number): string; prop: number; m(n: number): number; }
->                            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>ExpandoArrow : { (n: number): string; prop: number; m: (n: number) => number; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>(n: number) => n.toString() : { (n: number): string; prop: number; m: (n: number) => number; }
+>                            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >n : number
 >  : ^^^^^^
 >n.toString() : string
@@ -226,8 +226,8 @@ ExpandoArrow.prop = 2
 >                      : ^
 >ExpandoArrow.prop : number
 >                  : ^^^^^^
->ExpandoArrow : { (n: number): string; prop: number; m(n: number): number; }
->             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>ExpandoArrow : { (n: number): string; prop: number; m: (n: number) => number; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >prop : number
 >     : ^^^^^^
 >2 : 2
@@ -238,8 +238,8 @@ ExpandoArrow.m = function(n: number) {
 >                                                            : ^^^^^^^^^^^^^^^^^^^^^
 >ExpandoArrow.m : (n: number) => number
 >               : ^^^^^^^^^^^^^^^^^^^^^
->ExpandoArrow : { (n: number): string; prop: number; m(n: number): number; }
->             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>ExpandoArrow : { (n: number): string; prop: number; m: (n: number) => number; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >m : (n: number) => number
 >  : ^^^^^^^^^^^^^^^^^^^^^
 >function(n: number) {     return n + 1;  } : (n: number) => number
@@ -268,8 +268,8 @@ ExpandoArrow.m = function(n: number) {
 /*pruned*/;
 
 function ExpandoMerge(n: number): number {
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >n : number
 >  : ^^^^^^
 
@@ -287,8 +287,8 @@ ExpandoMerge.p1 = 111
 >                      : ^^^
 >ExpandoMerge.p1 : number
 >                : ^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >p1 : number
 >   : ^^^^^^
 >111 : 111

@@ -1,7 +1,7 @@
 === keyofAndIndexedAccess2.ts ===
 
 function f1(obj: { a: number, b: 0 | 1, c: string }, k0: 'a', k1: 'a' | 'b', k2: 'a' | 'b' | 'c'): void {
->f1 : (obj: { a: number; b: 0 | 1; c: string; }, k0: "a", k1: "a" | "b", k2: "a" | "b" | "c") => void
+>f1 : (obj: { a: number; b: 0 | 1; c: string; }, k0: 'a', k1: 'a' | 'b', k2: 'a' | 'b' | 'c') => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >obj : { a: number; b: 0 | 1; c: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -685,7 +685,7 @@ function get123<K extends keyof Type>(): Type[K] {
 // Repros from #30938
 
 function fn<T extends {elements: Array<string>} | {elements: Array<number>}>(param: T, cb: (element: T['elements'][number]) => void): void {
->fn : <T extends { elements: Array<string>; } | { elements: Array<number>; }>(param: T, cb: (element: T["elements"][number]) => void) => void
+>fn : <T extends { elements: Array<string>; } | { elements: Array<number>; }>(param: T, cb: (element: T['elements'][number]) => void) => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >T : T
 >  : ^
@@ -695,7 +695,7 @@ function fn<T extends {elements: Array<string>} | {elements: Array<number>}>(par
 >         : ^^^^^^^^
 >param : T
 >      : ^
->cb : (element: T["elements"][number]) => void
+>cb : (element: T['elements'][number]) => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >element : T["elements"][number]
 >        : ^^^^^^^^^^^^^^^^^^^^^
@@ -703,7 +703,7 @@ function fn<T extends {elements: Array<string>} | {elements: Array<number>}>(par
     cb(param.elements[0]);
 >cb(param.elements[0]) : void
 >                      : ^^^^
->cb : (element: T["elements"][number]) => void
+>cb : (element: T['elements'][number]) => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >param.elements[0] : string | number
 >                  : ^^^^^^^^^^^^^^^

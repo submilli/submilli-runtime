@@ -28,9 +28,9 @@ let x: string = null as unknown as (string);
 >                : ^^^^^^^
 
 let y: "foo" | Refrigerator = null as unknown as ("foo" | Refrigerator);
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
->null as unknown as ("foo" | Refrigerator) : Refrigerator | "foo"
+>null as unknown as ("foo" | Refrigerator) : "foo" | Refrigerator
 >                                          : ^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -53,7 +53,7 @@ b = x === y;
 >        : ^^^^^^^
 >x : string
 >  : ^^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 
 b = "foo" === y
@@ -65,7 +65,7 @@ b = "foo" === y
 >            : ^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 
 b = y === "foo";
@@ -75,7 +75,7 @@ b = y === "foo";
 >  : ^^^^^^^
 >y === "foo" : boolean
 >            : ^^^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^
@@ -123,7 +123,7 @@ b = y === "bar";
 >  : ^^^^^^^
 >y === "bar" : boolean
 >            : ^^^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 >"bar" : "bar"
 >      : ^^^^^
@@ -137,7 +137,7 @@ b = "bar" === y;
 >            : ^^^^^^^
 >"bar" : "bar"
 >      : ^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 
 
@@ -150,7 +150,7 @@ b = x !== y;
 >        : ^^^^^^^
 >x : string
 >  : ^^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 
 b = "foo" !== y
@@ -162,7 +162,7 @@ b = "foo" !== y
 >            : ^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 
 b = y !== "foo";
@@ -172,7 +172,7 @@ b = y !== "foo";
 >  : ^^^^^^^
 >y !== "foo" : boolean
 >            : ^^^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^
@@ -220,7 +220,7 @@ b = y !== "bar";
 >  : ^^^^^^^
 >y !== "bar" : boolean
 >            : ^^^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 >"bar" : "bar"
 >      : ^^^^^
@@ -234,7 +234,7 @@ b = "bar" !== y;
 >            : ^^^^^^^
 >"bar" : "bar"
 >      : ^^^^^
->y : Refrigerator | "foo"
+>y : "foo" | Refrigerator
 >  : ^^^^^^^^^^^^^^^^^^^^
 
 

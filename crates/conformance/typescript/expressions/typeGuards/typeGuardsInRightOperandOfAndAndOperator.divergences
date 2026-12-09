@@ -1,27 +1,27 @@
-types: 93 of 142 tsc entries compared, 6 differ
+types: 93 of 139 tsc entries compared, 6 differ
 
 line 23: typeof x !== "string" // string | number | boolean && ((b = x) && (typeof x !== "number" // number | boolean && x))
-  tsc:  boolean | 0
+  tsc:  0 | boolean
   ours: number | boolean
 
 line 24: ((b = x) && (typeof x !== "number" // number | boolean && x))
-  tsc:  boolean | 0
+  tsc:  0 | boolean
   ours: number | boolean
 
 line 24: (b = x) && (typeof x !== "number" // number | boolean && x)
-  tsc:  boolean | 0
+  tsc:  0 | boolean
   ours: number | boolean
 
 line 38: typeof x !== "string" && ((z = x) // number | boolean && (typeof x === "number" // change value of x ? ((x = 10) && x.toString()) // x is number // do not change value : ((y = x) && x.toString())))
-  tsc:  string | false | 0
+  tsc:  string | 0 | false
   ours: number | string | false
 
 line 39: ((z = x) // number | boolean && (typeof x === "number" // change value of x ? ((x = 10) && x.toString()) // x is number // do not change value : ((y = x) && x.toString())))
-  tsc:  string | false | 0
+  tsc:  string | 0 | false
   ours: number | string | false
 
 line 39: (z = x) // number | boolean && (typeof x === "number" // change value of x ? ((x = 10) && x.toString()) // x is number // do not change value : ((y = x) && x.toString()))
-  tsc:  string | false | 0
+  tsc:  string | 0 | false
   ours: number | string | false
 
 errors:
