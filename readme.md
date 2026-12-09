@@ -7,11 +7,11 @@ generate code. For example, a support agent could issue a refund of up to $500 f
 
 A developer could add that rule to the prompt, but a model follows a prompt only some of the time. With the Submilli Runtime executing the agent's code, the owner of the workflow defines these guardrails in advance, and the runtime enforces them outside the model's control.
 
+[Website](https://submilli.ai/) ·
 [Docs](https://submilli.ai/docs/) ·
 [Set up with your agent](https://submilli.ai/docs/quickstart/#agent-setup) ·
 [Quickstart](https://submilli.ai/docs/quickstart) ·
-[Roadmap](ROADMAP.md) ·
-[Website](https://submilli.ai)
+[Roadmap](ROADMAP.md)
 
 [![CI](https://github.com/submilli/submilli-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/submilli/submilli-runtime/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/submilli/submilli-runtime?include_prereleases&label=release)](https://github.com/submilli/submilli-runtime/releases)
