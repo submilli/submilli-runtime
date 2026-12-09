@@ -157,7 +157,7 @@ export function continueViewQuery(
     const page = listFrom(notionGet("/views/" + pathId(viewId) + "/queries/" + pathId(queryId), query));
     const results: ResourceRef[] = [];
     for (const raw of page.results) {
-        if ("object" in raw && "id" in raw) {
+        if (typeof raw === "object" && raw !== null && "object" in raw && "id" in raw) {
             results.push({ kind: raw.object === "data_source" ? "data_source" : "page", ref: raw.id as string });
         }
     }

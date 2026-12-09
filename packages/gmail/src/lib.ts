@@ -1,4 +1,4 @@
-import { get, post, delete, Response } from "submilli:http";
+import { get, post, delete as del, Response } from "submilli:http";
 import { decodeComponent, encodeComponent, encodeQuery } from "submilli:url";
 import { exists, read, stat, write } from "submilli:fs";
 import secrets from "submilli:secrets";
@@ -592,7 +592,7 @@ export function createReplyDraft(input: ReplyInput): Draft {
  */
 export function deleteDraft(draftId: string): void {
     check("submilli/gmail.deleteDraft", {});
-    const response = delete(API + "/drafts/" + encodeComponent(draftId), authHeaders());
+    const response = del(API + "/drafts/" + encodeComponent(draftId), authHeaders());
     if (response.status !== 404) requireOk(response);
 }
 

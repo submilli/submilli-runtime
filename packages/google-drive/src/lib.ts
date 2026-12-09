@@ -3,7 +3,7 @@ import {
     post,
     patch,
     put,
-    delete,
+    delete as del,
     download,
     DownloadOptions,
     DownloadResult,
@@ -827,7 +827,7 @@ export function removePermission(fileId: string, permissionId: string): void {
     check("submilli/google-drive.removePermission", { fileId: fileId });
     const query = new Map<string, string>();
     query.set("supportsAllDrives", "true");
-    const response = delete(
+    const response = del(
         API + "/files/" + encodeComponent(fileId) + "/permissions/" + encodeComponent(permissionId) + "?" + encodeQuery(query),
         authHeaders(),
     );
@@ -961,7 +961,7 @@ export function deleteComment(fileId: string, commentId: string): void {
     requireFileId(fileId);
     requireCommentId(commentId, "commentId");
     check("submilli/google-drive.deleteComment", { fileId: fileId, commentId: commentId });
-    const response = delete(API + commentPath(fileId, commentId), authHeaders());
+    const response = del(API + commentPath(fileId, commentId), authHeaders());
     if (response.status !== 404) requireOk(response);
 }
 
@@ -1038,7 +1038,7 @@ export function deleteReply(fileId: string, commentId: string, replyId: string):
     requireCommentId(commentId, "commentId");
     requireCommentId(replyId, "replyId");
     check("submilli/google-drive.deleteReply", { fileId: fileId, commentId: commentId, replyId: replyId });
-    const response = delete(API + replyPath(fileId, commentId, replyId), authHeaders());
+    const response = del(API + replyPath(fileId, commentId, replyId), authHeaders());
     if (response.status !== 404) requireOk(response);
 }
 
