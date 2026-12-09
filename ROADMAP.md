@@ -2,7 +2,7 @@
 
 ![Submilli: what’s next](.github/assets/roadmap.svg)
 
-We want agents to carry out longer tasks and recover when things go wrong. These are two areas we plan to build in Submilli Runtime, the open source runtime in this repository. Self-improving business agents and a hosted service have shipped in Submilli Agents, our hosted product. See [Shipped](#shipped).
+We want agents to carry out longer tasks and recover when things go wrong. These are two areas we plan to build in Submilli Runtime, the open source runtime in this repository. Submilli Agents, our hosted product, has shipped, and self-improving business agents are part of it. See [Shipped](#shipped).
 
 | [Durability](#durability) | [Submilli Registry](#submilli-registry) |
 | :--- | :--- |
@@ -45,7 +45,7 @@ We plan Submilli Registry, a public registry for [Packages](https://submilli.ai/
 
 Submilli Agents is our hosted product. It is built on the same execution foundation as Submilli Runtime. Agents run inside Submilli under the rules you set, with approvals and audit views. It has a limited free tier. Submilli Agents Enterprise can also run in your own cloud account. See [submilli.ai](https://submilli.ai/).
 
-Submilli Runtime stays open source, free, and self-hosted.
+Submilli Runtime stays open source and free to self-host.
 
 ---
 
@@ -55,9 +55,9 @@ Submilli Runtime stays open source, free, and self-hosted.
 
 This shipped in Submilli Agents, the hosted product. It is not part of Submilli Runtime, the open source runtime in this repository.
 
-A learner agent reviews an agent's runs. Today it runs on a schedule, nightly. It proposes saved code, called Functions, and changes to the agent's instructions and triggers. A space admin approves each proposal. Approved code starts on trial, and the model reviews each result. After the trial, the code runs on its own.
+A learner agent reviews an agent's runs. Today it runs nightly. It proposes saved code, called Functions, and changes to the agent's instructions and triggers. A space admin approves each proposal. Approved code starts on trial, and the model reviews each result. After the trial, the code runs on its own.
 
-After that, a matching run started by a schedule or webhook runs the saved code with no call to the agent's model. If the code fails, the model finishes the run. Chat runs still start with the model. New cases still go to the model.
+From then on, when a schedule or webhook starts a matching run, the saved code handles it with no call to the agent's model. If the code fails, the model finishes the run. Chat runs still start with the model. New cases still go to the model.
 
 **Example:** A support agent handles refund requests that arrive by webhook. The learner sees the same steps repeat and proposes a Function, and an admin approves it. After its trial, matching requests run that code, and a request it does not cover goes to the model.
 
