@@ -4,11 +4,6 @@ description: "How the application or agent framework connects: it opens a sessio
 slug: application
 sidebar:
   order: 7
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "10f744600feaf13b79109476c6edf487585b67bda0d922ebb03d713e726c432e"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 Your application, or the agent framework it uses, is the **harness**, the

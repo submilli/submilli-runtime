@@ -5,11 +5,6 @@ slug: tutorials/connect-a-harness
 docType: explanation
 sidebar:
   order: 0
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "71693b91100460145debca21cdc2bf45af7cfc34abb9892c4ed909cc761b928e"
-  confirmedAt: "2026-10-20T09:39:00Z"
 ---
 
 ## Connect your harness

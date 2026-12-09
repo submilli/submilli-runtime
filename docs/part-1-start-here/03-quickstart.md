@@ -4,11 +4,6 @@ description: "Write a Blueprint, the Package it governs, and an application that
 slug: quickstart
 sidebar:
   order: 3
-authorship:
-  label: "ai-assisted"
-  confirmed: true
-  contentHash: "33289b93001c1f8948a1a401f6fb8275ea4d4786ba45cb3152b316d7c07c9979"
-  confirmedAt: "2026-10-06T10:02:34.830065+00:00"
 ---
 
 In this chapter you will:

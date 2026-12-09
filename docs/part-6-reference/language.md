@@ -4,11 +4,6 @@ description: "The TypeScript Submilli programs are written in: the shape of a pr
 slug: reference/language
 sidebar:
   order: 4
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "a92a0e815793be6eaddbcc1b230a53bae25a929571132bf572998de82fa173ee"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 You write Submilli programs in TypeScript. Submilli makes deliberate choices

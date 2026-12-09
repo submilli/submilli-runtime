@@ -4,11 +4,6 @@ description: "How to document a Package for its two readers: the doc comments an
 slug: packages/document-the-package
 sidebar:
   order: 3
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "ab67ff7e2c134a96a9927096d1d71ecfcd857d6017022b895dec839897930aee"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 Two readers decide how to use the Package, and neither reads its source.

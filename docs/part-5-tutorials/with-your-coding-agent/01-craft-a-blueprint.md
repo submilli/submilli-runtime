@@ -4,11 +4,6 @@ description: "Have your coding assistant write and test a Blueprint: a curated P
 slug: tutorials/craft-a-blueprint
 sidebar:
   order: 1
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "e44487fac9ee961fc668e3402c1ea3aaaae7cec21eefc064d3515faed2becd8e"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 The Blueprint pages showed the commands. With the Submilli skill, your

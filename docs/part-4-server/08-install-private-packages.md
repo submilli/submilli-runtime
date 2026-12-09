@@ -4,11 +4,6 @@ description: "How to let a server install Packages from private GitHub repositor
 slug: server/install-private-packages
 sidebar:
   order: 8
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "701498d9c504c718dde2efb281af9dbc292b4d6439d3f5b9a88217f7a395c9fe"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A server fetches Packages from GitHub with its own token, never

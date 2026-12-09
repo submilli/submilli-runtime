@@ -4,11 +4,6 @@ description: "How to let a program call a model through submilli:llm: declare th
 slug: blueprints/allow-model-calls
 sidebar:
   order: 5
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "53e79d32164f879e3a18a6845be3827b6c37389cb8fce01e24ba481430a56df1"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 The agent is a model already, so why would its program call another?

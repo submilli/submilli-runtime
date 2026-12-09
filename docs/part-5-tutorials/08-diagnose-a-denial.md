@@ -4,11 +4,6 @@ description: "Take one PermissionDeniedError from message to cause to fix: read 
 slug: tutorials/diagnose-a-denial
 sidebar:
   order: 8
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "ec663ece86ab40f228f16f0edc451c5a22260b4667df73eb06653eeeaa8f8f68"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A denial is the system working. A program asked for something the

@@ -4,11 +4,6 @@ description: "How to run submilli-server for an application: start it, configure
 slug: server/run-the-server
 sidebar:
   order: 1
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "bd4e5d3bacc1a2b38c0637c2a1af507c67d81d936d3fb43b023d2b0fd4772a39"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 This guide shows you how to run `submilli-server` for an application.

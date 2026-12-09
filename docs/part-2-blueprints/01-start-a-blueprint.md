@@ -4,11 +4,6 @@ description: "How to create a Blueprint with the CLI: start from nothing allowed
 slug: blueprints/start-a-blueprint
 sidebar:
   order: 1
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "fb579eac17a27f1eebab6a0b2e7f2b95e6fd264c89fe3afc3b88c07169199f2a"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 This guide shows you how to build a Blueprint block by block with the

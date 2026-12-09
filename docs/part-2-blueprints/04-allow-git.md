@@ -4,11 +4,6 @@ description: "How to let a program clone a repository, find and change what it n
 slug: blueprints/allow-git
 sidebar:
   order: 4
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "c75c712bd5cf2d248f093944b25a6642a30c038f806da080dd30932404777158"
-  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 Coding assistants write the code. A Submilli agent more often needs to
