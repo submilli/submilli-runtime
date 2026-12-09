@@ -13136,6 +13136,12 @@ impl Inferer<'_> {
             let mangled = mangled.clone();
             let class_args = args.clone();
             self.class_postfix_target(&mangled, &class_args, receiver, &receiver_ty, &name, rw_op)?
+        } else if crate::typechecker::rules::array_writes::rejects_named_write(
+            &receiver_ty,
+            &name.name,
+        ) {
+            // The shared typed-tree rule reports the restriction for both front ends.
+            Type::Error
         } else if self.try_report_method_assignment(name.span, &receiver_ty, &name.name) {
             Type::Error
         } else if let Some((prop_sig, _, _, _)) = self.find_property(&receiver_ty, &name.name) {

@@ -2835,6 +2835,12 @@ impl Inferer<'_> {
                 )?,
                 None => placeholder(self)?,
             }
+        } else if crate::typechecker::rules::array_writes::rejects_named_write(
+            &receiver_ty,
+            &name.name,
+        ) {
+            // The shared typed-tree rule reports the restriction for both front ends.
+            placeholder(self)?
         } else if self.try_report_method_assignment(name.span, &receiver_ty, &name.name) {
             placeholder(self)?
         } else if let Some((prop_sig, _, iface, _)) = self.find_property(&receiver_ty, &name.name) {
