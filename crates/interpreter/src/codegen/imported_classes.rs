@@ -43,8 +43,14 @@ pub struct ImportedClassLayout {
     pub privacy: BTreeMap<String, Privacy>,
     /// The built-in classes' internal slots among its fields (`[[MapData]]`).
     pub internal_slots: BTreeSet<String>,
+    /// Class's own type parameter names, for substituting inherited field types.
+    pub generics: Vec<String>,
     /// Full data-field names (inherited prefix then own), object-payload order.
     pub fields: Vec<String>,
+    /// Declared read type of each field carrying a `narrowing_check`
+    /// (inherited and own), expressed in terms of this class's own type
+    /// parameters.
+    pub field_types: BTreeMap<String, crate::Type>,
     pub optional_fields: std::collections::BTreeSet<String>,
     pub over_prototype_fields: std::collections::BTreeSet<String>,
     /// Data fields implementing an inherited `abstract_property`, allocated
@@ -88,9 +94,11 @@ struct ClassInfo<'a> {
     package: Cow<'a, str>,
     compiled_class: bool,
     runtime_generics: &'a BTreeSet<MangledName>,
+    runtime_globals: &'a BTreeMap<MangledName, crate::Type>,
     name: &'a str,
     mangled: &'a MangledName,
     extends: Option<MangledName>,
+    extends_args: &'a [crate::Type],
     fields: &'a BTreeMap<String, crate::FieldSig>,
     narrowing_checks: &'a BTreeMap<String, crate::FieldNarrowingCheck>,
     methods: &'a BTreeMap<String, crate::MethodSig>,
@@ -362,6 +370,47 @@ fn import_statics(
         );
         symbols.record_typed_global(key, next_index(next_global_idx)?, field.ty.clone());
     }
+    // Import runtime-exported static globals not listed in `public_static_fields`
+    // (inherited mutable static slots with `#own` flags, and own mutable static
+    // fields of hidden intermediate ancestor classes).
+    for (key, global_ty) in class.runtime_globals {
+        let Some(field_name) = super::class_static_field_name(mangled, key) else {
+            continue;
+        };
+        if !usage.is_value_used(key) || symbols.global_idx(key).is_some() {
+            continue;
+        }
+        imports.import(
+            host_module_for(class),
+            key.as_str(),
+            EntityType::Global(GlobalType {
+                val_type: super::global_val_type(global_ty, symbols)?,
+                mutable: true,
+                shared: false,
+            }),
+        );
+        symbols.record_typed_global(key.clone(), next_index(next_global_idx)?, global_ty.clone());
+        let own_flag_key = super::inherited_static_own_flag(key);
+        if class.runtime_globals.contains_key(&own_flag_key)
+            && let Some(parent_mangled) = &class.extends
+        {
+            imports.import(
+                host_module_for(class),
+                own_flag_key.as_str(),
+                EntityType::Global(GlobalType {
+                    val_type: ValType::I32,
+                    mutable: true,
+                    shared: false,
+                }),
+            );
+            let own_idx = next_index(next_global_idx)?;
+            symbols.record_inherited_static(
+                key.clone(),
+                own_idx,
+                crate::mangle::static_member(parent_mangled, &field_name),
+            );
+        }
+    }
     for sa in class.public_static_accessors() {
         let key = &sa.function;
         if !usage.is_value_used(key) || symbols.func_idx(key).is_some() {
@@ -432,6 +481,7 @@ fn collect_class_info<'a>(
                 ClassInfo {
                     generics,
                     runtime_generics: &defs.runtime_generics,
+                    runtime_globals: &defs.runtime_globals,
                     package,
                     compiled_class,
                     name: sym.name.as_str(),
@@ -439,6 +489,7 @@ fn collect_class_info<'a>(
                     // Layout and vtables depend on the parent's name;
                     // concrete arguments travel in the instance context.
                     extends: extends.as_ref().map(|e| e.parent.clone()),
+                    extends_args: extends.as_ref().map_or(&[], |e| e.args.as_slice()),
                     fields,
                     narrowing_checks,
                     methods,
@@ -581,9 +632,25 @@ fn reconstruct_one(
     let mut narrowing_checks = parent_layout
         .map(|layout| layout.narrowing_checks.clone())
         .unwrap_or_default();
+    let mut field_types: BTreeMap<String, crate::Type> = BTreeMap::new();
+    if let Some(layout) = parent_layout {
+        for (name, ty) in &layout.field_types {
+            let substituted =
+                super::substitute_type_params(ty, &layout.generics, class.extends_args)?;
+            field_types.insert(name.clone(), substituted);
+        }
+    }
     for (name, field) in class.fields {
         if class.accessors.iter().any(|a| a.name() == name.as_str()) {
             continue;
+        }
+        if narrowing_checks.contains_key(name) || class.narrowing_checks.contains_key(name) {
+            let read_ty = if field.optional {
+                crate::Type::union(vec![field.ty.clone(), crate::Type::Undefined])
+            } else {
+                field.ty.clone()
+            };
+            field_types.insert(name.clone(), read_ty);
         }
         if field.abstract_property {
             if !shadows_inherited_field(fields.iter().map(String::as_str), name) {
@@ -621,11 +688,13 @@ fn reconstruct_one(
     for acc in class.accessors.iter().filter(|acc| !acc.abstract_member()) {
         if abstract_fields.remove(acc.name()) {
             narrowing_checks.remove(acc.name());
+            field_types.remove(acc.name());
         }
     }
     for (method, _) in class.methods.iter().filter(|(_, sig)| !sig.abstract_member) {
         if abstract_fields.remove(method) {
             narrowing_checks.remove(method);
+            field_types.remove(method);
         }
     }
 
@@ -872,6 +941,9 @@ fn reconstruct_one(
     for (i, name) in fields.iter().enumerate() {
         symbols.record_class_field_slot(mangled.clone(), name.clone(), wasm_u32(i)?);
     }
+    for (name, ty) in &field_types {
+        symbols.record_class_field_declared_type(mangled.clone(), name.clone(), ty.clone());
+    }
     let mut own_abstract_guards = Vec::new();
     for (name, check) in &narrowing_checks {
         symbols.record_class_field_narrowing_check(mangled.clone(), name.clone(), check.clone());
@@ -1074,7 +1146,9 @@ fn reconstruct_one(
     Ok(ImportedClassLayout {
         privacy,
         internal_slots,
+        generics: class.generics.to_vec(),
         fields,
+        field_types,
         optional_fields,
         over_prototype_fields,
         starts_absent_fields,

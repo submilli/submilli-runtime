@@ -257,6 +257,11 @@ impl CodegenAnalysis {
             analysis.note_narrowing_test(test)?;
         }
         analysis.note_dependency_narrowing_checks(dependencies)?;
+        for item in super::local_inherited_mutable_statics(ta) {
+            analysis
+                .dependency_usage
+                .note_inherited_static_link(item.sub_global, item.parent_global);
+        }
 
         // Imported class members can add closure adapters after dependency
         // selection, even when the source mentions no function-valued types.
@@ -1521,8 +1526,8 @@ impl CodegenAnalysis {
                     }) = source
                     {
                         self.visit_type(source_ty)?;
-                        // A spread read by name looks its field up by name and tests
-                        // the value against the field's type, which reads names too.
+                        // A spread read by name looks its field up by name and
+                        // also needs member names from the source shape.
                         self.extra_field_names.push(field_name.clone());
                         self.note_shape_member_names(source_ty);
                         source = fallback.as_deref();

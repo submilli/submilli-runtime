@@ -2235,6 +2235,35 @@ fn codegen_inner(
             .checked_add(1)
             .ok_or_else(|| crate::codegen::internal_failure("Wasm index count overflow"))?;
     }
+    let local_inherited_statics = local_inherited_mutable_statics(ta);
+    let mut exported_inherited_statics: Vec<(MangledName, u32, u32)> = Vec::new();
+    let mut inherited_parent_globals: BTreeSet<MangledName> = BTreeSet::new();
+    for item in &local_inherited_statics {
+        let own_idx = next_global_idx;
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        crate::codegen::next_index(&mut next_global_idx)?;
+        globals_count = globals_count
+            .checked_add(1)
+            .ok_or_else(|| crate::codegen::internal_failure("Wasm index count overflow"))?;
+        symbols.record_inherited_static(
+            item.sub_global.clone(),
+            own_idx,
+            item.parent_global.clone(),
+        );
+        if item.public
+            && let Some(val_idx) = symbols.global_idx(&item.sub_global)
+        {
+            exported_inherited_statics.push((item.sub_global.clone(), val_idx, own_idx));
+            inherited_parent_globals.insert(item.parent_global.clone());
+        }
+    }
     let init_flags_count =
         init_guard::allocate_flags(ta, &mut globals, &mut symbols, &mut next_global_idx)?;
     globals_count = globals_count
@@ -2450,6 +2479,34 @@ fn codegen_inner(
         class_plan.exported_vtable_globals(&symbols, |m| exported_class_mangles.contains(m))?
     {
         exports.export(name.as_str(), WasmExportKind::Global, global_idx);
+    }
+    let mut exported_global_names: BTreeSet<MangledName> = ta
+        .exports
+        .iter()
+        .chain(&ta.test_exports)
+        .filter(|entry| entry.kind == crate::ExportKind::Global)
+        .map(|entry| entry.public_name.clone())
+        .collect();
+    for (sub_global, val_idx, own_idx) in &exported_inherited_statics {
+        exports.export(sub_global.as_str(), WasmExportKind::Global, *val_idx);
+        exported_global_names.insert(sub_global.clone());
+        let own_flag_name = inherited_static_own_flag(sub_global);
+        exports.export(own_flag_name.as_str(), WasmExportKind::Global, *own_idx);
+        exported_global_names.insert(own_flag_name);
+    }
+    // Hidden local ancestors whose own mutable static field backs an exported
+    // subclass's inherited slot also need their Wasm global exported so
+    // cross-package consumers can link the delegation chain.
+    let local_global_names: BTreeSet<&MangledName> =
+        ta.globals.iter().map(|g| &g.mangled_name).collect();
+    for parent_global in &inherited_parent_globals {
+        if local_global_names.contains(parent_global)
+            && !exported_global_names.contains(parent_global)
+            && let Some(val_idx) = symbols.global_idx(parent_global)
+        {
+            exports.export(parent_global.as_str(), WasmExportKind::Global, val_idx);
+            exported_global_names.insert(parent_global.clone());
+        }
     }
     for (public_name, function) in &exported_closure_caches {
         let global_idx = symbols
@@ -2937,6 +2994,139 @@ fn global_val_type(
         }),
         other => other,
     })
+}
+
+pub(crate) fn inherited_static_own_flag(static_global: &MangledName) -> MangledName {
+    crate::mangle::extend(static_global, "own")
+}
+
+/// If `mangled` is a static member global of `class` (`Class#static#<field>`),
+/// return the unescaped source field name.
+pub(crate) fn class_static_field_name(
+    class: &MangledName,
+    mangled: &MangledName,
+) -> Option<String> {
+    let rest = mangled
+        .as_str()
+        .strip_prefix(class.as_str())?
+        .strip_prefix("#static#")?;
+    if rest.contains(crate::mangle::SEP) {
+        return None;
+    }
+    Some(crate::mangle::unescape_segment(rest).into_owned())
+}
+
+pub(crate) struct LocalInheritedStatic {
+    pub class: MangledName,
+    pub sub_global: MangledName,
+    pub parent_global: MangledName,
+    pub public: bool,
+}
+
+/// Inherited mutable static field slots declared on local subclasses in `ta`,
+/// ordered parents-before-children so chains can be linked in a single pass.
+/// Each slot delegates reads to its immediate parent's static global until
+/// written through the subclass.
+pub(crate) fn local_inherited_mutable_statics(ta: &TypedAst) -> Vec<LocalInheritedStatic> {
+    let local_classes: BTreeMap<&MangledName, &crate::TypedClassDecl> = ta
+        .types
+        .iter()
+        .filter_map(|decl| match decl {
+            crate::TypedTypeDecl::Class(class) => Some((&class.mangled_name, class)),
+            _ => None,
+        })
+        .collect();
+    // Order local classes parents-before-children iteratively (cycle-safe) so
+    // consumers like `authority.rs` can resolve `Base -> Mid -> Sub` in one pass.
+    let mut ordered: Vec<&crate::TypedClassDecl> = Vec::with_capacity(local_classes.len());
+    let mut placed: BTreeSet<&MangledName> = BTreeSet::new();
+    for &start in local_classes.keys() {
+        let mut chain: Vec<&crate::TypedClassDecl> = Vec::new();
+        let mut next = Some(start);
+        while let Some(mangled) = next {
+            if placed.contains(mangled) {
+                break;
+            }
+            let Some(&decl) = local_classes.get(mangled) else {
+                break;
+            };
+            if chain.iter().any(|c| c.mangled_name == *mangled) {
+                break;
+            }
+            chain.push(decl);
+            next = decl.parent();
+        }
+        for decl in chain.into_iter().rev() {
+            if placed.insert(&decl.mangled_name) {
+                ordered.push(decl);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for class in ordered {
+        let Some(parent) = class.parent() else {
+            continue;
+        };
+        for global in &ta.globals {
+            let Some(field_name) =
+                class_static_field_name(&class.mangled_name, &global.mangled_name)
+            else {
+                continue;
+            };
+            if class.static_fields.contains_key(&field_name) {
+                continue;
+            }
+            // Private statics from dependency packages are never added to
+            // `ta.globals`; a private static can only originate in a local
+            // ancestor.
+            let mut public = true;
+            let mut cursor = parent;
+            let mut visited: BTreeSet<&MangledName> = BTreeSet::from([&class.mangled_name]);
+            while visited.insert(cursor) {
+                let Some(ancestor) = local_classes.get(cursor) else {
+                    break;
+                };
+                if let Some(field) = ancestor.static_fields.get(&field_name) {
+                    public = field.visibility != crate::Visibility::Private;
+                    break;
+                }
+                match ancestor.parent() {
+                    Some(next) => cursor = next,
+                    None => break,
+                }
+            }
+            out.push(LocalInheritedStatic {
+                class: class.mangled_name.clone(),
+                sub_global: global.mangled_name.clone(),
+                parent_global: crate::mangle::static_member(parent, &field_name),
+                public,
+            });
+        }
+    }
+    out
+}
+
+/// Substitute `params[i] -> args[i]` in `ty` under the compiler's type size
+/// limits, returning a typed `CompilerFailure::Limit` on blowup.
+pub(crate) fn substitute_type_params(
+    ty: &Type,
+    params: &[String],
+    args: &[Type],
+) -> Result<Type, CompilerFailure> {
+    if params.is_empty() || args.is_empty() {
+        return Ok(ty.clone());
+    }
+    let bindings: BTreeMap<String, Type> = params
+        .iter()
+        .zip(args.iter())
+        .map(|(param, arg)| (param.clone(), arg.clone()))
+        .collect();
+    crate::typechecker::infer::generic::substitute_typevars(
+        ty,
+        &bindings,
+        &crate::type_size::TypeLimits::default(),
+    )
+    .map_err(|err| err.into_failure(crate::compiler_error::CompilerStage::Codegen, None))
 }
 
 /// Zero/null const-expr placeholder — value is overwritten by _start before any user code runs.

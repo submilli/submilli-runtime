@@ -440,6 +440,10 @@ fn emit_assign_global(
         init_guard::emit_check(emitter, ctx, mangled);
     }
     emitter.instruction(Instruction::GlobalSet(idx));
+    if let Some((own_flag, _)) = ctx.symbols.inherited_static(mangled) {
+        emitter.instruction(Instruction::I32Const(1));
+        emitter.instruction(Instruction::GlobalSet(own_flag));
+    }
     if declares {
         init_guard::emit_mark_initialized(emitter, ctx, mangled);
     }

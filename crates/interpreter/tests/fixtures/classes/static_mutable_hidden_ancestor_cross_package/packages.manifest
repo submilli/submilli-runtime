@@ -1,0 +1,8 @@
+# Cross-package inherited mutable statics when the consumer imports only a
+# subclass (not its exported base), across a 3-package inheritance chain, or
+# when an intermediate ancestor not imported by the consumer shadows the base's
+# static field.
+# name           dir     deps                       root
+@test/hidden     hidden  -
+@test/a_barrel   barrel  @test/hidden
+main             app     @test/a_barrel,@test/hidden root

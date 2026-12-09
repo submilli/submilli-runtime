@@ -13,7 +13,6 @@ use crate::codegen::bounds::receiver_name;
 use crate::codegen::bounds::{
     emit_checked_index, emit_checked_index_with_length, stash_array_length, stash_index_operand,
 };
-use crate::codegen::cast_check::emit_structural_test;
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::function_emitter::cast;
 use crate::codegen::symbol_table::{MethodSlotAbi, may_hold_null};
@@ -21,7 +20,6 @@ use crate::runtime::prelude::index::IndexAccess;
 use crate::typechecker::infer::narrowing::{
     BindingId, ReferencePath, cast_info_for, falsy_part, truthy_part,
 };
-use crate::typed_ast::field_runtime_type_is_testable;
 use crate::{
     BinOp, ExprId, Ident, Intrinsic, Type, TypedExprKind, TypedObjectFieldSource,
     TypedObjectMember, UnOp,
@@ -891,19 +889,93 @@ fn emit_global_ref(
         }
         return Ok(());
     }
-    crate::codegen::init_guard::emit_check(emitter, ctx, mangled);
-    let idx = ctx.symbols.global_idx(mangled).ok_or_else(|| {
-        crate::codegen::internal_failure("top-level let/const recorded during codegen")
-    })?;
+    let read_ty = emit_global_value_read(emitter, ctx, mangled)?;
+    cast::emit_coerce_to_slot(emitter, ctx, &read_ty, result_ty)?;
+
+    Ok(())
+}
+
+/// Read a global's live value onto the stack, returning its stored type.
+/// For an inherited mutable static slot (`Sub#static#x`), walks the subclass
+/// chain iteratively and emits a flat block that reads the nearest written
+/// subclass slot (`own_flag != 0`) or falls through to the defining ancestor.
+fn emit_global_value_read(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    mangled: &crate::MangledName,
+) -> Result<Type, crate::compiler_error::CompilerFailure> {
+    struct InheritedLevel {
+        mangled: crate::MangledName,
+        own_flag: u32,
+        idx: u32,
+        ty: Type,
+        val_ty: ValType,
+    }
+
+    let mut inherited: Vec<InheritedLevel> = Vec::new();
+    let mut visited = std::collections::BTreeSet::new();
+    let mut current = mangled.clone();
+    let (base_mangled, base_idx, base_ty, base_val_ty) = loop {
+        if !visited.insert(current.clone()) {
+            return Err(crate::codegen::internal_failure(
+                "inherited static chain is cyclic",
+            ));
+        }
+        let idx = ctx.symbols.global_idx(&current).ok_or_else(|| {
+            crate::codegen::internal_failure("top-level let/const recorded during codegen")
+        })?;
+        let ty = ctx
+            .symbols
+            .global_type(&current)
+            .cloned()
+            .ok_or_else(|| crate::codegen::internal_failure("typed global type recorded"))?;
+        let val_ty = ctx.symbols.value_type(&ty)?;
+        let Some((own_flag, parent_mangled)) = ctx.symbols.inherited_static(&current) else {
+            break (current, idx, ty, val_ty);
+        };
+        let parent_mangled = parent_mangled.clone();
+        inherited.push(InheritedLevel {
+            mangled: current,
+            own_flag,
+            idx,
+            ty,
+            val_ty,
+        });
+        current = parent_mangled;
+    };
+
+    let Some(top) = inherited.first() else {
+        crate::codegen::init_guard::emit_check(emitter, ctx, &base_mangled);
+        emit_global_slot_get(emitter, base_idx, base_val_ty);
+        return Ok(base_ty);
+    };
+    let top_ty = top.ty.clone();
+    let top_val_ty = top.val_ty;
+    emitter.emit_block(BlockType::Result(top_val_ty));
+    for level in &inherited {
+        crate::codegen::init_guard::emit_check(emitter, ctx, &level.mangled);
+        emitter.instruction(Instruction::GlobalGet(level.own_flag));
+        emitter.emit_if(BlockType::Empty);
+        emit_global_slot_get(emitter, level.idx, level.val_ty);
+        cast::emit_coerce_to_slot(emitter, ctx, &level.ty, &top_ty)?;
+        emitter.instruction(Instruction::Br(1));
+        emitter.emit_end();
+    }
+    crate::codegen::init_guard::emit_check(emitter, ctx, &base_mangled);
+    emit_global_slot_get(emitter, base_idx, base_val_ty);
+    cast::emit_coerce_to_slot(emitter, ctx, &base_ty, &top_ty)?;
+    emitter.emit_end();
+    Ok(top_ty)
+}
+
+fn emit_global_slot_get(emitter: &mut FunctionEmitter, idx: u32, val_ty: ValType) {
     emitter.instruction(Instruction::GlobalGet(idx));
     if let ValType::Ref(RefType {
         nullable: false, ..
-    }) = ctx.symbols.value_type(result_ty)?
+    }) = val_ty
     {
         emitter.instruction(Instruction::RefAsNonNull);
     }
-
-    Ok(())
 }
 
 fn emit_static_value(
@@ -2028,7 +2100,7 @@ fn emit_field_access(
         return emit_dynamic_property_read(emitter, ctx, &name.name, result_ty);
     }
     // Class instance: nominal receiver, array-backed object payload.
-    if let Type::ClassRef { mangled, .. } = receiver_ty.lowered() {
+    if let Type::ClassRef { mangled, args, .. } = receiver_ty.lowered() {
         let field_ty = ctx
             .ta
             .try_expr(id)
@@ -2060,7 +2132,13 @@ fn emit_field_access(
         emitter.instruction(Instruction::I32Const(slot as i32));
         emitter.instruction(Instruction::ArrayGet(intrinsics.object_fields));
         emit_nominal_property_slot_cast_as(
-            emitter, ctx, object, mangled, &name.name, &field_ty, check_ty,
+            emitter,
+            ctx,
+            object,
+            NominalClass { mangled, args },
+            &name.name,
+            &field_ty,
+            check_ty,
         )?;
         return Ok(());
     }
@@ -2435,17 +2513,11 @@ fn emit_local_narrow_ref(
             return Ok(());
         }
         if let BindingId::Global(mangled) = &path.root {
-            let idx = ctx.symbols.global_idx(mangled).ok_or_else(|| {
-                crate::codegen::internal_failure("Inferer guarantees the binding exists")
-            })?;
-            emitter.instruction(Instruction::GlobalGet(idx));
-            let source_ty = ctx.symbols.global_type(mangled).ok_or_else(|| {
-                crate::codegen::internal_failure("language globals retain their declared type")
-            })?;
+            let source_ty = emit_global_value_read(emitter, ctx, mangled)?;
             crate::codegen::cast_check::emit_checked_cast_on_stack(
                 emitter,
                 ctx,
-                source_ty,
+                &source_ty,
                 narrowed_ty,
             )?;
             return Ok(());
@@ -2798,15 +2870,8 @@ fn emit_postfix_unary(
                 crate::codegen::internal_failure("Inferer guarantees the binding exists")
             })?;
             let old = emitter.add_anonymous_local(ctx.symbols.value_type(result_ty)?)?;
-            crate::codegen::init_guard::emit_check(emitter, ctx, mangled);
-            emitter.instruction(Instruction::GlobalGet(idx));
-            // Reference globals start as null before module initialization.
-            if let ValType::Ref(RefType {
-                nullable: false, ..
-            }) = ctx.symbols.value_type(target_ty)?
-            {
-                emitter.instruction(Instruction::RefAsNonNull);
-            }
+            let read_ty = emit_global_value_read(emitter, ctx, mangled)?;
+            cast::emit_coerce_to_slot(emitter, ctx, &read_ty, target_ty)?;
             let cast_info = cast_info_for(target_ty.clone(), result_ty.clone());
             cast::emit_narrowing_cast(emitter, ctx, &cast_info)?;
             emit_postfix_numeric(emitter, ctx, result_ty);
@@ -2815,6 +2880,10 @@ fn emit_postfix_unary(
             emit_postfix_delta(emitter, ctx, op, result_ty);
             cast::emit_coerce_to_slot(emitter, ctx, result_ty, target_ty)?;
             emitter.instruction(Instruction::GlobalSet(idx));
+            if let Some((own_flag, _)) = ctx.symbols.inherited_static(mangled) {
+                emitter.instruction(Instruction::I32Const(1));
+                emitter.instruction(Instruction::GlobalSet(own_flag));
+            }
             emitter.instruction(Instruction::LocalGet(old));
         }
         crate::PostfixTarget::Field {
@@ -2832,11 +2901,18 @@ fn emit_postfix_unary(
                 .source_type(*receiver)
                 .map_err(crate::codegen::arena_failure)?
                 .clone();
-            if let Type::ClassRef { mangled, .. } = receiver_ty.lowered()
+            if let Type::ClassRef { mangled, args, .. } = receiver_ty.lowered()
                 && direct_class_field_slot(ctx, mangled, &name.name).is_some()
             {
                 emit_class_field_postfix(
-                    emitter, ctx, *receiver, mangled, &name.name, op, target_ty, check_ty,
+                    emitter,
+                    ctx,
+                    *receiver,
+                    NominalClass { mangled, args },
+                    &name.name,
+                    op,
+                    target_ty,
+                    check_ty,
                 )?;
                 return Ok(());
             }
@@ -3282,7 +3358,7 @@ fn emit_class_field_postfix(
     emitter: &mut FunctionEmitter<'_>,
     ctx: &CodegenCtx<'_>,
     receiver: ExprId,
-    mangled: &crate::MangledName,
+    class: NominalClass<'_>,
     field: &str,
     op: crate::PostfixOp,
     target_ty: &Type,
@@ -3292,14 +3368,17 @@ fn emit_class_field_postfix(
         .symbols
         .intrinsic_type_indices()
         .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
-    let struct_idx = ctx.symbols.class_struct_type_idx(mangled).ok_or_else(|| {
-        crate::codegen::internal_failure("class struct type recorded in classes::emit")
-    })?;
+    let struct_idx = ctx
+        .symbols
+        .class_struct_type_idx(class.mangled)
+        .ok_or_else(|| {
+            crate::codegen::internal_failure("class struct type recorded in classes::emit")
+        })?;
     // A property with no slot is an accessor, which has no payload to
     // read-modify-write; `class_postfix_target` rejects those before codegen.
     let slot = ctx
         .symbols
-        .class_field_slot(mangled, field)
+        .class_field_slot(class.mangled, field)
         .ok_or_else(|| {
             crate::codegen::internal_failure(
                 "data-field slot recorded in classes::emit — accessors are rejected in infer",
@@ -3327,7 +3406,7 @@ fn emit_class_field_postfix(
     emitter.instruction(Instruction::LocalGet(fields_local));
     emitter.instruction(Instruction::I32Const(slot as i32));
     emitter.instruction(Instruction::ArrayGet(intrinsics.object_fields));
-    emit_nominal_property_slot_cast_as(emitter, ctx, object, mangled, field, target_ty, check_ty)?;
+    emit_nominal_property_slot_cast_as(emitter, ctx, object, class, field, target_ty, check_ty)?;
     emit_postfix_numeric(emitter, ctx, target_ty);
     emitter.instruction(Instruction::LocalSet(old));
     emitter.instruction(Instruction::LocalGet(fields_local));
@@ -3906,34 +3985,25 @@ fn emit_object_spread(
     for (index, source) in sources.iter().enumerate() {
         let final_shape = (index + 1 == sources.len()).then_some(shape);
         // A source `runtime_values` widened may no longer hold what its
-        // narrowed type said; `emit_receiver` checks it against that type,
-        // which the stash and the mask then read in place of `unknown`.
+        // narrowed type said; `emit_receiver` checks it against that type.
         emit_receiver(emitter, ctx, source.expr_id())?;
         let narrowed_ty = ctx
             .ta
             .source_type(source.expr_id())
             .map_err(crate::codegen::arena_failure)?;
-        // A source that may hold something other than an object shape branches
-        // on its backing: nullish and non-string primitive values copy nothing,
-        // while an array or string held in an opaque type copies its indices. Either way the
-        // merge still applies the final shape.
-        let non_shape_source = if may_hold_non_shape(narrowed_ty) {
-            Some(emit_object_source_test(
-                emitter,
-                ctx,
-                narrowed_ty,
-                intrinsics.object,
-                intrinsics.object_shape,
-            )?)
-        } else {
-            None
-        };
-        let source_local =
-            stash_receiver_as_object_shape(emitter, narrowed_ty, intrinsics.object_shape)?;
-        emitter.instruction(Instruction::LocalGet(source_local));
+        // `#spread` accepts any boxed `$Object` (or null): object shapes copy
+        // their own enumerable properties, strings and arrays copy their
+        // indices, and nullish or primitive values copy nothing while still
+        // applying the final shape.
+        cast::emit_box(emitter, ctx, narrowed_ty)?;
         emit_spread_shape_argument(emitter, ctx, final_shape, &null_object);
-        if matches!(source, TypedObjectMember::Spread { by_name: true, .. }) {
-            emit_spread_mask(emitter, ctx, source_local, source.expr_id(), shape)?;
+        if let Some(omitted) = ctx
+            .ta
+            .spread_omitted_fields
+            .get(&source.expr_id())
+            .filter(|omitted| !omitted.is_empty())
+        {
+            emit_spread_mask(emitter, ctx, omitted, shape)?;
         } else {
             emitter.instruction(null_object.clone());
         }
@@ -3943,26 +4013,6 @@ fn emit_object_spread(
         emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
             intrinsics.object_shape,
         )));
-        if let Some(NonShapeSource {
-            accumulator,
-            source,
-        }) = non_shape_source
-        {
-            emitter.emit_else();
-            emitter.instruction(Instruction::LocalGet(accumulator));
-            // Strings and arrays copy their indices; other built-ins copy any
-            // enumerable fields they expose. Nullish values copy nothing.
-            emitter.instruction(Instruction::LocalGet(source));
-            emit_spread_shape_argument(emitter, ctx, final_shape, &null_object);
-            emitter.instruction(null_object.clone());
-            emitter.instruction(Instruction::Call(merge));
-            // The spread helper always constructs an object shape, even though its
-            // public structural result now occupies a universal object slot.
-            emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
-                intrinsics.object_shape,
-            )));
-            emitter.emit_end();
-        }
     }
     Ok(())
 }
@@ -3981,107 +4031,16 @@ fn emit_spread_shape_argument(
     }
 }
 
-/// Whether a spread source of type `ty` may hold a value without an object
-/// shape: nullish or primitive values, or a built-in behind an interface.
-fn may_hold_non_shape(ty: &Type) -> bool {
-    match ty.lowered() {
-        Type::Union(members) => members.iter().any(may_hold_non_shape),
-        Type::Object { .. }
-        | Type::Null
-        | Type::Undefined
-        | Type::Boolean
-        | Type::BooleanLiteral(_)
-        | Type::Number
-        | Type::NumberLiteral(_)
-        | Type::String
-        | Type::StringLiteral(_)
-        | Type::InterfaceRef { .. }
-        // `{}`, which holds primitives too.
-        | Type::Unknown
-        | Type::TypeVar(_)
-        | Type::GenericParam { .. }
-        | Type::KeyOf(_)
-        | Type::IndexedAccess { .. }
-        | Type::Mapped { .. }
-        | Type::Conditional { .. }
-        | Type::Intersection(_)
-        | Type::AliasRef { .. }
-        | Type::Function { .. }
-        | Type::Array(_)
-        | Type::Tuple(_)
-        | Type::Uint8Array
-        | Type::BigInt
-        | Type::BigIntLiteral(_) => true,
-        _ => false,
-    }
-}
-
-/// The locals the `else` arm of [`emit_object_source_test`] reads.
-struct NonShapeSource {
-    accumulator: u32,
-    /// Boxed source, preserving indexed fields of strings and arrays as well
-    /// as fields exposed by other built-in backings.
-    source: u32,
-}
-
-/// With the accumulator and then the source on the stack, opens an `if` on
-/// whether the source has an object shape, whose result is the merged object. Inside
-/// it, the accumulator and the source, as an `$ObjectShape`, are on the stack.
-/// Returns the locals the `else` arm reads.
-fn emit_object_source_test(
-    emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-    source_ty: &Type,
-    object: u32,
-    object_shape: u32,
-) -> Result<NonShapeSource, crate::compiler_error::CompilerFailure> {
-    cast::emit_box(emitter, ctx, source_ty)?;
-    let source = emitter.add_anonymous_local(object_ref(object))?;
-    emitter.instruction(Instruction::LocalSet(source));
-    let accumulator = emitter.add_anonymous_local(object_ref(object))?;
-    emitter.instruction(Instruction::LocalSet(accumulator));
-    emitter.instruction(Instruction::LocalGet(source));
-    emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(
-        object_shape,
-    )));
-    emitter.emit_if(BlockType::Result(ValType::Ref(RefType {
-        nullable: false,
-        heap_type: HeapType::Concrete(object_shape),
-    })));
-    emitter.instruction(Instruction::LocalGet(accumulator));
-    emitter.instruction(Instruction::LocalGet(source));
-    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(
-        object_shape,
-    )));
-    Ok(NonShapeSource {
-        accumulator,
-        source,
-    })
-}
-
-/// Union sources may carry a known field with an incompatible hidden value.
-/// Preserve the checked-field contract for those names without discarding
-/// runtime fields outside the source's static view.
+/// Build the spread-omission mask for an object rest (`const { a, ...rest } = o`).
+/// Spread copies every other own enumerable property of the runtime value,
+/// matching JavaScript, rather than dropping fields whose value disagrees with a
+/// static union view.
 fn emit_spread_mask(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    source: u32,
-    source_expr: crate::ExprId,
+    omitted: &std::collections::BTreeSet<String>,
     shape: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let checked = ctx
-        .ta
-        .spread_mask_fields
-        .get(&source_expr)
-        .ok_or_else(|| crate::codegen::internal_failure("by-name spread fields recorded"))?;
-    // A name an object rest leaves out is masked whatever its value; any other
-    // is masked when its value isn't of the field's type.
-    let omitted = ctx.ta.spread_omitted_fields.get(&source_expr);
-    let fields: Vec<(&String, Option<&Type>)> = checked
-        .iter()
-        .map(|(name, ty)| (name, Some(ty)))
-        .chain(omitted.into_iter().flatten().map(|name| (name, None)))
-        .collect();
     let intrinsics = ctx
         .symbols
         .intrinsic_type_indices()
@@ -4091,7 +4050,7 @@ fn emit_spread_mask(
         .vtable_global_idx(shape)
         .ok_or_else(|| crate::codegen::internal_failure("spread shape vtable collected"))?;
     emitter.instruction(Instruction::GlobalGet(vtable));
-    for (name, _) in &fields {
+    for name in omitted {
         let global = ctx
             .symbols
             .field_name_string_global_idx(name)
@@ -4100,39 +4059,18 @@ fn emit_spread_mask(
     }
     emitter.instruction(Instruction::ArrayNewFixed {
         array_type_index: intrinsics.field_names,
-        array_size: crate::codegen::wasm_u32(fields.len())?,
+        array_size: crate::codegen::wasm_u32(omitted.len())?,
     });
-    for (name, ty) in fields.iter().copied() {
+    for name in omitted {
         let global = ctx
             .symbols
             .field_name_string_global_idx(name)
             .ok_or_else(|| crate::codegen::internal_failure("spread name collected"))?;
-        let Some(ty) = ty else {
-            emitter.instruction(Instruction::GlobalGet(global));
-            continue;
-        };
-        let index = emitter.add_anonymous_local(ValType::I32)?;
-        let value = emitter.add_anonymous_local(object_ref(intrinsics.object))?;
-        emit_object_field_index_by_name(emitter, ctx, source, global);
-        emitter.instruction(Instruction::LocalTee(index));
-        emitter.instruction(Instruction::I32Const(0));
-        emitter.instruction(Instruction::I32GeS);
-        emitter.emit_if(BlockType::Result(ValType::I32));
-        emit_field_slot_get(emitter, intrinsics, source, index);
-        emitter.instruction(Instruction::LocalSet(value));
-        emit_field_holds_value_of(emitter, ctx, source, index, value, ty)?;
-        emitter.emit_else();
-        emitter.instruction(Instruction::I32Const(0));
-        emitter.emit_end();
-        emitter.emit_if(BlockType::Result(object_ref(intrinsics.object)));
-        emitter.instruction(Instruction::RefNull(HeapType::Concrete(intrinsics.object)));
-        emitter.emit_else();
         emitter.instruction(Instruction::GlobalGet(global));
-        emitter.emit_end();
     }
     emitter.instruction(Instruction::ArrayNewFixed {
         array_type_index: intrinsics.object_fields,
-        array_size: crate::codegen::wasm_u32(fields.len())?,
+        array_size: crate::codegen::wasm_u32(omitted.len())?,
     });
     emitter.instruction(Instruction::RefNull(HeapType::ANY));
     emitter.instruction(Instruction::StructNew(intrinsics.object_shape));
@@ -4267,7 +4205,7 @@ fn emit_chain_access(
             // Class receiver: direct concrete slots bypass the name scan;
             // accessors, methods, `over_prototype` fields, and unimplemented
             // abstract properties dispatch via `emit_class_property_read`.
-            if let Type::ClassRef { mangled, .. } = receiver_ty.lowered() {
+            if let Type::ClassRef { mangled, args, .. } = receiver_ty.lowered() {
                 let Some(slot) = direct_class_field_slot(ctx, mangled, &name.name) else {
                     emit_class_property_read(
                         emitter,
@@ -4294,7 +4232,13 @@ fn emit_chain_access(
                 emitter.instruction(Instruction::I32Const(slot as i32));
                 emitter.instruction(Instruction::ArrayGet(intrinsics.object_fields));
                 emit_nominal_property_slot_cast_as(
-                    emitter, ctx, object, mangled, &name.name, result_ty, check_ty,
+                    emitter,
+                    ctx,
+                    object,
+                    NominalClass { mangled, args },
+                    &name.name,
+                    result_ty,
+                    check_ty,
                 )?;
                 return Ok(());
             }
@@ -5607,6 +5551,12 @@ fn interface_property_may_be_absent_on_closure(
         })
 }
 
+#[derive(Clone, Copy)]
+struct NominalClass<'a> {
+    mangled: &'a crate::MangledName,
+    args: &'a [Type],
+}
+
 /// Read property `prop_name` from an `$ObjectShape`-typed receiver, accessor-aware:
 /// a data field reads its payload slot; an accessor property invokes its
 /// `get <prop>` method closure; a property with neither slot is absent and reads
@@ -5622,7 +5572,7 @@ fn emit_object_property_read_as(
     prop_name: &str,
     field_ty: &Type,
     check_ty: &Type,
-    nominal_class: Option<&crate::MangledName>,
+    nominal_class: Option<NominalClass<'_>>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let getter = crate::codegen::classes::accessor_getter_name(prop_name);
     let name_global = ctx
@@ -5735,7 +5685,7 @@ fn emit_absent_property_read(
     prop_name: &str,
     field_ty: &Type,
     check_ty: &Type,
-    nominal_class: Option<&crate::MangledName>,
+    nominal_class: Option<NominalClass<'_>>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     emit_undefined(emitter, ctx)?;
     if let Some(class) = nominal_class {
@@ -5765,7 +5715,7 @@ fn emit_property_slot_cast_as(
     prop_name: &str,
     field_ty: &Type,
     check_ty: &Type,
-    nominal_class: Option<&crate::MangledName>,
+    nominal_class: Option<NominalClass<'_>>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     match nominal_class {
         Some(class) => emit_nominal_property_slot_cast_as(
@@ -5790,31 +5740,66 @@ fn emit_property_slot_cast_as(
 
 /// Cast a raw class field payload value (already on the stack) for a nominal
 /// receiver: fields carrying a [`crate::FieldNarrowingCheck`] run their
-/// instance guard and narrowing check; unnarrowed fields validate non-widened
+/// instance guard and narrowing check against the class's declared (substituted)
+/// field type rather than a tighter flow-narrowed expression type (provided the
+/// result slot is widened to `unknown`); unnarrowed fields validate non-widened
 /// carrier slots via `emit_operation_cast_on_stack`.
 fn emit_nominal_property_slot_cast_as(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     object_local: u32,
-    class: &crate::MangledName,
+    class: NominalClass<'_>,
     prop_name: &str,
     field_ty: &Type,
     check_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    match ctx.symbols.class_field_narrowing_check(class, prop_name) {
+    match ctx
+        .symbols
+        .class_field_narrowing_check(class.mangled, prop_name)
+    {
         Some(check) => {
-            crate::codegen::field_guards::check(emitter, ctx, object_local, class, prop_name)?;
+            crate::codegen::field_guards::check(
+                emitter,
+                ctx,
+                object_local,
+                class.mangled,
+                prop_name,
+            )?;
+            let guard_ty = if matches!(field_ty.lowered(), Type::Unknown) {
+                ctx.symbols
+                    .class_field_declared_type(class.mangled, class.args, prop_name)?
+                    .filter(|ty| declared_type_is_testable_for_check(ctx, check, ty))
+                    .unwrap_or_else(|| check_ty.clone())
+            } else {
+                check_ty.clone()
+            };
             crate::codegen::cast_check::emit_narrowed_field_read_as(
-                emitter, ctx, check, field_ty, check_ty,
+                emitter, ctx, check, field_ty, &guard_ty,
             )
         }
         None => emit_unknown_slot_carrier_cast(emitter, ctx, field_ty),
     }
 }
 
-fn nominal_class(ty: &Type) -> Option<&crate::MangledName> {
+/// Whether `declared_ty` has a complete runtime test for `check`: for a
+/// `FieldNarrowingTest::Substituted` check, a missing `runtime_type_tests`
+/// entry would fall back to a bare representation test (which rejects
+/// unboxed primitives and skips structural member checks on objects).
+fn declared_type_is_testable_for_check(
+    ctx: &CodegenCtx,
+    check: &crate::FieldNarrowingCheck,
+    declared_ty: &Type,
+) -> bool {
+    !matches!(check.test, crate::FieldNarrowingTest::Substituted)
+        || ctx.ta.runtime_type_tests.contains_key(declared_ty.peel())
+}
+
+fn nominal_class(ty: &Type) -> Option<NominalClass<'_>> {
     match ty.lowered() {
-        Type::ClassRef { mangled, .. } => Some(mangled),
+        Type::ClassRef { mangled, args, .. } => Some(NominalClass {
+            mangled,
+            args: args.as_slice(),
+        }),
         _ => None,
     }
 }
@@ -5827,18 +5812,25 @@ fn emit_dynamic_narrowed_property_read(
     field_ty: &Type,
     check_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let checks: Vec<_> = ctx
-        .symbols
-        .class_field_narrowing_checks(prop_name)
-        .filter_map(|(class, check)| {
-            ctx.symbols
-                .class_vtable_global_idx(class)
-                .map(|vtable| (vtable, check))
-        })
-        .collect();
+    let mut checks = Vec::new();
+    for (class, check) in ctx.symbols.class_field_narrowing_checks(prop_name) {
+        let Some(vtable) = ctx.symbols.class_vtable_global_idx(class) else {
+            continue;
+        };
+        let depth = ctx
+            .symbols
+            .recorded_class_guard_layout(class)?
+            .inheritance_depth;
+        checks.push((class, depth, vtable, check));
+    }
     if checks.is_empty() {
         return emit_unknown_slot_carrier_cast(emitter, ctx, field_ty);
     }
+    // Dispatch most-derived classes before their ancestors so a subclass's
+    // narrower guard is never intercepted by a wider superclass `instanceof`.
+    checks.sort_by(|(a_class, a_depth, _, _), (b_class, b_depth, _, _)| {
+        b_depth.cmp(a_depth).then_with(|| a_class.cmp(b_class))
+    });
 
     let intrinsics = ctx
         .symbols
@@ -5849,52 +5841,42 @@ fn emit_dynamic_narrowed_property_read(
         heap_type: HeapType::Concrete(intrinsics.object),
     }))?;
     emitter.instruction(Instruction::LocalSet(raw));
-    emit_dynamic_narrowing_check(
-        emitter,
-        ctx,
-        object_local,
-        raw,
-        field_ty,
-        check_ty,
-        &checks,
-        0,
-    )?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_dynamic_narrowing_check(
-    emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-    object_local: u32,
-    raw: u32,
-    field_ty: &Type,
-    check_ty: &Type,
-    checks: &[(u32, &crate::FieldNarrowingCheck)],
-    index: usize,
-) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let Some((vtable, check)) = checks.get(index) else {
+    let result_vt = ctx.symbols.value_type(field_ty)?;
+    emitter.emit_block(BlockType::Result(result_vt));
+    for (class, _, vtable, check) in checks {
+        emitter.instruction(Instruction::LocalGet(object_local));
+        crate::codegen::function_emitter::cast::emit_nominal_instance_test(emitter, ctx, vtable)?;
+        emitter.emit_if(BlockType::Empty);
         emitter.instruction(Instruction::LocalGet(raw));
-        return emit_unknown_slot_carrier_cast(emitter, ctx, field_ty);
-    };
-    emitter.instruction(Instruction::LocalGet(object_local));
-    crate::codegen::function_emitter::cast::emit_nominal_instance_test(emitter, ctx, *vtable)?;
-    emitter.emit_if(BlockType::Result(ctx.symbols.value_type(field_ty)?));
+        let declared = if matches!(field_ty.lowered(), Type::Unknown) {
+            ctx.symbols
+                .class_field_declared_type(class, &[], prop_name)?
+                .filter(|ty| {
+                    crate::type_size::free_type_vars(ty).is_empty()
+                        && declared_type_is_testable_for_check(ctx, check, ty)
+                })
+        } else {
+            None
+        };
+        if let Some(declared_ty) = declared {
+            crate::codegen::cast_check::emit_narrowed_field_read_as_either(
+                emitter,
+                ctx,
+                check,
+                field_ty,
+                &declared_ty,
+                check_ty,
+            )?;
+        } else {
+            crate::codegen::cast_check::emit_narrowed_field_read_as(
+                emitter, ctx, check, field_ty, check_ty,
+            )?;
+        }
+        emitter.instruction(Instruction::Br(1));
+        emitter.emit_end();
+    }
     emitter.instruction(Instruction::LocalGet(raw));
-    crate::codegen::cast_check::emit_narrowed_field_read_as(
-        emitter, ctx, check, field_ty, check_ty,
-    )?;
-    emitter.emit_else();
-    emit_dynamic_narrowing_check(
-        emitter,
-        ctx,
-        object_local,
-        raw,
-        field_ty,
-        check_ty,
-        checks,
-        index + 1,
-    )?;
+    emit_unknown_slot_carrier_cast(emitter, ctx, field_ty)?;
     emitter.emit_end();
     Ok(())
 }
@@ -9274,39 +9256,6 @@ fn evaluate_object_members(
         values.insert(value_id, local);
     }
     Ok(values)
-}
-
-/// Pushes whether the field at `index`, whose slot holds `value`, is present
-/// with a value of `field_ty`, using the same presence flag as `in`.
-fn emit_field_holds_value_of(
-    emitter: &mut FunctionEmitter<'_>,
-    ctx: &CodegenCtx<'_>,
-    object: u32,
-    index: u32,
-    value: u32,
-    field_ty: &Type,
-) -> Result<(), crate::compiler_error::CompilerFailure> {
-    let intrinsics = ctx
-        .symbols
-        .intrinsic_type_indices()
-        .ok_or_else(|| crate::codegen::internal_failure("intrinsics declared by codegen entry"))?;
-    emitter.instruction(Instruction::LocalGet(object));
-    emitter.instruction(Instruction::StructGet {
-        struct_type_index: intrinsics.object_shape,
-        field_index: 1,
-    });
-    emitter.instruction(Instruction::LocalGet(index));
-    emitter.instruction(Instruction::ArrayGet(intrinsics.field_names));
-    crate::codegen::field_names::emit_name_presence(emitter, ctx)?;
-    emitter.instruction(Instruction::LocalGet(value));
-    emit_is_nullish(emitter, ctx)?;
-    emitter.instruction(Instruction::I32Eqz);
-    emitter.instruction(Instruction::I32Or);
-    let _: () = if field_runtime_type_is_testable(field_ty) {
-        emit_structural_test(emitter, ctx, value, field_ty, field_ty)?;
-        emitter.instruction(Instruction::I32And);
-    };
-    Ok(())
 }
 
 fn object_ref(object_type: u32) -> ValType {

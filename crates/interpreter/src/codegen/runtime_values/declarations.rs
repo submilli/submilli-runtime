@@ -87,6 +87,14 @@ pub(crate) fn global_types(ast: &TypedAst) -> BTreeMap<MangledName, Type> {
         .iter()
         .map(|global| (global.mangled_name.clone(), global.ty.clone()))
         .collect();
+    for item in crate::codegen::local_inherited_mutable_statics(ast) {
+        if item.public {
+            globals.insert(
+                crate::codegen::inherited_static_own_flag(&item.sub_global),
+                Type::Boolean,
+            );
+        }
+    }
     for export in &ast.exports {
         if let Some(ty) = globals.get(&export.target).cloned() {
             globals.insert(export.public_name.clone(), ty);
