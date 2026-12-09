@@ -1,8 +1,4 @@
-types: 13 of 21 tsc entries compared, 2 differ
-
-line 11: isS
-  tsc:  (t: T) => t is S
-  ours: (arg0: T) => boolean
+types: 12 of 22 tsc entries compared, 1 differ
 
 line 12: foo
   tsc:  S

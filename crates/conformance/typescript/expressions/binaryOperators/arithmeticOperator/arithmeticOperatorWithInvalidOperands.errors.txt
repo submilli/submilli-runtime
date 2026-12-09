@@ -208,7 +208,7 @@ arithmeticOperatorWithInvalidOperands.ts(403,20): error TS2363: The right-hand s
 arithmeticOperatorWithInvalidOperands.ts(407,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(409,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(410,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
-arithmeticOperatorWithInvalidOperands.ts(422,12): error TS2447: The '&' operator is not allowed for boolean types. Consider using '&&' instead.
+arithmeticOperatorWithInvalidOperands.ts(422,14): error TS2447: The '&' operator is not allowed for boolean types. Consider using '&&' instead.
 arithmeticOperatorWithInvalidOperands.ts(423,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(424,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(424,16): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
@@ -237,7 +237,7 @@ arithmeticOperatorWithInvalidOperands.ts(460,18): error TS2363: The right-hand s
 arithmeticOperatorWithInvalidOperands.ts(464,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(466,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(467,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
-arithmeticOperatorWithInvalidOperands.ts(479,12): error TS2447: The '^' operator is not allowed for boolean types. Consider using '!==' instead.
+arithmeticOperatorWithInvalidOperands.ts(479,14): error TS2447: The '^' operator is not allowed for boolean types. Consider using '!==' instead.
 arithmeticOperatorWithInvalidOperands.ts(480,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(481,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(481,16): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
@@ -266,7 +266,7 @@ arithmeticOperatorWithInvalidOperands.ts(517,18): error TS2363: The right-hand s
 arithmeticOperatorWithInvalidOperands.ts(521,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(523,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(524,12): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
-arithmeticOperatorWithInvalidOperands.ts(536,13): error TS2447: The '|' operator is not allowed for boolean types. Consider using '||' instead.
+arithmeticOperatorWithInvalidOperands.ts(536,15): error TS2447: The '|' operator is not allowed for boolean types. Consider using '||' instead.
 arithmeticOperatorWithInvalidOperands.ts(537,13): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(538,13): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
 arithmeticOperatorWithInvalidOperands.ts(538,17): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.

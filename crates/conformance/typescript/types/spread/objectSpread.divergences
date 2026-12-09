@@ -113,11 +113,11 @@ line 138: { ...w }
   ours: {}
 
 line 139: x14
-  tsc:  (T & { x: number; }) | { x: number; s: string; }
+  tsc:  { s: string; x: number; } | (T & { x: number; })
   ours: { x: number }
 
 line 139: { ...w, ...obj }
-  tsc:  (T & { x: number; }) | { x: number; s: string; }
+  tsc:  { s: string; x: number; } | (T & { x: number; })
   ours: { x: number }
 
 line 140: x15
@@ -137,11 +137,11 @@ line 141: { ...t, ...w }
   ours: {}
 
 line 142: x17
-  tsc:  (T & { x: number; }) | (T & { x: number; s: string; })
+  tsc:  (T & { x: number; }) | (T & { s: string; x: number; })
   ours: { x: number }
 
 line 142: { ...t, ...w, ...obj }
-  tsc:  (T & { x: number; }) | (T & { x: number; s: string; })
+  tsc:  (T & { x: number; }) | (T & { s: string; x: number; })
   ours: { x: number }
 
 line 143: x18

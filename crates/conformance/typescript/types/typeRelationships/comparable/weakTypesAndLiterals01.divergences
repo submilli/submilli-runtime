@@ -1,13 +1,13 @@
-types: 29 of 43 tsc entries compared, 3 differ
+types: 29 of 42 tsc entries compared, 3 differ
 
 line 18: f
-  tsc:  (arg: LiteralsOrWeakTypes) => WeakTypes | "A" | "B"
+  tsc:  (arg: LiteralsOrWeakTypes) => "A" | "B" | WeakTypes
   ours: (arg0: LiteralsOrWeakTypes) => "A" | "B" | { optional?: true } | { otherOptionalProp?: number; toUpperCase?: () => string } | { toLowerCase?: () => string }
 
 line 18: (arg: LiteralsOrWeakTypes) => { if (arg === "A") { return arg; } else { return arg; } }
-  tsc:  (arg: LiteralsOrWeakTypes) => WeakTypes | "A" | "B"
+  tsc:  (arg: LiteralsOrWeakTypes) => "A" | "B" | WeakTypes
   ours: (arg0: LiteralsOrWeakTypes) => "A" | "B" | { optional?: true } | { otherOptionalProp?: number; toUpperCase?: () => string } | { toLowerCase?: () => string }
 
 line 23: arg
-  tsc:  WeakTypes | "B"
+  tsc:  "B" | WeakTypes
   ours: "B" | { optional?: true } | { otherOptionalProp?: number; toUpperCase?: () => string } | { toLowerCase?: () => string }

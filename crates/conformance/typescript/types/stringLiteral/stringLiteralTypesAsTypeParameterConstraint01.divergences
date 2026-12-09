@@ -9,9 +9,9 @@ line 16: gResult
   ours: string
 
 line 19: hResult
-  tsc:  "foo" | "bar"
+  tsc:  "bar" | "foo"
   ours: string
 
 line 20: hResult
-  tsc:  "foo" | "bar"
+  tsc:  "bar" | "foo"
   ours: string

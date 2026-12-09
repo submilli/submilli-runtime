@@ -34,7 +34,7 @@ function getFalsyPrimitive(x: PrimitiveName): number | string | boolean {
     if (x === "number") {
 >x === "number" : boolean
 >               : ^^^^^^^
->x : "number" | "boolean"
+>x : "boolean" | "number"
 >  : ^^^^^^^^^^^^^^^^^^^^
 >"number" : "number"
 >         : ^^^^^^^^

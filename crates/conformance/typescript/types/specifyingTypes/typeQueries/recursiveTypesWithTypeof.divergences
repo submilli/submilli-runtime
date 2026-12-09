@@ -1,12 +1,4 @@
-types: 32 of 108 tsc entries compared, 19 differ
-
-line 7: e
-  tsc:  any
-  ours: <error>
-
-line 7: null as unknown as (typeof d)
-  tsc:  any
-  ours: <error>
+types: 30 of 108 tsc entries compared, 17 differ
 
 line 21: g_2
   tsc:  { x: typeof g; }

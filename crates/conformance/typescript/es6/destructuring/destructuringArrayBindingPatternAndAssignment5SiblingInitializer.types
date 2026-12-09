@@ -130,7 +130,7 @@ function f4(): void {
 >  : ^^^^^^^^^^^^^^^^^^
 >a : number | undefined
 >  : ^^^^^^^^^^^^^^^^^^
->yadda ?? [] : [number, number] | []
+>yadda ?? [] : [] | [number, number]
 >            : ^^^^^^^^^^^^^^^^^^^^^
 >yadda : [number, number] | undefined
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

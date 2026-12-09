@@ -1,5 +1,1 @@
-types: 1 of 7 tsc entries compared, 1 differ
-
-line 2: { 0: "", 1: true }
-  tsc:  { 0: string; 1: boolean; }
-  ours: { "0": string; "1": boolean }
+types: 1 of 7 tsc entries compared, 0 differ

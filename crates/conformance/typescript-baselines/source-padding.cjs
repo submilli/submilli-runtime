@@ -1,4 +1,4 @@
-const ts = require("typescript");
+const ts = require("./ts-api.cjs");
 
 // Pruning preserves offsets with spaces until all compiler passes have finished.
 // Remove that padding for the staged source without changing multiline literals.

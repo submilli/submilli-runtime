@@ -56,6 +56,8 @@ function hasKind(entity: Entity, kind: Kind): entity is Entity {
 >       : ^^^^^^
 >kind : Kind
 >     : ^^^^
+>entity : any
+>       : ^^^
 
     return entity.kind === kind;
 >entity.kind === kind : boolean

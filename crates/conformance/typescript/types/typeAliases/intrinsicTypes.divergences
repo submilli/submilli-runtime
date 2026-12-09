@@ -13,7 +13,7 @@ line 47: x
   ours: Uppercase<U>
 
 line 51: x
-  tsc:  "FOO" | "BAR"
+  tsc:  "BAR" | "FOO"
   ours: Uppercase<T>
 
 errors:

@@ -75,7 +75,7 @@ class Temperature {
 >      : ^^^^^^
 
         return this.celsius > 25 ? "warm" : "cool";
->this.celsius > 25 ? "warm" : "cool" : "warm" | "cool"
+>this.celsius > 25 ? "warm" : "cool" : "cool" | "warm"
 >                                    : ^^^^^^^^^^^^^^^
 >this.celsius > 25 : boolean
 >                  : ^^^^^^^

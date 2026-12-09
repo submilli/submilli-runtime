@@ -9,17 +9,17 @@ line 5: { ...union }
   ours: { a?: number; b?: string }
 
 line 8: o4_2
-  tsc:  { a: boolean; } | { a: boolean; b: string; }
+  tsc:  { a: boolean; } | { b: string; a: boolean; }
   ours: { a: boolean; b?: string }
 
 line 8: { ...union, a: false }
-  tsc:  { a: boolean; } | { a: boolean; b: string; }
+  tsc:  { a: boolean; } | { b: string; a: boolean; }
   ours: { a: boolean; b?: string }
 
 line 11: o5_2
-  tsc:  { a: number; } | { b: string; a: number; } | { a: number; b: string; } | { b: string; }
+  tsc:  { a: number; } | { a: number; b: string; } | { a: number; b: string; } | { b: string; }
   ours: { a?: number; b?: string }
 
 line 11: { ...union, ...union }
-  tsc:  { a: number; } | { b: string; a: number; } | { a: number; b: string; } | { b: string; }
+  tsc:  { a: number; } | { a: number; b: string; } | { a: number; b: string; } | { b: string; }
   ours: { a?: number; b?: string }

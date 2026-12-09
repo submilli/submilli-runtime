@@ -1,20 +1,4 @@
-types: 126 of 198 tsc entries compared, 47 differ
-
-line 13: a
-  tsc:  "aA"
-  ours: A
-
-line 14: b
-  tsc:  "AA"
-  ours: B
-
-line 15: c
-  tsc:  "aa"
-  ours: C
-
-line 16: a_template
-  tsc:  `aA${string}`
-  ours: ATemplate
+types: 126 of 198 tsc entries compared, 30 differ
 
 line 17: b_template
   tsc:  `AA${Uppercase<string>}`
@@ -24,65 +8,29 @@ line 18: c_template
   tsc:  `aa${Lowercase<string>}`
   ours: CTemplate
 
-line 21: a_template
-  tsc:  `aA${string}`
-  ours: ATemplate
-
-line 21: a
-  tsc:  "aA"
-  ours: A
-
 line 22: b_template
   tsc:  `AA${Uppercase<string>}`
   ours: BTemplate
-
-line 22: b
-  tsc:  "AA"
-  ours: B
 
 line 23: c_template
   tsc:  `aa${Lowercase<string>}`
   ours: CTemplate
 
-line 23: c
-  tsc:  "aa"
-  ours: C
-
-line 26: a
-  tsc:  "aA"
-  ours: A
-
 line 26: a_template
   tsc:  `aA${string}`
   ours: A
-
-line 27: b
-  tsc:  "AA"
-  ours: B
 
 line 27: b_template
   tsc:  `AA${Uppercase<string>}`
   ours: B
 
-line 28: c
-  tsc:  "aa"
-  ours: C
-
 line 28: c_template
   tsc:  `aa${Lowercase<string>}`
   ours: C
 
-line 31: a_template
-  tsc:  `aA${string}`
-  ours: ATemplate
-
 line 31: b_template
   tsc:  `AA${Uppercase<string>}`
   ours: B
-
-line 32: a_template
-  tsc:  `aA${string}`
-  ours: ATemplate
 
 line 32: c_template
   tsc:  `aa${Lowercase<string>}`
@@ -91,10 +39,6 @@ line 32: c_template
 line 34: b_template
   tsc:  `AA${Uppercase<string>}`
   ours: BTemplate
-
-line 34: a_template
-  tsc:  `aA${string}`
-  ours: ATemplate
 
 line 35: b_template
   tsc:  `AA${Uppercase<string>}`
@@ -108,10 +52,6 @@ line 37: c_template
   tsc:  `aa${Lowercase<string>}`
   ours: CTemplate
 
-line 37: a_template
-  tsc:  `aA${string}`
-  ours: ATemplate
-
 line 38: c_template
   tsc:  `aa${Lowercase<string>}`
   ours: CTemplate
@@ -119,14 +59,6 @@ line 38: c_template
 line 38: b_template
   tsc:  `AA${Uppercase<string>}`
   ours: BTemplate
-
-line 52: x1
-  tsc:  string
-  ours: Lowercase<string>
-
-line 54: x1
-  tsc:  string
-  ours: Lowercase<string>
 
 line 72: x1
   tsc:  Uppercase<string>

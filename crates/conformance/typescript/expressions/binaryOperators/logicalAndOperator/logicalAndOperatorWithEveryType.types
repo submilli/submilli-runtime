@@ -87,9 +87,9 @@ let rb2 = a2 && a2;
 >   : ^^^^
 
 let rb3 = a3 && a2;
->rb3 : boolean | 0
+>rb3 : 0 | boolean
 >    : ^^^^^^^^^^^
->a3 && a2 : boolean | 0
+>a3 && a2 : 0 | boolean
 >         : ^^^^^^^^^^^
 >a3 : number
 >   : ^^^^^^
@@ -97,9 +97,9 @@ let rb3 = a3 && a2;
 >   : ^^^^^^^
 
 let rb4 = a4 && a2;
->rb4 : boolean | ""
+>rb4 : "" | boolean
 >    : ^^^^^^^^^^^^
->a4 && a2 : boolean | ""
+>a4 && a2 : "" | boolean
 >         : ^^^^^^^^^^^^
 >a4 : string
 >   : ^^^^^^
@@ -320,9 +320,9 @@ let rd10 = undefined && a4;
 
 /*pruned*/;
 let re2 = a2 && a5;
->re2 : false | void
+>re2 : void | false
 >    : ^^^^^^^^^^^^
->a2 && a5 : false | void
+>a2 && a5 : void | false
 >         : ^^^^^^^^^^^^
 >a2 : boolean
 >   : ^^^^^^^
@@ -422,9 +422,9 @@ let rg2 = a2 && a7;
 >   : ^^
 
 let rg3 = a3 && a7;
->rg3 : {} | 0
+>rg3 : 0 | {}
 >    : ^^^^^^
->a3 && a7 : {} | 0
+>a3 && a7 : 0 | {}
 >         : ^^^^^^
 >a3 : number
 >   : ^^^^^^
@@ -432,9 +432,9 @@ let rg3 = a3 && a7;
 >   : ^^
 
 let rg4 = a4 && a7;
->rg4 : {} | ""
+>rg4 : "" | {}
 >    : ^^^^^^^
->a4 && a7 : {} | ""
+>a4 && a7 : "" | {}
 >         : ^^^^^^^
 >a4 : string
 >   : ^^^^^^

@@ -1,12 +1,4 @@
-types: 22 of 41 tsc entries compared, 2 differ
-
-line 32: hasKind
-  tsc:  (entity: Entity, kind: Kind) => entity is (A | B)
-  ours: (arg0: Entity, arg1: Kind) => boolean
-
-line 39: hasKind
-  tsc:  (entity: Entity, kind: Kind) => entity is (A | B)
-  ours: (arg0: Entity, arg1: Kind) => boolean
+types: 21 of 42 tsc entries compared, 0 differ
 
 errors:
 line 24: ours: type-guard return value does not narrow parameter `entity` to `A | B` (tsc accepts)
