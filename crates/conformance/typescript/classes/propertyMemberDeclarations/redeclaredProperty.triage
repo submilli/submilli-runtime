@@ -1,0 +1,1 @@
+line 11 missed: bug SUB-2113 Submilli does not enforce `useDefineForClassFields` use-before-initialization (`TS2729`) when a derived class redeclares a base field without an initializer

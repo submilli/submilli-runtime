@@ -546,6 +546,40 @@ impl<'a> Builder<'a> {
                 })
             })
             .collect();
+        // Pre-create nodes for inherited mutable function-valued static slots
+        // before scanning top-level statements so top-level aliases
+        // (`const f = Sub.run`) and top-level reassignments (`Sub.run = ...`)
+        // attach to the same node without duplicating it.
+        let globals_by_mangled: BTreeMap<&MangledName, &crate::TypedGlobal> = self
+            .ta
+            .globals
+            .iter()
+            .map(|g| (&g.mangled_name, g))
+            .collect();
+        let inherited_statics = crate::codegen::local_inherited_mutable_statics(self.ta);
+        let exported_inherited_statics: BTreeSet<&MangledName> = inherited_statics
+            .iter()
+            .filter(|item| {
+                item.public && class_exported_as_value(self.declaration, item.class.as_str())
+            })
+            .map(|item| &item.sub_global)
+            .collect();
+        for item in &inherited_statics {
+            let Some(global) = globals_by_mangled.get(&item.sub_global).copied() else {
+                continue;
+            };
+            if !may_be_callable(&global.ty, &self.callable_interfaces) {
+                continue;
+            }
+            let exported = exported_inherited_statics.contains(&item.sub_global);
+            self.ensure_rebindable_function_global(
+                &item.sub_global,
+                &global.name.name,
+                global.span,
+                exported,
+            )?;
+        }
+        let mut linked_inherited: BTreeSet<MangledName> = BTreeSet::new();
         let mut module_roots: BTreeMap<u32, Vec<_>> = BTreeMap::new();
         for statement in &self.ta.top_level_statements {
             let span = self
@@ -571,11 +605,27 @@ impl<'a> Builder<'a> {
                 let owner = local_static_fields.get(mangled).copied().or_else(|| {
                     local_static_owner(local_class_names, mangled).map(|(owner, _)| owner)
                 });
-                let is_exported_global = exported_globals.contains(mangled)
-                    && owner.is_none_or(|owner| class_exported_as_value(self.declaration, owner));
+                let is_exported_global = exported_inherited_statics.contains(mangled)
+                    || (exported_globals.contains(mangled)
+                        && owner
+                            .is_none_or(|owner| class_exported_as_value(self.declaration, owner)));
                 self.index_function_global(ident, mangled, target_ty, *value, is_exported_global)?;
+                if self.closure_globals.contains_key(mangled) {
+                    self.link_inherited_static_functions(
+                        &inherited_statics,
+                        &globals_by_mangled,
+                        &exported_inherited_statics,
+                        &mut linked_inherited,
+                    )?;
+                }
             }
         }
+        self.link_inherited_static_functions(
+            &inherited_statics,
+            &globals_by_mangled,
+            &exported_inherited_statics,
+            &mut linked_inherited,
+        )?;
         for (file, statements) in module_roots {
             let file = crate::FileId(file);
             let span = self
@@ -618,20 +668,12 @@ impl<'a> Builder<'a> {
             AuthorityExposure::Private
         };
         let target = if self.ta.rebindable_globals.contains_key(mangled) {
-            let target = self.push_node(
-                format!("global-function:{mangled}"),
-                AuthorityCallableKind::FunctionValue,
-                ident.name.clone(),
-                ident.span,
-                exposure,
-                Vec::new(),
-                Vec::new(),
-            )?;
+            let target =
+                self.ensure_rebindable_function_global(mangled, &ident.name, ident.span, exported)?;
             if let Some(held) = held {
                 self.add_edge(target, held, ident.span)?;
                 self.add_exposure_edge(target, held, ident.span)?;
             }
-            self.add_unresolved(target, ident.span, "function-valued global may be rebound")?;
             target
         } else if let Some(held) = held {
             held
@@ -655,6 +697,73 @@ impl<'a> Builder<'a> {
         self.closure_globals.insert(mangled.clone(), target);
         if exported {
             self.nodes[target].callable.exposure = AuthorityExposure::Public;
+        }
+        Ok(())
+    }
+
+    fn ensure_rebindable_function_global(
+        &mut self,
+        mangled: &MangledName,
+        name: &str,
+        span: Span,
+        exported: bool,
+    ) -> Result<usize, CompilerFailure> {
+        if let Some(existing) = self.closure_globals.get(mangled).copied() {
+            if exported {
+                self.nodes[existing].callable.exposure = AuthorityExposure::Public;
+            }
+            return Ok(existing);
+        }
+        let exposure = if exported {
+            AuthorityExposure::Public
+        } else {
+            AuthorityExposure::Private
+        };
+        let node = self.push_node(
+            format!("global-function:{mangled}"),
+            AuthorityCallableKind::FunctionValue,
+            name.to_string(),
+            span,
+            exposure,
+            Vec::new(),
+            Vec::new(),
+        )?;
+        self.add_unresolved(node, span, "function-valued global may be rebound")?;
+        self.closure_globals.insert(mangled.clone(), node);
+        Ok(node)
+    }
+
+    /// Link inherited mutable static slots (ordered parents-before-children) to
+    /// their parent's function-value node once the parent enters
+    /// `self.closure_globals`, so subsequent top-level aliases and calls through
+    /// `Sub.fn` inherit transitive effects and exposure.
+    fn link_inherited_static_functions(
+        &mut self,
+        inherited_statics: &[crate::codegen::LocalInheritedStatic],
+        globals_by_mangled: &BTreeMap<&MangledName, &crate::TypedGlobal>,
+        exported_inherited_statics: &BTreeSet<&MangledName>,
+        linked: &mut BTreeSet<MangledName>,
+    ) -> Result<(), CompilerFailure> {
+        for item in inherited_statics {
+            if linked.contains(&item.sub_global) {
+                continue;
+            }
+            let Some(global) = globals_by_mangled.get(&item.sub_global).copied() else {
+                continue;
+            };
+            let Some(parent_node) = self.closure_globals.get(&item.parent_global).copied() else {
+                continue;
+            };
+            let exported = exported_inherited_statics.contains(&item.sub_global);
+            let target = self.ensure_rebindable_function_global(
+                &item.sub_global,
+                &global.name.name,
+                global.span,
+                exported,
+            )?;
+            self.add_edge(target, parent_node, global.span)?;
+            self.add_exposure_edge(target, parent_node, global.span)?;
+            linked.insert(item.sub_global.clone());
         }
         Ok(())
     }
@@ -3510,6 +3619,105 @@ export function unchecked(): void { get("https://example.com"); }
         assert!(route(&map, "#run").effects.iter().any(|effect| {
             effect.effect.reason.as_deref() == Some("function-valued global may be rebound")
         }));
+    }
+
+    #[test]
+    fn inherited_mutable_static_function_preserves_effects_and_rebindability() {
+        let map = compile(&[(
+            "lib",
+            r#"
+                import { get } from "submilli:secrets";
+                class Base {
+                    static run: () => void = (): void => { get("BASE_SECRET"); };
+                }
+                export class Sub extends Base {}
+                const alias: () => void = Sub.run;
+                Sub.run = (): void => { get("SUB_SECRET"); };
+                export function invoke(): void { Sub.run(); }
+                export function callAlias(): void { alias(); }
+            "#,
+        )]);
+        let sub_nodes: Vec<_> = map
+            .callables
+            .iter()
+            .filter(|c| c.id.ends_with("#Sub#static#run"))
+            .collect();
+        assert_eq!(
+            sub_nodes.len(),
+            1,
+            "inherited static must not create duplicate authority nodes: {sub_nodes:#?}"
+        );
+        let has_secret = |route: &AuthorityRoute, name: &str| {
+            let expected = format!("\"{name}\"");
+            route.effects.iter().any(|effect| {
+                effect.effect.capability.as_deref() == Some("secrets.get")
+                    && effect.effect.known_bindings.get("name").map(String::as_str)
+                        == Some(expected.as_str())
+            })
+        };
+        let invoke = route(&map, "#invoke");
+        assert!(
+            has_secret(invoke, "BASE_SECRET"),
+            "calling Sub.run() must propagate Base.run's secret effect: {invoke:#?}"
+        );
+        assert!(
+            has_secret(invoke, "SUB_SECRET"),
+            "calling Sub.run() must retain top-level reassigned secret effect: {invoke:#?}"
+        );
+        assert!(
+            invoke.effects.iter().any(|effect| {
+                effect.effect.reason.as_deref() == Some("function-valued global may be rebound")
+            }),
+            "calling Sub.run() must mark the mutable inherited static as rebindable: {invoke:#?}"
+        );
+        let sub_route = route(&map, "#Sub#static#run");
+        assert!(
+            has_secret(sub_route, "BASE_SECRET") && has_secret(sub_route, "SUB_SECRET"),
+            "exported Sub.run must expose both inherited and reassigned effects: {sub_route:#?}"
+        );
+        let alias_route = route(&map, "#callAlias");
+        assert!(
+            has_secret(alias_route, "BASE_SECRET"),
+            "calling a top-level alias of Sub.run must propagate Base.run's secret effect: {alias_route:#?}"
+        );
+
+        // Exported subclass reassigning an `unknown`-typed inherited static to a
+        // closure exposes a public route even when the parent holds a non-callable.
+        let unknown_reassigned = compile(&[(
+            "lib",
+            r#"
+                import { get } from "submilli:secrets";
+                class Base {
+                    static run: unknown = 1;
+                }
+                export class Sub extends Base {}
+                Sub.run = (): void => { get("UNKNOWN_SUB_SECRET"); };
+            "#,
+        )]);
+        let unknown_sub_route = route(&unknown_reassigned, "#Sub#static#run");
+        assert!(
+            has_secret(unknown_sub_route, "UNKNOWN_SUB_SECRET"),
+            "exported unknown-typed inherited static reassigned to a closure must be public: {unknown_sub_route:#?}"
+        );
+
+        // Top-level alias of an `unknown`-typed inherited static initialized to
+        // a closure on the base must expose the base closure's effects.
+        let unknown_alias = compile(&[(
+            "lib",
+            r#"
+                import { get } from "submilli:secrets";
+                class Base {
+                    static run: unknown = (): void => { get("UNKNOWN_BASE_SECRET"); };
+                }
+                class Sub extends Base {}
+                export const exposed: unknown = Sub.run;
+            "#,
+        )]);
+        let exposed_route = route(&unknown_alias, "#Sub#static#run");
+        assert!(
+            has_secret(exposed_route, "UNKNOWN_BASE_SECRET"),
+            "exported alias of unknown-typed inherited static must expose base closure's secret effect: {exposed_route:#?}"
+        );
     }
 
     #[test]

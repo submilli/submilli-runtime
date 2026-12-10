@@ -66,7 +66,17 @@ pub struct InitFlag {
 
 /// The module globals that need an initialization flag, in declaration order.
 pub fn guarded_globals(ta: &TypedAst) -> Result<Vec<InitGuard>, CompilerFailure> {
-    let declared: BTreeSet<&MangledName> = ta.globals.iter().map(|g| &g.mangled_name).collect();
+    // Inherited mutable static slots have no top-level initializer; their
+    // initialization point is their subclass's declaration in `guarded_classes`.
+    // Excluding them here prevents a top-level write like `Sub.x = Sub.x + 1`
+    // from being mistaken for a first declaration.
+    let inherited_statics = inherited_static_global_names(ta);
+    let declared: BTreeSet<&MangledName> = ta
+        .globals
+        .iter()
+        .map(|g| &g.mangled_name)
+        .filter(|mangled| !inherited_statics.contains(*mangled))
+        .collect();
     let mut seen = BTreeSet::new();
     let mut code_may_have_run = false;
     let mut guards = Vec::new();
@@ -75,7 +85,7 @@ pub fn guarded_globals(ta: &TypedAst) -> Result<Vec<InitGuard>, CompilerFailure>
             .try_stmt(stmt_id)
             .map_err(crate::codegen::arena_failure)?;
         // The initializer runs before its own binding is initialized.
-        code_may_have_run |= may_run_code(ta, stmt_id)?;
+        code_may_have_run |= may_run_code(ta, stmt_id, &inherited_statics)?;
         let TypedStmtKind::AssignGlobal { ident, mangled, .. } = &stmt.kind else {
             continue;
         };
@@ -96,11 +106,12 @@ pub fn guarded_globals(ta: &TypedAst) -> Result<Vec<InitGuard>, CompilerFailure>
 
 /// The top-level classes that need an initialization flag.
 pub fn guarded_classes(ta: &TypedAst) -> Result<Vec<ClassGuard>, CompilerFailure> {
+    let inherited_statics = inherited_static_global_names(ta);
     let mut code_may_have_run = Vec::with_capacity(ta.top_level_statements.len() + 1);
     code_may_have_run.push(false);
     for &stmt_id in &ta.top_level_statements {
         let before = code_may_have_run.last().copied().unwrap_or(false);
-        code_may_have_run.push(before || may_run_code(ta, stmt_id)?);
+        code_may_have_run.push(before || may_run_code(ta, stmt_id, &inherited_statics)?);
     }
     let mut guards = Vec::new();
     for decl in &ta.types {
@@ -119,6 +130,7 @@ pub fn guarded_classes(ta: &TypedAst) -> Result<Vec<ClassGuard>, CompilerFailure
             crate::mangle::extend(mangled, "constructor"),
         ];
         uses.extend(class_static_function_names(ta, class));
+        uses.extend(class_inherited_static_global_names(ta, class));
         guards.push(ClassGuard {
             name: class.name.name.clone(),
             uses,
@@ -128,13 +140,34 @@ pub fn guarded_classes(ta: &TypedAst) -> Result<Vec<ClassGuard>, CompilerFailure
     Ok(guards)
 }
 
-/// Whether running a top-level statement can call a function.
-fn may_run_code(ta: &TypedAst, stmt_id: StmtId) -> Result<bool, CompilerFailure> {
+fn inherited_static_global_names(ta: &TypedAst) -> BTreeSet<MangledName> {
+    ta.types
+        .iter()
+        .filter_map(|decl| match decl {
+            crate::TypedTypeDecl::Class(class) => {
+                Some(class_inherited_static_global_names(ta, class))
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Whether running a top-level statement can call a function or access a class
+/// binding before its declaration (such as a top-level write to an inherited
+/// mutable static with an inert RHS like `Sub.x = 5`).
+fn may_run_code(
+    ta: &TypedAst,
+    stmt_id: StmtId,
+    inherited_statics: &BTreeSet<MangledName>,
+) -> Result<bool, CompilerFailure> {
     let stmt = ta
         .try_stmt(stmt_id)
         .map_err(crate::codegen::arena_failure)?;
     match &stmt.kind {
-        TypedStmtKind::AssignGlobal { value, .. } => Ok(!is_inert(ta, *value)?),
+        TypedStmtKind::AssignGlobal { mangled, value, .. } => {
+            Ok(inherited_statics.contains(mangled) || !is_inert(ta, *value)?)
+        }
         _ => Ok(true),
     }
 }
@@ -303,6 +336,24 @@ fn class_static_function_names(ta: &TypedAst, class: &crate::TypedClassDecl) -> 
     names.into_iter().collect()
 }
 
+/// Inherited mutable static field slots declared on `class` (which have no
+/// top-level initializer of their own and therefore no global init guard).
+/// Guarding them under `class`'s declaration flag rejects reads and writes
+/// through `class` before its declaration runs.
+fn class_inherited_static_global_names(
+    ta: &TypedAst,
+    class: &crate::TypedClassDecl,
+) -> Vec<MangledName> {
+    ta.globals
+        .iter()
+        .filter(|g| {
+            crate::codegen::class_static_field_name(&class.mangled_name, &g.mangled_name)
+                .is_some_and(|field| !class.static_fields.contains_key(&field))
+        })
+        .map(|g| g.mangled_name.clone())
+        .collect()
+}
+
 fn is_class_static_function(class: &crate::TypedClassDecl, mangled: &MangledName) -> bool {
     mangled
         .as_str()
@@ -333,4 +384,34 @@ fn all_inert(
     mut exprs: impl Iterator<Item = crate::ExprId>,
 ) -> Result<bool, CompilerFailure> {
     exprs.try_fold(true, |inert, id| Ok(inert && is_inert(ta, id)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_level_write_with_inert_rhs_before_subclass_declaration_guards_subclass() {
+        let source = "\
+            class Base { static x: number = 1; }\n\
+            Sub.x = 5;\n\
+            class Sub extends Base {}\n\
+            function main(): void {}\n";
+        let (ta, diagnostics) = crate::compile::typecheck_to_typed_ast(source, crate::FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let globals = guarded_globals(&ta).unwrap();
+        assert!(
+            !globals
+                .iter()
+                .any(|g| g.global.as_str().ends_with("Sub#static#x")),
+            "inherited static write must not be treated as a global declaration: {globals:?}"
+        );
+        let classes = guarded_classes(&ta).unwrap();
+        assert!(
+            classes.iter().any(|c| {
+                c.name == "Sub" && c.uses.iter().any(|u| u.as_str().ends_with("Sub#static#x"))
+            }),
+            "subclass must be TDZ-guarded when written before its declaration: {classes:?}"
+        );
+    }
 }

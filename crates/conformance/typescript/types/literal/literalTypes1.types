@@ -111,8 +111,6 @@ function f2(x: 0 | 1 | 2): void {
 type Falsy = false | 0 | "" | null | undefined;
 >Falsy : Falsy
 >      : ^^^^^
->false : false
->      : ^^^^^
 
 
 function f3(x: Falsy): void {
@@ -141,13 +139,11 @@ function f3(x: Falsy): void {
 function f4(x: 0 | 1 | true | string): void {
 >f4 : (x: 0 | 1 | true | string) => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->x : string | true | 0 | 1
+>x : string | 0 | 1 | true
 >  : ^^^^^^^^^^^^^^^^^^^^^
->true : true
->     : ^^^^
 
     switch (x) {
->x : string | true | 0 | 1
+>x : string | 0 | 1 | true
 >  : ^^^^^^^^^^^^^^^^^^^^^
 
         case 0:

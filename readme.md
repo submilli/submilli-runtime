@@ -10,7 +10,6 @@ A developer could add that rule to the prompt, but a model follows a prompt only
 [Docs](https://submilli.ai/docs/) ·
 [Set up with your agent](https://submilli.ai/docs/quickstart/#agent-setup) ·
 [Quickstart](https://submilli.ai/docs/quickstart) ·
-[Roadmap](ROADMAP.md) ·
 [Website](https://submilli.ai)
 
 [![CI](https://github.com/submilli/submilli-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/submilli/submilli-runtime/actions/workflows/ci.yml)
@@ -132,7 +131,7 @@ Breaking changes are called out in the release notes, and a Blueprint that
 uses a removed feature fails to load with a message that says what to write
 instead.
 
-Our short term roadmap is published [here](https://github.com/submilli/submilli-runtime/blob/main/ROADMAP.md). If you have ideas, suggestions, requests or questions, we'd love to chat.
+If you have ideas, suggestions, requests or questions, we'd love to chat.
 
 Submilli is open source. If you’re thinking of using it, we’d love to talk to you! Contact us at [hello@submilli.ai](mailto:hello@submilli.ai).
 

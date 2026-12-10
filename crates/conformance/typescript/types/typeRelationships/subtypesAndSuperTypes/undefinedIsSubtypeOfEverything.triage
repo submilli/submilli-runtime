@@ -1,0 +1,1 @@
+line 13 missed: bug SUB-2113 Submilli does not enforce `useDefineForClassFields` redeclared-property overwrite errors (`TS2612`) when a derived class redeclares a base field without an initializer

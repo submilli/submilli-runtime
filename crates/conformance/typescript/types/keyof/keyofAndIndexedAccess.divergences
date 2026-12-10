@@ -1,8 +1,4 @@
-types: 211 of 483 tsc entries compared, 15 differ
-
-line 138: x => x[key]
-  tsc:  (x: T) => T[K]
-  ours: (arg0: T) => T[K]
+types: 211 of 483 tsc entries compared, 14 differ
 
 line 148: { name: "foo", width: 5, height: 10, visible: true }
   tsc:  { name: string; width: number; height: number; visible: true; }

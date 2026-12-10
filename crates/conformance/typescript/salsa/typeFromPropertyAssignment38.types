@@ -1,16 +1,16 @@
 === typeFromPropertyAssignment38.ts ===
 
 function F(): void {}
->F : typeof F
->  : ^^^^^^^^
+>F : { (): void; prop: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 F["prop"] = 3;
 >F["prop"] = 3 : 3
 >              : ^
 >F["prop"] : number
 >          : ^^^^^^
->F : typeof F
->  : ^^^^^^^^
+>F : { (): void; prop: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >"prop" : "prop"
 >       : ^^^^^^
 >3 : 3

@@ -10,7 +10,7 @@ line 16: [1, 2, 3]
 
 line 18: b3
   tsc:  string | Number
-  ours: undefined
+  ours: string
 
 line 23: [...temp]
   tsc:  number[]

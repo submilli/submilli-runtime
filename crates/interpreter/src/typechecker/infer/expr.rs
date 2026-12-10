@@ -4998,8 +4998,15 @@ impl Inferer<'_> {
                 }
                 Some((StaticResolution::Field(field), owner)) => {
                     self.check_static_privacy(field.visibility, &owner, &class_name, &member);
-                    let mangled = crate::mangle::static_member(&owner, &member.name);
-                    self.note_rebindable_static(&field, &owner, &member.name);
+                    let target_class = self.inherited_static_field_target_class(
+                        &class_mangled,
+                        &owner,
+                        &member.name,
+                        &field.ty,
+                        field.readonly,
+                    );
+                    let mangled = crate::mangle::static_member(&target_class, &member.name);
+                    self.note_rebindable_static(&field, &target_class, &member.name);
                     let Type::Function {
                         params,
                         ret,
@@ -5109,8 +5116,15 @@ impl Inferer<'_> {
             }
             Some((StaticResolution::Field(field), owner)) => {
                 self.check_static_privacy(field.visibility, &owner, &class_name, &member);
-                let mangled = crate::mangle::static_member(&owner, &member.name);
-                self.note_rebindable_static(&field, &owner, &member.name);
+                let target_class = self.inherited_static_field_target_class(
+                    &class_mangled,
+                    &owner,
+                    &member.name,
+                    &field.ty,
+                    field.readonly,
+                );
+                let mangled = crate::mangle::static_member(&target_class, &member.name);
+                self.note_rebindable_static(&field, &target_class, &member.name);
                 (
                     TypedExprKind::GlobalRef {
                         mangled,
@@ -5194,26 +5208,105 @@ impl Inferer<'_> {
         }
     }
 
-    /// An imported class's static fields are declared in another package, so
-    /// an access is where this package learns which of them can be rebound,
-    /// named by the class that declares the field. Its own keep the name
-    /// their declaration records.
+    /// Chooses which class's static global slot backs a static field read, call,
+    /// or write: `readonly` fields share `owner`'s global; mutable fields use
+    /// `class_mangled`'s own slot so subclass writes don't mutate the base.
+    /// If `class_mangled` (or its first imported ancestor along the local
+    /// `extends` chain) is an imported subclass whose owning package was
+    /// compiled without an exported, type-compatible `<imported>#static#<member>`
+    /// slot, fall back to `owner` so inference never targets or links a missing
+    /// or mismatched foreign global.
+    pub(super) fn inherited_static_field_target_class(
+        &self,
+        class_mangled: &crate::MangledName,
+        owner: &crate::MangledName,
+        member: &str,
+        field_ty: &Type,
+        readonly: bool,
+    ) -> crate::MangledName {
+        if readonly || class_mangled == owner {
+            return owner.clone();
+        }
+        let mut cursor = class_mangled.clone();
+        let mut visited = std::collections::BTreeSet::new();
+        while visited.insert(cursor.clone()) {
+            if cursor == *owner {
+                return class_mangled.clone();
+            }
+            if !self.local_class_mangles.contains(&cursor)
+                && crate::mangle::package_of(&cursor).as_deref().unwrap_or("") != self.package_name
+            {
+                return if self.imported_static_global_missing(&cursor, member, field_ty) {
+                    owner.clone()
+                } else {
+                    class_mangled.clone()
+                };
+            }
+            let Some(sym) = self.class_by_mangled(&cursor) else {
+                break;
+            };
+            let crate::TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &sym.kind
+            else {
+                break;
+            };
+            cursor = extends.parent.clone();
+        }
+        class_mangled.clone()
+    }
+
+    /// Whether an imported subclass's owning package was compiled without an
+    /// exported, type-compatible `imported_class#static#member` + `#own` slot
+    /// (for example, because an unexported intermediate ancestor shadowed the
+    /// member with a `readonly`, `private`, method, or differently-typed
+    /// declaration).
+    fn imported_static_global_missing(
+        &self,
+        imported_class: &crate::MangledName,
+        member: &str,
+        field_ty: &Type,
+    ) -> bool {
+        let sub_mangled = crate::mangle::static_member(imported_class, member);
+        let own_flag = crate::codegen::inherited_static_own_flag(&sub_mangled);
+        self.packages_by_name
+            .values()
+            .chain(self.type_only_packages.values())
+            .find(|pkg| crate::codegen::is_owning_declaration(pkg, imported_class))
+            .is_some_and(|pkg| {
+                let compiled = !pkg.runtime_globals.is_empty() || !pkg.runtime_functions.is_empty();
+                if !compiled {
+                    return false;
+                }
+                let Some(runtime_ty) = pkg.runtime_globals.get(&sub_mangled) else {
+                    return true;
+                };
+                if !pkg.runtime_globals.contains_key(&own_flag) {
+                    return true;
+                }
+                !matches!(runtime_ty, Type::Unknown) && runtime_ty.lowered() != field_ty.lowered()
+            })
+    }
+
+    /// Records a mutable static field as rebindable on `class` (which may be a
+    /// subclass inheriting the field from an ancestor or an imported class).
     pub(super) fn note_rebindable_static(
         &mut self,
         field: &crate::FieldSig,
-        owner: &crate::MangledName,
+        class: &crate::MangledName,
         member: &str,
     ) {
         if field.readonly {
             return;
         }
-        let shown = self.class_by_mangled(owner).map_or_else(
+        let shown = self.class_by_mangled(class).map_or_else(
             || member.to_string(),
-            |class| format!("{}.{member}", class.name),
+            |sym| format!("{}.{member}", sym.name),
         );
         self.typed_ast
             .rebindable_globals
-            .entry(crate::mangle::static_member(owner, member))
+            .entry(crate::mangle::static_member(class, member))
             .or_insert(shown);
     }
 
@@ -7879,8 +7972,7 @@ impl Inferer<'_> {
     /// is chosen — and a union contributes each member. Over more than one alternative, a
     /// field some lack is optional and its type is the union of theirs, as in
     /// TypeScript. Structural objects, shape-backed interfaces, and regex match
-    /// arrays spread; anything else is reported. A `by_name` spread's fields
-    /// are recorded in `TypedAst::spread_mask_fields`, which codegen reads.
+    /// arrays spread; anything else is reported.
     pub(super) fn spread_source_fields(
         &mut self,
         typed_source: ExprId,
@@ -7983,13 +8075,6 @@ impl Inferer<'_> {
             }));
         }
         let fields = merge_spread_alternatives(&objects, &self.type_limits);
-        self.typed_ast.spread_mask_fields.insert(
-            typed_source,
-            fields
-                .iter()
-                .map(|(name, field)| (name.clone(), field.ty.clone()))
-                .collect(),
-        );
         Ok(Some(SpreadFields {
             fields,
             by_name: true,
@@ -8034,14 +8119,6 @@ impl Inferer<'_> {
                 .rehydrate_and_evaluate(&signature.value)
                 .map_err(super::type_limit_at(span))?;
         }
-        // Every rest is read by name, so its mask can leave the excluded names
-        // out; a lone object's fields need no value check.
-        let checked = self
-            .typed_ast
-            .spread_mask_fields
-            .entry(typed_source)
-            .or_default();
-        checked.retain(|name, _| !omitted.contains(name));
         self.typed_ast
             .spread_omitted_fields
             .insert(typed_source, omitted);
@@ -13119,8 +13196,15 @@ impl Inferer<'_> {
         match self.resolve_static_field_write(receiver, &name)? {
             StaticWrite::NotClassName => {}
             StaticWrite::Rejected { .. } => return Ok((TypedExprKind::Null, Type::Error)),
-            StaticWrite::Resolved { mangled, ty } => {
-                return self.postfix_on_global(op, op_symbol, name, mangled, ty, span);
+            StaticWrite::Resolved {
+                class_mangled,
+                mangled,
+                ty,
+            } => {
+                let result =
+                    self.postfix_on_global(op, op_symbol, name.clone(), mangled, ty, span)?;
+                self.invalidate_descendant_static_narrowings(&class_mangled, &name.name, name.span);
+                return Ok(result);
             }
         }
         let recv_span = self

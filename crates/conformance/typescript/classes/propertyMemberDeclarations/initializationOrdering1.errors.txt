@@ -1,0 +1,1 @@
+initializationOrdering1.ts(14,25): error TS2729: Property 'facade' is used before its initialization.

@@ -1,21 +1,5 @@
-types: 28 of 73 tsc entries compared, 5 differ
-
-line 6: x
-  tsc:  number
-  ours: number | undefined
-
-line 16: p
-  tsc:  Point
-  ours: Point | undefined
+types: 28 of 73 tsc entries compared, 1 differ
 
 line 18: { x: 0, y: undefined }
   tsc:  { x: number; y: undefined; }
   ours: Point
-
-line 26: fn
-  tsc:  (s: string) => number
-  ours: ((arg0: string) => number) | undefined
-
-line 31: a
-  tsc:  string[]
-  ours: string[] | undefined

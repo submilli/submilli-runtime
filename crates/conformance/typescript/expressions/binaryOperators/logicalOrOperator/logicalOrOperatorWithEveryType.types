@@ -326,9 +326,9 @@ let rd10 = undefined || a4; // undefined || string is string
 
 /*pruned*/;                 // any       || void is any
 let re2 = a2 || a5;         // boolean   || void is boolean | void
->re2 : true | void
+>re2 : void | true
 >    : ^^^^^^^^^^^
->a2 || a5 : true | void
+>a2 || a5 : void | true
 >         : ^^^^^^^^^^^
 >a2 : boolean
 >   : ^^^^^^^
@@ -336,9 +336,9 @@ let re2 = a2 || a5;         // boolean   || void is boolean | void
 >   : ^^^^
 
 let re3 = a3 || a5;         // number    || void is number | void
->re3 : number | void
+>re3 : void | number
 >    : ^^^^^^^^^^^^^
->a3 || a5 : number | void
+>a3 || a5 : void | number
 >         : ^^^^^^^^^^^^^
 >a3 : number
 >   : ^^^^^^
@@ -346,9 +346,9 @@ let re3 = a3 || a5;         // number    || void is number | void
 >   : ^^^^
 
 let re4 = a4 || a5;         // string    || void is string | void
->re4 : string | void
+>re4 : void | string
 >    : ^^^^^^^^^^^^^
->a4 || a5 : string | void
+>a4 || a5 : void | string
 >         : ^^^^^^^^^^^^^
 >a4 : string
 >   : ^^^^^^

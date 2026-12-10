@@ -9,8 +9,6 @@ function mutuallyEnabledPair(): {
     discriminator: true,
 >discriminator : true
 >              : ^^^^
->true : true
->     : ^^^^
 
     value: string,
 >value : string
@@ -20,8 +18,6 @@ function mutuallyEnabledPair(): {
     discriminator: false,
 >discriminator : false
 >              : ^^^^^
->false : false
->      : ^^^^^
 
     value: null | undefined,
 >value : null | undefined
@@ -36,8 +32,6 @@ function mutuallyEnabledPair(): {
     discriminator: true,
 >discriminator : true
 >              : ^^^^
->true : true
->     : ^^^^
 
     value: string,
 >value : string
@@ -47,8 +41,6 @@ function mutuallyEnabledPair(): {
     discriminator: false,
 >discriminator : false
 >              : ^^^^^
->false : false
->      : ^^^^^
 
     value: null | undefined,
 >value : null | undefined

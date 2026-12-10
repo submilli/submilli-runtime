@@ -3,4 +3,3 @@ line 6 missed: artifact tsc reports the circular reference at the declaration; w
 line 9, 10 missed: artifact tsc reports the circular reference at the declaration; we report it at the type alias, on line 11
 line 21 missed: by-design spec §1.2 the cycle runs through `typeof mul`, which names `mul` before its declaration, rejected on line 20
 line 28 missed: by-design spec §1.2 the cycle runs through `typeof f`, which names `f` before its declaration, rejected on line 27
-line 4, 6, 10 type: artifact tsc types the circular declaration as `any` and reports it there, we report the cycle at the type alias

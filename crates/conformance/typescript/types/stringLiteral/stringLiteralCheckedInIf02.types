@@ -14,6 +14,8 @@ function isS(t: T): t is S {
 >    : ^^^^^^^^^^^^^^^^
 >t : T
 >  : ^
+>t : any
+>  : ^^^
 
     return t === "a" || t === "b";
 >t === "a" || t === "b" : boolean

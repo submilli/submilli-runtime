@@ -6,3 +6,9 @@ export class Counter {
     return Counter.count;
   }
 }
+
+export class SubCounter extends Counter {}
+
+export function readSub(): number {
+  return SubCounter.count;
+}

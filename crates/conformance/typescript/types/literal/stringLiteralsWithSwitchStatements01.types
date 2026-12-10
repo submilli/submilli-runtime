@@ -8,9 +8,9 @@ let x: "foo" = null as unknown as ("foo");
 >                : ^^^^^^^
 
 let y: "foo" | "bar" = null as unknown as ("foo" | "bar");
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
->null as unknown as ("foo" | "bar") : "foo" | "bar"
+>null as unknown as ("foo" | "bar") : "bar" | "foo"
 >                                   : ^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -31,11 +31,11 @@ switch (x) {
 
         break;
     case y:
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 
         y;
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 
         break;

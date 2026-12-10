@@ -15,7 +15,7 @@ can read it. On your own machine the CLI uses your token instead, as
 This guide shows you how to let a server install private Packages.
 The commands and outputs below use placeholders: replace `OWNER/REPOSITORY`
 with your private GitHub repository and `@OWNER/billing` with its Package
-name. The Package scope must match the repository owner; `<resolved-commit>`
+name. The Package scope must match the repository owner. The placeholder `<resolved-commit>`
 stands for the commit the server actually fetched.
 
 ## Create the token

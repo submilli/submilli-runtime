@@ -172,7 +172,7 @@ error: Error: pied_piper has two charges in the fixture
 0 passed, 1 failed across 1 files
 ```
 
-Notice that the `check` still passed. The Package asked about
+The `check` still passed. The Package asked about
 `pied_piper` and was told yes. A Blueprint can't catch this. Only the
 Package's tests can, so they gate the merge. Restore the
 line.

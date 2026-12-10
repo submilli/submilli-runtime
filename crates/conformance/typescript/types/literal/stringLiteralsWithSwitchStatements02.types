@@ -8,9 +8,9 @@ let x: "foo" = null as unknown as ("foo");
 >                : ^^^^^^^
 
 let y: "foo" | "bar" = null as unknown as ("foo" | "bar");
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
->null as unknown as ("foo" | "bar") : "foo" | "bar"
+>null as unknown as ("foo" | "bar") : "bar" | "foo"
 >                                   : ^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -33,7 +33,7 @@ b = x == y;
 >       : ^^^^^^^
 >x : "foo"
 >  : ^^^^^
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 
 b = "foo" == y
@@ -45,7 +45,7 @@ b = "foo" == y
 >           : ^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 
 b = y == "foo";
@@ -55,7 +55,7 @@ b = y == "foo";
 >  : ^^^^^^^
 >y == "foo" : boolean
 >           : ^^^^^^^
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^
@@ -82,7 +82,7 @@ b = x != y;
 >       : ^^^^^^^
 >x : "foo"
 >  : ^^^^^
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 
 b = "foo" != y
@@ -94,7 +94,7 @@ b = "foo" != y
 >           : ^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 
 b = y != "foo";
@@ -104,7 +104,7 @@ b = y != "foo";
 >  : ^^^^^^^
 >y != "foo" : boolean
 >           : ^^^^^^^
->y : "foo" | "bar"
+>y : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^

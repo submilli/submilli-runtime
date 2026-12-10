@@ -36,7 +36,7 @@ function f1(s: string): void {
 >      : ^^^^^
 
         s;  // "foo" | "bar"
->s : "foo" | "bar"
+>s : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 
     }
@@ -61,7 +61,7 @@ function f2(s: string): void {
 >      : ^^^^^
 
             s;  // "foo" | "bar"
->s : "foo" | "bar"
+>s : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 
         case "baz":
@@ -69,7 +69,7 @@ function f2(s: string): void {
 >      : ^^^^^
 
             s;  // "foo" | "bar" | "baz"
->s : "foo" | "bar" | "baz"
+>s : "bar" | "baz" | "foo"
 >  : ^^^^^^^^^^^^^^^^^^^^^
 
             break;
@@ -88,7 +88,7 @@ function f3(s: string): "foo" | "bar" | undefined {
 >  : ^^^^^^
 
     return s === "foo" || s === "bar" ? s : undefined;  // "foo" | "bar" | undefined
->s === "foo" || s === "bar" ? s : undefined : "foo" | "bar" | undefined
+>s === "foo" || s === "bar" ? s : undefined : "bar" | "foo" | undefined
 >                                           : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >s === "foo" || s === "bar" : boolean
 >                           : ^^^^^^^
@@ -104,7 +104,7 @@ function f3(s: string): "foo" | "bar" | undefined {
 >  : ^^^^^^
 >"bar" : "bar"
 >      : ^^^^^
->s : "foo" | "bar"
+>s : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 >undefined : undefined
 >          : ^^^^^^^^^
@@ -211,7 +211,7 @@ function f6(x: number, y: 1 | 2): void {
 function f7(x: number | "foo" | "bar", y: 1 | 2 | string): void {
 >f7 : (x: number | "foo" | "bar", y: 1 | 2 | string) => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->x : number | "foo" | "bar"
+>x : number | "bar" | "foo"
 >  : ^^^^^^^^^^^^^^^^^^^^^^
 >y : string | 1 | 2
 >  : ^^^^^^^^^^^^^^
@@ -219,13 +219,13 @@ function f7(x: number | "foo" | "bar", y: 1 | 2 | string): void {
     if (x === y) {
 >x === y : boolean
 >        : ^^^^^^^
->x : number | "foo" | "bar"
+>x : number | "bar" | "foo"
 >  : ^^^^^^^^^^^^^^^^^^^^^^
 >y : string | 1 | 2
 >  : ^^^^^^^^^^^^^^
 
         x;  // "foo" | "bar" | 1 | 2
->x : "foo" | "bar" | 1 | 2
+>x : "bar" | "foo" | 1 | 2
 >  : ^^^^^^^^^^^^^^^^^^^^^
 
     }
@@ -234,11 +234,11 @@ function f7(x: number | "foo" | "bar", y: 1 | 2 | string): void {
 function f8(x: number | "foo" | "bar"): void {
 >f8 : (x: number | "foo" | "bar") => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->x : number | "foo" | "bar"
+>x : number | "bar" | "foo"
 >  : ^^^^^^^^^^^^^^^^^^^^^^
 
     switch (x) {
->x : number | "foo" | "bar"
+>x : number | "bar" | "foo"
 >  : ^^^^^^^^^^^^^^^^^^^^^^
 
         case 1:

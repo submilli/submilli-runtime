@@ -1,7 +1,7 @@
 === typeFromPropertyAssignment31.ts ===
 function ExpandoMerge(n: number): number {
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >n : number
 >  : ^^^^^^
 
@@ -15,8 +15,8 @@ ExpandoMerge.p1 = 111
 >                      : ^^^
 >ExpandoMerge.p1 : number
 >                : ^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >p1 : number
 >   : ^^^^^^
 >111 : 111
@@ -27,8 +27,8 @@ ExpandoMerge.m = function(n: number) {
 >                                                           : ^^^^^^^^^^^^^^^^^^^^^
 >ExpandoMerge.m : (n: number) => number
 >               : ^^^^^^^^^^^^^^^^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >m : (n: number) => number
 >  : ^^^^^^^^^^^^^^^^^^^^^
 >function(n: number) {     return n + 1; } : (n: number) => number
@@ -53,8 +53,8 @@ ExpandoMerge.p4 = 44444; // ok
 >                        : ^^^^^
 >ExpandoMerge.p4 : number
 >                : ^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >p4 : number
 >   : ^^^^^^
 >44444 : 44444
@@ -65,8 +65,8 @@ ExpandoMerge.p6 = 66666; // ok
 >                        : ^^^^^
 >ExpandoMerge.p6 : number
 >                : ^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >p6 : number
 >   : ^^^^^^
 >66666 : 66666
@@ -77,8 +77,8 @@ ExpandoMerge.p8 = false; // type error
 >                        : ^^^^^
 >ExpandoMerge.p8 : boolean
 >                : ^^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >p8 : boolean
 >   : ^^^^^^^
 >false : false
@@ -98,8 +98,8 @@ ExpandoMerge.p5 = 555555; // ok
 >                         : ^^^^^^
 >ExpandoMerge.p5 : number
 >                : ^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >p5 : number
 >   : ^^^^^^
 >555555 : 555555
@@ -110,8 +110,8 @@ ExpandoMerge.p7 = 777777; // ok
 >                         : ^^^^^^
 >ExpandoMerge.p7 : number
 >                : ^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >p7 : number
 >   : ^^^^^^
 >777777 : 777777
@@ -122,8 +122,8 @@ ExpandoMerge.p9 = false; // type error
 >                        : ^^^^^
 >ExpandoMerge.p9 : boolean
 >                : ^^^^^^^
->ExpandoMerge : typeof ExpandoMerge
->             : ^^^^^^^^^^^^^^^^^^^
+>ExpandoMerge : { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
+>             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >p9 : boolean
 >   : ^^^^^^^
 >false : false

@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { createHash } = require("crypto");
-const ts = require("typescript");
+const ts = require("./ts-api.cjs");
 const { findCases, excludedDirectory, exclusionBeforePort } = require("./port-suite.cjs");
 const { PIN } = require("./reimport-cases.cjs");
 
@@ -60,9 +60,9 @@ function affectedSyntax(source) {
     if (ts.isOptionalChain(node)) reasons.add("optional-chain");
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) reasons.add("nullish-coalescing");
     if (ts.isOptionalTypeNode(node) || (ts.isNamedTupleMember(node) && node.questionToken)) reasons.add("optional-tuple");
-    if ((ts.isMethodSignature(node) || ts.isMethodDeclaration(node)) && node.questionToken) reasons.add("optional-method");
-    if ((ts.isPropertySignature(node) || ts.isPropertyDeclaration(node)) && node.questionToken) reasons.add("optional-property");
-    if (ts.isParameter(node) && node.questionToken) reasons.add("optional-parameter");
+    if ((ts.isMethodSignature(node) || ts.isMethodDeclaration(node)) && ts.questionTokenOf(node)) reasons.add("optional-method");
+    if ((ts.isPropertySignature(node) || ts.isPropertyDeclaration(node)) && ts.questionTokenOf(node)) reasons.add("optional-property");
+    if (ts.isParameter(node) && ts.questionTokenOf(node)) reasons.add("optional-parameter");
     if (ts.isParameter(node) && node.initializer) reasons.add("parameter-default");
     if (ts.isBindingElement(node) && node.initializer) reasons.add("destructuring-default");
     ts.forEachChild(node, visit);

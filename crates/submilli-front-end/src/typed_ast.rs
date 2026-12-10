@@ -1289,9 +1289,9 @@ pub struct TypedAst {
     /// selection. Physical slot types live on the lowered expressions.
     pub runtime_source_types: std::collections::BTreeMap<ExprId, Type>,
     pub runtime_chain_types: std::collections::BTreeMap<ExprId, Vec<Type>>,
-    /// For each spread source read by name, the fields its value is checked
-    /// against: every field one of its object types names, with the union of
-    /// the types they give it, an index signature's value type included.
+    /// Retained for front-end contract compatibility; object spread copies all
+    /// own enumerable properties without filtering by static union view, and
+    /// codegen ignores this table.
     pub spread_mask_fields:
         std::collections::BTreeMap<ExprId, std::collections::BTreeMap<String, Type>>,
     /// For each spread source of an object rest, the names the rest leaves out

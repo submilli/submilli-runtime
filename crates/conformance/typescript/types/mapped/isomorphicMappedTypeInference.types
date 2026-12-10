@@ -285,9 +285,9 @@ function f6(s: string): void {
 >  : ^^^^^^
 
     let b = makeDictionary({
->b : { [x: string]: Box<number> | Box<string> | Box<boolean>; }
+>b : { [x: string]: Box<string> | Box<number> | Box<boolean>; }
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->makeDictionary({         a: box(42),         b: box("hello"),         c: box(true)     }) : { [x: string]: Box<number> | Box<string> | Box<boolean>; }
+>makeDictionary({         a: box(42),         b: box("hello"),         c: box(true)     }) : { [x: string]: Box<string> | Box<number> | Box<boolean>; }
 >                                                                                          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >makeDictionary : <T>(obj: { [x: string]: T; }) => { [x: string]: T; }
 >               : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

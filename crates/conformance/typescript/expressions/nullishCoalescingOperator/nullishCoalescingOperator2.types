@@ -35,26 +35,18 @@ const a4: 0 | undefined | null = null as unknown as (0 | undefined | null);
 const a5: true | undefined | null = null as unknown as (true | undefined | null);
 >a5 : true | null | undefined
 >   : ^^^^^^^^^^^^^^^^^^^^^^^
->true : true
->     : ^^^^
 >null as unknown as (true | undefined | null) : true | null | undefined
 >                                             : ^^^^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
->true : true
->     : ^^^^
 
 const a6: false | undefined | null = null as unknown as (false | undefined | null);
 >a6 : false | null | undefined
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^
->false : false
->      : ^^^^^
 >null as unknown as (false | undefined | null) : false | null | undefined
 >                                              : ^^^^^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
->false : false
->      : ^^^^^
 
 const a7: unknown | null = null as unknown as (unknown | null);
 >a7 : unknown
@@ -96,9 +88,9 @@ const aa2 = a2 ?? 'whatever'
 >           : ^^^^^^^^^^
 
 const aa3 = a3 ?? 'whatever'
->aa3 : 1 | "whatever"
+>aa3 : "whatever" | 1
 >    : ^^^^^^^^^^^^^^
->a3 ?? 'whatever' : 1 | "whatever"
+>a3 ?? 'whatever' : "whatever" | 1
 >                 : ^^^^^^^^^^^^^^
 >a3 : 1 | null | undefined
 >   : ^^^^^^^^^^^^^^^^^^^^
@@ -106,9 +98,9 @@ const aa3 = a3 ?? 'whatever'
 >           : ^^^^^^^^^^
 
 const aa4 = a4 ?? 'whatever'
->aa4 : 0 | "whatever"
+>aa4 : "whatever" | 0
 >    : ^^^^^^^^^^^^^^
->a4 ?? 'whatever' : 0 | "whatever"
+>a4 ?? 'whatever' : "whatever" | 0
 >                 : ^^^^^^^^^^^^^^
 >a4 : 0 | null | undefined
 >   : ^^^^^^^^^^^^^^^^^^^^
@@ -116,9 +108,9 @@ const aa4 = a4 ?? 'whatever'
 >           : ^^^^^^^^^^
 
 const aa5 = a5 ?? 'whatever'
->aa5 : true | "whatever"
+>aa5 : "whatever" | true
 >    : ^^^^^^^^^^^^^^^^^
->a5 ?? 'whatever' : true | "whatever"
+>a5 ?? 'whatever' : "whatever" | true
 >                 : ^^^^^^^^^^^^^^^^^
 >a5 : true | null | undefined
 >   : ^^^^^^^^^^^^^^^^^^^^^^^
@@ -126,9 +118,9 @@ const aa5 = a5 ?? 'whatever'
 >           : ^^^^^^^^^^
 
 const aa6 = a6 ?? 'whatever'
->aa6 : false | "whatever"
+>aa6 : "whatever" | false
 >    : ^^^^^^^^^^^^^^^^^^
->a6 ?? 'whatever' : false | "whatever"
+>a6 ?? 'whatever' : "whatever" | false
 >                 : ^^^^^^^^^^^^^^^^^^
 >a6 : false | null | undefined
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^

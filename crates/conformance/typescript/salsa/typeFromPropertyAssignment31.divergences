@@ -1,35 +1,35 @@
 types: 13 of 48 tsc entries compared, 8 differ
 
 line 6: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
   ours: (arg0: number) => number
 
 line 7: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
   ours: (arg0: number) => number
 
 line 13: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
   ours: (arg0: number) => number
 
 line 14: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
   ours: (arg0: number) => number
 
 line 15: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
   ours: (arg0: number) => number
 
 line 25: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
   ours: (arg0: number) => number
 
 line 26: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
   ours: (arg0: number) => number
 
 line 27: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; m: (n: number) => number; p4: number; p6: number; p8: boolean; p5: number; p7: number; p9: boolean; }
   ours: (arg0: number) => number
 
 errors:
