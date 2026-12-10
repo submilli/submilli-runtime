@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 574" width="1080" height="574" role="img" aria-label="Submilli Agents trust boundary">
+  <defs>
+    <radialGradient id="spot-tb-light" cx="70%" cy="10%" r="70%">
+      <stop offset="0%" stop-color="#d6efff" stop-opacity="0.22"/>
+      <stop offset="75%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid-tb-light" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(32,32,32,0.035)" stroke-width="1"/>
+    </pattern>
+    <marker id="arr-pos-tb-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#0891b2"/>
+    </marker>
+    <marker id="arr-acc-tb-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#25648c"/>
+    </marker>
+    <marker id="arr-warn-tb-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#dd6b00"/>
+    </marker>
+    <marker id="arr-danger-tb-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#e03131"/>
+    </marker>
+    <marker id="arr-mut-tb-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#8a8a8a"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="574" rx="16" fill="#ffffff"/>
+  <rect width="1080" height="574" rx="16" fill="url(#spot-tb-light)"/>
+  <rect width="1080" height="574" rx="16" fill="url(#grid-tb-light)"/>
+  <rect x="0.5" y="0.5" width="1079" height="573" rx="15.5" fill="none" stroke="rgba(32,32,32,0.12)" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="36" y="42" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="21" font-weight="700" fill="#202020">Submilli Agents trust boundary</text>
+  <text x="36" y="65" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#525252">Agents run inside the workspace; every gated call passes policy, credential, and approval checks outside the model.</text>
+  <line x1="36" y1="82" x2="1044" y2="82" stroke="rgba(32,32,32,0.12)" stroke-width="1"/>
+
+  
+  <!-- LEFT: Untrusted Inputs -->
+  <rect x="36" y="108" width="214" height="430" rx="14" fill="#f7f7f7" stroke="rgba(224,49,49,0.45)" stroke-width="1.2"/>
+  <text x="56" y="136" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="0.8" fill="#c41d2a">UNTRUSTED INPUTS</text>
+
+  <rect x="54" y="156" width="178" height="72" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.12)"/>
+  <text x="70" y="184" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15" font-weight="700" fill="#202020">Emails &amp; tickets</text>
+  <text x="70" y="206" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#6f6f6f">May hide instructions</text>
+
+  <rect x="54" y="244" width="178" height="84" rx="10" fill="#ffffff" stroke="rgba(224,49,49,0.45)"/>
+  <text x="70" y="272" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15" font-weight="700" fill="#202020">Uploads &amp; images</text>
+  <text x="70" y="294" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#c41d2a">&lt;untrusted_file&gt;</text>
+  <text x="70" y="312" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#6f6f6f">GuardDuty scan (S3)</text>
+
+  <rect x="54" y="344" width="178" height="72" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.12)"/>
+  <text x="70" y="372" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15" font-weight="700" fill="#202020">Webhooks &amp; chat</text>
+  <text x="70" y="394" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#6f6f6f">External payloads</text>
+
+  <rect x="54" y="438" width="178" height="80" rx="10" fill="rgba(224,49,49,0.08)" stroke="rgba(224,49,49,0.45)"/>
+  <text x="70" y="464" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#c41d2a">Upload egress guard</text>
+  <text x="70" y="484" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="12.5" fill="#525252">Sessions with uploads</text>
+  <text x="70" y="502" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="12.5" fill="#525252">escalate egress to ask</text>
+
+  <!-- Arrow Left -> Workspace -->
+  <line x1="250" y1="274" x2="286" y2="274" stroke="#e03131" stroke-width="2" marker-end="url(#arr-danger-tb-light)"/>
+
+  <!-- CENTER: Submilli Agents Workspace (Outer container: agent runs INSIDE Submilli!) -->
+  <rect x="294" y="108" width="492" height="430" rx="16" fill="#f7f7f7" stroke="rgba(37,100,140,0.42)" stroke-width="1.6"/>
+  <text x="316" y="136" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="0.8" fill="#25648c">SUBMILLI AGENTS WORKSPACE (HOSTED OR BYOC)</text>
+
+  <!-- Step 1: Agent model -->
+  <rect x="316" y="156" width="206" height="88" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.24)"/>
+  <text x="334" y="186" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Agent's model</text>
+  <text x="334" y="208" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13" fill="#525252">Writes synchronous</text>
+  <text x="334" y="226" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13" fill="#525252">TypeScript program</text>
+
+  <!-- Down arrow Model -> Wasm -->
+  <line x1="419" y1="244" x2="419" y2="278" stroke="#25648c" stroke-width="1.8" marker-end="url(#arr-acc-tb-light)"/>
+
+  <!-- Step 2: Wasm Sandbox -->
+  <rect x="316" y="286" width="206" height="140" rx="10" fill="#ffffff" stroke="rgba(8,145,178,0.45)" stroke-width="1.3"/>
+  <text x="334" y="314" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#006f8b">ISOLATED EXECUTION</text>
+  <text x="334" y="340" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#202020">WebAssembly sandbox</text>
+  <text x="334" y="366" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#525252">• No raw network socket</text>
+  <text x="334" y="386" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#525252">• No host filesystem</text>
+  <text x="334" y="406" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#525252">• No main secrets.get</text>
+
+  <!-- Horizontal arrow Wasm -> Policy Gate -->
+  <line x1="522" y1="354" x2="554" y2="354" stroke="#0891b2" stroke-width="2" marker-end="url(#arr-pos-tb-light)"/>
+
+  <!-- Step 3: Policy & Auth Proxy Boundary Column -->
+  <rect x="562" y="156" width="204" height="270" rx="12" fill="#ffffff" stroke="#25648c" stroke-width="1.6"/>
+  <text x="580" y="184" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#25648c">OUTSIDE THE MODEL</text>
+  <text x="580" y="210" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#202020">Policy &amp; Auth Proxy</text>
+
+  <!-- Policy outcomes -->
+  <rect x="578" y="226" width="172" height="86" rx="8" fill="#f7f7f7" stroke="rgba(32,32,32,0.12)"/>
+  <text x="590" y="246" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#202020">default: deny</text>
+  <text x="590" y="266" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#006f8b">✓ allow</text>
+  <text x="658" y="266" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#a34b00">? ask-human</text>
+  <text x="590" y="286" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#c41d2a">× deny</text>
+  <text x="658" y="286" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#a34b00">? ask-admin</text>
+  <text x="590" y="303" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#6f6f6f">Per-caller argument rules</text>
+
+  <!-- Sealed Vault -->
+  <rect x="578" y="324" width="172" height="86" rx="8" fill="rgba(107,173,218,0.14)" stroke="rgba(37,100,140,0.42)"/>
+  <text x="590" y="346" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" font-weight="700" fill="#202020">Sealed vault</text>
+  <text x="590" y="366" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#25648c">XChaCha20-Poly1305</text>
+  <text x="590" y="384" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#525252">auth_proxy adds headers</text>
+  <text x="590" y="400" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#6f6f6f">OAuth &amp; session keys</text>
+
+  <!-- Bottom inside workspace: Durable execution -->
+  <rect x="316" y="446" width="450" height="72" rx="10" fill="#f7f7f7" stroke="rgba(32,32,32,0.12)"/>
+  <text x="336" y="474" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#202020">Durable single-node execution (SQLite / PostgreSQL)</text>
+  <text x="336" y="498" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#525252">Runs &amp; approvals survive restarts · Pinned rules &amp; checkpoints</text>
+
+  <!-- Arrows Workspace -> Right Outputs -->
+  <path d="M 786 226 L 826 226" fill="none" stroke="#0891b2" stroke-width="2" marker-end="url(#arr-pos-tb-light)"/>
+  <path d="M 786 354 L 826 354" fill="none" stroke="#dd6b00" stroke-width="2" marker-end="url(#arr-warn-tb-light)"/>
+  <path d="M 786 482 L 826 482" fill="none" stroke="#25648c" stroke-width="1.8" marker-end="url(#arr-acc-tb-light)"/>
+
+  <!-- RIGHT: Governed Destinations & Records -->
+  <!-- Card 1: External APIs -->
+  <rect x="834" y="148" width="210" height="122" rx="12" fill="#ffffff" stroke="rgba(8,145,178,0.45)" stroke-width="1.3"/>
+  <text x="852" y="176" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#006f8b">ALLOWED CALLS ONLY</text>
+  <text x="852" y="202" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">External APIs &amp; MCP</text>
+  <text x="852" y="226" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13" fill="#525252">Billing, CRM, Slack, Git,</text>
+  <text x="852" y="246" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13" fill="#525252">Streamable HTTP MCP</text>
+
+  <!-- Card 2: Approvals Queue -->
+  <rect x="834" y="290" width="210" height="122" rx="12" fill="#ffffff" stroke="rgba(221,107,0,0.45)" stroke-width="1.3"/>
+  <text x="852" y="318" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#a34b00">DURABLE PAUSE</text>
+  <text x="852" y="344" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Approvals queue</text>
+  <text x="852" y="368" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13" fill="#525252">Console &amp; Slack cards,</text>
+  <text x="852" y="388" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13" fill="#525252">masked sensitive inputs</text>
+
+  <!-- Card 3: Audit Trail -->
+  <rect x="834" y="432" width="210" height="106" rx="12" fill="#ffffff" stroke="rgba(32,32,32,0.24)"/>
+  <text x="852" y="460" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#25648c">EVIDENCE</text>
+  <text x="852" y="486" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202020">Audit &amp; transcripts</text>
+  <text x="852" y="510" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13" fill="#525252">Pinned rules, source, fuel</text>
+
+</svg>

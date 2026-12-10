@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 544" width="1080" height="544" role="img" aria-label="How the Submilli Agents learning loop works">
+  <defs>
+    <radialGradient id="spot-ll-dark" cx="70%" cy="10%" r="70%">
+      <stop offset="0%" stop-color="#31415c" stop-opacity="0.35"/>
+      <stop offset="75%" stop-color="#131313" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid-ll-dark" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(255,255,255,0.03)" stroke-width="1"/>
+    </pattern>
+    <marker id="arr-pos-ll-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#88e5ff"/>
+    </marker>
+    <marker id="arr-acc-ll-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#c4e4f9"/>
+    </marker>
+    <marker id="arr-warn-ll-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#f5d632"/>
+    </marker>
+    <marker id="arr-danger-ll-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#ff8181"/>
+    </marker>
+    <marker id="arr-mut-ll-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#737373"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="544" rx="16" fill="#131313"/>
+  <rect width="1080" height="544" rx="16" fill="url(#spot-ll-dark)"/>
+  <rect width="1080" height="544" rx="16" fill="url(#grid-ll-dark)"/>
+  <rect x="0.5" y="0.5" width="1079" height="543" rx="15.5" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="36" y="42" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="21" font-weight="700" fill="#ffffff">How the Submilli Agents learning loop works</text>
+  <text x="36" y="65" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#b6b6b6">Approved Functions handle matching trigger runs directly; new cases and failures return to the agent's model.</text>
+  <line x1="36" y1="82" x2="1044" y2="82" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+
+  
+  <!-- TOP LANE: Matching case -> Approved Function -> Runs directly as code -->
+  <rect x="36" y="102" width="1008" height="142" rx="14" fill="rgba(136,229,255,0.08)" stroke="rgba(136,229,255,0.42)" stroke-width="1.3"/>
+  <text x="58" y="128" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" letter-spacing="0.8" fill="#88e5ff">FAST PATH · MATCHING TRIGGER RUN</text>
+  <text x="1022" y="128" text-anchor="end" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#88e5ff">Skips agent's model</text>
+
+  <!-- Step A1: Trigger -->
+  <rect x="58" y="144" width="230" height="80" rx="10" fill="#161718" stroke="rgba(255,255,255,0.22)"/>
+  <text x="76" y="174" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">Trigger fires</text>
+  <text x="76" y="198" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12" fill="#b6b6b6">Schedule, webhook, API</text>
+
+  <line x1="288" y1="184" x2="346" y2="184" stroke="#88e5ff" stroke-width="2" marker-end="url(#arr-pos-ll-dark)"/>
+
+  <!-- Step A2: Approved Function -->
+  <rect x="354" y="144" width="316" height="80" rx="10" fill="#161718" stroke="rgba(136,229,255,0.42)" stroke-width="1.4"/>
+  <text x="374" y="174" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#ffffff">Approved Function (active)</text>
+  <text x="374" y="198" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12" fill="#88e5ff">Checked first on bound trigger</text>
+
+  <line x1="670" y1="184" x2="728" y2="184" stroke="#88e5ff" stroke-width="2" marker-end="url(#arr-pos-ll-dark)"/>
+
+  <!-- Step A3: Runs directly as code -->
+  <rect x="736" y="144" width="286" height="80" rx="10" fill="#161718" stroke="rgba(136,229,255,0.42)" stroke-width="1.4"/>
+  <text x="756" y="174" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#ffffff">Runs directly as code</text>
+  <text x="756" y="198" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12" fill="#b6b6b6">Deterministic Wasm execution</text>
+
+  <!-- MIDDLE BRIDGE: Downward fallback & Upward promotion -->
+  <!-- Downward Fallback Arrow (left-center) -->
+  <path d="M 432 244 L 432 308" fill="none" stroke="#f5d632" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr-warn-ll-dark)"/>
+  <rect x="206" y="258" width="212" height="32" rx="8" fill="#1b1c1e" stroke="rgba(245,214,50,0.42)"/>
+  <text x="312" y="279" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="500" fill="#f5d632">New case, error, or escalate</text>
+
+  <!-- Upward Promotion Arrow (right-center) -->
+  <path d="M 880 314 L 880 250" fill="none" stroke="#88e5ff" stroke-width="2.2" marker-end="url(#arr-pos-ll-dark)"/>
+  <rect x="642" y="258" width="224" height="32" rx="8" fill="#1b1c1e" stroke="rgba(136,229,255,0.42)"/>
+  <text x="754" y="279" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#88e5ff">Promoted after clean trial</text>
+
+  <!-- BOTTOM LANE: Exploration & Learner Promotion Loop -->
+  <rect x="36" y="316" width="1008" height="154" rx="14" fill="#1b1c1e" stroke="rgba(255,255,255,0.22)" stroke-width="1.2"/>
+  <text x="58" y="342" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" letter-spacing="0.8" fill="#c4e4f9">LEARNING PATH · NEW CASE OR FALLBACK</text>
+  <text x="1022" y="342" text-anchor="end" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12" fill="#8a8a8a">Memory · Skills · Functions</text>
+
+  <!-- Step B1: Agent model -->
+  <rect x="58" y="358" width="212" height="90" rx="10" fill="#161718" stroke="rgba(255,255,255,0.22)"/>
+  <text x="74" y="388" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Agent's model</text>
+  <text x="74" y="410" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" fill="#b6b6b6">Writes TypeScript to</text>
+  <text x="74" y="428" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" fill="#b6b6b6">complete the run</text>
+
+  <line x1="270" y1="403" x2="304" y2="403" stroke="#c4e4f9" stroke-width="1.8" marker-end="url(#arr-acc-ll-dark)"/>
+
+  <!-- Step B2: Learner -->
+  <rect x="312" y="358" width="220" height="90" rx="10" fill="#161718" stroke="rgba(196,228,249,0.45)"/>
+  <text x="328" y="388" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Learner inspects runs</text>
+  <text x="328" y="410" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" fill="#b6b6b6">Updates Git Memory &amp;</text>
+  <text x="328" y="428" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" fill="#b6b6b6">proposes Function</text>
+
+  <line x1="532" y1="403" x2="566" y2="403" stroke="#c4e4f9" stroke-width="1.8" marker-end="url(#arr-acc-ll-dark)"/>
+
+  <!-- Step B3: Admin review -->
+  <rect x="574" y="358" width="212" height="90" rx="10" fill="#161718" stroke="rgba(245,214,50,0.42)"/>
+  <text x="590" y="388" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Admin reviews</text>
+  <text x="590" y="410" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" fill="#b6b6b6">Checks diff, dry run &amp;</text>
+  <text x="590" y="428" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" fill="#f5d632">approves Proposal</text>
+
+  <line x1="786" y1="403" x2="820" y2="403" stroke="#88e5ff" stroke-width="1.8" marker-end="url(#arr-pos-ll-dark)"/>
+
+  <!-- Step B4: Trial -->
+  <rect x="828" y="358" width="194" height="90" rx="10" fill="#161718" stroke="rgba(136,229,255,0.42)"/>
+  <text x="844" y="388" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Trial validation</text>
+  <text x="844" y="410" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" fill="#b6b6b6">Model verifies live</text>
+  <text x="844" y="428" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="13.5" fill="#88e5ff">output before active</text>
+
+  <!-- Bottom shared governance strip -->
+  <rect x="36" y="488" width="1008" height="36" rx="9" fill="#090a0a" stroke="rgba(255,255,255,0.12)"/>
+  <text x="540" y="511" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#b6b6b6">Same WebAssembly sandbox, permission rules, and audit trail govern both paths</text>
+
+</svg>

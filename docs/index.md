@@ -1,12 +1,15 @@
 ---
-title: Submilli documentation
+title: Submilli Runtime
 slug: ""
-description: The runtime for the code your agent writes — under rules you set.
+docType: explanation
+product: runtime
+description: Run agent-written TypeScript from your own agent framework in an open-source Apache-2.0 WebAssembly sandbox with per-argument Blueprint permissions, durable execution, and a structured audit trail.
 hero:
-  title: The runtime for the code your agent writes — under rules you set.
+  title: Submilli Runtime
   tagline: >-
-    Submilli runs the programs your agent writes, under rules you set, checked
-    on every call and enforced by the runtime itself.
+    Run agent-written TypeScript from your own agent framework in an
+    open-source Apache-2.0 WebAssembly sandbox with per-argument Blueprint
+    permissions, durable execution, and a structured audit trail.
   actions:
     - text: Start the quickstart
       link: /docs/quickstart

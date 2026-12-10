@@ -3,8 +3,8 @@ import { readFile, readdir } from 'node:fs/promises';
 import { films, introduction } from '../src/lib/videos.ts';
 import videoRegistry from '../src/data/videos.json' with { type: 'json' };
 import { createAgentDocs, readChapters, markdownPath } from '../src/lib/agent-docs.ts';
-
 import { legacyDocsRoutes, legacyRedirectRoutes } from '../src/lib/legacy-docs.ts';
+import { productForSlug, productLabel } from '../src/lib/product-routing.ts';
 
 const directory = new URL('../dist/', import.meta.url);
 const chapters = await readChapters();
@@ -29,7 +29,44 @@ for (const chapter of chapters) {
 	assert.ok(html.includes('rel="describedby" href="https://submilli.ai/docs/llms.txt"'), path);
 	assert.match(html, new RegExp(`href="${markdown.replace('.', '\\.')}"[^>]*>View Markdown</a>`), path);
 	assert.match(html, /href="\/docs\/llms\.txt"[^>]*>Documentation for agents<\/a>/, path);
+
+	// Verify Pagefind product tagging and strict sidebar/pagination isolation on every built chapter.
+	const product = productForSlug(chapter.slug);
+	const expectedProductLabel = productLabel(product);
+	assert.ok(
+		html.includes(`data-pagefind-filter="product:${expectedProductLabel}"`),
+		`${path}: missing Pagefind product filter for ${expectedProductLabel}`,
+	);
+	const sidebarHtml = html.match(/<div id="starlight__sidebar"[\s\S]*?<\/nav>/)?.[0] ?? '';
+	assert.ok(sidebarHtml.length > 0, `${path}: sidebar rendered`);
+	if (product === 'agents') {
+		assert.ok(!sidebarHtml.includes('/docs/runtime/'), `${path}: Agents sidebar must not leak Runtime links`);
+	} else {
+		assert.ok(!sidebarHtml.includes('/docs/agents/'), `${path}: Runtime sidebar must not leak Agents links`);
+	}
+	const paginationHtml = html.match(/<nav[^>]*aria-label="Previous and next chapter"[\s\S]*?<\/nav>/)?.[0] ?? '';
+	if (product === 'agents') {
+		assert.ok(!paginationHtml.includes('/docs/runtime/'), `${path}: Agents pagination must not leak Runtime links`);
+	} else {
+		assert.ok(!paginationHtml.includes('/docs/agents/'), `${path}: Runtime pagination must not leak Agents links`);
+	}
 }
+
+// Verify /docs/ renders Submilli Agents directly (not a redirect) and /docs/runtime/ renders Submilli Runtime.
+const docsHome = await readFile(new URL('docs/index.html', directory), 'utf8');
+assert.ok(!docsHome.includes('http-equiv="refresh"'), '/docs/ must render Submilli Agents directly, not redirect');
+assert.ok(docsHome.includes('Submilli Agents') && docsHome.includes('/docs/agents/workspace-mcp/'));
+assert.ok(docsHome.includes('data-product-switch="agents"') && docsHome.includes('data-product-switch="runtime"'));
+
+const runtimeHome = await readFile(new URL('docs/runtime/index.html', directory), 'utf8');
+assert.ok(runtimeHome.includes('Submilli Runtime'));
+assert.ok(runtimeHome.includes('Run agent-written TypeScript from your own agent framework in an open-source Apache-2.0 WebAssembly sandbox with per-argument Blueprint permissions, durable execution, and a structured audit trail.'));
+assert.ok(!runtimeHome.includes('most complete and powerful'), 'Runtime home must not use promotional superlatives');
+assert.ok(!runtimeHome.includes('rel="prev"'), '/docs/runtime/ must not paginate back into Agents');
+
+const lastAgentsPage = await readFile(new URL('docs/agents/reference/api/index.html', directory), 'utf8');
+assert.ok(!lastAgentsPage.includes('rel="next"'), '/docs/agents/reference/api/ must not paginate forward into Runtime');
+
 const files = await readdir(new URL('docs/', directory), { recursive: true });
 const legacyMarkdown = Object.keys(legacyDocsRoutes).map(source => `/docs${source}.md`);
 const expectedMarkdown = [...chapters.map(chapter => markdownPath(chapter.slug)), ...legacyMarkdown].sort();
@@ -48,12 +85,12 @@ for (const file of files.filter((file) => file.endsWith('.html'))) {
 	assert.ok(!html.includes('rel="alternate" type="text/markdown"'), file);
 	assert.ok(!html.includes('>View Markdown</a>'), file);
 }
-const whyPage = await readFile(new URL('docs/why/index.html', directory), 'utf8');
-for (const film of films.filter((film) => film.canonicalPath?.split('#')[0] === '/docs/why/')) {
+const whyPage = await readFile(new URL('docs/runtime/why/index.html', directory), 'utf8');
+for (const film of films.filter((film) => film.canonicalPath?.split('#')[0] === '/docs/runtime/why/')) {
   assert.ok(whyPage.includes(`data-video-id="${film.id}"`));
   assert.ok(whyPage.includes(film.embedUrl));
 }
-for (const [id, slug, heading] of [['helps', 'why', 'what-submilli-is'], ['using', 'quickstart', ''], ['works', 'server', 'what-happens-to-a-program'], ['packages', 'packages', ''], ['blueprints', 'blueprints', '']] as const) {
+for (const [id, slug, heading] of [['helps', 'runtime/why', 'what-submilli-is'], ['using', 'runtime/quickstart', ''], ['works', 'runtime/server', 'what-happens-to-a-program'], ['packages', 'runtime/packages', ''], ['blueprints', 'runtime/blueprints', '']] as const) {
   const film = films.find((film) => film.id === id);
   assert.ok(film, `${id} is finalized and registered`);
   const page = await readFile(new URL(`docs/${slug}/index.html`, directory), 'utf8');
@@ -104,17 +141,21 @@ for (const film of videoRegistry.films.filter((film) => film.status !== 'publish
   await assert.rejects(readFile(new URL(`docs/videos/embed/${film.id}/index.html`, directory)), { code: 'ENOENT' });
 }
 const oldExecutionPage = await readFile(new URL('docs/concepts/execution-model/index.html', directory), 'utf8');
-assert.ok(oldExecutionPage.includes('/docs/why/'));
+assert.ok(oldExecutionPage.includes('/docs/runtime/why/'));
+const oldQuickstartPage = await readFile(new URL('docs/quickstart/index.html', directory), 'utf8');
+assert.ok(oldQuickstartPage.includes('/docs/runtime/quickstart/'));
+const agentsAliasPage = await readFile(new URL('docs/agents/index.html', directory), 'utf8');
+assert.ok(agentsAliasPage.includes('/docs/'));
 assert.equal(introduction.id, 'code-execution-introduction');
 const retiredTranscriptPage = await readFile(new URL('docs/videos/code-execution-introduction/index.html', directory), 'utf8');
 assert.ok(retiredTranscriptPage.includes('http-equiv="refresh"') || retiredTranscriptPage.includes('http-equiv=\"refresh\"'));
-assert.ok(retiredTranscriptPage.includes('/docs/why/#video-code-execution-introduction'));
+assert.ok(retiredTranscriptPage.includes('/docs/runtime/why/#video-code-execution-introduction'));
 assert.ok(retiredTranscriptPage.includes('name="robots" content="noindex"'));
 assert.ok(!retiredTranscriptPage.includes('complete narration'));
-assert.deepEqual(Object.keys(legacyRedirectRoutes), ['/videos/code-execution-introduction']);
+assert.deepEqual(Object.keys(legacyRedirectRoutes), ['/videos/code-execution-introduction', '/agents']);
 const sitemap = await readFile(new URL('docs/sitemap-0.xml', directory), 'utf8');
 assert.ok(!sitemap.includes('/docs/videos/code-execution-introduction'), 'retired transcript is absent from sitemap');
-console.log(`Verified stable video embeds and HTML discovery for ${chapters.length} visible chapters.`);
+console.log(`Verified two-product isolation, redirects, video embeds, and HTML discovery for ${chapters.length} visible chapters.`);
 
 for (const file of ['agent.py', 'requirements.txt']) {
 	assert.equal(

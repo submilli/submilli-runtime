@@ -18,13 +18,13 @@ test('the independent series has stable embeds and book destinations', async () 
   assert.equal(demo?.canonicalPath, '/docs/videos/#video-support-demo-title');
   assert.equal(demo?.embedUrl, 'https://submilli-videos.onrender.com/embed/support-demo/');
   const packages = films.find((film) => film.id === 'packages');
-  assert.equal(packages?.canonicalPath, '/docs/packages/');
+  assert.equal(packages?.canonicalPath, '/docs/runtime/packages/');
   assert.equal(packages?.embedUrl, 'https://submilli-videos.onrender.com/embed/packages/');
   const blueprints = films.find((film) => film.id === 'blueprints');
-  assert.equal(blueprints?.canonicalPath, '/docs/blueprints/');
+  assert.equal(blueprints?.canonicalPath, '/docs/runtime/blueprints/');
   assert.equal(blueprints?.embedUrl, 'https://submilli-videos.onrender.com/embed/blueprints/');
   const works = films.find((film) => film.id === 'works');
-  assert.equal(works?.canonicalPath, '/docs/server/#what-happens-to-a-program');
+  assert.equal(works?.canonicalPath, '/docs/runtime/server/#what-happens-to-a-program');
   assert.equal(works?.embedUrl, 'https://submilli-videos.onrender.com/embed/works/');
   const chapters = await readChapters();
   for (const film of films) assert.ok(chapters.some((chapter) => `/docs/${chapter.slug}/` === film.canonicalPath?.split('#')[0]), `${film.id} book destination`);
