@@ -7,7 +7,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "ec663ece86ab40f228f16f0edc451c5a22260b4667df73eb06653eeeaa8f8f68"
+  contentHash: "1fdf91984501ae1462cfb185af271b1b0b12b4758d0ae28b51bfb3f578a1a49e"
   confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
@@ -158,7 +158,7 @@ The reason tells a refusal by policy from one no rule can change:
 | `policy denied <capability> with <values> for <caller>` | A `deny` rule, or the default |
 | `secret values are never available to main-module code …` | `secrets.get` from `main`, which no rule can grant |
 
-Notice that the message doesn't name the rule or the filter that refused.
+The message doesn't name the rule or the filter that refused.
 We find it next.
 
 ## Find the rule that decided
@@ -218,7 +218,7 @@ error: PermissionDeniedError: permission denied: caller=main capability=pied-pip
  5 |     let total = 0;
 ```
 
-Notice that the denial moved from line 12 to line 4. Same program, same
+The denial moved from line 12 to line 4. Same program, same
 rule. The binding changed, and now the first call asks for a customer the
 session isn't for. The rule does what it says. It allows one customer per
 session, the one the application named.
