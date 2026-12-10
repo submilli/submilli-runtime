@@ -680,6 +680,9 @@ fn spread(
             )?;
             for (name, value) in indexed {
                 let units = read_string_units(caller, &name, FIELD_NAME)?;
+                if source_index == 1 && omitted.contains(&units) {
+                    continue;
+                }
                 let integer = integer_key(&units);
                 if integer.is_some() {
                     has_integer = true;
@@ -1388,7 +1391,7 @@ pub(crate) fn field_was_inserted(
     Ok(matches!(name.field(&mut *caller, 3)?, Val::I32(2)))
 }
 
-/// The compiler marks rejected known fields with non-null mask slots.
+/// The compiler marks omitted object-rest property names with non-null mask slots.
 fn spread_omitted_fields(
     caller: &mut Caller<'_, StoreData>,
     mask: &Val,

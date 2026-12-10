@@ -40,6 +40,9 @@ pub struct DependencyUsage {
     /// Shapes whose whole subtree `collect_type` has walked, unlike `shapes`,
     /// which `note_shape` also fills.
     collected_shapes: BTreeSet<Shape>,
+    /// Links from a subclass's inherited mutable static global (`Sub#static#x`)
+    /// to its immediate parent's static global (`Parent#static#x`).
+    inherited_static_links: BTreeMap<MangledName, MangledName>,
     uses_bigint: bool,
 }
 
@@ -52,8 +55,18 @@ impl DependencyUsage {
             member_types: BTreeSet::new(),
             shapes: BTreeSet::new(),
             collected_shapes: BTreeSet::new(),
+            inherited_static_links: BTreeMap::new(),
             uses_bigint: false,
         }
+    }
+
+    pub(crate) fn note_inherited_static_link(
+        &mut self,
+        sub_global: MangledName,
+        parent_global: MangledName,
+    ) {
+        self.inherited_static_links
+            .insert(sub_global, parent_global);
     }
 
     pub(crate) fn finish(mut self, dependencies: &[&PackageDeclaration]) -> Self {
@@ -217,6 +230,7 @@ impl DependencyUsage {
                 }
             }
             if let TypeKind::Class {
+                extends,
                 statics: static_methods,
                 static_fields,
                 static_accessors,
@@ -231,6 +245,28 @@ impl DependencyUsage {
                 }
                 for sa in static_accessors {
                     statics.insert(sa.function.clone(), ty_sym);
+                }
+                // Register runtime-exported static globals (including hidden
+                // ancestor static fields and subclass inherited mutable static
+                // slots) from the dependency's `runtime_globals`, linking
+                // inherited slots to their immediate parent only when the
+                // producer emitted an `#own` flag.
+                for global_key in selected.package.runtime_globals.keys() {
+                    let Some(field_name) =
+                        super::class_static_field_name(&ty_sym.mangled_name, global_key)
+                    else {
+                        continue;
+                    };
+                    statics.insert(global_key.clone(), ty_sym);
+                    let own_flag_key = super::inherited_static_own_flag(global_key);
+                    if let Some(extends) = extends
+                        && selected.package.runtime_globals.contains_key(&own_flag_key)
+                    {
+                        let parent_key = crate::mangle::static_member(&extends.parent, &field_name);
+                        self.inherited_static_links
+                            .entry(global_key.clone())
+                            .or_insert(parent_key);
+                    }
                 }
             }
         }
@@ -253,6 +289,11 @@ impl DependencyUsage {
                     changed = true;
                     self.member_types.insert(ty_sym.mangled_name.clone());
                     self.collect_type_symbol(ty_sym);
+                }
+                if let Some(parent_key) = self.inherited_static_links.get(&mangled).cloned()
+                    && self.values.insert(parent_key)
+                {
+                    changed = true;
                 }
             }
 

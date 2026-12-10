@@ -108,6 +108,12 @@ fn connect_classes(
     ast: &TypedAst,
     flow: &mut Flow,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    for item in crate::codegen::local_inherited_mutable_statics(ast) {
+        flow.edge(
+            Place::Global(item.parent_global),
+            Place::Global(item.sub_global),
+        );
+    }
     for declaration in &ast.types {
         let crate::TypedTypeDecl::Class(class) = declaration else {
             continue;

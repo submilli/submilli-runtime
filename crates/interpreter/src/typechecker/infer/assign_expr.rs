@@ -502,23 +502,19 @@ impl Inferer<'_> {
                     if let TypedExprKind::Sequence { stmts, .. } = kind
                         && let Some(path) = self.sequence_written_path(stmts)?
                     {
-                        written.try_reserve(1).map_err(|_| {
-                            super::inference_failure("cannot allocate effect paths")
-                        })?;
-                        written.push(path);
+                        self.push_written_path(&mut written, path)?;
                     }
                     if let TypedExprKind::PostfixUnary {
                         target: crate::PostfixTarget::Global { mangled, .. },
                         ..
                     } = kind
                     {
-                        written.try_reserve(1).map_err(|_| {
-                            super::inference_failure("cannot allocate effect paths")
-                        })?;
-                        written.push(narrowing::ReferencePath {
-                            root: narrowing::BindingId::Global(mangled.clone()),
-                            chain: Vec::new(),
-                        });
+                        self.push_written_path(
+                            &mut written,
+                            narrowing::ReferencePath::root(narrowing::BindingId::Global(
+                                mangled.clone(),
+                            )),
+                        )?;
                     }
                 }
                 Node::Stmt(id) => {
@@ -529,13 +525,12 @@ impl Inferer<'_> {
                         .kind;
                     may_write_globals |= self.statement_may_write_globals(kind)?;
                     if let TypedStmtKind::AssignGlobal { mangled, .. } = kind {
-                        written.try_reserve(1).map_err(|_| {
-                            super::inference_failure("cannot allocate effect paths")
-                        })?;
-                        written.push(narrowing::ReferencePath {
-                            root: narrowing::BindingId::Global(mangled.clone()),
-                            chain: Vec::new(),
-                        });
+                        self.push_written_path(
+                            &mut written,
+                            narrowing::ReferencePath::root(narrowing::BindingId::Global(
+                                mangled.clone(),
+                            )),
+                        )?;
                     }
                 }
             }
@@ -550,6 +545,31 @@ impl Inferer<'_> {
             written.extend(self.function_written_global_paths());
         }
         Ok(written)
+    }
+
+    fn push_written_path(
+        &self,
+        written: &mut Vec<narrowing::ReferencePath>,
+        path: narrowing::ReferencePath,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        let descendants = if let narrowing::BindingId::Global(mangled) = &path.root {
+            self.descendant_static_globals_for_global(mangled)
+        } else {
+            Vec::new()
+        };
+        let count = 1usize
+            .checked_add(descendants.len())
+            .ok_or_else(|| super::inference_failure("cannot allocate effect paths"))?;
+        written
+            .try_reserve(count)
+            .map_err(|_| super::inference_failure("cannot allocate effect paths"))?;
+        written.push(path);
+        for desc in descendants {
+            written.push(narrowing::ReferencePath::root(
+                narrowing::BindingId::Global(desc),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn directly_invoked_body(

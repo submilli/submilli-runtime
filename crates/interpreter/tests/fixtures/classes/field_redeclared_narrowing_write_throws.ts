@@ -139,6 +139,64 @@ class GSub<T> extends GBox<T> {
     this.v = v;
   }
 }
+class ConcreteGSub extends GSub<string | null> {}
+class ZConcreteGSub extends GSub<string | null> {}
+
+class A_Mid extends PB {
+  v: Dog | null = new Dog();
+}
+class Poodle extends Dog {}
+class Z_Leaf extends A_Mid {
+  v: Poodle = new Poodle();
+}
+interface HasPoodle {
+  v: Poodle;
+}
+interface HasStrOrNull {
+  v: string | null;
+}
+
+class SubstBox<T> {
+  v: unknown = null;
+  constructor(v: unknown) {
+    this.v = v;
+  }
+}
+class SubstNarrow<T> extends SubstBox<T> {
+  v: T;
+  constructor(v: T) {
+    super(v);
+    this.v = v;
+  }
+}
+class NumSubstSub extends SubstNarrow<number> {}
+class ObjSubstSub extends SubstNarrow<{ a: number }> {}
+interface HasUnknownV {
+  v: unknown;
+}
+interface HasObjA {
+  v: { a: number };
+}
+
+interface HasV {
+  v: Dog | null;
+}
+class OtherV {
+  v: string = "ok";
+}
+
+class OptFieldBase {
+  v?: Animal = new Animal();
+  clear(): void {
+    this.v = undefined;
+  }
+  reset(): void {
+    this.v = new Animal();
+  }
+}
+class OptFieldNarrow extends OptFieldBase {
+  v?: Dog = new Dog();
+}
 
 interface WithMethod {
   n: number;
@@ -258,26 +316,33 @@ function main(): void {
     "an interface narrowing catches the `null` an ancestor writes",
   );
 
-  // A read at a type *narrower* than the declaration — an optional chain reading
-  // through a live field-path narrowing, which drops the `| null` — is guarded
-  // against its own type, not just the declaration's. Testing only the
-  // declaration would let the `null` this write leaves pass and then trap in the
-  // cast, which is the uncatchable failure the guard exists to replace.
-  // Calls preserve field guards; a mutation through a call can therefore make
-  // the live chain read violate the narrowed type. Direct loop writes instead
-  // invalidate the narrowing before typing the next iteration.
+  // A read inside a flow-narrowed branch still guards against the field's
+  // *declared* type (`Dog | null`), not the tighter flow narrowing (`Dog`):
+  // `null` is a legal value of `PC.v`, so clearing it through a call returns
+  // `null` without throwing, while writing an `Animal` still throws `TypeError`.
   const narrowed = new PC();
-  let caughtNarrowed = false;
+  let gotAfterClear: Dog | null = new Dog();
+  let gotDirectAfterClear: Dog | null = new Dog();
   if (narrowed.v !== null) {
     clearNarrowed(narrowed);
+    gotAfterClear = narrowed?.v;
+    gotDirectAfterClear = narrowed.v;
+  }
+  assert(gotAfterClear === null, "a chain reading a legal declared null returns null");
+  assert(gotDirectAfterClear === null, "a direct read of a legal declared null returns null");
+
+  const narrowedWrong = new PC();
+  let caughtWrong = false;
+  if (narrowedWrong.v !== null) {
+    narrowedWrong.reset();
     try {
-      const got = narrowed?.v;
+      const got = narrowedWrong?.v;
       console.log(got === null ? "null" : "dog");
     } catch (e) {
-      caughtNarrowed = e instanceof TypeError;
+      caughtWrong = e instanceof TypeError;
     }
   }
-  assert(caughtNarrowed, "a chain reading at the narrowed type is guarded too");
+  assert(caughtWrong, "a chain still catches a value outside the declared type");
 
   // An `unknown` leaf is testable — the test admits every value for it — so the
   // shape around it keeps its guard and the other members still constrain.
@@ -307,6 +372,125 @@ function main(): void {
   // presence check would reject a value the declaration allows.
   const nullable: GSub<string | null> = new GSub<string | null>(null);
   assert(nullable.v === null, "a `T | null` instantiation reads its legal null");
+  const nullableNarrowed: GSub<string | null> = new GSub<string | null>("ok");
+  let gotNullable: string | null = "ok";
+  if (nullableNarrowed.v !== null) {
+    clearGBox(nullableNarrowed);
+    gotNullable = nullableNarrowed?.v;
+  }
+  assert(gotNullable === null, "a flow-narrowed `T | null` instantiation still allows declared null");
+  const concreteG = new ConcreteGSub("ok");
+  let gotConcreteG: string | null = "init";
+  if (concreteG.v !== null) {
+    clearGBox(concreteG);
+    gotConcreteG = concreteG.v;
+  }
+  assert(gotConcreteG === null, "a multi-level concrete generic subclass still allows declared null");
+
+  // Most-derived class must be checked before its ancestor even when the
+  // ancestor sorts earlier lexicographically (`A_Mid` before `Z_Leaf`, `GSub`
+  // before `ZConcreteGSub`).
+  const zLeaf = new Z_Leaf();
+  zLeaf.reset();
+  const hasPoodle: HasPoodle = zLeaf;
+  assert(
+    threw(() => {
+      console.log(hasPoodle.v);
+    }),
+    "a more-derived subclass guard is not bypassed by an earlier-sorting ancestor",
+  );
+  const zLeafNull = new Z_Leaf();
+  (zLeafNull as A_Mid).v = null;
+  const hasPoodleNull: HasPoodle = zLeafNull;
+  assert(
+    threw(() => {
+      console.log(hasPoodleNull.v);
+    }),
+    "an ancestor's nullable declared type does not bypass a non-null subclass guard",
+  );
+  const zConcreteG = new ZConcreteGSub("ok");
+  const hasStrOrNull: HasStrOrNull = zConcreteG;
+  let gotZConcrete: string | null = "init";
+  if (hasStrOrNull.v !== null) {
+    clearGBox(zConcreteG);
+    gotZConcrete = hasStrOrNull.v;
+  }
+  assert(
+    gotZConcrete === null,
+    "a concrete generic subclass sorting after its generic parent still allows declared null through an interface",
+  );
+
+  // `FieldNarrowingTest::Substituted` on concrete primitive and object
+  // instantiations through both optional chains and interface views.
+  const numSub: NumSubstSub | null = new NumSubstSub(42);
+  assert(numSub?.v === 42, "substituted primitive optional chain reads cleanly");
+  const numView: HasUnknownV = new NumSubstSub(7);
+  assert(numView.v === 7, "substituted primitive interface view reads cleanly");
+  const objSub = new ObjSubstSub({ a: 3 });
+  const objBase: SubstBox<{ a: number }> = objSub;
+  objBase.v = { b: "wrong" };
+  const objView: HasObjA = objSub;
+  assert(
+    threw(() => {
+      console.log(objView.v);
+    }),
+    "substituted object instantiation still rejects mismatched shapes through an interface view",
+  );
+
+  const ifaceNarrowed = new PC();
+  const hasV: HasV = ifaceNarrowed;
+  let gotIface: Dog | null = new Dog();
+  if (hasV.v !== null) {
+    clearNarrowed(ifaceNarrowed);
+    gotIface = hasV.v;
+  }
+  assert(gotIface === null, "a flow-narrowed interface view of a redeclared field still allows declared null");
+  ifaceNarrowed.reset();
+  assert(
+    threw(() => {
+      console.log(hasV.v);
+    }),
+    "an interface view still rejects values outside the declared type",
+  );
+
+  const unionSource = new PC();
+  const unionView: PC | OtherV = unionSource;
+  let gotUnion: Dog | string | null = "init";
+  if (unionView.v !== null) {
+    clearNarrowed(unionSource);
+    gotUnion = unionView.v;
+  }
+  assert(gotUnion === null, "a flow-narrowed union view of a redeclared field still allows declared null");
+  unionSource.reset();
+  assert(
+    threw(() => {
+      console.log(unionView.v);
+    }),
+    "a union view still rejects values outside the declared type",
+  );
+
+  const optField = new OptFieldNarrow();
+  let gotOptField: Dog | undefined = new Dog();
+  if (optField.v !== undefined) {
+    optField.clear();
+    gotOptField = optField.v;
+  }
+  assert(gotOptField === undefined, "a flow-narrowed optional redeclared field still allows declared undefined");
+  optField.reset();
+  assert(
+    threw(() => {
+      console.log(optField.v);
+    }),
+    "an optional redeclared field still rejects values outside the declared type",
+  );
+  const strictGeneric: GSub<string> = new GSub<string>("ok");
+  clearGBox(strictGeneric);
+  assert(
+    threw(() => {
+      console.log(strictGeneric.v);
+    }),
+    "a non-null generic instantiation still rejects null",
+  );
 
   // With an intermediate declaration in between, the leaf's type is a null-strip
   // of its *parent* but not of the widest ancestor, so presence is no longer the
@@ -371,3 +555,4 @@ function main(): void {
 }
 
 function clearNarrowed(value: PC): void { value.v = null; }
+function clearGBox<T>(value: GBox<T>): void { value.v = null; }

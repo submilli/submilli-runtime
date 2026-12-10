@@ -15,7 +15,9 @@ pub(super) enum StaticWrite {
     /// Diagnostic already reported; the caller poisons its own statement or expression.
     Rejected { receiver: Ident },
     Resolved {
-        /// The *declaring* class's global — `B.x` writes `A`'s slot when `A` declares `x`.
+        /// The receiver class's mangled name (for descendant narrowing invalidation).
+        class_mangled: crate::MangledName,
+        /// The receiver class's static global — `B.x` writes `B`'s own slot, leaving `A.x` alone.
         mangled: crate::MangledName,
         ty: Type,
     },
@@ -1376,9 +1378,17 @@ impl Inferer<'_> {
                         );
                         return Ok(StaticWrite::Rejected { receiver });
                     }
-                    self.note_rebindable_static(&field, &owner, &name.name);
+                    let target_class = self.inherited_static_field_target_class(
+                        &class_mangled,
+                        &owner,
+                        &name.name,
+                        &field.ty,
+                        false,
+                    );
+                    self.note_rebindable_static(&field, &target_class, &name.name);
                     StaticWrite::Resolved {
-                        mangled: crate::mangle::static_member(&owner, &name.name),
+                        mangled: crate::mangle::static_member(&target_class, &name.name),
+                        class_mangled: target_class,
                         ty: field.ty,
                     }
                 }
@@ -1403,6 +1413,93 @@ impl Inferer<'_> {
                 }
             },
         )
+    }
+
+    /// Writing `A.x` can change `Sub.x` for any subclass `Sub` that inherits
+    /// `x` from `A` and has not written its own slot yet. Invalidate narrowed
+    /// views on those descendant static globals so stale narrowings don't
+    /// survive a parent write.
+    pub(super) fn invalidate_descendant_static_narrowings(
+        &mut self,
+        written_class: &crate::MangledName,
+        member: &str,
+        span: Span,
+    ) {
+        for mangled in self.descendant_static_globals(written_class.as_str(), member) {
+            self.invalidate_for_reassignment(
+                narrowing::ReferencePath::root(narrowing::BindingId::Global(mangled)),
+                span,
+            );
+        }
+    }
+
+    /// Mangled static globals of subclasses that inherit mutable `member` from
+    /// `written_class` without shadowing it.
+    pub(super) fn descendant_static_globals(
+        &self,
+        written_class: &str,
+        member: &str,
+    ) -> Vec<crate::MangledName> {
+        let mut descendants: Vec<crate::MangledName> = Vec::new();
+        for name in self.types.iter_names() {
+            let Some(sym) = self.types.lookup(name) else {
+                continue;
+            };
+            let crate::TypeKind::Class {
+                extends: Some(extends),
+                statics,
+                static_fields,
+                ..
+            } = &sym.kind
+            else {
+                continue;
+            };
+            if statics.contains_key(member) || static_fields.contains_key(member) {
+                continue;
+            }
+            let mut cursor = extends.parent.clone();
+            let mut visited = std::collections::BTreeSet::from([sym.mangled_name.clone()]);
+            while visited.insert(cursor.clone()) {
+                if cursor.as_str() == written_class {
+                    descendants.push(crate::mangle::static_member(&sym.mangled_name, member));
+                    break;
+                }
+                let Some(ancestor) = self.class_by_mangled(&cursor) else {
+                    break;
+                };
+                let crate::TypeKind::Class {
+                    extends,
+                    statics,
+                    static_fields,
+                    ..
+                } = &ancestor.kind
+                else {
+                    break;
+                };
+                if statics.contains_key(member) || static_fields.contains_key(member) {
+                    break;
+                }
+                match extends {
+                    Some(next) => cursor = next.parent.clone(),
+                    None => break,
+                }
+            }
+        }
+        descendants
+    }
+
+    /// If `written_global` is a class static field global (`Class#static#field`),
+    /// returns the inherited static globals of subclasses inheriting that field.
+    pub(super) fn descendant_static_globals_for_global(
+        &self,
+        written_global: &crate::MangledName,
+    ) -> Vec<crate::MangledName> {
+        let Some((class_prefix, escaped_member)) = written_global.as_str().rsplit_once("#static#")
+        else {
+            return Vec::new();
+        };
+        let member = crate::mangle::unescape_segment(escaped_member);
+        self.descendant_static_globals(class_prefix, &member)
     }
 
     /// Read-modify-write against a module global — shared by module `let` and by
@@ -1571,11 +1668,20 @@ impl Inferer<'_> {
             StaticWrite::Rejected { receiver } => {
                 return self.poisoned_static_field_write(receiver, recv_span, &name, value);
             }
-            StaticWrite::Resolved { mangled, ty } => {
+            StaticWrite::Resolved {
+                class_mangled,
+                mangled,
+                ty,
+            } => {
                 let (typed_value, value_ty) = self.infer_expr(value, Some(&ty))?;
                 if !assignable(&value_ty, &ty, self.resolver()) {
                     self.error_type_mismatch(value_span, &ty, &value_ty, vec![]);
                 }
+                self.invalidate_for_reassignment(
+                    narrowing::ReferencePath::root(narrowing::BindingId::Global(mangled.clone())),
+                    name.span,
+                );
+                self.invalidate_descendant_static_narrowings(&class_mangled, &name.name, name.span);
                 return Ok(TypedStmtKind::AssignGlobal {
                     ident: name,
                     mangled,
@@ -2774,9 +2880,22 @@ impl Inferer<'_> {
             StaticWrite::Rejected { receiver } => {
                 return self.poisoned_static_field_write(receiver, recv_span, &name, value);
             }
-            StaticWrite::Resolved { mangled, ty } => {
-                return self
-                    .compound_assign_global(name, mangled, ty, op, op_span, value, stmt_span);
+            StaticWrite::Resolved {
+                class_mangled,
+                mangled,
+                ty,
+            } => {
+                let stmt = self.compound_assign_global(
+                    name.clone(),
+                    mangled,
+                    ty,
+                    op,
+                    op_span,
+                    value,
+                    stmt_span,
+                )?;
+                self.invalidate_descendant_static_narrowings(&class_mangled, &name.name, name.span);
+                return Ok(stmt);
             }
         }
         let recv_span = self

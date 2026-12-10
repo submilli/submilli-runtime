@@ -1500,6 +1500,46 @@ pub(crate) fn emit_narrowed_field_read_as(
     emit_narrowed_field_read_inner(emitter, ctx, check, result_ty, check_ty, enforce_non_null)
 }
 
+/// Checks a narrowed class field value read through a structural view: accepts
+/// any value legal under the runtime class's `declared_ty` (even when the view
+/// was control-flow narrowed to a smaller subset) OR under `view_ty` (when the
+/// structural view itself is wider than `declared_ty`, such as a base interface).
+pub(crate) fn emit_narrowed_field_read_as_either(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    check: &crate::FieldNarrowingCheck,
+    result_ty: &Type,
+    declared_ty: &Type,
+    view_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    if declared_ty.peel() == view_ty.peel() {
+        return emit_narrowed_field_read_as(emitter, ctx, check, result_ty, declared_ty);
+    }
+    let result_val = ctx.symbols.value_type(result_ty)?;
+    let scratch = emitter.add_anonymous_local(scratch_object_ty(object_idx_of(ctx)?))?;
+    emitter.instruction(Instruction::LocalSet(scratch));
+    let enforce_non_null = matches!(check.test, crate::FieldNarrowingTest::NonNull);
+    let previous_diagnostic = emitter.cast_diagnostic.take();
+    emit_narrowed_field_validity(
+        emitter,
+        ctx,
+        check,
+        scratch,
+        result_ty,
+        declared_ty,
+        enforce_non_null,
+    )?;
+    emitter.cast_diagnostic = previous_diagnostic;
+    emitter.emit_if(BlockType::Result(result_val));
+    emitter.instruction(Instruction::LocalGet(scratch));
+    cast::emit_cast_to(emitter, ctx, result_ty)?;
+    emitter.emit_else();
+    emitter.instruction(Instruction::LocalGet(scratch));
+    emit_narrowed_field_read_inner(emitter, ctx, check, result_ty, view_ty, enforce_non_null)?;
+    emitter.emit_end();
+    Ok(())
+}
+
 fn emit_narrowed_field_read_inner(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -1511,11 +1551,49 @@ fn emit_narrowed_field_read_inner(
     let result_val = ctx.symbols.value_type(result_ty)?;
     let scratch = emitter.add_anonymous_local(scratch_object_ty(object_idx_of(ctx)?))?;
     emitter.instruction(Instruction::LocalSet(scratch));
+    let test = select_narrowed_field_test(ctx, check, check_ty);
+    // Representation and null checks cannot descend to a nested location.
+    // Keep ordinary property reads free of unused diagnostic state.
+    let previous_diagnostic = emitter.cast_diagnostic.take();
+    let nested_check = match test {
+        crate::FieldNarrowingTest::Shape(ty) => diagnostic::has_nested_paths(ty),
+        crate::FieldNarrowingTest::Interface(_) => true,
+        _ => false,
+    };
+    if nested_check {
+        diagnostic::begin(emitter, ctx);
+    }
+    emit_narrowed_field_validity_with_test(
+        emitter,
+        ctx,
+        test,
+        scratch,
+        result_ty,
+        check_ty,
+        enforce_non_null,
+    )?;
+    emitter.emit_if(BlockType::Result(result_val));
+    emitter.instruction(Instruction::LocalGet(scratch));
+    cast::emit_cast_to(emitter, ctx, result_ty)?;
+    emitter.emit_else();
+    emit_inline_string(emitter, ctx, &check.message);
+    diagnostic::append_failure(emitter, ctx);
+    emit_type_error_from_message(emitter, ctx);
+    emitter.emit_end();
+    emitter.cast_diagnostic = previous_diagnostic;
+    Ok(())
+}
+
+fn select_narrowed_field_test<'a>(
+    ctx: &'a CodegenCtx,
+    check: &'a crate::FieldNarrowingCheck,
+    check_ty: &Type,
+) -> &'a crate::FieldNarrowingTest {
     // Prefer the concrete read-time descriptor. `runtime_type_tests` is keyed
     // by `ty.peel()` (not `ty.lowered()`), keeping `{}` and `object` distinct
     // from `unknown`. Imported legacy declarations fall back to their recorded test.
     let runtime_test = ctx.ta.runtime_type_tests.get(check_ty.peel());
-    let test = if check
+    if check
         .minimal_test_target
         .as_ref()
         .is_some_and(|target| target.peel() == check_ty.peel())
@@ -1535,18 +1613,39 @@ fn emit_narrowed_field_read_inner(
             Some(test) => test,
             None => &check.test,
         }
-    };
-    // Representation and null checks cannot descend to a nested location.
-    // Keep ordinary property reads free of unused diagnostic state.
-    let previous_diagnostic = emitter.cast_diagnostic.take();
-    let nested_check = match test {
-        crate::FieldNarrowingTest::Shape(ty) => diagnostic::has_nested_paths(ty),
-        crate::FieldNarrowingTest::Interface(_) => true,
-        _ => false,
-    };
-    if nested_check {
-        diagnostic::begin(emitter, ctx);
     }
+}
+
+fn emit_narrowed_field_validity(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    check: &crate::FieldNarrowingCheck,
+    scratch: u32,
+    result_ty: &Type,
+    check_ty: &Type,
+    enforce_non_null: bool,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let test = select_narrowed_field_test(ctx, check, check_ty);
+    emit_narrowed_field_validity_with_test(
+        emitter,
+        ctx,
+        test,
+        scratch,
+        result_ty,
+        check_ty,
+        enforce_non_null,
+    )
+}
+
+fn emit_narrowed_field_validity_with_test(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    test: &crate::FieldNarrowingTest,
+    scratch: u32,
+    result_ty: &Type,
+    check_ty: &Type,
+    enforce_non_null: bool,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     match test {
         crate::FieldNarrowingTest::NonNull => {
             if !emit_non_null_test(emitter, ctx, scratch, check_ty, result_ty)?.emitted {
@@ -1590,15 +1689,6 @@ fn emit_narrowed_field_read_inner(
             emit_representation_test(emitter, ctx, scratch, check_ty)?;
         }
     }
-    emitter.emit_if(BlockType::Result(result_val));
-    emitter.instruction(Instruction::LocalGet(scratch));
-    cast::emit_cast_to(emitter, ctx, result_ty)?;
-    emitter.emit_else();
-    emit_inline_string(emitter, ctx, &check.message);
-    diagnostic::append_failure(emitter, ctx);
-    emit_type_error_from_message(emitter, ctx);
-    emitter.emit_end();
-    emitter.cast_diagnostic = previous_diagnostic;
     Ok(())
 }
 

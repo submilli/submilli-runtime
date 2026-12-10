@@ -112,7 +112,7 @@ struct InferredCallArguments {
 /// limit.
 ///
 /// [`TypeParamSubstitution::apply`]: crate::typechecker::type_param_substitution::TypeParamSubstitution::apply
-pub(super) fn substitute_typevars(
+pub(crate) fn substitute_typevars(
     ty: &Type,
     bindings: &BTreeMap<String, Type>,
     limits: &TypeLimits,
