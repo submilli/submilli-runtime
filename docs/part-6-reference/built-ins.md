@@ -4,11 +4,6 @@ description: "The globals every Submilli program has without an import: types, e
 slug: reference/built-ins
 sidebar:
   order: 5
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "2b3db4e8a63cf38bdda972d9a0c9a451ab337055528140437abca1c7103d06fb"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 Built-ins are the globals in scope in every program without an `import`. They

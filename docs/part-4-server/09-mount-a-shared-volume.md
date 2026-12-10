@@ -4,11 +4,6 @@ description: "How to give programs a directory that outlives sessions and is sha
 slug: server/mount-a-shared-volume
 sidebar:
   order: 9
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "5016fa74f3471655208cc6e8543b37716798b5fc5097cae9a1c75ed224905212"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A session's files end with the session. Some things an agent works with

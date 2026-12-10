@@ -7,11 +7,6 @@ slug: server/set-limits
 # The logfmt server log line was captured on main 51ce450b.
 sidebar:
   order: 4
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "48022e54ce97ddc872ca5c547bc97062c7c0070d2f5ea4e47cb931cb8f610261"
-  confirmedAt: "2026-10-06T10:27:39.000Z"
 ---
 
 Some of the programs an agent writes will be wrong. A loop never stops,

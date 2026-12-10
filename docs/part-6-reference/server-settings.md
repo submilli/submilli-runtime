@@ -4,11 +4,6 @@ description: "Every submilli-server setting with its config-file key, flag, and 
 slug: reference/server-settings
 sidebar:
   order: 9
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "d3917d105cea7711f506e3279ffa7497db517e824d2c9dfc166737287a32ed96"
-  confirmedAt: "2026-10-15T18:11:14.000Z"
 ---
 
 This page describes how `submilli-server` is configured. It covers every

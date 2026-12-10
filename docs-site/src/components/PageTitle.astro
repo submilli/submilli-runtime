@@ -1,5 +1,4 @@
 ---
-import AuthorshipBadge from './AuthorshipBadge.astro';
 import PageActions from './PageActions.astro';
 
 /**
@@ -28,7 +27,6 @@ const showActions = entry.id !== '404' && !entry.data.sidebar.hidden;
 	{eyebrow && <p class="page-title__eyebrow">{eyebrow}</p>}
 	<div class="page-title__heading">
 		<h1 id="_top">{entry.data.title}</h1>
-		<AuthorshipBadge />
 		{showActions && <PageActions slug={slug} />}
 	</div>
 	{entry.data.description && <p class="page-title__description">{entry.data.description}</p>}
@@ -59,7 +57,7 @@ const showActions = entry.id !== '404' && !entry.data.sidebar.hidden;
 	}
 	.page-title__heading {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto auto;
+		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
 		gap: 0.8rem;
 	}

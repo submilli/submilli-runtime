@@ -4,11 +4,6 @@ description: "How to make an MCP server importable as a Package: declare it, all
 slug: blueprints/add-an-mcp-server
 sidebar:
   order: 6
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "78b11e80c600be13ed9069d80f1ffdee14bf5ed3a0ebc543992004fd7617444d"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 The curated Packages cover common services, and you can write a Package

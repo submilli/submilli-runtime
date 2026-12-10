@@ -9,11 +9,6 @@ slug: tutorials/verify-a-package-in-ci
 # on 2026-10-04, with the CLI built from main b5002307.
 sidebar:
   order: 9
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "96954474f68ee0287676b706d54f1891815e9b030ed0a07f691de4c48c840307"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A Package is reviewed once and then called by programs nobody reviews,

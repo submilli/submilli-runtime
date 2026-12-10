@@ -4,11 +4,6 @@ description: "A Package project: its layout, every key of submilli.toml and the 
 slug: reference/package-manifest
 sidebar:
   order: 11
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "97a4d1f9d41d2549d630362894b492bbc479e4a22dca9ac9774c3886f43207e5"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 This page describes a Package project as `submilli build` reads and writes

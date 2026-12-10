@@ -4,11 +4,6 @@ description: "The submilli command tree: what each command does and where it run
 slug: reference/cli
 sidebar:
   order: 3
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "b4cd2210fdf81b96e78c7b5ef5a353ee8034270d0f0cd44104e1558312728802"
-  confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
 This page describes `submilli`, the command-line tool. It covers the

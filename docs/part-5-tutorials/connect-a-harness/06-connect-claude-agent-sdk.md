@@ -5,11 +5,6 @@ slug: tutorials/connect-claude-agent-sdk
 docType: how-to
 sidebar:
   order: 6
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "bc7edc5d23f2486e68cb9c2e3ced3f60c56a1cbd879cfa627b7d7939fb07f989"
-  confirmedAt: "2026-10-20T09:28:54Z"
 ---
 
 ## Use your coding agent

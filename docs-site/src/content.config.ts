@@ -3,13 +3,6 @@ import { glob } from "astro/loaders";
 import { i18nLoader } from "@astrojs/starlight/loaders";
 import { docsSchema, i18nSchema } from "@astrojs/starlight/schema";
 
-const authorshipSchema = z.object({
-  label: z.enum(["human-written", "ai-assisted", "ai-generated", "generated-from-source"]),
-  confirmed: z.boolean(),
-  contentHash: z.string().regex(/^[a-f0-9]{64}$/),
-  confirmedAt: z.string().datetime({ offset: true }),
-});
-
 export const collections = {
   docs: defineCollection({
     loader: glob({ pattern: ["**/*.md", "!WRITING.md"], base: "../docs" }),
@@ -18,7 +11,6 @@ export const collections = {
       extend: z.object({
         nextSteps: z.array(z.string()).optional(),
         docType: z.enum(["tutorial", "how-to", "explanation", "reference"]).optional(),
-        authorship: authorshipSchema.optional(),
       }),
     }),
   }),

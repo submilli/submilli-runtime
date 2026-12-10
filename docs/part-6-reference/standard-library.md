@@ -4,11 +4,6 @@ description: "Every submilli: module: what gates it, who may import it, the rule
 slug: reference/standard-library
 sidebar:
   order: 6
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "c6a7c69529b07116b455125eac71bb921d538dd1c93f66126033e64473a59283"
-  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 This page describes what each `submilli:` module does, the capabilities

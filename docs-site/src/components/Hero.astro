@@ -1,5 +1,4 @@
 ---
-import AuthorshipBadge from './AuthorshipBadge.astro';
 import PageActions from './PageActions.astro';
 import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
 /**
@@ -45,7 +44,6 @@ const steps = nextSteps.flatMap((slug) =>
 	<p class="home-hero__eyebrow">Documentation</p>
 	<div class="home-hero__title">
 		<h1 id="_top" data-page-title set:html={title} />
-		<AuthorshipBadge />
 		{showActions && <PageActions slug={slug} />}
 	</div>
 	{tagline && <p class="home-hero__lead" set:html={tagline} />}
