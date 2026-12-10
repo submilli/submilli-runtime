@@ -1249,16 +1249,24 @@ pub enum NoAnswerReason {
     Expired,
     /// Nobody could be asked.
     Unanswerable,
+    /// The declared blocker cleared on its own while the question was unanswered.
+    Dismissed,
 }
 
 impl NoAnswerReason {
-    pub const ALL: [Self; 3] = [Self::Declined, Self::Expired, Self::Unanswerable];
+    pub const ALL: [Self; 4] = [
+        Self::Declined,
+        Self::Expired,
+        Self::Unanswerable,
+        Self::Dismissed,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Declined => "declined",
             Self::Expired => "expired",
             Self::Unanswerable => "unanswerable",
+            Self::Dismissed => "dismissed",
         }
     }
 }

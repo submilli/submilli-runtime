@@ -22,9 +22,10 @@ use wasmtime::{FuncType, HeapType, Linker, RefType, Val, ValType};
 use crate::runtime::StoreData;
 use crate::runtime::approvals::Approver;
 use crate::runtime::asks::{
-    AnswerSpec, AnswerValue, AskError, Choice, MAX_ANSWER_BYTES, MAX_ANSWER_LENGTH,
-    MAX_CHOICE_VALUE_BYTES, MAX_QUESTIONS, QUESTION_OPERATION, QuestionOutcome, QuestionRequest,
-    QuestionSpec, fits_length,
+    AnswerSpec, AnswerValue, AskError, Choice, DismissConditionSpec, MAX_ANSWER_BYTES,
+    MAX_ANSWER_LENGTH, MAX_CHOICE_VALUE_BYTES, MAX_DISMISS_KIND_BYTES, MAX_DISMISS_PARAMS_BYTES,
+    MAX_DISMISS_SETTLE_SECONDS, MAX_QUESTIONS, QUESTION_OPERATION, QuestionOutcome,
+    QuestionRequest, QuestionSpec, fits_length,
 };
 use crate::runtime::call_log::{Payload, Side, record_payload};
 use crate::runtime::effects;
@@ -37,8 +38,8 @@ use crate::runtime::intrinsic_types::build_intrinsic_types;
 use crate::stdlib::session::value;
 use crate::stdlib::shared::check_and_approve_call_refusing_main;
 use crate::{
-    Dispatch, MethodOverload, PackageDeclaration, Param, PropertySig, Span, Type, TypeKind,
-    TypeSymbol, ValueKind, ValueSymbol,
+    Dispatch, IndexSignature, MethodOverload, PackageDeclaration, Param, PropertySig, Span, Type,
+    TypeKind, TypeSymbol, ValueKind, ValueSymbol,
 };
 
 pub const MODULE_NAME: &str = "submilli:human";
@@ -173,6 +174,7 @@ async fn ask(
         caller: principal,
         questions: asked.questions,
         timeout: options.timeout,
+        dismiss_when: options.dismiss_when,
     };
     let questions_for_log = request.questions.clone();
     // Holds the effect's id once its outcome is recorded in this run's history:
@@ -230,6 +232,14 @@ async fn ask(
         QuestionOutcome::Unanswerable { message } => {
             Err(no_answer_error(NoAnswerReason::Unanswerable, message))
         }
+        QuestionOutcome::Dismissed { reason, .. } => {
+            let message = if reason.trim().is_empty() {
+                "the declared blocker cleared".to_owned()
+            } else {
+                reason
+            };
+            Err(no_answer_error(NoAnswerReason::Dismissed, message))
+        }
     }
 }
 
@@ -249,6 +259,13 @@ fn fitting(request: &QuestionRequest, outcome: QuestionOutcome) -> QuestionOutco
         }
         QuestionOutcome::Unanswerable { message } => QuestionOutcome::Unanswerable {
             message: bounded(message),
+        },
+        QuestionOutcome::Dismissed {
+            reason,
+            dismissed_at_unix_ms,
+        } => QuestionOutcome::Dismissed {
+            reason: bounded(reason),
+            dismissed_at_unix_ms,
         },
         QuestionOutcome::Answered(answer) => match answer_problem(request, &answer) {
             None => QuestionOutcome::Answered(answer),
@@ -331,6 +348,9 @@ fn response_payload(outcome: &QuestionOutcome, questions: &[QuestionSpec]) -> Pa
         QuestionOutcome::Expired => Payload::meta(serde_json::json!({ "outcome": "expired" })),
         QuestionOutcome::Unanswerable { .. } => {
             Payload::meta(serde_json::json!({ "outcome": "unanswerable" }))
+        }
+        QuestionOutcome::Dismissed { .. } => {
+            Payload::meta(serde_json::json!({ "outcome": "dismissed" }))
         }
     }
 }
@@ -456,11 +476,33 @@ enum WrittenQuestion {
 struct WrittenOptions {
     to: Option<String>,
     timeout: Option<String>,
+    #[serde(rename = "dismissWhen")]
+    dismiss_when: Option<WrittenDismissCondition>,
+}
+
+fn present_json_value<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Deserialize::deserialize(deserializer)?))
+}
+
+#[derive(Deserialize)]
+struct WrittenDismissCondition {
+    kind: String,
+    params: serde_json::Value,
+    #[serde(
+        default,
+        rename = "settleSeconds",
+        deserialize_with = "present_json_value"
+    )]
+    settle_seconds: Option<serde_json::Value>,
 }
 
 struct AskOptions {
     approver: Approver,
     timeout: Option<Duration>,
+    dismiss_when: Option<DismissConditionSpec>,
 }
 
 async fn read_questions(
@@ -670,7 +712,89 @@ async fn read_options(
         .map(parse_timeout)
         .transpose()
         .map_err(|problem| type_error(format!("ask: {problem}")))?;
-    Ok(AskOptions { approver, timeout })
+    let dismiss_when = written
+        .dismiss_when
+        .map(parse_dismiss_condition)
+        .transpose()
+        .map_err(|problem| type_error(format!("ask: {problem}")))?;
+    Ok(AskOptions {
+        approver,
+        timeout,
+        dismiss_when,
+    })
+}
+
+/// Validates a declarative `dismissWhen` condition before it reaches the embedder.
+fn parse_dismiss_condition(
+    written: WrittenDismissCondition,
+) -> Result<DismissConditionSpec, String> {
+    let kind = written.kind;
+    if kind.is_empty() || kind.len() > MAX_DISMISS_KIND_BYTES {
+        return Err(format!(
+            "`dismissWhen.kind` must be 1 to {MAX_DISMISS_KIND_BYTES} ASCII characters"
+        ));
+    }
+    let mut bytes = kind.bytes();
+    let first_ok = bytes.next().is_some_and(|b| b.is_ascii_lowercase());
+    let rest_ok = bytes
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'));
+    if !first_ok || !rest_ok {
+        return Err(
+            "`dismissWhen.kind` must start with a lowercase letter and use only [a-z0-9._-]".into(),
+        );
+    }
+    let Some(map) = written.params.as_object() else {
+        return Err("`dismissWhen.params` must be a plain object".into());
+    };
+    for (key, value) in map {
+        if key.is_empty() {
+            return Err("`dismissWhen.params` keys must not be empty".into());
+        }
+        let valid_value = match value {
+            serde_json::Value::String(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Bool(_) => true,
+            serde_json::Value::Array(items) => items
+                .iter()
+                .all(|item| matches!(item, serde_json::Value::String(_))),
+            _ => false,
+        };
+        if !valid_value {
+            return Err(format!(
+                "`dismissWhen.params.{key}` must be a string, number, boolean, or string[]"
+            ));
+        }
+    }
+    let encoded = serde_json::to_string(&written.params)
+        .map_err(|_| "`dismissWhen.params` is not serializable".to_owned())?;
+    if encoded.len() > MAX_DISMISS_PARAMS_BYTES {
+        return Err(format!(
+            "`dismissWhen.params` is longer than {MAX_DISMISS_PARAMS_BYTES} bytes"
+        ));
+    }
+    let settle_err = || {
+        format!(
+            "`dismissWhen.settleSeconds` must be a whole number from 0 to {MAX_DISMISS_SETTLE_SECONDS}"
+        )
+    };
+    let settle_seconds = match written.settle_seconds {
+        None => None,
+        Some(serde_json::Value::Number(num)) => {
+            let raw = num
+                .as_f64()
+                .filter(|v| {
+                    v.fract() == 0.0 && (0.0..=f64::from(MAX_DISMISS_SETTLE_SECONDS)).contains(v)
+                })
+                .ok_or_else(settle_err)?;
+            Some(raw as u32)
+        }
+        Some(_) => return Err(settle_err()),
+    };
+    Ok(DismissConditionSpec {
+        kind,
+        params: written.params,
+        settle_seconds,
+    })
 }
 
 /// `90s`, `10m`, `2h`: a positive whole number and a unit, as blueprints write
@@ -930,6 +1054,58 @@ fn insert_questions(defs: &mut PackageDeclaration) {
 }
 
 fn insert_options(defs: &mut PackageDeclaration) {
+    insert_alias(
+        defs,
+        "DismissParamValue",
+        Type::union(vec![
+            Type::String,
+            Type::Number,
+            Type::Boolean,
+            Type::Array(Box::new(Type::String)),
+        ]),
+        "/** Scalar or string-array parameter value inside `DismissCondition.params`. */",
+    );
+    let params_record = Type::Object {
+        fields: BTreeMap::new(),
+        index: Some(IndexSignature {
+            string_keyof_includes_number: false,
+            key: Box::new(Type::String),
+            value: Box::new(alias_ref("DismissParamValue")),
+            readonly: false,
+        }),
+        more_indexes: Vec::new(),
+    };
+    insert_interface(
+        defs,
+        "DismissCondition",
+        BTreeMap::from([
+            (
+                "kind".to_string(),
+                property(
+                    Type::String,
+                    false,
+                    "/** Host-supported blocker-cleared condition name (for example, `\"browser.page_cleared\"`). */",
+                ),
+            ),
+            (
+                "params".to_string(),
+                property(
+                    params_record,
+                    false,
+                    "/** Structured, non-secret predicate parameters validated by the host evaluator (at most 2 KiB as JSON). */",
+                ),
+            ),
+            (
+                "settleSeconds".to_string(),
+                property(
+                    Type::Number,
+                    true,
+                    "/** Whole seconds (0 to 60) the condition must stay cleared before auto-dismissing; defaults to the host's settle window. */",
+                ),
+            ),
+        ]),
+        "/** Optional declarative condition allowing the host to auto-dismiss an unanswered question when its blocker clears on its own, provided no human has taken interactive control. */",
+    );
     insert_interface(
         defs,
         "AskOptions",
@@ -950,8 +1126,16 @@ fn insert_options(defs: &mut PackageDeclaration) {
                     "/** How long to wait, such as `\"90s\"`, `\"10m\"` or `\"2h\"`, capped by the host's approval timeout, which is also the default. */",
                 ),
             ),
+            (
+                "dismissWhen".to_string(),
+                property(
+                    interface_ref("DismissCondition"),
+                    true,
+                    "/** Optional host-evaluated condition that auto-dismisses the question with `NoAnswerError` (`reason = \"dismissed\"`) if the blocker clears while unanswered and no human has taken control. */",
+                ),
+            ),
         ]),
-        "/** Whom `ask` asks, and how long it waits. */",
+        "/** Whom `ask` asks, how long it waits, and when a cleared blocker may auto-dismiss it. */",
     );
 }
 
