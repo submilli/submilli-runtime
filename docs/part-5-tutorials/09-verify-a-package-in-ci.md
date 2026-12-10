@@ -12,7 +12,7 @@ sidebar:
 authorship:
   label: ai-assisted
   confirmed: true
-  contentHash: "91b77d7fb8622780c6963213e2dbd549999f8fdb2207168fdf4184ebf4e681a6"
+  contentHash: "96954474f68ee0287676b706d54f1891815e9b030ed0a07f691de4c48c840307"
   confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
@@ -177,7 +177,7 @@ error: Error: pied_piper has two charges in the fixture
 0 passed, 1 failed across 1 files
 ```
 
-Notice that the `check` still passed. The Package asked about
+The `check` still passed. The Package asked about
 `pied_piper` and was told yes. A Blueprint can't catch this. Only the
 Package's tests can, so they gate the merge. Restore the
 line.
