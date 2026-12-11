@@ -53,7 +53,10 @@ pub struct PackageDeclaration {
     pub runtime_functions: BTreeMap<crate::MangledName, RuntimeFunction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub runtime_globals: BTreeMap<crate::MangledName, Type>,
-    /// Also used as the Wasm import-module name when codegen imports symbols from this package.
+    /// The package this declaration describes. Own symbols import from this
+    /// module name; re-exported symbols of another package carry that declaring
+    /// package's mangled name (`@t/base#C`, `@t/base#double`) and codegen
+    /// imports them from the package named by their mangled name.
     pub package_name: String,
     /// `Some` for a virtual package (`@mcp/<server>` or `@tools`). Its functions
     /// resolve to `TypedExprKind::VirtualCall` and dispatch through one host fn
@@ -62,8 +65,13 @@ pub struct PackageDeclaration {
     /// matching on the package name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_dispatch: Option<VirtualDispatch>,
+    /// Exported functions and variables. A re-export of another package's value
+    /// keeps that declaring package's mangled name and gets no `ExportEntry` on
+    /// the re-exporting package's `TypedAst`.
     pub values: BTreeMap<String, ValueSymbol>,
-    /// Named declarations only (interfaces, enums, aliases). Anonymous structural shapes live on `shapes`.
+    /// Named declarations (classes, interfaces, enums, aliases). Anonymous
+    /// structural shapes live on `shapes`. A re-export of another package's
+    /// type or class keeps that declaring package's mangled name.
     pub types: BTreeMap<String, TypeSymbol>,
     /// Compiler-only declarations used to reconstruct hidden runtime classes.
     /// These names never enter source imports or rendered package declarations.
@@ -87,6 +95,21 @@ pub struct PackageDeclaration {
 pub struct RuntimeFunction {
     pub params: Vec<Type>,
     pub ret: Type,
+    /// Whether the compiled implementation's trailing parameter is a rest
+    /// parameter. Used when lowering an overloaded declaration whose
+    /// implementation arity differs from the overloads' maximum arity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_rest: bool,
+    /// Number of runtime generic type parameters the compiled implementation
+    /// expects in its trailing `$types` array. Used when lowering an overloaded
+    /// declaration whose implementation declares more type parameters than its
+    /// public overloads.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generic_count: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 impl PackageDeclaration {
@@ -169,6 +192,7 @@ impl PackageDeclaration {
                             ty: alias.ty.clone(),
                             doc: alias.doc.clone(),
                         },
+                        type_only: false,
                     });
             }
         }
@@ -262,6 +286,13 @@ impl PackageDeclaration {
     /// and every recursive walk over its types trusts those limits.
     pub fn check_type_limits(&self) -> Result<(), crate::type_size::TypeTooLarge> {
         check_namespace_limits(&self.namespaces)?;
+        if self
+            .runtime_functions
+            .values()
+            .any(|runtime| runtime.generic_count > crate::compiler_limits::MAX_FUNCTION_PARAMS)
+        {
+            return Err(crate::type_size::TypeTooLarge::Nodes);
+        }
         let mut result = Ok(());
         self.for_each_type(&mut |ty| {
             if result.is_ok() {
@@ -288,7 +319,13 @@ impl PackageDeclaration {
             namespaces,
             closure_caches: _,
         } = self;
-        for RuntimeFunction { params, ret } in runtime_functions.values() {
+        for RuntimeFunction {
+            params,
+            ret,
+            has_rest: _,
+            generic_count: _,
+        } in runtime_functions.values()
+        {
             params.iter().for_each(&mut *visit);
             visit(ret);
         }
@@ -409,18 +446,14 @@ fn value_types(value: &ValueSymbol, visit: &mut dyn FnMut(&Type)) {
             doc: _,
         } => {
             for signature in overloads {
-                signature
-                    .generics
-                    .constraints
-                    .values()
-                    .for_each(&mut *visit);
+                generic_types(&signature.generics, visit);
                 signature.params.iter().for_each(|param| visit(&param.ty));
                 visit(&signature.ret);
                 if let Some(predicate) = &signature.predicate {
                     visit(&predicate.asserted_type);
                 }
             }
-            generics.constraints.values().for_each(&mut *visit);
+            generic_types(generics, visit);
             params.iter().for_each(|param| visit(&param.ty));
             visit(ret);
             if let Some(predicate) = type_predicate {
@@ -435,7 +468,7 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
     match &symbol.kind {
         TypeKind::Interface { generics, .. }
         | TypeKind::Class { generics, .. }
-        | TypeKind::Alias { generics, .. } => generics.constraints.values().for_each(&mut *visit),
+        | TypeKind::Alias { generics, .. } => generic_types(generics, visit),
         _ => {}
     }
     match &symbol.kind {
@@ -480,6 +513,7 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
             statics,
             static_visibility: _,
             static_fields,
+            static_accessors,
             extends,
             implements: _,
             doc: _,
@@ -495,17 +529,22 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
                 .values()
                 .chain(statics.values())
                 .for_each(|method| method_types(method, visit));
-            for accessor in accessors {
+            for accessor in accessors
+                .iter()
+                .chain(static_accessors.iter().map(|entry| &entry.accessor))
+            {
                 match accessor {
                     AccessorSig::Getter {
                         name: _,
                         ret_ty,
                         private_name: _,
+                        abstract_member: _,
                     } => visit(ret_ty),
                     AccessorSig::Setter {
                         name: _,
                         param,
                         private_name: _,
+                        abstract_member: _,
                     } => visit(&param.ty),
                 }
             }
@@ -602,11 +641,7 @@ fn narrowing_check_types(check: &crate::FieldNarrowingCheck, visit: &mut dyn FnM
 #[doc(hidden)]
 pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
     for signature in &method.overloads {
-        signature
-            .generics
-            .constraints
-            .values()
-            .for_each(&mut *visit);
+        generic_types(&signature.generics, visit);
         signature.params.iter().for_each(|param| visit(&param.ty));
         visit(&signature.ret);
         if let Some(predicate) = &signature.predicate {
@@ -614,7 +649,7 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
         }
     }
 
-    method.generics.constraints.values().for_each(&mut *visit);
+    generic_types(&method.generics, visit);
     let MethodSig {
         overloads: _,
         optional: _,
@@ -623,6 +658,7 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
         ret,
         predicate,
         private_name: _,
+        abstract_member: _,
         doc: _,
     } = method;
     params.iter().for_each(|param| visit(&param.ty));
@@ -630,6 +666,16 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
     if let Some(predicate) = predicate {
         visit(&predicate.asserted_type);
     }
+}
+
+fn generic_types(generics: &GenericParameters, visit: &mut dyn FnMut(&Type)) {
+    let GenericParameters {
+        names: _,
+        constraints,
+        defaults,
+    } = generics;
+    constraints.values().for_each(&mut *visit);
+    defaults.values().for_each(&mut *visit);
 }
 
 #[derive(Default)]
@@ -649,21 +695,13 @@ impl PackageShapeCollector {
                 ..
             } => {
                 for signature in overloads {
-                    for param in &signature.params {
-                        self.collect_type(&param.ty);
-                    }
-                    self.collect_type(&signature.ret);
-                    if let Some(predicate) = &signature.predicate {
-                        self.collect_type(&predicate.asserted_type);
-                    }
+                    self.collect_signature(
+                        &signature.params,
+                        &signature.ret,
+                        signature.predicate.as_ref(),
+                    );
                 }
-                for param in params {
-                    self.collect_type(&param.ty);
-                }
-                self.collect_type(ret);
-                if let Some(predicate) = type_predicate {
-                    self.collect_type(&predicate.asserted_type);
-                }
+                self.collect_signature(params, ret, type_predicate.as_ref());
             }
             ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => self.collect_type(ty),
         }
@@ -688,15 +726,7 @@ impl PackageShapeCollector {
                     self.collect_type(&index.value);
                 }
                 for method in methods.values().chain(call).chain(construct) {
-                    for method in method.signatures() {
-                        for param in &method.params {
-                            self.collect_type(&param.ty);
-                        }
-                        self.collect_type(&method.ret);
-                        if let Some(predicate) = &method.predicate {
-                            self.collect_type(&predicate.asserted_type);
-                        }
-                    }
+                    self.collect_method(method);
                 }
                 for property in properties.values() {
                     self.collect_type(&property.ty);
@@ -705,22 +735,23 @@ impl PackageShapeCollector {
             TypeKind::Class {
                 fields,
                 methods,
+                statics,
+                static_fields,
                 accessors,
+                static_accessors,
                 constructor,
                 ..
             } => {
-                for field in fields.values() {
+                for field in fields.values().chain(static_fields.values()) {
                     self.collect_type(&field.ty);
                 }
-                for method in methods.values() {
-                    for method in method.signatures() {
-                        for param in &method.params {
-                            self.collect_type(&param.ty);
-                        }
-                        self.collect_type(&method.ret);
-                    }
+                for method in methods.values().chain(statics.values()) {
+                    self.collect_method(method);
                 }
-                for acc in accessors {
+                for acc in accessors
+                    .iter()
+                    .chain(static_accessors.iter().map(|entry| &entry.accessor))
+                {
                     match acc {
                         AccessorSig::Getter { ret_ty, .. } => self.collect_type(ret_ty),
                         AccessorSig::Setter { param, .. } => self.collect_type(&param.ty),
@@ -744,6 +775,31 @@ impl PackageShapeCollector {
         }
         for child in namespace.namespaces.values() {
             self.collect_namespace(child);
+        }
+    }
+
+    fn collect_method(&mut self, method: &MethodSig) {
+        for signature in method.signatures() {
+            self.collect_signature(
+                &signature.params,
+                &signature.ret,
+                signature.predicate.as_ref(),
+            );
+        }
+    }
+
+    fn collect_signature(
+        &mut self,
+        params: &[Param],
+        ret: &Type,
+        predicate: Option<&crate::TypePredicate>,
+    ) {
+        for param in params {
+            self.collect_type(&param.ty);
+        }
+        self.collect_type(ret);
+        if let Some(predicate) = predicate {
+            self.collect_type(&predicate.asserted_type);
         }
     }
 
@@ -776,11 +832,19 @@ impl PackageShapeCollector {
                     self.collect_type(member);
                 }
             }
-            Type::Function { params, ret, .. } => {
+            Type::Function {
+                params,
+                ret,
+                predicate,
+                ..
+            } => {
                 for param in params {
                     self.collect_type(param);
                 }
                 self.collect_type(ret);
+                if let Some(predicate) = predicate {
+                    self.collect_type(&predicate.asserted_type);
+                }
             }
             Type::InterfaceRef { args, .. }
             | Type::ClassRef { args, .. }
@@ -1052,12 +1116,18 @@ impl ValueKind {
     }
 }
 
-/// Ordered type parameter names and their optional upper bounds. Keeping the
-/// bounds beside the names preserves unused parameters in exported signatures.
+/// Ordered type parameter names with their optional upper bounds and defaults.
+/// Keeping bounds and defaults beside the names preserves unused parameters in
+/// exported signatures.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GenericParameters {
     pub names: Vec<String>,
     pub constraints: Box<BTreeMap<String, Type>>,
+    /// The default each type parameter declares (`<T = string>`), expressed in
+    /// the declaration's own type parameters. A later parameter's default may
+    /// name an earlier one via `Type::TypeVar`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: Box<BTreeMap<String, Type>>,
 }
 
 impl std::ops::Deref for GenericParameters {
@@ -1074,28 +1144,30 @@ impl GenericParameters {
         self.names.is_empty()
     }
 
-    /// Construct parameters known to have no bounds, such as built-in
-    /// declarations. Parsed declarations must resolve and retain their bounds.
+    /// Construct parameters known to have no bounds or defaults, such as
+    /// built-in declarations. Parsed declarations must resolve and retain
+    /// their bounds and defaults.
     pub fn unconstrained(names: Vec<String>) -> Self {
         Self {
             names,
             constraints: Box::default(),
+            defaults: Box::default(),
         }
     }
     #[doc(hidden)]
     pub fn select_names(&self, names: &[String]) -> Self {
-        Self {
-            names: names.to_vec(),
-            constraints: Box::new(
+        let select = |entries: &BTreeMap<String, Type>| {
+            Box::new(
                 names
                     .iter()
-                    .filter_map(|name| {
-                        self.constraints
-                            .get(name)
-                            .map(|bound| (name.clone(), bound.clone()))
-                    })
+                    .filter_map(|name| entries.get(name).map(|ty| (name.clone(), ty.clone())))
                     .collect(),
-            ),
+            )
+        };
+        Self {
+            names: names.to_vec(),
+            constraints: select(&self.constraints),
+            defaults: select(&self.defaults),
         }
     }
 }
@@ -1116,6 +1188,13 @@ pub struct TypeSymbol {
     pub mangled_name: crate::MangledName,
     pub declaration_span: Span,
     pub kind: TypeKind,
+    /// Exported as a type alone (`export type { C }`, `export { type C }`,
+    /// `export type * from …`). Meaningful for value-bearing types (`Class`,
+    /// `NumberEnum`, `StringEnum`): consumers may use the type (`let x: C`,
+    /// `typeof C`), but cannot use its value (`new C()`, `C.s`, `E.A`,
+    /// `x instanceof C`, `class D extends C`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub type_only: bool,
 }
 
 // `Interface` carries an optional `DocComment` which makes
@@ -1222,6 +1301,10 @@ pub enum TypeKind {
         /// is declaration-driven; a mutable one is writable through the class name.
         #[serde(default)]
         static_fields: BTreeMap<String, FieldSig>,
+        /// Static accessors (`static get`/`static set`) — one entry per half,
+        /// each naming the self-less function exported by the package's module.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        static_accessors: Vec<StaticAccessorSig>,
         /// Resolved parent class, if any.
         extends: Option<ClassExtends>,
         /// Resolved interfaces this class declares it implements.
@@ -1241,6 +1324,7 @@ impl TypeKind {
             statics,
             static_fields,
             accessors,
+            static_accessors,
             ..
         } = self
         else {
@@ -1254,7 +1338,10 @@ impl TypeKind {
                 .values()
                 .chain(statics.values())
                 .any(|method| method.private_name)
-            || accessors.iter().any(AccessorSig::private_name)
+            || accessors
+                .iter()
+                .chain(static_accessors.iter().map(|entry| &entry.accessor))
+                .any(AccessorSig::private_name)
     }
 
     /// Whether an interface declares a call or construct signature.
@@ -1350,13 +1437,19 @@ pub struct MethodSig {
     pub generics: GenericParameters,
     pub params: Vec<Param>,
     pub ret: Type,
-    /// Guard or assertion predicate (`x is T`, `asserts x is T`, `asserts x`);
-    /// `None` for ordinary methods.
+    /// Guard or assertion predicate (`x is T`, `this is T`, `asserts x is T`,
+    /// `asserts x`, `asserts this is T`, `asserts this`); `None` for ordinary
+    /// methods.
     pub predicate: Option<crate::TypePredicate>,
     /// A class's private method or static (`#m()`, `static #m()`); never
     /// set on an interface's method. See [`crate::TypedClassDecl`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private_name: bool,
+    /// A class's abstract method (`abstract m(): T;`), which defines nothing on
+    /// the class's prototype; never set on an interface's method. See
+    /// [`crate::TypedClassDecl`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub abstract_member: bool,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -1387,6 +1480,7 @@ impl MethodSig {
             ret: signature.ret,
             predicate: signature.predicate,
             private_name: self.private_name,
+            abstract_member: self.abstract_member,
             doc: self.doc.clone(),
         })
     }
@@ -1432,6 +1526,7 @@ impl MethodSig {
             predicate: predicate.as_deref().cloned(),
             doc: None,
             private_name: false,
+            abstract_member: false,
         })
     }
 
@@ -1454,9 +1549,7 @@ impl MethodSig {
         &mut self,
         mut map: impl FnMut(&Type) -> Result<Type, E>,
     ) -> Result<(), E> {
-        for bound in self.generics.constraints.values_mut() {
-            *bound = map(bound)?;
-        }
+        try_map_generic_types(&mut self.generics, &mut map)?;
         for param in &mut self.params {
             param.ty = map(&param.ty)?;
         }
@@ -1465,9 +1558,7 @@ impl MethodSig {
             predicate.asserted_type = map(&predicate.asserted_type)?;
         }
         for signature in &mut self.overloads {
-            for bound in signature.generics.constraints.values_mut() {
-                *bound = map(bound)?;
-            }
+            try_map_generic_types(&mut signature.generics, &mut map)?;
             for param in &mut signature.params {
                 param.ty = map(&param.ty)?;
             }
@@ -1493,6 +1584,24 @@ impl MethodSig {
     }
 }
 
+fn try_map_generic_types<E>(
+    generics: &mut GenericParameters,
+    map: &mut impl FnMut(&Type) -> Result<Type, E>,
+) -> Result<(), E> {
+    let GenericParameters {
+        names: _,
+        constraints,
+        defaults,
+    } = generics;
+    for bound in constraints.values_mut() {
+        *bound = map(bound)?;
+    }
+    for default in defaults.values_mut() {
+        *default = map(default)?;
+    }
+    Ok(())
+}
+
 /// One accessor function on a class property. Getter and setter are independent
 /// (TS 4.3+): a property may declare a getter, a setter, or both, and their types
 /// need not match. The setter carries its parameter (name + write type).
@@ -1504,6 +1613,10 @@ pub enum AccessorSig {
         /// A private name (`get #x()`). See [`crate::TypedClassDecl`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         private_name: bool,
+        /// `abstract get x(): T;`, which defines nothing on the prototype. See
+        /// [`crate::TypedClassDecl`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        abstract_member: bool,
     },
     Setter {
         name: String,
@@ -1511,6 +1624,10 @@ pub enum AccessorSig {
         /// A private name (`set #x(v)`). See [`crate::TypedClassDecl`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         private_name: bool,
+        /// `abstract set x(v: T);`, which defines nothing on the prototype. See
+        /// [`crate::TypedClassDecl`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        abstract_member: bool,
     },
 }
 
@@ -1528,6 +1645,31 @@ impl AccessorSig {
             }
         }
     }
+
+    pub fn abstract_member(&self) -> bool {
+        match self {
+            AccessorSig::Getter {
+                abstract_member, ..
+            }
+            | AccessorSig::Setter {
+                abstract_member, ..
+            } => *abstract_member,
+        }
+    }
+}
+
+/// One static accessor half on a class (`static get size()`, `static set size(v)`).
+///
+/// Each half is lowered to an ordinary self-less function in the declaring
+/// package's module under [`Self::function`] (conventionally
+/// `<class>#static#<name>#<get>` and `#<set>`). A consumer's read calls the
+/// getter's `function`, and a write calls the setter's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StaticAccessorSig {
+    pub accessor: AccessorSig,
+    pub function: crate::MangledName,
+    pub visibility: crate::Visibility,
+    pub doc: Option<crate::DocComment>,
 }
 
 /// `readonly` mirrors the declared modifier and forbids writes through the
@@ -1703,6 +1845,7 @@ mod type_limit_checks {
                 ty,
                 doc: None,
             },
+            type_only: false,
         }
     }
 
@@ -1768,12 +1911,27 @@ mod type_limit_checks {
                 RuntimeFunction {
                     params: vec![nested(MAX_TYPE_DEPTH)],
                     ret: Type::Void,
+                    has_rest: false,
+                    generic_count: 0,
                 },
             );
             declaration
                 .runtime_types
                 .insert("Deep".into(), alias(nested(MAX_TYPE_DEPTH)));
             assert_eq!(declaration.check_type_limits(), Ok(()));
+            declaration.runtime_functions.insert(
+                crate::mangle::prelude("too_many_generics"),
+                RuntimeFunction {
+                    params: vec![],
+                    ret: Type::Void,
+                    has_rest: false,
+                    generic_count: crate::compiler_limits::MAX_FUNCTION_PARAMS + 1,
+                },
+            );
+            assert_eq!(declaration.check_type_limits(), Err(TypeTooLarge::Nodes));
+            declaration
+                .runtime_functions
+                .remove(&crate::mangle::prelude("too_many_generics"));
             declaration
                 .runtime_globals
                 .insert(crate::mangle::prelude("g"), nested(MAX_TYPE_DEPTH + 1));
@@ -1895,7 +2053,7 @@ mod non_finite_artifact_roundtrip {
 
 #[cfg(test)]
 mod field_sig_tests {
-    use super::FieldSig;
+    use super::{AccessorSig, FieldSig, MethodSig, Param};
     use crate::Type;
 
     #[test]
@@ -1936,6 +2094,79 @@ mod field_sig_tests {
         );
     }
 
+    /// SUB-2507: an older declaration without `abstract_member` reads as
+    /// concrete, a concrete member writes no flag, and an abstract one round
+    /// trips.
+    #[test]
+    fn abstract_member_defaults_and_round_trips() {
+        let method = MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: Type::Number,
+            predicate: None,
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        let getter = AccessorSig::Getter {
+            name: "x".to_string(),
+            ret_ty: Type::Number,
+            private_name: false,
+            abstract_member: false,
+        };
+        let setter = AccessorSig::Setter {
+            name: "x".to_string(),
+            param: Param {
+                name: "v".to_string(),
+                ty: Type::Number,
+                default: None,
+                optional: false,
+                rest: false,
+            },
+            private_name: false,
+            abstract_member: false,
+        };
+        for json in [
+            serde_json::to_string(&method).unwrap(),
+            serde_json::to_string(&getter).unwrap(),
+            serde_json::to_string(&setter).unwrap(),
+        ] {
+            assert!(!json.contains("abstract_member"), "{json}");
+        }
+        assert_eq!(
+            serde_json::from_str::<MethodSig>(&serde_json::to_string(&method).unwrap()).unwrap(),
+            method
+        );
+
+        let abstract_method = MethodSig {
+            abstract_member: true,
+            ..method
+        };
+        let json = serde_json::to_string(&abstract_method).unwrap();
+        assert!(json.contains(r#""abstract_member":true"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<MethodSig>(&json).unwrap(),
+            abstract_method
+        );
+        for mut accessor in [getter, setter] {
+            match &mut accessor {
+                AccessorSig::Getter {
+                    abstract_member, ..
+                }
+                | AccessorSig::Setter {
+                    abstract_member, ..
+                } => *abstract_member = true,
+            }
+            let json = serde_json::to_string(&accessor).unwrap();
+            assert!(json.contains(r#""abstract_member":true"#), "{json}");
+            let read = serde_json::from_str::<AccessorSig>(&json).unwrap();
+            assert!(read.abstract_member());
+            assert_eq!(read, accessor);
+        }
+    }
+
     /// SUB-2592: the internal-slot rule keys on the owner, the privacy and the
     /// `[[Name]]` form together.
     #[test]
@@ -1969,5 +2200,560 @@ mod field_sig_tests {
         assert!(!slot(prelude.as_str(), "[[", &private));
         assert!(!slot(prelude.as_str(), "[[]]", &private));
         assert!(!slot(prelude.as_str(), "[[open", &private));
+    }
+
+    /// SUB-2641: `GenericParameters.defaults` omits itself when empty,
+    /// deserializes from older payloads without the field, round-trips with
+    /// constraints and earlier-parameter references, and flows through
+    /// `select_names`, `try_map_types`, and `check_type_limits`.
+    #[test]
+    fn generic_parameters_defaults_round_trip_and_check_limits() {
+        use std::collections::BTreeMap;
+
+        use super::{
+            Dispatch, GenericParameters, MethodOverload, PackageDeclaration, TypeKind, TypeSymbol,
+            ValueKind, ValueSymbol,
+        };
+        use crate::{FileId, Span, mangle, type_size::TypeTooLarge};
+
+        let plain = GenericParameters::unconstrained(vec!["T".into()]);
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !plain_json.contains("defaults"),
+            "empty defaults should be omitted: {plain_json}"
+        );
+        let legacy_json = r#"{"names":["T"],"constraints":{}}"#;
+        assert_eq!(
+            serde_json::from_str::<GenericParameters>(legacy_json).unwrap(),
+            plain
+        );
+
+        let with_defaults = GenericParameters {
+            names: vec!["T".into(), "U".into()],
+            constraints: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+            defaults: Box::new(BTreeMap::from([
+                ("T".into(), Type::StringLiteral("a".into())),
+                ("U".into(), Type::TypeVar("T".into())),
+            ])),
+        };
+        let json = serde_json::to_string(&with_defaults).unwrap();
+        assert!(json.contains("\"defaults\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<GenericParameters>(&json).unwrap(),
+            with_defaults
+        );
+
+        let selected = with_defaults.select_names(&["U".into()]);
+        assert_eq!(selected.names, vec!["U".to_string()]);
+        assert!(selected.constraints.is_empty());
+        assert_eq!(selected.defaults.get("U"), Some(&Type::TypeVar("T".into())));
+
+        let mut method = MethodSig {
+            overloads: vec![MethodOverload {
+                generics: with_defaults.clone(),
+                params: Vec::new(),
+                ret: Type::Void,
+                predicate: None,
+            }],
+            optional: false,
+            generics: with_defaults.clone(),
+            params: Vec::new(),
+            ret: Type::Void,
+            predicate: None,
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        method
+            .try_map_types(|ty| {
+                Ok::<_, ()>(if *ty == Type::TypeVar("T".into()) {
+                    Type::Number
+                } else {
+                    ty.clone()
+                })
+            })
+            .unwrap();
+        assert_eq!(method.generics.defaults.get("U"), Some(&Type::Number));
+        assert_eq!(
+            method.overloads[0].generics.defaults.get("U"),
+            Some(&Type::Number)
+        );
+
+        let mut deep = Type::String;
+        for _ in 0..=crate::compiler_limits::MAX_TYPE_DEPTH {
+            deep = Type::Array(Box::new(deep));
+        }
+        let oversized = GenericParameters {
+            names: vec!["T".into()],
+            constraints: Box::default(),
+            defaults: Box::new(BTreeMap::from([("T".into(), deep)])),
+        };
+        let span = Span::at(FileId(0));
+
+        let mut fn_decl = PackageDeclaration::with_package("@test/fn");
+        fn_decl.values.insert(
+            "id".into(),
+            ValueSymbol {
+                name: "id".into(),
+                mangled_name: mangle::package_symbol("@test/fn", "id"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: oversized.clone(),
+                    params: Vec::new(),
+                    ret: Type::Void,
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        assert_eq!(fn_decl.check_type_limits(), Err(TypeTooLarge::Depth));
+
+        let mut iface_decl = PackageDeclaration::with_package("@test/iface");
+        iface_decl.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/iface", "Box"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: oversized.clone(),
+                    methods: BTreeMap::new(),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        assert_eq!(iface_decl.check_type_limits(), Err(TypeTooLarge::Depth));
+
+        let mut method_decl = PackageDeclaration::with_package("@test/method");
+        method_decl.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/method", "Box"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters::default(),
+                    methods: BTreeMap::from([(
+                        "m".into(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: oversized,
+                            params: Vec::new(),
+                            ret: Type::Void,
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: None,
+                        },
+                    )]),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        assert_eq!(method_decl.check_type_limits(), Err(TypeTooLarge::Depth));
+    }
+
+    #[test]
+    fn collect_shapes_walks_class_method_predicate_asserted_type() {
+        use super::{PackageDeclaration, TypeKind, TypeSymbol};
+        use std::collections::BTreeMap;
+        let obj = |field: &str| Type::Object {
+            fields: BTreeMap::from([(field.into(), crate::ObjectField::required(Type::Number))]),
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        let pred_method = |field: &str| MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: Type::Boolean,
+            predicate: Some(crate::TypePredicate {
+                parameter_index: 0,
+                asserted_type: obj(field),
+                kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::This,
+            }),
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        let mut defs = PackageDeclaration::with_package("@test/tree");
+        defs.types.insert(
+            "Node".into(),
+            TypeSymbol {
+                name: "Node".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
+                declaration_span: crate::Span::new(crate::FileId(0), 0, 0).unwrap(),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::from([(
+                        "propFn".into(),
+                        FieldSig {
+                            ty: Type::Function {
+                                generics: Default::default(),
+                                params: Vec::new(),
+                                ret: Box::new(Type::Boolean),
+                                predicate: Some(Box::new(crate::TypePredicate {
+                                    parameter_index: 0,
+                                    asserted_type: obj("fromFn"),
+                                    kind: crate::PredicateKind::Guard,
+                                    subject: crate::PredicateSubject::This,
+                                })),
+                                has_rest: false,
+                                optional: 0,
+                            },
+                            visibility: crate::Visibility::Public,
+                            readonly: false,
+                            optional: false,
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            private_name: false,
+                            doc: None,
+                        },
+                    )]),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::from([("isLeaf".into(), pred_method("value"))]),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: crate::Visibility::Public,
+                    statics: BTreeMap::from([("isStatic".into(), pred_method("fromStatic"))]),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        let shapes = defs.collect_shapes();
+        for expected in ["value", "fromStatic", "fromFn"] {
+            assert!(
+                shapes.iter().any(|shape| matches!(
+                    shape,
+                    crate::Shape::Object { fields, .. } if fields.contains_key(expected)
+                )),
+                "expected asserted object shape `{expected}` in {shapes:?}"
+            );
+        }
+    }
+
+    /// SUB-2643: `TypeKind::Class.static_accessors` omits itself when empty,
+    /// deserializes from older payloads without the field, round-trips with
+    /// visibility/doc/function/private_name, participates in `has_private_names`,
+    /// `check_type_limits`, and `collect_shapes`.
+    #[test]
+    fn static_accessors_round_trip_omit_empty_and_enforce_limits() {
+        use std::collections::BTreeMap;
+
+        use super::{
+            AccessorSig, GenericParameters, PackageDeclaration, Param, StaticAccessorSig, TypeKind,
+            TypeSymbol,
+        };
+        use crate::{
+            FileId, ObjectField, Shape, Span, Visibility, mangle, type_size::TypeTooLarge,
+        };
+
+        let span = Span::at(FileId(0));
+        let empty_class = TypeKind::Class {
+            generics: GenericParameters::default(),
+            fields: BTreeMap::new(),
+            narrowing_checks: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_visibility: BTreeMap::new(),
+            accessors: Vec::new(),
+            constructor: Vec::new(),
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            static_accessors: Vec::new(),
+            extends: None,
+            implements: Vec::new(),
+            doc: None,
+        };
+        let empty_json = serde_json::to_string(&empty_class).unwrap();
+        assert!(
+            !empty_json.contains("static_accessors"),
+            "empty static_accessors should be omitted: {empty_json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<TypeKind>(&empty_json).unwrap(),
+            empty_class
+        );
+        assert!(!empty_class.has_private_names());
+
+        let box_mangled = mangle::package_symbol("@test/box", "Box");
+        let getter_fn = mangle::extend(&mangle::static_member(&box_mangled, "size"), "<get>");
+        let setter_fn = mangle::extend(&mangle::static_member(&box_mangled, "size"), "<set>");
+        let private_fn = mangle::extend(&mangle::static_member(&box_mangled, "#secret"), "<get>");
+        let meta_obj = Type::Object {
+            fields: BTreeMap::from([(
+                "count".into(),
+                ObjectField {
+                    ty: Type::Number,
+                    optional: false,
+                    readonly: false,
+                    method: false,
+                },
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        let with_static_accessors = TypeKind::Class {
+            generics: GenericParameters::default(),
+            fields: BTreeMap::new(),
+            narrowing_checks: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_visibility: BTreeMap::new(),
+            accessors: Vec::new(),
+            constructor: Vec::new(),
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            static_accessors: vec![
+                StaticAccessorSig {
+                    accessor: AccessorSig::Getter {
+                        name: "size".into(),
+                        ret_ty: meta_obj.clone(),
+                        private_name: false,
+                        abstract_member: false,
+                    },
+                    function: getter_fn.clone(),
+                    visibility: Visibility::Public,
+                    doc: crate::doc_comment::doc(FileId(0), "/** Current size. */"),
+                },
+                StaticAccessorSig {
+                    accessor: AccessorSig::Setter {
+                        name: "size".into(),
+                        param: Param::new("next", Type::Array(Box::new(Type::String))),
+                        private_name: false,
+                        abstract_member: false,
+                    },
+                    function: setter_fn.clone(),
+                    visibility: Visibility::Protected,
+                    doc: None,
+                },
+            ],
+            extends: None,
+            implements: Vec::new(),
+            doc: None,
+        };
+        let json = serde_json::to_string(&with_static_accessors).unwrap();
+        assert!(json.contains("static_accessors"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<TypeKind>(&json).unwrap(),
+            with_static_accessors
+        );
+        assert!(!with_static_accessors.has_private_names());
+
+        let mut decl = PackageDeclaration::with_package("@test/box");
+        decl.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/box", "Box"),
+                declaration_span: span,
+                kind: with_static_accessors,
+                type_only: false,
+            },
+        );
+        assert_eq!(decl.check_type_limits(), Ok(()));
+        let shapes = decl.collect_shapes();
+        assert!(
+            shapes.contains(&Shape::from_type(&meta_obj).unwrap()),
+            "expected getter return object shape in {shapes:?}"
+        );
+        assert!(
+            shapes.contains(&Shape::Array(Box::new(Type::String))),
+            "expected setter param array shape in {shapes:?}"
+        );
+
+        // A private-name static accessor alone flips `has_private_names`.
+        let private_only = TypeKind::Class {
+            generics: GenericParameters::default(),
+            fields: BTreeMap::new(),
+            narrowing_checks: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_visibility: BTreeMap::new(),
+            accessors: Vec::new(),
+            constructor: Vec::new(),
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            static_accessors: vec![StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "#secret".into(),
+                    ret_ty: Type::Number,
+                    private_name: true,
+                    abstract_member: false,
+                },
+                function: private_fn,
+                visibility: Visibility::Private,
+                doc: None,
+            }],
+            extends: None,
+            implements: Vec::new(),
+            doc: None,
+        };
+        assert!(private_only.has_private_names());
+
+        // Oversized getter return type and oversized setter parameter type are rejected.
+        let deep = (0..=crate::compiler_limits::MAX_TYPE_DEPTH)
+            .fold(Type::Number, |inner, _| Type::Array(Box::new(inner)));
+        for accessor in [
+            AccessorSig::Getter {
+                name: "deep".into(),
+                ret_ty: deep.clone(),
+                private_name: false,
+                abstract_member: false,
+            },
+            AccessorSig::Setter {
+                name: "deep".into(),
+                param: Param::new("v", deep),
+                private_name: false,
+                abstract_member: false,
+            },
+        ] {
+            let mut oversized_decl = PackageDeclaration::with_package("@test/deep");
+            oversized_decl.types.insert(
+                "Box".into(),
+                TypeSymbol {
+                    name: "Box".into(),
+                    mangled_name: mangle::package_symbol("@test/deep", "Box"),
+                    declaration_span: span,
+                    kind: TypeKind::Class {
+                        generics: GenericParameters::default(),
+                        fields: BTreeMap::new(),
+                        narrowing_checks: BTreeMap::new(),
+                        methods: BTreeMap::new(),
+                        method_visibility: BTreeMap::new(),
+                        accessors: Vec::new(),
+                        constructor: Vec::new(),
+                        constructor_visibility: Visibility::Public,
+                        statics: BTreeMap::new(),
+                        static_visibility: BTreeMap::new(),
+                        static_fields: BTreeMap::new(),
+                        static_accessors: vec![StaticAccessorSig {
+                            accessor,
+                            function: getter_fn.clone(),
+                            visibility: Visibility::Public,
+                            doc: None,
+                        }],
+                        extends: None,
+                        implements: Vec::new(),
+                        doc: None,
+                    },
+                    type_only: false,
+                },
+            );
+            assert_eq!(oversized_decl.check_type_limits(), Err(TypeTooLarge::Depth));
+        }
+    }
+
+    /// SUB-2644: `TypeSymbol.type_only` omits itself when `false`, defaults to
+    /// `false` on older serialized payloads without the field, and round-trips
+    /// when `true`.
+    #[test]
+    fn type_symbol_type_only_defaults_and_round_trips() {
+        use std::collections::BTreeMap;
+
+        use super::{GenericParameters, TypeKind, TypeSymbol};
+        use crate::{FileId, Span, Visibility, mangle};
+
+        let span = Span::at(FileId(0));
+        let class_sym = TypeSymbol {
+            name: "C".into(),
+            mangled_name: mangle::package_symbol("@test/pkg", "C"),
+            declaration_span: span,
+            kind: TypeKind::Class {
+                generics: GenericParameters::default(),
+                fields: BTreeMap::new(),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::new(),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: Visibility::Public,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
+                extends: None,
+                implements: Vec::new(),
+                doc: None,
+            },
+            type_only: false,
+        };
+        let num_enum_sym = TypeSymbol {
+            name: "E".into(),
+            mangled_name: mangle::package_symbol("@test/pkg", "E"),
+            declaration_span: span,
+            kind: TypeKind::NumberEnum {
+                variants: vec![("A".into(), 0.0)],
+                doc: None,
+            },
+            type_only: false,
+        };
+        let str_enum_sym = TypeSymbol {
+            name: "S".into(),
+            mangled_name: mangle::package_symbol("@test/pkg", "S"),
+            declaration_span: span,
+            kind: TypeKind::StringEnum {
+                variants: vec![("A".into(), "a".into())],
+                doc: None,
+            },
+            type_only: false,
+        };
+
+        for value_sym in [class_sym, num_enum_sym, str_enum_sym] {
+            let plain_json = serde_json::to_string(&value_sym).unwrap();
+            assert!(
+                !plain_json.contains("type_only"),
+                "false type_only should be omitted from JSON: {plain_json}"
+            );
+            assert_eq!(
+                serde_json::from_str::<TypeSymbol>(&plain_json).unwrap(),
+                value_sym
+            );
+
+            let type_only_sym = TypeSymbol {
+                type_only: true,
+                ..value_sym
+            };
+            let type_only_json = serde_json::to_string(&type_only_sym).unwrap();
+            assert!(
+                type_only_json.contains(r#""type_only":true"#),
+                "true type_only should serialize: {type_only_json}"
+            );
+            assert_eq!(
+                serde_json::from_str::<TypeSymbol>(&type_only_json).unwrap(),
+                type_only_sym
+            );
+        }
     }
 }

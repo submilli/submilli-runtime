@@ -23,9 +23,10 @@ pub enum FieldSetup {
         field: String,
         param: Box<crate::TypedParam>,
     },
-    /// `this.field = undefined` for an optional field that redeclares an inherited
-    /// one with no initializer of its own. The slot is the parent's, so without
-    /// this it would keep the parent's initialized value.
+    /// `this.field = undefined` for any non-abstract declared field without an
+    /// initializer (excluding parameter properties and bodyless optional method
+    /// signatures), defining an own property holding `undefined` at field setup
+    /// time (`useDefineForClassFields: true`).
     Reset { field: String },
 }
 
@@ -87,8 +88,10 @@ pub struct SymbolTable {
     /// Wasm fn index of a class method's closure-ABI adapter, for the per-instance
     /// method closures placed in the object-fields payload (interface-typed dispatch).
     class_method_adapter_func_idx: BTreeMap<(MangledName, String), u32>,
-    /// Wasm fn index of an adapting thunk placed in an inherited vtable slot
-    /// whose calling convention differs from the overriding method's own.
+    /// Wasm fn index of an adapting thunk placed in a vtable slot whose calling
+    /// convention differs from the body it reaches: an inherited slot below an
+    /// override, or a slot an abstract redeclaration added over an ancestor's
+    /// body.
     class_vtable_thunk_func_idx: BTreeMap<VtableThunkKey, u32>,
     /// Vtable slot index (4 + declaration position) of a class method, for static
     /// `call_ref` dispatch; keyed for every class in the method's inheritance chain.
@@ -113,6 +116,10 @@ pub struct SymbolTable {
     class_abstract_guard_slots: BTreeMap<MangledName, Vec<String>>,
     /// Read guards, keyed by `(class, field)`. See [`crate::FieldNarrowingCheck`].
     class_field_narrowing_check: BTreeMap<(MangledName, String), crate::FieldNarrowingCheck>,
+    /// Declared read type of each guarded class field (fields carrying a
+    /// [`crate::FieldNarrowingCheck`], expressed in terms of the class's own
+    /// type parameters), keyed by `(class, field)`.
+    class_field_declared_type: BTreeMap<(MangledName, String), Type>,
     /// Constructor field-setup steps (parameter-property copies then own-field
     /// initializers) emitted at the post-`super()` field-setup point.
     class_field_setup: BTreeMap<MangledName, Vec<FieldSetup>>,
@@ -134,10 +141,11 @@ pub struct SymbolTable {
     closure_vtable_global_idx: Option<u32>,
     /// The sole exception tag's index, recorded at import emission.
     error_tag_idx: Option<u32>,
-    adapter_func_idx: BTreeMap<MangledName, u32>,
-    /// The signature of the adapter through which `new` constructs a class
-    /// read as a value, by class.
-    class_value_signatures: BTreeMap<MangledName, crate::Type>,
+    /// Unconditional prelude imports for the soft call-stack guard.
+    stack_guard: Option<crate::codegen::stack_guard::StackGuardImports>,
+    /// Each top-level function or class-constructor adapter's function index,
+    /// closure ABI signature, and rest flag.
+    adapters: BTreeMap<MangledName, FunctionAdapter>,
     adapter_closure_global_idx: BTreeMap<MangledName, u32>,
     /// The closure caches typed `anyref` because the function's package exports
     /// them, so its consumers share one closure; see `function_adapters`.
@@ -168,6 +176,11 @@ pub struct SymbolTable {
     authored_closure_param_types: BTreeMap<crate::ExprId, Vec<Type>>,
     // Members declared `intrinsic` — codegen emits them inline; nothing imports.
     intrinsic_members: BTreeSet<MangledName>,
+    /// Inherited mutable static field slots: maps `Sub#static#field` to
+    /// `(own_flag_global_idx, Parent#static#field)`. Reads delegate to the
+    /// parent while `own_flag == 0`; writes store into `Sub#static#field` and
+    /// set `own_flag = 1`.
+    inherited_static_parent: BTreeMap<MangledName, (u32, MangledName)>,
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +243,15 @@ impl MethodSlotAbi {
             .copied()
             .unwrap_or(false)
     }
+}
+
+/// A top-level function or class-constructor adapter's function index and
+/// emitted closure ABI shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FunctionAdapter {
+    pub func_idx: u32,
+    pub closure: ClosureSig,
+    pub has_rest: bool,
 }
 
 /// Identifies a vtable-slot adapting thunk so local subclasses inheriting an
@@ -314,6 +336,12 @@ impl SymbolTable {
         self.global_types.get(mangled)
     }
 
+    pub fn inherited_static(&self, mangled: &MangledName) -> Option<(u32, &MangledName)> {
+        self.inherited_static_parent
+            .get(mangled)
+            .map(|(flag, parent)| (*flag, parent))
+    }
+
     pub fn init_guard(
         &self,
         global: &MangledName,
@@ -329,6 +357,13 @@ impl SymbolTable {
 
     pub fn prelude_func_idx(&self, symbol: &str) -> Option<u32> {
         self.func_idx(&crate::mangle::prelude(symbol))
+    }
+
+    pub fn prelude_member_idx(&self, interface: &str, member: &str) -> Option<u32> {
+        self.func_idx(&crate::mangle::extend(
+            &crate::mangle::prelude(interface),
+            member,
+        ))
     }
 
     pub fn prelude_global_idx(&self, symbol: &str) -> Option<u32> {
@@ -516,6 +551,27 @@ impl SymbolTable {
             .get(&(class.clone(), field.to_string()))
     }
 
+    /// Declared read type of `class`'s guarded `field`, with `class_args`
+    /// substituted for `class`'s own type parameters under the compiler's type
+    /// size limits.
+    pub fn class_field_declared_type(
+        &self,
+        class: &MangledName,
+        class_args: &[Type],
+        field: &str,
+    ) -> Result<Option<Type>, CompilerFailure> {
+        let Some(ty) = self
+            .class_field_declared_type
+            .get(&(class.clone(), field.to_string()))
+        else {
+            return Ok(None);
+        };
+        let Some(params) = self.class_type_parameters.get(class) else {
+            return Ok(Some(ty.clone()));
+        };
+        super::substitute_type_params(ty, params, class_args).map(Some)
+    }
+
     pub fn class_field_narrowing_checks<'a>(
         &'a self,
         field: &'a str,
@@ -623,8 +679,8 @@ impl SymbolTable {
         self.closure_vtable_global_idx
     }
 
-    pub fn adapter_func_idx(&self, mangled: &MangledName) -> Option<u32> {
-        self.adapter_func_idx.get(mangled).copied()
+    pub fn adapter(&self, mangled: &MangledName) -> Option<FunctionAdapter> {
+        self.adapters.get(mangled).copied()
     }
 
     pub fn adapter_closure_global_idx(&self, mangled: &MangledName) -> Option<u32> {
@@ -785,6 +841,15 @@ impl SymbolTable {
             .insert((class, field), check);
     }
 
+    pub fn record_class_field_declared_type(
+        &mut self,
+        class: MangledName,
+        field: String,
+        ty: Type,
+    ) {
+        self.class_field_declared_type.insert((class, field), ty);
+    }
+
     pub fn record_class_field_slot(&mut self, class: MangledName, field: String, slot: u32) {
         self.class_field_slot.insert((class, field), slot);
     }
@@ -854,16 +919,19 @@ impl SymbolTable {
         self.error_tag_idx = Some(idx);
     }
 
-    pub fn record_class_value_signature(&mut self, class: MangledName, signature: crate::Type) {
-        self.class_value_signatures.insert(class, signature);
+    pub fn stack_guard(&self) -> Option<crate::codegen::stack_guard::StackGuardImports> {
+        self.stack_guard
     }
 
-    pub fn class_value_signature(&self, class: &MangledName) -> Option<&crate::Type> {
-        self.class_value_signatures.get(class)
+    pub fn set_stack_guard(&mut self, stack_remaining_global: u32, throw_overflow_func: u32) {
+        self.stack_guard = Some(crate::codegen::stack_guard::StackGuardImports {
+            stack_remaining_global,
+            throw_overflow_func,
+        });
     }
 
-    pub fn record_adapter_func_idx(&mut self, mangled: MangledName, idx: u32) {
-        self.adapter_func_idx.insert(mangled, idx);
+    pub fn record_adapter(&mut self, mangled: MangledName, adapter: FunctionAdapter) {
+        self.adapters.insert(mangled, adapter);
     }
 
     pub fn record_adapter_closure_global_idx(&mut self, mangled: MangledName, idx: u32) {
@@ -1016,6 +1084,16 @@ impl SymbolTable {
     pub fn record_typed_global(&mut self, mangled: MangledName, idx: u32, ty: Type) {
         self.global_types.insert(mangled.clone(), ty);
         self.record_global(mangled, idx);
+    }
+
+    pub fn record_inherited_static(
+        &mut self,
+        mangled: MangledName,
+        own_flag_global: u32,
+        parent_static: MangledName,
+    ) {
+        self.inherited_static_parent
+            .insert(mangled, (own_flag_global, parent_static));
     }
 
     /// Writes both the wasm function index and the static-call registry entry;

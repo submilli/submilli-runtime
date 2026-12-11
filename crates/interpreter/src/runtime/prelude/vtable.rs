@@ -279,7 +279,7 @@ async fn call_vtable_slot(
         fuel::charge_call(&mut *caller)?;
         std::pin::Pin::from(body(caller, args, &mut out)).await?;
     } else {
-        func.call_async(&mut *caller, args, &mut out).await?;
+        crate::runtime::stack::call_guest_async(caller, func, args, &mut out).await?;
     }
     let [result] = out;
     Ok(result)
@@ -900,12 +900,13 @@ async fn object_to_json_fields(
     build_string(caller, raw_string, string_ty, vtable, output.units())
 }
 
-/// Snapshot keys, then read each value in canonical key order. Getter side
-/// effects can affect later values, and getter exceptions abort serialization.
+/// Snapshot own enumerable data keys in canonical key order. Class accessors
+/// live on the prototype in JavaScript, so `JSON.stringify` skips them just as
+/// key enumeration does.
 fn json_property_slots(
     caller: &mut Caller<'_, StoreData>,
     recv: &Val,
-) -> wasmtime::Result<Vec<(Vec<u16>, u32, bool)>> {
+) -> wasmtime::Result<Vec<(Vec<u16>, u32)>> {
     let object = as_struct(caller, recv, "Object#toJson")?;
     let names = super::object::field_array(caller, &object, 1)?;
     let values = super::object::field_array(caller, &object, 2)?;
@@ -924,36 +925,19 @@ fn json_property_slots(
             continue;
         }
         let name = names.get(&mut *caller, slot)?;
-        let getter = super::object::is_accessor_slot(caller, &name)?;
-        if (getter && super::object::field_is_private(caller, &name)?)
+        if super::object::is_accessor_slot(caller, &name)?
             || super::object::field_is_internal(caller, &name)?
             || super::object::is_method_slot(caller, &name)?
             || super::object::is_protocol_slot(caller, &name)?
         {
             continue;
         }
-        let mut units = read_string_units(caller, &name, "JSON property name")?;
-        if getter {
-            let getter_prefix = [
-                u16::from(b'g'),
-                u16::from(b'e'),
-                u16::from(b't'),
-                u16::from(b' '),
-            ];
-            if !units.starts_with(&getter_prefix) {
-                continue;
-            }
-            units.drain(..getter_prefix.len());
-            if super::object::find_own_data_slot(caller, recv, &units)?.is_some() {
-                continue;
-            }
-        } else {
-            let value = values.get(&mut *caller, slot)?;
-            if !super::object::field_is_present(caller, &name, &value)? {
-                continue;
-            }
+        let value = values.get(&mut *caller, slot)?;
+        if !super::object::field_is_present(caller, &name, &value)? {
+            continue;
         }
-        entries.push((units, slot, getter));
+        let units = read_string_units(caller, &name, "JSON property name")?;
+        entries.push((units, slot));
     }
     if super::iterator::is_builtin_result(caller, &object)? {
         // A result may have acquired properties through Object.assign. Integer
@@ -964,7 +948,7 @@ fn json_property_slots(
             .any(|entry| super::object::integer_key(&entry.0).is_some())
         {
             fuel::charge_host_fuel(&mut *caller, fuel::sort_cost(entries.len() as u64))?;
-            entries.sort_unstable_by_key(|(name, slot, _)| {
+            entries.sort_unstable_by_key(|(name, slot)| {
                 let index = super::object::integer_key(name);
                 (index.is_none(), index.unwrap_or(*slot))
             });
@@ -2020,6 +2004,18 @@ pub(crate) fn regexp_universal_slots(
         equals: equals.func,
         hash: hash.func,
     })
+}
+
+/// The universal slots of a built-in class with no enumerable own property
+/// (`TextEncoder`, `Console`): `toString` is `tag`, the JSON is `{}`, and
+/// equality is reference identity.
+pub(crate) fn tagged_object_universal_slots(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+    tag: &'static str,
+) -> crate::runtime::host_class::UniversalSlots {
+    let to_json = empty_object_json_slot(store, intr);
+    identity_universal_slots(store, intr, tag, to_json.func)
 }
 
 /// Universal slots whose `toString` is `tag`, whose equality is reference

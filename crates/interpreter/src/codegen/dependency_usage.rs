@@ -40,6 +40,9 @@ pub struct DependencyUsage {
     /// Shapes whose whole subtree `collect_type` has walked, unlike `shapes`,
     /// which `note_shape` also fills.
     collected_shapes: BTreeSet<Shape>,
+    /// Links from a subclass's inherited mutable static global (`Sub#static#x`)
+    /// to its immediate parent's static global (`Parent#static#x`).
+    inherited_static_links: BTreeMap<MangledName, MangledName>,
     uses_bigint: bool,
 }
 
@@ -52,8 +55,18 @@ impl DependencyUsage {
             member_types: BTreeSet::new(),
             shapes: BTreeSet::new(),
             collected_shapes: BTreeSet::new(),
+            inherited_static_links: BTreeMap::new(),
             uses_bigint: false,
         }
+    }
+
+    pub(crate) fn note_inherited_static_link(
+        &mut self,
+        sub_global: MangledName,
+        parent_global: MangledName,
+    ) {
+        self.inherited_static_links
+            .insert(sub_global, parent_global);
     }
 
     pub(crate) fn finish(mut self, dependencies: &[&PackageDeclaration]) -> Self {
@@ -117,46 +130,38 @@ impl DependencyUsage {
         &self,
         dependencies: &'a [&'a PackageDeclaration],
     ) -> Vec<DependencyValue<'a>> {
-        let mut values = Vec::new();
+        let mut selected: BTreeMap<&'a MangledName, (bool, DependencyValue<'a>)> = BTreeMap::new();
         for package in dependencies {
-            values.extend(package.values.iter().filter_map(|(name, symbol)| {
-                self.is_value_used(&symbol.mangled_name)
-                    .then_some(DependencyValue {
-                        package,
-                        export_name: Cow::Borrowed(name.as_str()),
-                        symbol,
-                    })
-            }));
-            collect_used_namespace_values(self, package, "", &package.namespaces, &mut values);
+            for (name, symbol) in &package.values {
+                record_used_value(
+                    self,
+                    package,
+                    Cow::Borrowed(name.as_str()),
+                    symbol,
+                    &mut selected,
+                );
+            }
+            collect_used_namespace_values(self, package, "", &package.namespaces, &mut selected);
         }
-        values
+        selected.into_values().map(|(_, value)| value).collect()
     }
 
     pub fn dependency_types<'a>(
         &self,
         dependencies: &'a [&'a PackageDeclaration],
     ) -> Vec<DependencyType<'a>> {
-        let mut types = Vec::new();
+        let mut selected: BTreeMap<
+            &'a MangledName,
+            (super::TypeSymbolPriority, DependencyType<'a>),
+        > = BTreeMap::new();
         for package in dependencies {
-            collect_used_types(self, package, &package.types, &mut types);
+            collect_used_types(self, package, &package.types, &mut selected);
             for (name, symbol) in &package.runtime_types {
-                if self.is_type_reachable(symbol)
-                    && !package
-                        .types
-                        .values()
-                        .any(|public| public.mangled_name == symbol.mangled_name)
-                {
-                    types.push(DependencyType {
-                        package,
-                        name,
-                        symbol,
-                        full: self.is_type_fully_used(symbol),
-                    });
-                }
+                record_used_type(self, package, name.as_str(), symbol, false, &mut selected);
             }
-            collect_used_namespace_types(self, package, &package.namespaces, &mut types);
+            collect_used_namespace_types(self, package, &package.namespaces, &mut selected);
         }
-        types
+        selected.into_values().map(|(_, ty)| ty).collect()
     }
 
     pub fn dependency_shapes<'a>(
@@ -202,41 +207,65 @@ impl DependencyUsage {
     }
 
     fn resolve_dependency_shapes(&mut self, dependencies: &[&PackageDeclaration]) {
-        let mut values: BTreeMap<MangledName, &crate::ValueSymbol> = BTreeMap::new();
-        let mut types: BTreeMap<MangledName, &crate::TypeSymbol> = BTreeMap::new();
+        let values = select_dependency_values(dependencies);
+        let types = super::select_dependency_type_symbols(dependencies);
         let mut members: BTreeMap<MangledName, (&crate::TypeSymbol, crate::MemberKey<'_>)> =
             BTreeMap::new();
-        // Class statics keyed `Class#static#name`. Their call sites lower to
+        // Class statics keyed `Class#static#name`, plus static accessor halves
+        // keyed by their declared `function` name. Their call sites lower to
         // plain `Call`/`GlobalRef`, so they surface in `self.values` — resolved
         // in the values loop below to mark the owning class reachable.
-        let mut statics: BTreeMap<MangledName, (&crate::TypeSymbol, &str)> = BTreeMap::new();
+        let mut statics: BTreeMap<MangledName, &crate::TypeSymbol> = BTreeMap::new();
 
-        for defs in dependencies {
-            collect_values(&defs.values, &mut values);
-            collect_namespace_values(&defs.namespaces, &mut values);
-            for ty_sym in defs.runtime_types.values().chain(defs.types.values()) {
-                types.insert(ty_sym.mangled_name.clone(), ty_sym);
-                if let TypeKind::Interface { properties, .. } = &ty_sym.kind {
-                    let keys = ty_sym
-                        .kind
-                        .interface_members()
-                        .map(|(member, _)| member)
-                        .chain(properties.keys().map(|name| crate::MemberKey::Named(name)));
-                    for member in keys {
-                        members.insert(member.symbol(&ty_sym.mangled_name), (ty_sym, member));
-                    }
+        for selected in types.values() {
+            let ty_sym = selected.symbol;
+            if let TypeKind::Interface { properties, .. } = &ty_sym.kind {
+                let keys = ty_sym
+                    .kind
+                    .interface_members()
+                    .map(|(member, _)| member)
+                    .chain(properties.keys().map(|name| crate::MemberKey::Named(name)));
+                for member in keys {
+                    members.insert(member.symbol(&ty_sym.mangled_name), (ty_sym, member));
                 }
-                if let TypeKind::Class {
-                    statics: static_methods,
-                    static_fields,
-                    ..
-                } = &ty_sym.kind
-                {
-                    for name in static_methods.keys().chain(static_fields.keys()) {
-                        statics.insert(
-                            crate::mangle::static_member(&ty_sym.mangled_name, name),
-                            (ty_sym, name),
-                        );
+            }
+            if let TypeKind::Class {
+                extends,
+                statics: static_methods,
+                static_fields,
+                static_accessors,
+                ..
+            } = &ty_sym.kind
+            {
+                for name in static_methods.keys().chain(static_fields.keys()) {
+                    statics.insert(
+                        crate::mangle::static_member(&ty_sym.mangled_name, name),
+                        ty_sym,
+                    );
+                }
+                for sa in static_accessors {
+                    statics.insert(sa.function.clone(), ty_sym);
+                }
+                // Register runtime-exported static globals (including hidden
+                // ancestor static fields and subclass inherited mutable static
+                // slots) from the dependency's `runtime_globals`, linking
+                // inherited slots to their immediate parent only when the
+                // producer emitted an `#own` flag.
+                for global_key in selected.package.runtime_globals.keys() {
+                    let Some(field_name) =
+                        super::class_static_field_name(&ty_sym.mangled_name, global_key)
+                    else {
+                        continue;
+                    };
+                    statics.insert(global_key.clone(), ty_sym);
+                    let own_flag_key = super::inherited_static_own_flag(global_key);
+                    if let Some(extends) = extends
+                        && selected.package.runtime_globals.contains_key(&own_flag_key)
+                    {
+                        let parent_key = crate::mangle::static_member(&extends.parent, &field_name);
+                        self.inherited_static_links
+                            .entry(global_key.clone())
+                            .or_insert(parent_key);
                     }
                 }
             }
@@ -252,30 +281,19 @@ impl DependencyUsage {
                 if !resolved_values.insert(mangled.clone()) {
                     continue;
                 }
-                if let Some(sym) = values.get(&mangled) {
+                if let Some(&sym) = values.get(&mangled) {
                     changed = true;
                     self.collect_value_symbol(sym);
                 }
-                if let Some((ty_sym, member_name)) = statics.get(&mangled) {
+                if let Some(ty_sym) = statics.get(&mangled) {
                     changed = true;
                     self.member_types.insert(ty_sym.mangled_name.clone());
                     self.collect_type_symbol(ty_sym);
-                    if let TypeKind::Class {
-                        statics: static_methods,
-                        static_fields,
-                        ..
-                    } = &ty_sym.kind
-                    {
-                        if let Some(sig) = static_methods.get(*member_name) {
-                            for p in &sig.params {
-                                self.collect_type(&p.ty);
-                            }
-                            self.collect_type(&sig.ret);
-                        }
-                        if let Some(field) = static_fields.get(*member_name) {
-                            self.collect_type(&field.ty);
-                        }
-                    }
+                }
+                if let Some(parent_key) = self.inherited_static_links.get(&mangled).cloned()
+                    && self.values.insert(parent_key)
+                {
+                    changed = true;
                 }
             }
 
@@ -283,7 +301,7 @@ impl DependencyUsage {
                 if !resolved_members.insert(mangled.clone()) {
                     continue;
                 }
-                if let Some(sym) = values.get(&mangled) {
+                if let Some(&sym) = values.get(&mangled) {
                     changed = true;
                     self.values.insert(mangled.clone());
                     self.collect_value_symbol(sym);
@@ -311,7 +329,8 @@ impl DependencyUsage {
                 if !resolved_types.insert(mangled.clone()) {
                     continue;
                 }
-                if let Some(sym) = types.get(&mangled) {
+                if let Some(selected) = types.get(&mangled) {
+                    let sym = selected.symbol;
                     changed = true;
                     self.collect_type_symbol(sym);
                     // A used interface imports every member (see
@@ -393,6 +412,7 @@ impl DependencyUsage {
                 methods,
                 statics,
                 static_fields,
+                static_accessors,
                 constructor,
                 ..
             } => {
@@ -409,6 +429,12 @@ impl DependencyUsage {
                 }
                 for sig in static_fields.values() {
                     self.collect_type(&sig.ty);
+                }
+                for sa in static_accessors {
+                    match &sa.accessor {
+                        crate::AccessorSig::Getter { ret_ty, .. } => self.collect_type(ret_ty),
+                        crate::AccessorSig::Setter { param, .. } => self.collect_type(&param.ty),
+                    }
                 }
                 for p in constructor {
                     self.collect_type(&p.ty);
@@ -607,23 +633,63 @@ impl DependencyUsage {
     }
 }
 
+fn select_dependency_values<'a>(
+    dependencies: &'a [&'a PackageDeclaration],
+) -> BTreeMap<&'a MangledName, &'a crate::ValueSymbol> {
+    let mut selected: BTreeMap<&'a MangledName, (bool, &'a crate::ValueSymbol)> = BTreeMap::new();
+    for defs in dependencies {
+        collect_values(defs, &defs.values, &mut selected);
+        collect_namespace_values(defs, &defs.namespaces, &mut selected);
+    }
+    selected
+        .into_iter()
+        .map(|(mangled, (_, symbol))| (mangled, symbol))
+        .collect()
+}
+
 fn collect_values<'a>(
+    defs: &PackageDeclaration,
     values: &'a BTreeMap<String, crate::ValueSymbol>,
-    out: &mut BTreeMap<MangledName, &'a crate::ValueSymbol>,
+    out: &mut BTreeMap<&'a MangledName, (bool, &'a crate::ValueSymbol)>,
 ) {
     for value in values.values() {
-        out.insert(value.mangled_name.clone(), value);
+        let is_owner = super::is_owning_declaration(defs, &value.mangled_name);
+        super::insert_higher_priority(out, &value.mangled_name, is_owner, value);
     }
 }
 
 fn collect_namespace_values<'a>(
+    defs: &PackageDeclaration,
     namespaces: &'a BTreeMap<String, crate::NamespaceSymbol>,
-    out: &mut BTreeMap<MangledName, &'a crate::ValueSymbol>,
+    out: &mut BTreeMap<&'a MangledName, (bool, &'a crate::ValueSymbol)>,
 ) {
     for namespace in namespaces.values() {
-        collect_values(&namespace.values, out);
-        collect_namespace_values(&namespace.namespaces, out);
+        collect_values(defs, &namespace.values, out);
+        collect_namespace_values(defs, &namespace.namespaces, out);
     }
+}
+
+fn record_used_value<'a>(
+    usage: &DependencyUsage,
+    package: &'a PackageDeclaration,
+    export_name: Cow<'a, str>,
+    symbol: &'a ValueSymbol,
+    selected: &mut BTreeMap<&'a MangledName, (bool, DependencyValue<'a>)>,
+) {
+    if !usage.is_value_used(&symbol.mangled_name) {
+        return;
+    }
+    let is_owner = super::is_owning_declaration(package, &symbol.mangled_name);
+    super::insert_higher_priority(
+        selected,
+        &symbol.mangled_name,
+        is_owner,
+        DependencyValue {
+            package,
+            export_name,
+            symbol,
+        },
+    );
 }
 
 fn collect_used_namespace_values<'a>(
@@ -631,7 +697,7 @@ fn collect_used_namespace_values<'a>(
     package: &'a PackageDeclaration,
     parent_path: &str,
     namespaces: &'a BTreeMap<String, NamespaceSymbol>,
-    out: &mut Vec<DependencyValue<'a>>,
+    selected: &mut BTreeMap<&'a MangledName, (bool, DependencyValue<'a>)>,
 ) {
     for (ns_name, namespace) in namespaces {
         let path = if parent_path.is_empty() {
@@ -640,33 +706,51 @@ fn collect_used_namespace_values<'a>(
             format!("{parent_path}#{ns_name}")
         };
         for (local_name, symbol) in &namespace.values {
-            if usage.is_value_used(&symbol.mangled_name) {
-                out.push(DependencyValue {
-                    package,
-                    export_name: Cow::Owned(format!("{path}#{local_name}")),
-                    symbol,
-                });
-            }
+            record_used_value(
+                usage,
+                package,
+                Cow::Owned(format!("{path}#{local_name}")),
+                symbol,
+                selected,
+            );
         }
-        collect_used_namespace_values(usage, package, &path, &namespace.namespaces, out);
+        collect_used_namespace_values(usage, package, &path, &namespace.namespaces, selected);
     }
+}
+
+fn record_used_type<'a>(
+    usage: &DependencyUsage,
+    package: &'a PackageDeclaration,
+    name: &'a str,
+    symbol: &'a TypeSymbol,
+    public: bool,
+    selected: &mut BTreeMap<&'a MangledName, (super::TypeSymbolPriority, DependencyType<'a>)>,
+) {
+    if !usage.is_type_reachable(symbol) {
+        return;
+    }
+    let priority = super::TypeSymbolPriority::of(package, symbol, public);
+    super::insert_higher_priority(
+        selected,
+        &symbol.mangled_name,
+        priority,
+        DependencyType {
+            package,
+            name,
+            symbol,
+            full: usage.is_type_fully_used(symbol),
+        },
+    );
 }
 
 fn collect_used_types<'a>(
     usage: &DependencyUsage,
     package: &'a PackageDeclaration,
     types: &'a BTreeMap<String, TypeSymbol>,
-    out: &mut Vec<DependencyType<'a>>,
+    selected: &mut BTreeMap<&'a MangledName, (super::TypeSymbolPriority, DependencyType<'a>)>,
 ) {
     for (name, symbol) in types {
-        if usage.is_type_reachable(symbol) {
-            out.push(DependencyType {
-                package,
-                name,
-                symbol,
-                full: usage.is_type_fully_used(symbol),
-            });
-        }
+        record_used_type(usage, package, name.as_str(), symbol, true, selected);
     }
 }
 
@@ -674,10 +758,10 @@ fn collect_used_namespace_types<'a>(
     usage: &DependencyUsage,
     package: &'a PackageDeclaration,
     namespaces: &'a BTreeMap<String, NamespaceSymbol>,
-    out: &mut Vec<DependencyType<'a>>,
+    selected: &mut BTreeMap<&'a MangledName, (super::TypeSymbolPriority, DependencyType<'a>)>,
 ) {
     for namespace in namespaces.values() {
-        collect_used_types(usage, package, &namespace.types, out);
-        collect_used_namespace_types(usage, package, &namespace.namespaces, out);
+        collect_used_types(usage, package, &namespace.types, selected);
+        collect_used_namespace_types(usage, package, &namespace.namespaces, selected);
     }
 }

@@ -10,7 +10,7 @@ function main(): void {
     const absent: OptionalValue = {};
     assert(!hasOptional(absent), "optional name metadata crosses packages");
     assert(hasOptional({optional:null}), "required null crosses packages");
-    assert(!hasOptional(new Child()), "imported inherited optional data field");
+    assert(hasOptional(new Child()), "imported inherited optional data field is present");
     const counter: Counter = new Stored();
     assert(inc(counter) === 10n, "library postfix invokes consumer bigint accessor");
     assert(dec(counter) === 11n, "library decrement invokes consumer accessor");

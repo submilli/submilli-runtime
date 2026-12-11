@@ -5,11 +5,6 @@ slug: tutorials/connect-openai-agents
 docType: how-to
 sidebar:
   order: 5
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "7ea48cba1c458f4bccb06727694a89793976f9ab26962cb94c2f1fd7330353d6"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 ## Use your coding agent

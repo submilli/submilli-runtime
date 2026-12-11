@@ -58,6 +58,7 @@ pub(crate) fn insert_temporal_plain_type(
                 predicate: None,
                 doc: doc("/** The ISO 8601 string form. */"),
                 private_name: false,
+                abstract_member: false,
             },
         ),
         (
@@ -71,6 +72,7 @@ pub(crate) fn insert_temporal_plain_type(
                 predicate: None,
                 doc: doc("/** Returns the ISO string form used by JSON.stringify. */"),
                 private_name: false,
+                abstract_member: false,
             },
         ),
         (
@@ -84,6 +86,7 @@ pub(crate) fn insert_temporal_plain_type(
                 predicate: None,
                 doc: doc("/** `true` if `this` and `other` denote the same value. */"),
                 private_name: false,
+                abstract_member: false,
             },
         ),
     ]);
@@ -128,6 +131,7 @@ pub(crate) fn insert_temporal_plain_type(
                 dispatch: Dispatch::Direct,
                 doc: doc(type_doc),
             },
+            type_only: false,
         },
     );
 
@@ -148,6 +152,7 @@ pub(crate) fn insert_temporal_plain_type(
                 "/** Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     )]);
     if has_compare {
@@ -167,6 +172,7 @@ pub(crate) fn insert_temporal_plain_type(
                     "/** Orders two values: -1, 0, or 1. Usable as an Array#sort comparator. */",
                 ),
                 private_name: false,
+                abstract_member: false,
             },
         );
     }
@@ -188,6 +194,7 @@ pub(crate) fn insert_temporal_plain_type(
                 dispatch: Dispatch::Static,
                 doc: doc("/** Constructor object, accessed via the `Temporal` binding. */"),
             },
+            type_only: false,
         },
     );
 
@@ -266,6 +273,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                 dispatch: Dispatch::Direct,
                 doc: doc("/** A function value. */"),
             },
+            type_only: false,
         },
     );
 
@@ -294,6 +302,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                                 "/** Parse a JSON string as unknown; use `JSON.parse(s) as T` to validate a target type. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -324,6 +333,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                                 "/** Serialize a value to a JSON string. The replacer is `null` or `undefined`; `space` indents with a number or a string. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -335,6 +345,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                     "/** The `JSON` value. Calls are compiler intrinsics; this declaration names their types. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(
@@ -628,11 +639,14 @@ mod tests {
             ) {
                 continue;
             }
-            // `Error` and its built-in subclasses, `Map`, `Set`, `RegExp` and the
-            // Temporal types are the prelude-declared classes (host-implemented).
+            // `Error` and its built-in subclasses, `Map`, `Set`, `RegExp`, the
+            // Temporal types, `TextEncoder` and `TextDecoder` are the
+            // prelude-declared classes (host-implemented).
             if matches!(
                 *name,
                 "Error"
+                    | "TextEncoder"
+                    | "TextDecoder"
                     | "Temporal#Instant"
                     | "Temporal#Duration"
                     | "Temporal#ZonedDateTime"
@@ -669,9 +683,8 @@ mod tests {
     fn prelude_definitions_lists_runtime_functions_and_string_constants() {
         let defs = prelude_package_declaration();
         let names: Vec<&str> = defs.values.keys().map(String::as_str).collect();
-        // BTreeMap iteration is alphabetical. `console` is the
-        // InterfaceRef binding — a Const value, no Wasm
-        // representation, dispatched via `find_method`.
+        // BTreeMap iteration is alphabetical. `console` is a `Console`
+        // object, a global the host defines.
         assert_eq!(
             names,
             vec![

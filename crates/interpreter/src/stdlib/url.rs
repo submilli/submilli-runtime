@@ -55,6 +55,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/** Query-string parameter map. `Map<string, string>` with the URL-shaped role baked into the name — same semantics, more readable diagnostics. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -166,6 +167,7 @@ pub fn package_declaration() -> PackageDeclaration {
                 dispatch: Dispatch::Direct,
                 doc: url_doc("/** Parsed URL parts — the return type of `parse`. Constructed only by `parse`; user code reads fields via property access. */"),
             },
+            type_only: false,
         },
     );
 

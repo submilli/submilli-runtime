@@ -43,6 +43,7 @@ pub fn package_declaration() -> PackageDeclaration {
                     "/** HTTP header bag: `Map<string, string>` with names lowercased on the wire. Future slice may add case-insensitive lookup. */",
                 ),
             },
+            type_only: false,
         },
     );
 
@@ -276,6 +277,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
                 "/** Throw if `ok` is `false`. The error message includes the status code, reason phrase, and final URL; catch it with `try`/`catch` like any other `Error`. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     methods.insert(
@@ -290,6 +292,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
                 "/** Concise description of the response — `\"Response(200 OK, https://...)\"`. Built host-side for efficiency. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
     // Runtime-generic: the call passes `T`'s type descriptor, and the host
@@ -306,6 +309,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
                 "/** Parse the response body as JSON and decode it as `T`, for example `r.json<User>()`. A type with `fromJson`, such as a direct Temporal type, constructs its value; otherwise the value is validated structurally. Nested conversion is not performed; a body that does not match throws a catchable `TypeError` naming the type, a body that is not JSON throws a `SyntaxError`, and a number past the `number` range throws a `RangeError`. The expected type supplies `T` when none is written (`const user: User = r.json()`); with neither, the result is an unchecked `unknown`. */",
             ),
             private_name: false,
+            abstract_member: false,
         },
     );
 
@@ -326,6 +330,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
                     "/** Result of an HTTP call — status, headers, body, and the final URL after any redirects. Constructed only by the verb-form helpers; user code reads fields via property access and calls `json<T>()`, `throwForStatus()` and `toString()`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -381,6 +386,7 @@ fn insert_download_options_interface(defs: &mut PackageDeclaration) {
                     "/** Options bag for [`download`]. All fields optional. Pass `undefined` (or omit the param) to take every default. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -459,6 +465,7 @@ fn insert_download_result_interface(defs: &mut PackageDeclaration) {
                     "/** Result of [`download`] — what was written, where, and the response metadata. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

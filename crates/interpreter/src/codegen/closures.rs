@@ -189,6 +189,7 @@ pub fn collect_from_dependencies<'a>(
             fields,
             statics,
             static_fields,
+            static_accessors,
             ..
         } = &ty_sym.kind
         {
@@ -213,6 +214,12 @@ pub fn collect_from_dependencies<'a>(
             }
             for f in static_fields.values() {
                 walk_type(&f.ty, &mut out)?;
+            }
+            for sa in static_accessors {
+                match &sa.accessor {
+                    crate::AccessorSig::Getter { ret_ty, .. } => walk_type(ret_ty, &mut out)?,
+                    crate::AccessorSig::Setter { param, .. } => walk_type(&param.ty, &mut out)?,
+                }
             }
             accessor_sigs(accessors, &mut out)?;
         }
@@ -273,6 +280,19 @@ pub fn class_member_sigs(
                         )?;
                     }
                 }
+            }
+        }
+        // A generic top-level function in a dependency (including an overloaded
+        // one whose physical arity differs from its overloads) can reach a
+        // consumer via another function's return value without a local
+        // `FunctionRef`; register its physical closure shape for rebinding.
+        for mangled in declaration
+            .runtime_generics
+            .iter()
+            .filter(|mangled| !crate::mangle::is_prelude_symbol(mangled))
+        {
+            if let Some(runtime) = declaration.runtime_functions.get(mangled) {
+                out.push(ClosureSig::of(runtime.params.len(), &runtime.ret)?);
             }
         }
     }
@@ -359,11 +379,7 @@ fn inherited_dependency_sigs(
         if !seen.insert(mangled.clone()) {
             return Ok(()); // malformed cyclic chain; the typechecker reports it
         }
-        let Some(sym) = dependencies
-            .iter()
-            .flat_map(|d| d.runtime_types.values().chain(d.types.values()))
-            .find(|t| t.mangled_name == mangled)
-        else {
+        let Some(sym) = super::find_dependency_type_symbol(dependencies, &mangled) else {
             return Ok(());
         };
         let crate::TypeKind::Class {

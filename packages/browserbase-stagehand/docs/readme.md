@@ -15,7 +15,11 @@ execute an observed action with `session.replay(action)`, not `session.act(actio
 A denial means the operation is forbidden, not that the call was malformed.
 `BrowserbaseError` with code `quota_exceeded` means the plan allowance is used
 up, including the free Model Gateway token allowance. It does not mean the
-credential is invalid.
+credential is invalid. Read-only and idempotent HTTP calls (`extract`,
+`observe`, `goto`, `end`, `liveView`, and liveness checks inside `current`)
+retry transient HTTP 502, 503, and 504 responses up to twice when no positive
+`Retry-After` delay is requested. Mutating calls (`act`, `replay`, `open`,
+`openTab`, `closeTab`) and HTTP 429 rate limits never retry automatically.
 
 <!-- submilli:if capability="browserbase.com/stagehand" -->
 
@@ -53,9 +57,54 @@ Call methods on that object:
 - `observe(instruction?, options?)` takes natural language too, such as "find the checkout
   button", but only returns possible actions. It does not perform them. Pass an
   action from `observe` to `replay(action, options?)` to run that selector with no model call.
-- `end()` closes the browser.
+- `end()` closes the browser permanently and clears the stored session. Call it
+  only when the entire workflow is done or stopped — never between intermediate
+  `run` calls.
 
 Nothing here polls.
+
+### Browser lifecycle across `run` calls
+
+`StagehandSession.current()` persists and reuses the **same** live browser across
+multiple `run` tool calls in one agent session. Open tabs, login state, and
+in-progress verification modals stay alive between calls.
+
+Do **not** call `session.end()` in a `finally` block at the end of intermediate
+exploratory `run` calls (for example mid-login, mid-2FA, mid-email-verification,
+or mid-checkout). Calling `end()` closes the live browser immediately, destroys
+active tabs and modals, and forces the next `run` call to start a cold browser
+from scratch.
+
+Follow one of two patterns depending on how your program runs:
+
+1. **Multi-step exploratory turns:** Leave the browser open between intermediate
+   `run` calls and reconnect in the next call with `StagehandSession.current()`.
+   Call `session.end()` **once** in your final `run` call when the whole task
+   succeeds or stops permanently (closing the runtime session also runs cleanup
+   automatically).
+2. **Single-program runs and compiled Functions:** When the entire end-to-end
+   flow runs inside one `run` call, wrap that whole program in one outer
+   `try { ... } finally { session.end(); }`:
+
+```ts
+import { StagehandSession } from "@submilli/browserbase-stagehand";
+
+function main(): string {
+    const session = StagehandSession.current();
+    try {
+        const schema = JSON.stringify({
+            type: "object",
+            properties: { title: { type: "string" } },
+            required: ["title"],
+        });
+        const result = session.extract("extract the page title", schema);
+        const encoded = JSON.stringify(result.data);
+        return encoded === undefined ? "" : encoded;
+    } finally {
+        session.end();
+    }
+}
+```
 
 Give `act` one step at a time: first fill a field, then click a button in a
 separate call. Do not pass a whole task such as "sign in and download the report".

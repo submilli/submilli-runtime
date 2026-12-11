@@ -4,11 +4,6 @@ description: "What a Package is in Submilli: a library built for agents, where e
 slug: packages
 sidebar:
   order: 5
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "d102d557cce9cb4caa6a27ed5652621b4da1c4dc0e65342e462f9cbdaa868b6e"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 A Package in Submilli is like a package in npm or pip, a library you
@@ -40,9 +35,7 @@ common services such as GitHub, Slack, Google Drive, Linear, Notion, and others.
 
 Generated code can't import npm packages or Node.js modules. An npm package
 is written for Node, and Node gives it the whole operating system: files,
-sockets, processes, anything a system call can reach. Submilli is designed
-for agents, and the ways a program can reach the outside world are designed
-for that. A program gets a small set of operations, each named and checked. An npm
+sockets, processes, anything a system call can reach. A Submilli program gets a small set of operations, each named and checked. An npm
 package also has no [semantic permissions](/docs/blueprints/#semantic-permission-model)
 (no `check` calls), so a Blueprint
 would have nothing to govern. You pay by wrapping your systems as Packages.

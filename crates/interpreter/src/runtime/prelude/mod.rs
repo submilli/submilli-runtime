@@ -56,6 +56,7 @@ pub use declaration::{
 /// call time, not here. The store-bound vtable globals install separately via
 /// [`install_vtables`].
 pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
+    crate::runtime::stack::install(linker)?;
     vtable::install_walk_guards(linker)?;
     console::install(linker)?;
     error::install(linker)?;
@@ -87,15 +88,16 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
 pub(crate) fn install_vtables(
     linker: &mut Linker<StoreData>,
     store: &mut Store<StoreData>,
-) -> wasmtime::Result<(vtable::HostVtables, error::ErrorHost)> {
+) -> wasmtime::Result<(vtable::HostVtables, error::ErrorHost, wasmtime::Global)> {
     let vtables = vtable::install_vtable_module(linker, store)?;
     undefined::install_store_bound(linker, store, &vtables.object)?;
     let intr = crate::runtime::intrinsic_types::build_intrinsic_types(store.engine())?;
     let error_host = error::install_store_bound(linker, store, &intr, &vtables.string)?;
+    let stack_remaining = crate::runtime::stack::install_store_bound(linker, store)?;
     number::install_constants(linker, store)?;
     math::install_constants(linker, store)?;
     uint8array::install_constants(linker, store)?;
-    Ok((vtables, error_host))
+    Ok((vtables, error_host, stack_remaining))
 }
 
 /// The codegen-facing declaration: the value symbols that route ported methods
@@ -103,7 +105,6 @@ pub(crate) fn install_vtables(
 pub fn package_declaration() -> PackageDeclaration {
     let mut defs = PackageDeclaration::with_package(MODULE_NAME);
     vtable::declare_walk_guards(&mut defs);
-    console::declare(&mut defs);
     index::declare(&mut defs);
     string::declare(&mut defs);
     array::declare(&mut defs);

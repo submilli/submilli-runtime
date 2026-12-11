@@ -1850,7 +1850,7 @@ impl Walker<'_, '_> {
             if self.body.mangled.as_ref() == Some(mangled) {
                 self.events.push(Event::Recursion { span });
             }
-            return self.call_with(None, &args, source_name(mangled), span);
+            return self.call_with(None, &args, &source_name(mangled), span);
         }
         self.checks_met = self.checks_met.saturating_add(1);
         for arg in args.iter() {
@@ -2099,16 +2099,20 @@ fn may_change(ty: &Type, method: &str) -> bool {
         }
         // Matching moves `lastIndex`, which no check reads.
         Type::ClassRef { mangled, .. } if mangled.as_str() == "submilli:prelude#RegExp" => false,
-        // A Temporal value never changes.
+        // A Temporal value never changes, and a `TextEncoder` or
+        // `TextDecoder` has no state.
         Type::ClassRef { mangled, .. }
-            if mangled.as_str().starts_with("submilli:prelude#Temporal#") =>
+            if mangled.as_str().starts_with("submilli:prelude#Temporal#")
+                || matches!(
+                    mangled.as_str(),
+                    "submilli:prelude#TextEncoder" | "submilli:prelude#TextDecoder"
+                ) =>
         {
             false
         }
-        Type::InterfaceRef { mangled, .. } => match mangled.as_str() {
-            "submilli:prelude#TextEncoder" | "submilli:prelude#TextDecoder" => false,
-            name => !name.starts_with("submilli:prelude#Temporal#"),
-        },
+        Type::InterfaceRef { mangled, .. } => {
+            !mangled.as_str().starts_with("submilli:prelude#Temporal#")
+        }
         _ => !is_primitive(ty),
     }
 }
@@ -2534,15 +2538,16 @@ impl Walker<'_, '_> {
             ValueRoot::Parameter(parameter) => self
                 .parameters
                 .get(parameter)
-                .map_or("a parameter", String::as_str),
-            ValueRoot::This => "this",
-            ValueRoot::Global(mangled) => self.package.global_shown(mangled),
-            ValueRoot::Unresolved(name) => name,
+                .map_or("a parameter", String::as_str)
+                .to_string(),
+            ValueRoot::This => "this".to_string(),
+            ValueRoot::Global(mangled) => self.package.global_shown(mangled).into_owned(),
+            ValueRoot::Unresolved(name) => name.clone(),
         };
         origin
             .steps
             .iter()
-            .fold(root.to_string(), |shown, key| key.shown_on(&shown))
+            .fold(root, |shown, key| key.shown_on(&shown))
     }
 }
 
@@ -2633,7 +2638,8 @@ fn contains(outer: Span, inner: Span) -> bool {
 }
 
 /// Whether `expr` names one of the runtime's own bindings, such as
-/// `console`, whose methods keep nothing the body reads back.
+/// `console`, whose methods keep nothing the body reads back and can't be
+/// replaced (a write to `console` throws).
 fn is_runtime_global(expr: &TypedExpr) -> bool {
     matches!(&expr.kind, TypedExprKind::GlobalRef { mangled, .. } if is_runtime_symbol(mangled))
 }

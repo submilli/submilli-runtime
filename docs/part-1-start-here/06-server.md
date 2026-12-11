@@ -4,11 +4,6 @@ description: "What submilli-server is and why it is built the way it is: an isol
 slug: server
 sidebar:
   order: 6
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "ce0142d58059facad7727f2226be007d411dd524baf98a74fe5a31993029dd1a"
-  confirmedAt: "2026-10-06T09:57:24.184Z"
 ---
 
 `submilli-server` is the process that runs the agent's programs. It is one
@@ -32,7 +27,7 @@ limits around it, on memory and on compute among others. It is a microVM's
 isolation at a fraction of the cost.
 
 In the quickstart you started the server, registered a Blueprint, and sent
-it two programs. This chapter is what happened in between.
+it two programs. This chapter covers what happened in between.
 
 ## What happens to a program
 
@@ -60,15 +55,11 @@ Blueprint's variables. The server then does four things.
 
 ## Limits
 
-As you would size a microVM or put a container in a cgroup, the server lets
-you bound each instance, for whatever reason you have: to keep one runaway
-program from starving the others, to cap what a run can cost, or because a
-loop that never stops is one of the programs an agent will write. Around an
-instance you can set:
+The server lets you bound each instance, as you would size a microVM or put a container in a cgroup. Limits keep one runaway program from starving the others, cap what a run can cost, and stop a loop that never ends, which is one of the programs an agent will write. Around an instance you can set:
 
 - **Memory** it may allocate.
 - **Fuel**, the instructions it may execute. Fuel is a CPU quota counted in
-  work done rather than in time, so the same program stops at the same point
+  work done, so the same program stops at the same point
   however busy the server is.
 - **Time**, for callers that have a timeout of their own.
 - **Call depth**, for recursion.
@@ -89,7 +80,7 @@ instance, and the program can't address anything outside it. When a run
 does something it can't continue from, such as allocating past its memory
 limit, recursing past its stack, burning its fuel, or any other WebAssembly
 trap, the instance stops and that run ends with an error. The process and
-every other run carry on. Four programs sent to one server, one after
+all other runs carry on. Four programs sent to one server, one after
 another:
 
 | The program | What came back |

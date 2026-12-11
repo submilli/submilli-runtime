@@ -242,7 +242,7 @@ fn run_submilli_rules(
     exhaustive_switch::run(ta, diags)?;
     super_call::run(ta, diags)?;
     callable_arity::run(ta, diags)?;
-    array_writes::run(ta, diags)?;
+    array_writes::run(ta, declarations, diags)?;
     match source {
         Source::Script => main_entry::run_script(ta, diags),
         Source::Package => main_entry::run_package(ta, diags),

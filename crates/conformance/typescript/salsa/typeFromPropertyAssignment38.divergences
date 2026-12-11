@@ -1,7 +1,7 @@
 types: 4 of 14 tsc entries compared, 4 differ
 
 line 7: F
-  tsc:  typeof F
+  tsc:  { (): void; prop: number; }
   ours: () => void
 
 line 9: f

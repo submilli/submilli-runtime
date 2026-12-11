@@ -78,14 +78,29 @@ impl<'a> TypeResolver<'a> {
 
     /// Full structural member form of an interface — methods (as `Function`
     /// types, method-level generics skipped) plus data properties, generic
-    /// args substituted. Backs structural interface assignability.
+    /// args substituted, including inherited members from `extends`. Backs
+    /// structural interface assignability.
     pub(super) fn interface_full_form(
         &self,
         mangled: &MangledName,
         name: &str,
         args: &[Type],
     ) -> Option<BTreeMap<String, ObjectField>> {
+        self.interface_full_form_rec(mangled, name, args, &mut std::collections::BTreeSet::new())
+    }
+
+    fn interface_full_form_rec(
+        &self,
+        mangled: &MangledName,
+        name: &str,
+        args: &[Type],
+        seen: &mut std::collections::BTreeSet<(MangledName, Vec<Type>)>,
+    ) -> Option<BTreeMap<String, ObjectField>> {
+        if !seen.insert((mangled.clone(), args.to_vec())) {
+            return Some(BTreeMap::new());
+        }
         let TypeKind::Interface {
+            extends,
             generics,
             methods,
             properties,
@@ -127,6 +142,25 @@ impl<'a> TypeResolver<'a> {
                     method: false,
                 },
             );
+        }
+        for base in extends {
+            let substituted = substitute_or_record(base, &bindings, self.limits);
+            // Only walk named interface bases; structural object/class bases
+            // were already flattened into `properties` and must not route to
+            // prelude `Object` via `interface_routing()`.
+            if let Type::InterfaceRef {
+                mangled: base_mangled,
+                name: base_name,
+                args: base_args,
+                ..
+            } = substituted.peel()
+                && let Some(inherited) =
+                    self.interface_full_form_rec(base_mangled, base_name, base_args, seen)
+            {
+                for (member, field) in inherited {
+                    out.entry(member).or_insert(field);
+                }
+            }
         }
         Some(out)
     }
@@ -307,6 +341,9 @@ impl<'a> TypeResolver<'a> {
         let mut generics = sig.generics.clone();
         for bound in generics.constraints.values_mut() {
             *bound = substitute_or_record(bound, &outer, self.limits);
+        }
+        for default in generics.defaults.values_mut() {
+            *default = substitute_or_record(default, &outer, self.limits);
         }
         self.method_type(sig, &outer).with_type_parameters(generics)
     }
@@ -702,8 +739,22 @@ impl<'a> TypeResolver<'a> {
         name: &str,
         args: &[Type],
     ) -> Option<BTreeMap<String, ObjectField>> {
+        self.interface_data_shape_rec(mangled, name, args, &mut std::collections::BTreeSet::new())
+    }
+
+    fn interface_data_shape_rec(
+        &self,
+        mangled: &MangledName,
+        name: &str,
+        args: &[Type],
+        seen: &mut std::collections::BTreeSet<(MangledName, Vec<Type>)>,
+    ) -> Option<BTreeMap<String, ObjectField>> {
+        if !seen.insert((mangled.clone(), args.to_vec())) {
+            return Some(BTreeMap::new());
+        }
         let kind = &self.lookup(mangled, name)?.kind;
         let TypeKind::Interface {
+            extends,
             generics,
             properties,
             methods,
@@ -717,22 +768,40 @@ impl<'a> TypeResolver<'a> {
         }
         let bindings: BTreeMap<String, Type> =
             generics.iter().cloned().zip(args.iter().cloned()).collect();
-        Some(
-            properties
-                .iter()
-                .map(|(field, sig)| {
-                    (
-                        field.clone(),
-                        ObjectField {
-                            ty: substitute_or_record(&sig.ty, &bindings, self.limits),
-                            optional: sig.optional,
-                            readonly: sig.readonly,
-                            method: false,
-                        },
-                    )
-                })
-                .collect(),
-        )
+        let mut fields: BTreeMap<String, ObjectField> = properties
+            .iter()
+            .map(|(field, sig)| {
+                (
+                    field.clone(),
+                    ObjectField {
+                        ty: substitute_or_record(&sig.ty, &bindings, self.limits),
+                        optional: sig.optional,
+                        readonly: sig.readonly,
+                        method: false,
+                    },
+                )
+            })
+            .collect();
+        for base in extends {
+            let substituted = substitute_or_record(base, &bindings, self.limits);
+            // Only walk named interface bases; structural object/class bases
+            // were already flattened into `properties` and must not route to
+            // prelude `Object` via `interface_routing()`.
+            if let Type::InterfaceRef {
+                mangled: base_mangled,
+                name: base_name,
+                args: base_args,
+                ..
+            } = substituted.peel()
+            {
+                let inherited =
+                    self.interface_data_shape_rec(base_mangled, base_name, base_args, seen)?;
+                for (member, field) in inherited {
+                    fields.entry(member).or_insert(field);
+                }
+            }
+        }
+        Some(fields)
     }
 
     /// The names of an interface's methods.
@@ -1540,7 +1609,8 @@ pub(super) fn assignable_rec(
             let predicate_ok = match (predicate_a, predicate_e) {
                 (Some(a), Some(e)) => {
                     a.kind == e.kind
-                        && a.parameter_index == e.parameter_index
+                        && a.subject == e.subject
+                        && (a.subject.is_this() || a.parameter_index == e.parameter_index)
                         && assignable_rec(&a.asserted_type, &e.asserted_type, types, seen)
                 }
                 (Some(_), None) => true,
@@ -3356,6 +3426,7 @@ mod tests {
                 parameter_index: 0,
                 asserted_type: Type::String,
                 kind,
+                subject: crate::PredicateSubject::Parameter,
             })),
             has_rest: false,
             optional: 0,
@@ -3382,6 +3453,70 @@ mod tests {
             &fn_ty(vec![Type::Unknown], Type::Void),
             &asserts
         ));
+    }
+
+    #[test]
+    fn this_predicates_are_distinct_from_parameter_predicates() {
+        use crate::{PredicateKind, PredicateSubject};
+        let make =
+            |subject: PredicateSubject, parameter_index: u32, asserted_type: Type| Type::Function {
+                generics: Default::default(),
+                params: vec![Type::Unknown],
+                ret: Box::new(Type::Boolean),
+                predicate: Some(Box::new(crate::TypePredicate {
+                    parameter_index,
+                    asserted_type,
+                    kind: PredicateKind::Guard,
+                    subject,
+                })),
+                has_rest: false,
+                optional: 0,
+            };
+        let param_pred = make(PredicateSubject::Parameter, 0, Type::String);
+        let this_pred = make(PredicateSubject::This, 0, Type::String);
+        let this_pred_other_idx = make(PredicateSubject::This, 5, Type::String);
+        let this_pred_wider = make(
+            PredicateSubject::This,
+            0,
+            Type::union(vec![Type::String, Type::Number]),
+        );
+
+        assert!(assignable(&this_pred, &this_pred));
+        assert!(assignable(&this_pred, &this_pred_other_idx));
+        assert!(assignable(&this_pred, &this_pred_wider));
+        assert!(!assignable(&this_pred_wider, &this_pred));
+        assert!(!assignable(&this_pred, &param_pred));
+        assert!(!assignable(&param_pred, &this_pred));
+        assert!(assignable(
+            &this_pred,
+            &fn_ty(vec![Type::Unknown], Type::Boolean)
+        ));
+        assert!(!assignable(
+            &fn_ty(vec![Type::Unknown], Type::Boolean),
+            &this_pred
+        ));
+
+        let make_assert = |kind: PredicateKind, asserted_type: Type| Type::Function {
+            generics: Default::default(),
+            params: vec![],
+            ret: Box::new(Type::Void),
+            predicate: Some(Box::new(crate::TypePredicate {
+                parameter_index: 0,
+                asserted_type,
+                kind,
+                subject: PredicateSubject::This,
+            })),
+            has_rest: false,
+            optional: 0,
+        };
+        let asserts_this = make_assert(PredicateKind::Asserts, Type::String);
+        let asserts_truthy = make_assert(PredicateKind::AssertsTruthy, Type::Unknown);
+        assert!(assignable(&asserts_this, &asserts_this));
+        assert!(assignable(&asserts_truthy, &asserts_truthy));
+        assert!(!assignable(&asserts_this, &asserts_truthy));
+        assert!(!assignable(&asserts_truthy, &asserts_this));
+        assert!(assignable(&asserts_this, &fn_ty(vec![], Type::Void)));
+        assert!(!assignable(&fn_ty(vec![], Type::Void), &asserts_this));
     }
 
     #[test]
@@ -3750,6 +3885,7 @@ mod tests {
                     predicate: None,
                     doc: None,
                     private_name: false,
+                    abstract_member: false,
                 },
             );
         }
@@ -3773,6 +3909,7 @@ mod tests {
                     dispatch: Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         ns

@@ -62,9 +62,9 @@ function f2(cond: boolean): void {
 >     : ^^^^^^^
 
     const c1 = cond ? "foo" : "bar";  // widening "foo" | widening "bar"
->c1 : "foo" | "bar"
+>c1 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
->cond ? "foo" : "bar" : "foo" | "bar"
+>cond ? "foo" : "bar" : "bar" | "foo"
 >                     : ^^^^^^^^^^^^^
 >cond : boolean
 >     : ^^^^^^^
@@ -74,69 +74,69 @@ function f2(cond: boolean): void {
 >      : ^^^^^
 
     const c2: "foo" | "bar" = c1;  // "foo" | "bar"
->c2 : "foo" | "bar"
+>c2 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
->c1 : "foo" | "bar"
+>c1 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
 
     const c3 = cond ? c1 : c2;  // "foo" | "bar"
->c3 : "foo" | "bar"
+>c3 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
->cond ? c1 : c2 : "foo" | "bar"
+>cond ? c1 : c2 : "bar" | "foo"
 >               : ^^^^^^^^^^^^^
 >cond : boolean
 >     : ^^^^^^^
->c1 : "foo" | "bar"
+>c1 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
->c2 : "foo" | "bar"
+>c2 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
 
     const c4 = cond ? c3 : "baz";  // "foo" | "bar" | widening "baz"
->c4 : "foo" | "bar" | "baz"
+>c4 : "bar" | "baz" | "foo"
 >   : ^^^^^^^^^^^^^^^^^^^^^
->cond ? c3 : "baz" : "foo" | "bar" | "baz"
+>cond ? c3 : "baz" : "bar" | "baz" | "foo"
 >                  : ^^^^^^^^^^^^^^^^^^^^^
 >cond : boolean
 >     : ^^^^^^^
->c3 : "foo" | "bar"
+>c3 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
 >"baz" : "baz"
 >      : ^^^^^
 
     const c5: "foo" | "bar" | "baz" = c4; // "foo" | "bar" | "baz"
->c5 : "foo" | "bar" | "baz"
+>c5 : "bar" | "baz" | "foo"
 >   : ^^^^^^^^^^^^^^^^^^^^^
->c4 : "foo" | "bar" | "baz"
+>c4 : "bar" | "baz" | "foo"
 >   : ^^^^^^^^^^^^^^^^^^^^^
 
     let v1 = c1;  // string
 >v1 : string
 >   : ^^^^^^
->c1 : "foo" | "bar"
+>c1 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
 
     let v2 = c2;  // "foo" | "bar"
->v2 : "foo" | "bar"
+>v2 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
->c2 : "foo" | "bar"
+>c2 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
 
     let v3 = c3;  // "foo" | "bar"
->v3 : "foo" | "bar"
+>v3 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
->c3 : "foo" | "bar"
+>c3 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
 
     let v4 = c4;  // string
 >v4 : string
 >   : ^^^^^^
->c4 : "foo" | "bar" | "baz"
+>c4 : "bar" | "baz" | "foo"
 >   : ^^^^^^^^^^^^^^^^^^^^^
 
     let v5 = c5;  // "foo" | "bar" | "baz"
->v5 : "foo" | "bar" | "baz"
+>v5 : "bar" | "baz" | "foo"
 >   : ^^^^^^^^^^^^^^^^^^^^^
->c5 : "foo" | "bar" | "baz"
+>c5 : "bar" | "baz" | "foo"
 >   : ^^^^^^^^^^^^^^^^^^^^^
 
 }
@@ -395,6 +395,8 @@ function isSuccess<T>(result: Result<T>): result is T {
 >  : ^
 >result : Result<T>
 >       : ^^^^^^^^^
+>result : any
+>       : ^^^
 
   return !isFailure(result);
 >!isFailure(result) : boolean
@@ -415,6 +417,8 @@ function isFailure<T>(result: Result<T>): result is FAILURE {
 >  : ^
 >result : Result<T>
 >       : ^^^^^^^^^
+>result : any
+>       : ^^^
 
   return result === FAILURE;
 >result === FAILURE : boolean

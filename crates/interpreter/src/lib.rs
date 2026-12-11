@@ -88,7 +88,8 @@ pub use mangle::MangledName;
 pub use package_declaration::{
     AccessorSig, ClassExtends, DefaultValue, Dispatch, EnumVariantValue, FieldSig,
     GenericParameters, MethodOverload, MethodSig, NamespaceSymbol, PackageDeclaration, Param,
-    PropertySig, RuntimeFunction, TypeKind, TypeSymbol, ValueKind, ValueSymbol, VirtualDispatch,
+    PropertySig, RuntimeFunction, StaticAccessorSig, TypeKind, TypeSymbol, ValueKind, ValueSymbol,
+    VirtualDispatch,
 };
 pub use parser::parse;
 pub use runtime::{RunResult, RuntimeConfig, dispatch_main_async, instantiate_program_async};
@@ -118,6 +119,6 @@ pub use typed_ast::{
     TypedTypeAliasDecl, TypedTypeDecl, TypeofTagKind, UnmatchedCases,
 };
 pub use types::{
-    IndexSignature, ObjectField, Package, PredicateKind, TupleType, Type, TypePredicate, Variadic,
-    split_index_signatures, stored_index_signatures,
+    IndexSignature, ObjectField, Package, PredicateKind, PredicateSubject, TupleType, Type,
+    TypePredicate, Variadic, split_index_signatures, stored_index_signatures,
 };

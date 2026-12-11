@@ -8,7 +8,7 @@ use wasmtime::{FuncType, HeapType, Linker, RefType, Store, Val, ValType};
 
 use crate::runtime::StoreData;
 use crate::runtime::host::{register_host_fn, register_host_fn_async};
-use crate::runtime::host_class::{self, HostClass, HostClassSpec, SlotDecl};
+use crate::runtime::host_class::{self, ACCEPTS_UNDEFINED, HostClass, HostClassSpec, SlotDecl};
 use crate::runtime::intrinsic_types::{IntrinsicTypes, build_intrinsic_types};
 use crate::runtime::prelude::{MODULE_NAME, closure};
 use crate::{MangledName, Type};
@@ -21,15 +21,19 @@ const MAP_DATA: &str = "[[MapData]]";
 /// The vtable slots, in vtable order.
 const SLOTS: [SlotDecl; 11] = [
     SlotDecl::new("clear", 0),
-    SlotDecl::new("delete", 1).returns_boolean(),
+    SlotDecl::new("delete", 1)
+        .with_parameters(ACCEPTS_UNDEFINED)
+        .returns_boolean(),
     SlotDecl::new("entries", 0),
     SlotDecl::new("forEach", 1),
-    SlotDecl::new("get", 1),
+    SlotDecl::new("get", 1).with_parameters(ACCEPTS_UNDEFINED),
     SlotDecl::new("get size", 0),
-    SlotDecl::new("has", 1).returns_boolean(),
+    SlotDecl::new("has", 1)
+        .with_parameters(ACCEPTS_UNDEFINED)
+        .returns_boolean(),
     SlotDecl::new("iterator", 0),
     SlotDecl::new("keys", 0),
-    SlotDecl::new("set", 2),
+    SlotDecl::new("set", 2).with_parameters(r#"[{"u":true},{"u":true}]"#),
     SlotDecl::new("values", 0),
 ];
 
@@ -303,6 +307,7 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         predicate: None,
         doc: crate::runtime::prelude::declaration::doc(doc),
         private_name: false,
+        abstract_member: false,
     }
 }
 
@@ -332,6 +337,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: Type::Readonly(Box::new(map())),
                 doc: doc("/** A `Map` that can only be read: `get`, `has`, `size`, `forEach` and iteration, but not `set`, `delete` or `clear`. Every `Map<K, V>` is a `ReadonlyMap<K, V>`. */"),
             },
+            type_only: false,
         },
     );
     let methods = BTreeMap::from([
@@ -454,6 +460,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             "/** Groups iterable elements by the callback's result: a `Map` from each key to the elements it was returned for, in first-seen order. The callback receives the element and its index. */",
         ),
         private_name: false,
+        abstract_member: false,
     };
     defs.types.insert(
         "Map".to_string(),
@@ -462,10 +469,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("Map"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: crate::GenericParameters::unconstrained(vec![
-                    "K".to_string(),
-                    "V".to_string(),
-                ]),
+                generics: crate::GenericParameters {
+                    names: vec!["K".to_string(), "V".to_string()],
+                    constraints: Box::new(BTreeMap::new()),
+                    defaults: Box::new(BTreeMap::from([
+                        ("K".to_string(), Type::Unknown),
+                        ("V".to_string(), Type::Unknown),
+                    ])),
+                },
                 fields: BTreeMap::from([
                     (
                         MAP_DATA.to_string(),
@@ -503,18 +514,21 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     name: "size".to_string(),
                     ret_ty: Type::Number,
                     private_name: false,
+                    abstract_member: false,
                 }],
                 constructor: vec![entries_param],
                 constructor_visibility: Visibility::Public,
                 statics: BTreeMap::from([("groupBy".to_string(), group_by)]),
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
                 extends: None,
                 implements: Vec::new(),
                 doc: doc(
                     "/** A hash-backed key-value collection. Keys are compared by structural equality through each key's `equals` method; lookup buckets via `hash`. Iteration follows insertion order. Construct one with `new Map<K, V>()`, optionally from `[K, V]` entries: `new Map([[\"a\", 1]])`. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

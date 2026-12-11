@@ -1973,7 +1973,7 @@ function f20(o: Thing | undefined): void {
     if (typeof o?.foo === "number") {
 >typeof o?.foo === "number" : boolean
 >                           : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1996,7 +1996,7 @@ function f20(o: Thing | undefined): void {
     if (typeof o?.["foo"] === "number") {
 >typeof o?.["foo"] === "number" : boolean
 >                               : ^^^^^^^
->typeof o?.["foo"] : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.["foo"] : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >                  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.["foo"] : string | number | undefined
 >           : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2019,7 +2019,7 @@ function f20(o: Thing | undefined): void {
     if (typeof o?.bar() === "number") {
 >typeof o?.bar() === "number" : boolean
 >                             : ^^^^^^^
->typeof o?.bar() : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.bar() : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >                : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.bar() : number | undefined
 >         : ^^^^^^^^^^^^^^^^^^
@@ -2073,7 +2073,7 @@ function f21(o: Thing | null): void {
     if (typeof o?.foo === "number") {
 >typeof o?.foo === "number" : boolean
 >                           : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2096,7 +2096,7 @@ function f21(o: Thing | null): void {
     if (typeof o?.["foo"] === "number") {
 >typeof o?.["foo"] === "number" : boolean
 >                               : ^^^^^^^
->typeof o?.["foo"] : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.["foo"] : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >                  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.["foo"] : string | number | undefined
 >           : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2119,7 +2119,7 @@ function f21(o: Thing | null): void {
     if (typeof o?.bar() === "number") {
 >typeof o?.bar() === "number" : boolean
 >                             : ^^^^^^^
->typeof o?.bar() : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.bar() : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >                : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.bar() : number | undefined
 >         : ^^^^^^^^^^^^^^^^^^
@@ -2173,7 +2173,7 @@ function f22(o: Thing | undefined): void {
     if (typeof o?.foo === "number") {
 >typeof o?.foo === "number" : boolean
 >                           : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2206,7 +2206,7 @@ function f22(o: Thing | undefined): void {
     if (typeof o?.foo !== "number") {
 >typeof o?.foo !== "number" : boolean
 >                           : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2239,7 +2239,7 @@ function f22(o: Thing | undefined): void {
     if (typeof o?.foo == "number") {
 >typeof o?.foo == "number" : boolean
 >                          : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2272,7 +2272,7 @@ function f22(o: Thing | undefined): void {
     if (typeof o?.foo != "number") {
 >typeof o?.foo != "number" : boolean
 >                          : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2313,7 +2313,7 @@ function f23(o: Thing | undefined): void {
     if (typeof o?.foo === "undefined") {
 >typeof o?.foo === "undefined" : boolean
 >                              : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2346,7 +2346,7 @@ function f23(o: Thing | undefined): void {
     if (typeof o?.foo !== "undefined") {
 >typeof o?.foo !== "undefined" : boolean
 >                              : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2379,7 +2379,7 @@ function f23(o: Thing | undefined): void {
     if (typeof o?.foo == "undefined") {
 >typeof o?.foo == "undefined" : boolean
 >                             : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2412,7 +2412,7 @@ function f23(o: Thing | undefined): void {
     if (typeof o?.foo != "undefined") {
 >typeof o?.foo != "undefined" : boolean
 >                             : ^^^^^^^
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2572,7 +2572,7 @@ function f41(o: Thing | undefined): void {
 >  : ^^^^^^^^^^^^^^^^^
 
     switch (typeof o?.foo) {
->typeof o?.foo : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof o?.foo : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >o?.foo : string | number | undefined
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2661,11 +2661,11 @@ function getArea(shape?: Shape): number {
 >      : ^^^^^^^^^^^^^^^^^
 
     switch (shape?.type) {
->shape?.type : "rectangle" | "circle" | undefined
+>shape?.type : "circle" | "rectangle" | undefined
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >shape : Shape | undefined
 >      : ^^^^^^^^^^^^^^^^^
->type : "rectangle" | "circle" | undefined
+>type : "circle" | "rectangle" | undefined
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
         case 'circle':
@@ -2685,7 +2685,7 @@ function getArea(shape?: Shape): number {
 >                  : ^^^^^^
 >shape.radius : number
 >             : ^^^^^^
->shape : { type: "circle"; radius: number; }
+>shape : { type: 'circle'; radius: number; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >radius : number
 >       : ^^^^^^
@@ -2701,13 +2701,13 @@ function getArea(shape?: Shape): number {
 >                           : ^^^^^^
 >shape.width : number
 >            : ^^^^^^
->shape : { type: "rectangle"; width: number; height: number; }
+>shape : { type: 'rectangle'; width: number; height: number; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >width : number
 >      : ^^^^^^
 >shape.height : number
 >             : ^^^^^^
->shape : { type: "rectangle"; width: number; height: number; }
+>shape : { type: 'rectangle'; width: number; height: number; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >height : number
 >       : ^^^^^^

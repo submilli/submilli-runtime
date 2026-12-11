@@ -66,9 +66,9 @@ let unused3 = { b: 1, ...abq } // ok, abq might have b: undefined
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 let unused4 = { ...ab, b: 1 } // ok, we don't care that b in ab is overwritten
->unused4 : { b: number; a: number; }
+>unused4 : { a: number; b: number; }
 >        : ^^^^^^^^^^^^^^^^^^^^^^^^^
->{ ...ab, b: 1 } : { b: number; a: number; }
+>{ ...ab, b: 1 } : { a: number; b: number; }
 >                : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >ab : { a: number; b: number; }
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -78,9 +78,9 @@ let unused4 = { ...ab, b: 1 } // ok, we don't care that b in ab is overwritten
 >  : ^
 
 let unused5 = { ...abq, b: 1 } // ok
->unused5 : { b: number; a: number; }
+>unused5 : { a: number; b: number; }
 >        : ^^^^^^^^^^^^^^^^^^^^^^^^^
->{ ...abq, b: 1 } : { b: number; a: number; }
+>{ ...abq, b: 1 } : { a: number; b: number; }
 >                 : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >abq : { a: number; b?: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -173,7 +173,7 @@ function i(b: boolean, t: { command: string, ok: string }): { command: string; o
 >   : ^^^^^^^^^^^^^^^^^^
 
     return { command: "hi", ...(b ? t : {}) } // ok
->{ command: "hi", ...(b ? t : {}) } : { command: string; ok?: string | undefined; }
+>{ command: "hi", ...(b ? t : {}) } : { ok?: string | undefined; command: string; }
 >                                   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >command : string
 >        : ^^^^^^
@@ -233,7 +233,7 @@ function k(t: { command: string, ok: string }): { command: string; ok: string; s
 >        : ^^^^^^^
 
     return { command: "hi", ...{ spoiler: true }, spoiler2: true, ...t } // error
->{ command: "hi", ...{ spoiler: true }, spoiler2: true, ...t } : { command: string; ok: string; spoiler2: true; spoiler: true; }
+>{ command: "hi", ...{ spoiler: true }, spoiler2: true, ...t } : { command: string; ok: string; spoiler: true; spoiler2: true; }
 >                                                              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >command : string
 >        : ^^^^^^

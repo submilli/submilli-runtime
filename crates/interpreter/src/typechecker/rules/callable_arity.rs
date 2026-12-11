@@ -224,6 +224,9 @@ impl Rule<'_> {
         for bound in generics.constraints.values() {
             self.check_type(bound, span);
         }
+        for default in generics.defaults.values() {
+            self.check_type(default, span);
+        }
     }
 
     fn check_parameter_types(&mut self, params: &[TypedParam]) {

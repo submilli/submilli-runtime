@@ -2257,6 +2257,7 @@ mod tests {
                             dispatch: crate::Dispatch::VTable,
                             doc: None,
                         },
+                        type_only: false,
                     },
                 );
             };
@@ -2272,6 +2273,7 @@ mod tests {
                 predicate: None,
                 doc: None,
                 private_name: false,
+                abstract_member: false,
             }),
             BTreeMap::new(),
         );

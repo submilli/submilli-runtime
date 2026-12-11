@@ -26,11 +26,11 @@ const nullUnion: { b: number } | null = null as unknown as ({ b: number } | null
 
 
 let o1: {} | { a: number } = null as unknown as ({} | { a: number });
->o1 : {} | { a: number; }
+>o1 : { a: number; } | {}
 >   : ^^^^^^^^^^^^^^^^^^^
 >a : number
 >  : ^^^^^^
->null as unknown as ({} | { a: number }) : {} | { a: number; }
+>null as unknown as ({} | { a: number }) : { a: number; } | {}
 >                                        : ^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -47,11 +47,11 @@ let o1_2 = { ...undefinedUnion };
 
 
 let o2: {} | { b: number } = null as unknown as ({} | { b: number });
->o2 : {} | { b: number; }
+>o2 : { b: number; } | {}
 >   : ^^^^^^^^^^^^^^^^^^^
 >b : number
 >  : ^^^^^^
->null as unknown as ({} | { b: number }) : {} | { b: number; }
+>null as unknown as ({} | { b: number }) : { b: number; } | {}
 >                                        : ^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -68,7 +68,7 @@ let o2_2 = { ...nullUnion };
 
 
 let o3: {} | { a: number } | { b: number } | { a: number, b: number } = null as unknown as ({} | { a: number } | { b: number } | { a: number, b: number });
->o3 : {} | { a: number; } | { b: number; } | { a: number; b: number; }
+>o3 : { a: number; } | { b: number; } | { a: number; b: number; } | {}
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number
 >  : ^^^^^^
@@ -78,7 +78,7 @@ let o3: {} | { a: number } | { b: number } | { a: number, b: number } = null as 
 >  : ^^^^^^
 >b : number
 >  : ^^^^^^
->null as unknown as ({} | { a: number } | { b: number } | { a: number, b: number }) : {} | { a: number; } | { b: number; } | { a: number; b: number; }
+>null as unknown as ({} | { a: number } | { b: number } | { a: number, b: number }) : { a: number; } | { b: number; } | { a: number; b: number; } | {}
 >                                                                                   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -92,9 +92,9 @@ let o3: {} | { a: number } | { b: number } | { a: number, b: number } = null as 
 >  : ^^^^^^
 
 let o3_2 = { ...undefinedUnion, ...nullUnion };
->o3_2 : { b?: number | undefined; a?: number | undefined; }
+>o3_2 : { a?: number | undefined; b?: number | undefined; }
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->{ ...undefinedUnion, ...nullUnion } : { b?: number | undefined; a?: number | undefined; }
+>{ ...undefinedUnion, ...nullUnion } : { a?: number | undefined; b?: number | undefined; }
 >                                    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >undefinedUnion : { a: number; } | undefined
 >               : ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -113,11 +113,11 @@ let o3_3 = { ...nullUnion, ...undefinedUnion };
 
 
 let o4: {} | { a: number } = null as unknown as ({} | { a: number });
->o4 : {} | { a: number; }
+>o4 : { a: number; } | {}
 >   : ^^^^^^^^^^^^^^^^^^^
 >a : number
 >  : ^^^^^^
->null as unknown as ({} | { a: number }) : {} | { a: number; }
+>null as unknown as ({} | { a: number }) : { a: number; } | {}
 >                                        : ^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -136,11 +136,11 @@ let o4_2 = { ...undefinedUnion, ...undefinedUnion };
 
 
 let o5: {} | { b: number } = null as unknown as ({} | { b: number });
->o5 : {} | { b: number; }
+>o5 : { b: number; } | {}
 >   : ^^^^^^^^^^^^^^^^^^^
 >b : number
 >  : ^^^^^^
->null as unknown as ({} | { b: number }) : {} | { b: number; }
+>null as unknown as ({} | { b: number }) : { b: number; } | {}
 >                                        : ^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^

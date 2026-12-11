@@ -2,9 +2,9 @@
 // Empty array literal with no contextual type has type Undefined[]
 
 let arr1= [[], [1], ['']];
->arr1 : (number[] | string[])[]
+>arr1 : (string[] | number[])[]
 >     : ^^^^^^^^^^^^^^^^^^^^^^^
->[[], [1], ['']] : (number[] | string[])[]
+>[[], [1], ['']] : (string[] | number[])[]
 >                : ^^^^^^^^^^^^^^^^^^^^^^^
 >[] : never[]
 >   : ^^^^^^^
@@ -19,9 +19,9 @@ let arr1= [[], [1], ['']];
 
 
 let arr2 = [[null], [1], ['']];
->arr2 : (number[] | string[] | null[])[]
+>arr2 : (null[] | string[] | number[])[]
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->[[null], [1], ['']] : (number[] | string[] | null[])[]
+>[[null], [1], ['']] : (null[] | string[] | number[])[]
 >                    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >[null] : null[]
 >       : ^^^^^^

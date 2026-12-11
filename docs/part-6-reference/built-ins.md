@@ -4,11 +4,6 @@ description: "The globals every Submilli program has without an import: types, e
 slug: reference/built-ins
 sidebar:
   order: 5
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "1a2399f5d04383b1e946ecf956c2dda7ab29ffcea2e922987b73f8ddf9248877"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 Built-ins are the globals in scope in every program without an `import`. They
@@ -756,6 +751,7 @@ Decodes UTF-8 byte arrays into UTF-16 strings.
 
 | Member | Description |
 | --- | --- |
+| `constructor()` |  |
 | `decode(bytes: Uint8Array): string` | Decode `bytes` as UTF-8 into a UTF-16 string. |
 
 | Constant | Description |
@@ -776,6 +772,7 @@ Encodes UTF-16 strings to UTF-8 byte arrays.
 
 | Member | Description |
 | --- | --- |
+| `constructor()` |  |
 | `encode(s: string): Uint8Array` | UTF-8 encode `s` into a `Uint8Array`. |
 
 | Constant | Description |

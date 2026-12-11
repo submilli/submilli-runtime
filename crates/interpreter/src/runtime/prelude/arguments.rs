@@ -44,13 +44,15 @@ impl Drop for ParameterBytes {
     }
 }
 
-pub(crate) fn metadata_type(caller: &mut Caller<'_, StoreData>) -> wasmtime::Result<StructType> {
-    if let Some(ty) = &caller.data().call_metadata_type {
+pub(crate) fn metadata_type(
+    ctx: &mut impl wasmtime::AsContextMut<Data = StoreData>,
+) -> wasmtime::Result<StructType> {
+    if let Some(ty) = &ctx.as_context().data().call_metadata_type {
         return Ok(ty.clone());
     }
-    let string = intrinsic_types(&mut *caller)?.string.clone();
-    let ty = build_metadata_type(caller.engine(), string)?;
-    caller.data_mut().call_metadata_type = Some(ty.clone());
+    let string = intrinsic_types(&mut *ctx)?.string.clone();
+    let ty = build_metadata_type(ctx.as_context().engine(), string)?;
+    ctx.as_context_mut().data_mut().call_metadata_type = Some(ty.clone());
     Ok(ty)
 }
 

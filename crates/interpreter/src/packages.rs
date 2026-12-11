@@ -161,19 +161,21 @@ impl Stdlib {
                     );
                 }
             }
+            let prepared = PreparedTsModule::for_module(defs, &imports);
             let parent = |extends: &ClassExtends| {
                 if let Some(local) = imports.parents.get(extends.parent.as_str()) {
+                    let local = prepared.local_type_name(local, &extends.parent);
                     return Some(ts_named_type(local, &extends.args));
                 }
                 // A package value of the global's name would hide it; the class
                 // then renders without its parent rather than extend the value.
                 let global = globals.get(extends.parent.as_str())?;
-                if declares(defs, global, true) {
+                if declares(&prepared.defs, global, true) {
                     return None;
                 }
                 Some(ts_named_type(global, &extends.args))
             };
-            render_ts_declarations(&mut out, defs, "  ", "export ", &parent);
+            render_ts_declarations(&mut out, &prepared, "  ", "export ", &parent);
             let _ = writeln!(out, "}}\n");
         }
         out.trim_end().to_string()
@@ -695,12 +697,12 @@ fn render_type_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Stri
             push_doc(&mut body, &m.doc, "  ");
             let optional = if m.optional { "?" } else { "" };
             let name = method_name(&name);
+            let ret = doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
             let _ = writeln!(
                 body,
-                "  {name}{optional}{}({}): {};",
+                "  {name}{optional}{}({}): {ret};",
                 generics_str(&m.generics),
                 params_str(&m.params, m.doc.as_ref()),
-                m.ret
             );
         }
     }
@@ -722,6 +724,7 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
         statics,
         static_visibility,
         static_fields,
+        static_accessors,
         ..
     } = kind
     else {
@@ -736,19 +739,37 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
         let ro = if field.readonly { "readonly " } else { "" };
         let name = member_name(&name);
         let _ = writeln!(body, "  static {ro}{name}: {};", field.ty);
+    } else if let Some(name) = resolve_ignore_case(
+        static_accessors
+            .iter()
+            .filter(|sa| member_modifier(sa.visibility, sa.accessor.private_name()).is_some())
+            .map(|sa| sa.accessor.name()),
+        member,
+    ) {
+        render_class_static_accessors(
+            &mut body,
+            static_accessors
+                .iter()
+                .filter(|sa| sa.accessor.name() == name),
+            "  ",
+            DocAudience::Author,
+            ToString::to_string,
+        );
     } else if let Some(name) = resolve_ignore_case(statics.keys(), member)
         .filter(|n| static_visibility.get(n) != Some(&crate::Visibility::Private))
     {
         let m = &statics[&name];
-        push_doc(&mut body, &m.doc, "  ");
         let name = member_name(&name);
-        let _ = writeln!(
-            body,
-            "  static {name}{}({}): {};",
-            generics_str(&m.generics),
-            params_str(&m.params, m.doc.as_ref()),
-            m.ret
-        );
+        for m in m.signatures() {
+            push_doc(&mut body, &m.doc, "  ");
+            let ret = doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+            let _ = writeln!(
+                body,
+                "  static {name}{}({}): {ret};",
+                generics_str(&m.generics),
+                params_str(&m.params, m.doc.as_ref()),
+            );
+        }
     } else if let Some(name) = resolve_ignore_case(fields.keys(), member)
         .filter(|n| fields[n].visibility != crate::Visibility::Private)
     {
@@ -762,16 +783,18 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
         let name = resolve_ignore_case(methods.keys(), member)
             .filter(|n| method_visibility.get(n) != Some(&crate::Visibility::Private))?;
         let m = &methods[&name];
-        push_doc(&mut body, &m.doc, "  ");
-        let optional = if m.optional { "?" } else { "" };
         let name = member_name(&name);
-        let _ = writeln!(
-            body,
-            "  {name}{optional}{}({}): {};",
-            generics_str(&m.generics),
-            params_str(&m.params, m.doc.as_ref()),
-            m.ret
-        );
+        for m in m.signatures() {
+            push_doc(&mut body, &m.doc, "  ");
+            let optional = if m.optional { "?" } else { "" };
+            let ret = doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+            let _ = writeln!(
+                body,
+                "  {name}{optional}{}({}): {ret};",
+                generics_str(&m.generics),
+                params_str(&m.params, m.doc.as_ref()),
+            );
+        }
     }
     Some(format!(
         "class {owner}{} {{\n{body}}}\n",
@@ -782,53 +805,65 @@ fn render_class_member(owner: &str, kind: &TypeKind, member: &str) -> Option<Str
 /// Members an agent can name on `type_name`, including its `*Constructor` side.
 fn type_member_names(types: &BTreeMap<String, TypeSymbol>, type_name: &str) -> Vec<String> {
     let ctor = format!("{type_name}Constructor");
-    let mut names: Vec<String> =
-        [type_name, ctor.as_str()]
-            .iter()
-            .filter_map(|owner| types.get(*owner))
-            .flat_map(|sym| match &sym.kind {
-                TypeKind::Interface {
-                    methods,
-                    properties,
-                    ..
-                } => properties
-                    .keys()
-                    .chain(methods.keys())
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                // Private members are not part of the surface an agent can call, so
-                // naming them here would offer a repair the typechecker rejects.
-                TypeKind::Class {
-                    fields,
-                    methods,
-                    method_visibility,
-                    statics,
-                    static_visibility,
-                    static_fields,
-                    ..
-                } => {
-                    static_fields
+    let mut names: Vec<String> = [type_name, ctor.as_str()]
+        .iter()
+        .filter_map(|owner| types.get(*owner))
+        .flat_map(|sym| match &sym.kind {
+            TypeKind::Interface {
+                methods,
+                properties,
+                ..
+            } => properties
+                .keys()
+                .chain(methods.keys())
+                .cloned()
+                .collect::<Vec<_>>(),
+            // Private members are not part of the surface an agent can call, so
+            // naming them here would offer a repair the typechecker rejects.
+            TypeKind::Class {
+                fields,
+                methods,
+                method_visibility,
+                statics,
+                static_visibility,
+                static_fields,
+                static_accessors,
+                ..
+            } => static_fields
+                .iter()
+                .filter(|(_, f)| f.visibility != crate::Visibility::Private)
+                .map(|(n, _)| n.as_str())
+                .chain(
+                    static_accessors
+                        .iter()
+                        .filter(|sa| {
+                            member_modifier(sa.visibility, sa.accessor.private_name()).is_some()
+                        })
+                        .map(|sa| sa.accessor.name()),
+                )
+                .chain(
+                    statics
+                        .keys()
+                        .filter(|n| static_visibility.get(*n) != Some(&crate::Visibility::Private))
+                        .map(String::as_str),
+                )
+                .chain(
+                    fields
                         .iter()
                         .filter(|(_, f)| f.visibility != crate::Visibility::Private)
-                        .map(|(n, _)| n)
-                        .chain(statics.keys().filter(|n| {
-                            static_visibility.get(*n) != Some(&crate::Visibility::Private)
-                        }))
-                        .chain(
-                            fields
-                                .iter()
-                                .filter(|(_, f)| f.visibility != crate::Visibility::Private)
-                                .map(|(n, _)| n),
-                        )
-                        .chain(methods.keys().filter(|n| {
-                            method_visibility.get(*n) != Some(&crate::Visibility::Private)
-                        }))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                }
-                _ => Vec::new(),
-            })
-            .collect();
+                        .map(|(n, _)| n.as_str()),
+                )
+                .chain(
+                    methods
+                        .keys()
+                        .filter(|n| method_visibility.get(*n) != Some(&crate::Visibility::Private))
+                        .map(String::as_str),
+                )
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
     names.sort();
     names.dedup();
     names
@@ -1074,14 +1109,15 @@ fn builtin_package_declaration() -> PackageDeclaration {
 
 /// Find the key that matches `name` case-insensitively, preferring an exact
 /// match so canonical casing always wins when both exist.
-fn resolve_ignore_case<'a>(keys: impl Iterator<Item = &'a String>, name: &str) -> Option<String> {
+fn resolve_ignore_case<S: AsRef<str>>(keys: impl Iterator<Item = S>, name: &str) -> Option<String> {
     let mut fallback = None;
     for key in keys {
+        let key = key.as_ref();
         if key == name {
-            return Some(key.clone());
+            return Some(key.to_string());
         }
         if fallback.is_none() && key.eq_ignore_ascii_case(name) {
-            fallback = Some(key.clone());
+            fallback = Some(key.to_string());
         }
     }
     fallback
@@ -1167,7 +1203,7 @@ pub fn render_declarations_for(defs: &PackageDeclaration, audience: DocAudience)
     }
     for (name, sym) in &defs.types {
         push_doc_for(&mut out, type_doc(&sym.kind), "", audience);
-        render_type_for(&mut out, name, sym, "", audience);
+        render_type_for(&mut out, name, sym, "", audience, true);
     }
     out.trim_end().to_string()
 }
@@ -1206,7 +1242,7 @@ pub fn render_selected_declarations(defs: &PackageDeclaration) -> String {
                 }
                 for (name, symbol) in &ns.types {
                     push_doc_for(&mut out, type_doc(&symbol.kind), &inner, DocAudience::Agent);
-                    render_type_for(&mut out, name, symbol, &inner, DocAudience::Agent);
+                    render_type_for(&mut out, name, symbol, &inner, DocAudience::Agent, false);
                 }
                 pending.push(Part::Close(depth));
                 pending.extend(
@@ -1230,20 +1266,46 @@ pub fn render_selected_declarations(defs: &PackageDeclaration) -> String {
 /// every by-name `Type` carries its declaring symbol's `mangled` name. A
 /// declaration that won't round-trip renders under its source names.
 pub(crate) fn with_public_type_names(defs: &PackageDeclaration) -> Cow<'_, PackageDeclaration> {
-    // A type declared in the entry module has its public name in its own
-    // mangled name, so only a re-export can be referenced by another name.
-    let mut public: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    // Collect every public export name for any mangled type that has at least
+    // one aliased export (a name differing from its declaring module's symbol).
+    let mut has_alias: BTreeSet<&str> = BTreeSet::new();
     for (name, symbol) in &defs.types {
         if symbol.mangled_name != crate::mangle::package_symbol(&defs.package_name, name) {
+            has_alias.insert(symbol.mangled_name.as_str());
+        }
+    }
+    if has_alias.is_empty() {
+        return Cow::Borrowed(defs);
+    }
+    let mut public: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
+    for (name, symbol) in &defs.types {
+        if has_alias.contains(symbol.mangled_name.as_str()) {
             public
                 .entry(symbol.mangled_name.as_str())
                 .or_default()
-                .push(name.as_str());
+                .push((name.as_str(), symbol.type_only));
         }
     }
-    if public.is_empty() {
-        return Cow::Borrowed(defs);
-    }
+    rename_type_references(defs, |mangled, current| {
+        // Keep whichever exported name the reference already uses; otherwise
+        // prefer a non-type-only, valid-identifier export over a disallowed or
+        // type-only alias.
+        let names = public.get(mangled)?;
+        if names.iter().any(|(name, _)| *name == current) {
+            return None;
+        }
+        names
+            .iter()
+            .copied()
+            .min_by_key(|(name, type_only)| exported_type_rank(*type_only, name))
+            .map(|(name, _)| name)
+    })
+}
+
+fn rename_type_references<'a, 'b>(
+    defs: &'a PackageDeclaration,
+    mut choose_name: impl FnMut(&str, &str) -> Option<&'b str>,
+) -> Cow<'a, PackageDeclaration> {
     let Ok(mut value) = serde_json::to_value(defs) else {
         return Cow::Borrowed(defs);
     };
@@ -1256,14 +1318,12 @@ pub(crate) fn with_public_type_names(defs: &PackageDeclaration) -> Cow<'_, Packa
                     pending.extend(fields.values_mut());
                     continue;
                 };
-                // A type exported under several names keeps whichever the
-                // reference already uses, else takes the alphabetically first.
-                if let Some(names) = public.get(mangled.as_str())
-                    && let Some(serde_json::Value::String(name)) = fields.get_mut("name")
-                    && !names.contains(&name.as_str())
-                    && let Some(first) = names.first()
+                let mangled = mangled.clone();
+                if let Some(serde_json::Value::String(name)) = fields.get_mut("name")
+                    && let Some(replacement) = choose_name(&mangled, name)
+                    && replacement != name.as_str()
                 {
-                    *name = first.to_string();
+                    *name = replacement.to_string();
                     renamed = true;
                 }
                 for (key, child) in fields {
@@ -1345,25 +1405,37 @@ struct ExportedType<'a> {
     /// A class or enum is a value too, and an import of one conflicts with a
     /// local value of the same name. An interface or alias doesn't.
     is_value: bool,
+    type_only: bool,
+}
+
+fn exported_type_rank(type_only: bool, name: &str) -> (bool, bool, &str) {
+    (type_only, is_disallowed_type_decl_name(name), name)
 }
 
 impl<'a> TypeExporters<'a> {
     fn new(modules: impl Iterator<Item = &'a PackageDeclaration>) -> Self {
-        let mut by_mangled = BTreeMap::new();
+        let mut by_mangled: BTreeMap<&'a str, (ExportedType<'a>, &'a str)> = BTreeMap::new();
         let mut by_module: BTreeMap<&str, BTreeMap<&str, ExportedType>> = BTreeMap::new();
         for defs in modules {
             let module = defs.package_name.as_str();
             for (name, symbol) in &defs.types {
                 let exported = ExportedType {
                     name: name.as_str(),
-                    is_value: matches!(
-                        symbol.kind,
-                        TypeKind::Class { .. }
-                            | TypeKind::NumberEnum { .. }
-                            | TypeKind::StringEnum { .. }
-                    ),
+                    is_value: is_value_bearing_type(&symbol.kind),
+                    type_only: symbol.type_only,
                 };
-                by_mangled.insert(symbol.mangled_name.as_str(), (exported, module));
+                by_mangled
+                    .entry(symbol.mangled_name.as_str())
+                    .and_modify(|existing| {
+                        // Lower rank wins (`!type_only`, valid identifier, name);
+                        // later modules win equal-rank ties.
+                        if exported_type_rank(exported.type_only, exported.name)
+                            <= exported_type_rank(existing.0.type_only, existing.0.name)
+                        {
+                            *existing = (exported, module);
+                        }
+                    })
+                    .or_insert((exported, module));
                 by_module
                     .entry(module)
                     .or_default()
@@ -1404,6 +1476,10 @@ struct BlockImports<'a> {
     /// Each class parent's mangled name, mapped to the name the block imports
     /// it under.
     parents: BTreeMap<&'a str, String>,
+    /// Foreign borrowed types whose reference carried a disallowed declaration
+    /// name (e.g. `default`, `string`), mapped from mangled name to the
+    /// collision-free local import alias chosen for them.
+    renames: BTreeMap<String, String>,
 }
 
 /// The imports `defs`'s block needs.
@@ -1422,60 +1498,172 @@ fn block_imports<'a>(
     defs: &'a PackageDeclaration,
     exporters: &TypeExporters<'a>,
 ) -> BlockImports<'a> {
-    let mut types = BTreeMap::new();
-    for reference in rendered_type_references(defs) {
-        let Some((exported, module)) = exporters.resolve(&reference) else {
+    // Canonical local export name for each mangled type `defs` already exposes
+    // itself, so a local re-export is never imported back from another module.
+    let own_types =
+        canonical_local_exports(defs.types.iter().map(|(name, sym)| (name.as_str(), sym)));
+
+    let references = rendered_type_references(defs);
+    let referenced_names: BTreeSet<&str> = references
+        .iter()
+        .map(|reference| reference.name.as_str())
+        .collect();
+    let mut types: BTreeMap<String, (&str, &str)> = BTreeMap::new();
+    let mut renames = BTreeMap::new();
+
+    // Pass 1: register ordinary non-disallowed foreign references first so
+    // disallowed aliases and parent imports reuse them and never steal their names.
+    for reference in &references {
+        if own_types.contains_key(reference.mangled.as_str())
+            || is_disallowed_type_decl_name(&reference.name)
+        {
+            continue;
+        }
+        let Some((exported, module)) = exporters.resolve(reference) else {
             continue;
         };
         if module != defs.package_name && !declares(defs, &reference.name, exported.is_value) {
             types
-                .entry(reference.name)
+                .entry(reference.name.clone())
                 .or_insert((exported.name, module));
         }
     }
-    let mut parents = BTreeMap::new();
-    for (mangled, exported, module) in class_parents(defs, exporters) {
-        if module == defs.package_name {
-            parents.insert(mangled, exported.name.to_string());
+
+    // Pass 2: alias foreign references whose local name is a disallowed
+    // declaration/type keyword (e.g. `default`, `string`).
+    for reference in &references {
+        if own_types.contains_key(reference.mangled.as_str())
+            || !is_disallowed_type_decl_name(&reference.name)
+        {
             continue;
         }
-        let already_imported = types
-            .iter()
-            .find(|(_, target)| **target == (exported.name, module))
-            .map(|(local, _)| local.clone());
-        let local = if let Some(local) = already_imported {
-            local
-        } else {
-            let local = free_local_name(defs, &types, exported.name);
-            types.insert(local.clone(), (exported.name, module));
-            local
+        let Some((exported, module)) = exporters.resolve(reference) else {
+            continue;
         };
+        if module == defs.package_name {
+            continue;
+        }
+        let local =
+            ensure_imported_type(defs, &mut types, &referenced_names, exported.name, module);
+        renames.entry(reference.mangled.clone()).or_insert(local);
+    }
+
+    // Pass 3: resolve class parents, preferring `defs`'s own local export.
+    let mut parents = BTreeMap::new();
+    for (mangled, exported, module) in class_parents(defs, exporters) {
+        if let Some(own) = own_types.get(mangled) {
+            parents.insert(mangled, own.name.to_string());
+            continue;
+        }
+        let local =
+            ensure_imported_type(defs, &mut types, &referenced_names, exported.name, module);
         parents.insert(mangled, local);
     }
-    BlockImports { types, parents }
+    BlockImports {
+        types,
+        parents,
+        renames,
+    }
 }
 
-/// `public` if the block can import a class under it, else `public` with the
-/// first numeric suffix nothing in the block uses. Each name the block holds
-/// rules out at most one suffix, so one past their count is always free.
+#[derive(Clone, Copy)]
+struct CanonicalExport<'a> {
+    name: &'a str,
+    type_only: bool,
+}
+
+fn canonical_local_exports<'a>(
+    types: impl Iterator<Item = (&'a str, &'a TypeSymbol)>,
+) -> BTreeMap<&'a str, CanonicalExport<'a>> {
+    let mut canonical: BTreeMap<&'a str, CanonicalExport<'a>> = BTreeMap::new();
+    for (name, sym) in types {
+        let candidate = CanonicalExport {
+            name,
+            type_only: sym.type_only,
+        };
+        canonical
+            .entry(sym.mangled_name.as_str())
+            .and_modify(|existing| {
+                if exported_type_rank(candidate.type_only, candidate.name)
+                    < exported_type_rank(existing.type_only, existing.name)
+                {
+                    *existing = candidate;
+                }
+            })
+            .or_insert(candidate);
+    }
+    canonical
+}
+
+fn ensure_imported_type<'a>(
+    defs: &PackageDeclaration,
+    types: &mut BTreeMap<String, (&'a str, &'a str)>,
+    referenced_names: &BTreeSet<&str>,
+    public: &'a str,
+    module: &'a str,
+) -> String {
+    if let Some((local, _)) = types
+        .iter()
+        .find(|(_, target)| **target == (public, module))
+    {
+        return local.clone();
+    }
+    let local = free_local_name(defs, types, referenced_names, public);
+    types.insert(local.clone(), (public, module));
+    local
+}
+
+/// Whether `render_ts_value` synthesizes `name` as the local declaration alias
+/// (`{raw}_`) for a reserved-word value export in `defs.values`.
+fn is_reserved_value_alias(defs: &PackageDeclaration, name: &str) -> bool {
+    name.strip_suffix('_')
+        .is_some_and(|raw| is_ts_reserved_word(raw) && defs.values.contains_key(raw))
+}
+
+/// `public` if the block can import a type under it, else a collision-free
+/// legal local alias (`{public}_` / `{public}{n}`) that nothing in the block
+/// uses. Each name the block holds rules out at most one suffix, so one past
+/// their count is always free.
 fn free_local_name(
     defs: &PackageDeclaration,
     imports: &BTreeMap<String, (&str, &str)>,
+    referenced_names: &BTreeSet<&str>,
     public: &str,
 ) -> String {
-    let is_free = |name: &str| !imports.contains_key(name) && !declares(defs, name, true);
+    let is_free = |name: &str| {
+        !is_disallowed_type_decl_name(name)
+            && !imports.contains_key(name)
+            && !referenced_names.contains(name)
+            && !declares(defs, name, true)
+            && !is_reserved_value_alias(defs, name)
+    };
     if is_free(public) {
         return public.to_string();
     }
+    let prefix = if is_disallowed_type_decl_name(public) {
+        format!("{public}_")
+    } else {
+        public.to_string()
+    };
+    if is_free(&prefix) {
+        return prefix;
+    }
+    let reserved_values = defs
+        .values
+        .keys()
+        .filter(|name| is_ts_reserved_word(name))
+        .count();
     let taken = imports
         .len()
+        .saturating_add(referenced_names.len())
         .saturating_add(defs.types.len())
         .saturating_add(defs.values.len())
+        .saturating_add(reserved_values)
         .saturating_add(defs.namespaces.len());
     (1..=taken.saturating_add(1))
-        .map(|suffix| format!("{public}{suffix}"))
+        .map(|suffix| format!("{prefix}{suffix}"))
         .find(|name| is_free(name))
-        .unwrap_or_else(|| format!("{public}{}", taken.saturating_add(1)))
+        .unwrap_or_else(|| format!("{prefix}{}", taken.saturating_add(1)))
 }
 
 /// Whether `defs` declares `name` itself in a way that would clash with
@@ -1564,6 +1752,108 @@ pub(crate) fn type_symbol_references(symbol: &TypeSymbol) -> Vec<String> {
     references
 }
 
+/// A public/protected static callable exposed on a class directly or via
+/// unshadowed local inheritance.
+pub enum StaticMember<'a> {
+    Method(&'a str, &'a crate::MethodSig),
+    Accessor(&'a crate::StaticAccessorSig),
+}
+
+/// All exported type symbols in `declaration`, including nested namespaces.
+pub fn all_exported_types(declaration: &PackageDeclaration) -> Vec<&TypeSymbol> {
+    let mut symbols: Vec<&TypeSymbol> = declaration.types.values().collect();
+    let mut pending: Vec<&NamespaceSymbol> = declaration.namespaces.values().collect();
+    while let Some(namespace) = pending.pop() {
+        symbols.extend(namespace.types.values());
+        pending.extend(namespace.namespaces.values());
+    }
+    symbols
+}
+
+/// Map mangled type names to their declarations, preferring exported symbols
+/// (`types` and `namespaces`) over `runtime_types` (which clears `statics`).
+/// Pass `include_runtime_types = false` when only exported declarations are
+/// projected or rendered.
+pub fn type_symbols_by_mangled(
+    declaration: &PackageDeclaration,
+    include_runtime_types: bool,
+) -> BTreeMap<&str, &TypeSymbol> {
+    let mut by_mangled: BTreeMap<&str, &TypeSymbol> = BTreeMap::new();
+    if include_runtime_types {
+        for symbol in declaration.runtime_types.values() {
+            by_mangled.insert(symbol.mangled_name.as_str(), symbol);
+        }
+    }
+    for symbol in all_exported_types(declaration) {
+        by_mangled.insert(symbol.mangled_name.as_str(), symbol);
+    }
+    by_mangled
+}
+
+/// Walk `start` and its local `extends` ancestors, visiting each unshadowed
+/// public/protected static method and static accessor once.
+///
+/// Any non-`#private` static method, static field, or static accessor half
+/// on a subclass shadows every static member with that name on ancestors
+/// (including the opposite accessor half, matching JS/TS descriptor inheritance),
+/// while a getter and setter pair on the same class do not shadow each other.
+pub fn walk_unshadowed_statics<'a>(
+    start: &'a TypeSymbol,
+    by_mangled: &BTreeMap<&'a str, &'a TypeSymbol>,
+    mut visit: impl FnMut(&'a TypeSymbol, StaticMember<'a>),
+) {
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+    let mut current = Some(start);
+    while let Some(owner) = current {
+        if !visited.insert(owner.mangled_name.as_str()) {
+            break;
+        }
+        let TypeKind::Class {
+            statics,
+            static_visibility,
+            static_fields,
+            static_accessors,
+            extends,
+            ..
+        } = &owner.kind
+        else {
+            break;
+        };
+        let mut class_names: BTreeSet<&str> = BTreeSet::new();
+        for (name, method) in statics {
+            if method.private_name {
+                continue;
+            }
+            class_names.insert(name.as_str());
+            if !seen_names.contains(name.as_str())
+                && static_visibility.get(name) != Some(&crate::Visibility::Private)
+            {
+                visit(owner, StaticMember::Method(name.as_str(), method));
+            }
+        }
+        for (name, field) in static_fields {
+            if !field.private_name {
+                class_names.insert(name.as_str());
+            }
+        }
+        for accessor in static_accessors {
+            if accessor.accessor.private_name() {
+                continue;
+            }
+            let name = accessor.accessor.name();
+            class_names.insert(name);
+            if !seen_names.contains(name) && accessor.visibility != crate::Visibility::Private {
+                visit(owner, StaticMember::Accessor(accessor));
+            }
+        }
+        seen_names.extend(class_names);
+        current = extends
+            .as_ref()
+            .and_then(|extends| by_mangled.get(extends.parent.as_str()).copied());
+    }
+}
+
 fn collect_type_references(
     rendered: &[Result<serde_json::Value, serde_json::Error>],
 ) -> Vec<TypeReference> {
@@ -1613,6 +1903,7 @@ fn public_surface(symbol: &TypeSymbol) -> TypeSymbol {
         statics,
         static_visibility,
         static_fields,
+        static_accessors,
         ..
     } = &mut symbol.kind
     {
@@ -1625,6 +1916,9 @@ fn public_surface(symbol: &TypeSymbol) -> TypeSymbol {
         accessors.retain(|accessor| {
             !accessor.private_name()
                 && is_public(fields.get(accessor.name()).map(|f| &f.visibility))
+        });
+        static_accessors.retain(|accessor| {
+            !accessor.accessor.private_name() && is_public(Some(&accessor.visibility))
         });
         fields.retain(|_, field| is_public(Some(&field.visibility)));
         static_fields.retain(|_, field| is_public(Some(&field.visibility)));
@@ -1645,9 +1939,12 @@ pub fn render_lib_submilli_d_ts() -> String {
         Some(ts_named_type(global, &extends.args))
     };
     let mut out = String::new();
-    render_ts_declarations(&mut out, &defs, "", "declare ", &parent);
+    let prepared = PreparedTsModule::ambient(&defs);
+    render_ts_declarations(&mut out, &prepared, "", "declare ", &parent);
     render_ts_compiler_globals(&mut out, &defs);
-    render_ts_declarations(&mut out, &global_functions(), "", "declare ", &|_| None);
+    let globals_defs = global_functions();
+    let globals_prepared = PreparedTsModule::ambient(&globals_defs);
+    render_ts_declarations(&mut out, &globals_prepared, "", "declare ", &|_| None);
     out.trim_end().to_string()
 }
 
@@ -1724,31 +2021,175 @@ fn render_ts_checker_plumbing(out: &mut String, defs: &PackageDeclaration) {
 }
 
 fn render_declare_module(out: &mut String, defs: &PackageDeclaration) {
-    let _ = writeln!(out, "declare module \"{}\" {{", defs.package_name);
-    render_ts_declarations(out, defs, "  ", "export ", &|_| None);
+    let prepared = PreparedTsModule::for_standalone_module(defs);
+    let _ = writeln!(out, "declare module \"{}\" {{", prepared.defs.package_name);
+    render_ts_declarations(out, &prepared, "  ", "export ", &|_| None);
     let _ = writeln!(out, "}}\n");
+}
+
+/// Prepared module view for `.d.ts` rendering: holds collision-free local
+/// names for `type_only` exports whose public names TypeScript forbids on
+/// `class`/`enum` declarations, secondary `type_only` aliases that re-export
+/// an already-declared local class/enum, and the occupied identifier set.
+struct PreparedTsModule<'a> {
+    defs: Cow<'a, PackageDeclaration>,
+    local_type_names: BTreeMap<String, String>,
+    reexported_aliases: BTreeMap<String, String>,
+    occupied: BTreeSet<String>,
+}
+
+impl<'a> PreparedTsModule<'a> {
+    fn ambient(defs: &'a PackageDeclaration) -> Self {
+        let occupied = if defs.types.is_empty() {
+            BTreeSet::new()
+        } else {
+            module_occupied_names(defs, std::iter::empty())
+        };
+        Self {
+            defs: Cow::Borrowed(defs),
+            local_type_names: BTreeMap::new(),
+            reexported_aliases: BTreeMap::new(),
+            occupied,
+        }
+    }
+
+    fn for_standalone_module(defs: &'a PackageDeclaration) -> Self {
+        Self::build(defs, std::iter::empty(), &BTreeMap::new())
+    }
+
+    fn for_module(defs: &'a PackageDeclaration, imports: &BlockImports<'_>) -> Self {
+        Self::build(
+            defs,
+            imports.types.keys().map(String::as_str),
+            &imports.renames,
+        )
+    }
+
+    fn build<'b>(
+        defs: &'a PackageDeclaration,
+        imported_names: impl Iterator<Item = &'b str>,
+        imported_renames: &BTreeMap<String, String>,
+    ) -> Self {
+        let mut occupied = module_occupied_names(defs, imported_names);
+
+        // Pick one canonical declaration per mangled value-bearing type so dual
+        // exports (`export class Base` + `export type { Base as default }`) emit
+        // one class/enum and keep a single nominal identity.
+        let canonical_by_mangled = canonical_local_exports(
+            defs.types
+                .iter()
+                .filter(|(_, sym)| is_value_bearing_type(&sym.kind))
+                .map(|(name, sym)| (name.as_str(), sym)),
+        );
+
+        let mut local_type_names = BTreeMap::new();
+        for canon in canonical_by_mangled.values() {
+            if canon.type_only
+                && (is_disallowed_type_decl_name(canon.name)
+                    || is_reserved_value_alias(defs, canon.name))
+            {
+                let local = free_declared_name(canon.name, &occupied);
+                occupied.insert(local.clone());
+                local_type_names.insert(canon.name.to_string(), local);
+            }
+        }
+
+        let mut reexported_aliases = BTreeMap::new();
+        for (name, sym) in &defs.types {
+            if !sym.type_only || !is_value_bearing_type(&sym.kind) {
+                continue;
+            }
+            let Some(canon) = canonical_by_mangled.get(sym.mangled_name.as_str()) else {
+                continue;
+            };
+            if canon.name != name.as_str() {
+                let target = local_type_names
+                    .get(canon.name)
+                    .map_or(canon.name, String::as_str);
+                reexported_aliases.insert(name.clone(), target.to_string());
+            }
+        }
+
+        if local_type_names.is_empty()
+            && reexported_aliases.is_empty()
+            && imported_renames.is_empty()
+        {
+            return Self {
+                defs: Cow::Borrowed(defs),
+                local_type_names,
+                reexported_aliases,
+                occupied,
+            };
+        }
+
+        // Covers internal-name references for symbols exported only under
+        // disallowed names (or via callers that did not run `with_public_type_names`).
+        let fallback_by_mangled: BTreeMap<&str, &str> = canonical_by_mangled
+            .iter()
+            .filter_map(|(&mangled, canon)| {
+                local_type_names
+                    .get(canon.name)
+                    .map(|local| (mangled, local.as_str()))
+            })
+            .collect();
+
+        let rewritten = rename_type_references(defs, |mangled, current_name| {
+            if is_disallowed_type_decl_name(current_name)
+                && let Some(local) = imported_renames.get(mangled)
+            {
+                return Some(local.as_str());
+            }
+            if defs
+                .types
+                .get(current_name)
+                .is_some_and(|sym| sym.mangled_name.as_str() == mangled)
+            {
+                if let Some(target) = reexported_aliases.get(current_name) {
+                    return Some(target.as_str());
+                }
+                if let Some(local) = local_type_names.get(current_name) {
+                    return Some(local.as_str());
+                }
+            }
+            fallback_by_mangled.get(mangled).copied()
+        });
+
+        Self {
+            defs: rewritten,
+            local_type_names,
+            reexported_aliases,
+            occupied,
+        }
+    }
+
+    fn local_type_name<'b>(&'b self, name: &'b str, mangled: &crate::MangledName) -> &'b str {
+        if self
+            .defs
+            .types
+            .get(name)
+            .is_some_and(|sym| sym.mangled_name == *mangled)
+        {
+            if let Some(target) = self.reexported_aliases.get(name) {
+                return target.as_str();
+            }
+            if let Some(local) = self.local_type_names.get(name) {
+                return local.as_str();
+            }
+        }
+        name
+    }
 }
 
 /// `class_parent` renders a class's `extends` target, or declines, in which
 /// case the class renders without one.
 fn render_ts_declarations(
     out: &mut String,
-    defs: &PackageDeclaration,
+    prepared: &PreparedTsModule<'_>,
     indent: &str,
     export_prefix: &str,
     class_parent: &dyn Fn(&ClassExtends) -> Option<String>,
 ) {
-    let occupied: std::collections::BTreeSet<_> = defs
-        .types
-        .keys()
-        .cloned()
-        .chain(defs.namespaces.keys().cloned())
-        .chain(
-            rendered_type_references(defs)
-                .into_iter()
-                .map(|reference| reference.name),
-        )
-        .collect();
+    let defs = prepared.defs.as_ref();
     for (name, sym) in &defs.values {
         if is_hidden_prelude_value(&defs.package_name, name) {
             continue;
@@ -1766,39 +2207,93 @@ fn render_ts_declarations(
         if pairs_constructors && name.ends_with("Constructor") {
             continue;
         }
+        if export_prefix == "export "
+            && let Some(target) = prepared.reexported_aliases.get(name)
+        {
+            let _ = writeln!(out, "{indent}export type {{ {target} as {name} }};\n");
+            continue;
+        }
+        let parent = match &sym.kind {
+            TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } => class_parent(extends),
+            _ => None,
+        };
         if pairs_constructors && defs.types.contains_key(&format!("{name}Constructor")) {
             render_ts_type_with_ctor(
                 out,
+                &defs.values,
                 &defs.types,
                 name,
                 indent,
                 export_prefix,
-                !defs.values.contains_key(name),
+                parent.as_deref(),
             );
         } else {
             if !matches!(sym.kind, TypeKind::Interface { .. }) {
                 push_doc(out, type_doc(&sym.kind), indent);
             }
-            let parent = match &sym.kind {
-                TypeKind::Class {
-                    extends: Some(extends),
-                    ..
-                } => class_parent(extends),
-                _ => None,
-            };
+            let declared_name = prepared
+                .local_type_names
+                .get(name)
+                .map_or(name.as_str(), String::as_str);
             render_ts_type(
                 out,
                 name,
+                declared_name,
                 sym,
                 indent,
                 export_prefix,
                 parent.as_deref(),
-                &occupied,
+                &prepared.occupied,
             );
         }
     }
     for (name, ns) in &defs.namespaces {
         render_ts_namespace(out, name, ns, indent, export_prefix);
+    }
+}
+
+/// Names already taken inside a rendered `declare module` block, including
+/// imported type bindings and local aliases generated for reserved-word values.
+fn module_occupied_names<'a>(
+    defs: &PackageDeclaration,
+    imported_names: impl Iterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    let mut occupied: BTreeSet<String> = defs
+        .types
+        .keys()
+        .cloned()
+        .chain(defs.values.keys().cloned())
+        .chain(defs.namespaces.keys().cloned())
+        .chain(imported_names.map(str::to_owned))
+        .chain(
+            rendered_type_references(defs)
+                .into_iter()
+                .map(|reference| reference.name),
+        )
+        .collect();
+    for name in defs.values.keys() {
+        if is_ts_reserved_word(name) {
+            occupied.insert(format!("{name}_"));
+        }
+    }
+    occupied
+}
+
+fn free_declared_name(name: &str, occupied: &BTreeSet<String>) -> String {
+    let base = format!("{name}_");
+    if !occupied.contains(&base) {
+        return base;
+    }
+    let mut suffix = 1usize;
+    loop {
+        let candidate = format!("{base}{suffix}");
+        if !occupied.contains(&candidate) {
+            return candidate;
+        }
+        suffix = suffix.saturating_add(1);
     }
 }
 
@@ -1981,9 +2476,11 @@ const ARRAY_FLAT_DECLARATION: &str =
     "flat<A, D extends number = 1>(this: A, depth?: D): FlatArray<A, D>[];";
 
 /// `parent` is the rendered `extends` target, if it has one.
+#[allow(clippy::too_many_arguments)]
 fn render_ts_type(
     out: &mut String,
     name: &str,
+    declared_name: &str,
     sym: &TypeSymbol,
     indent: &str,
     export_prefix: &str,
@@ -1992,6 +2489,13 @@ fn render_ts_type(
 ) {
     let kind = &sym.kind;
     let inner = format!("{indent}  ");
+    // A type-only export of a class or enum declares the symbol unexported and
+    // re-exports it with `export type { Name }`, so consumers get the type
+    // without the value. Interfaces and aliases are already type-only, and
+    // ambient globals / namespaces have no `export type` clause.
+    let type_only_export =
+        sym.type_only && export_prefix == "export " && is_value_bearing_type(kind);
+    let decl_export_prefix = if type_only_export { "" } else { export_prefix };
     match kind {
         TypeKind::Interface {
             extends,
@@ -2082,31 +2586,31 @@ fn render_ts_type(
                     );
                 }
             }
-            let _ = writeln!(out, "{indent}}}\n");
+            let _ = writeln!(out, "{indent}}}");
         }
         TypeKind::NumberEnum { variants, .. } => {
-            let _ = writeln!(out, "{indent}{export_prefix}enum {name} {{");
+            let _ = writeln!(out, "{indent}{decl_export_prefix}enum {declared_name} {{");
             for (v, value) in variants {
                 let _ = writeln!(out, "{inner}{v} = {value},");
             }
-            let _ = writeln!(out, "{indent}}}\n");
+            let _ = writeln!(out, "{indent}}}");
         }
         TypeKind::StringEnum { variants, .. } => {
-            let _ = writeln!(out, "{indent}{export_prefix}enum {name} {{");
+            let _ = writeln!(out, "{indent}{decl_export_prefix}enum {declared_name} {{");
             for (v, value) in variants {
                 let _ = writeln!(out, "{inner}{v} = \"{}\",", escape_string_literal(value));
             }
-            let _ = writeln!(out, "{indent}}}\n");
+            let _ = writeln!(out, "{indent}}}");
         }
         TypeKind::Alias { ty, .. }
             if let Some(text) = utility_declaration(name, ty, &sym.mangled_name) =>
         {
-            let _ = writeln!(out, "{indent}{export_prefix}{text}\n");
+            let _ = writeln!(out, "{indent}{export_prefix}{text}");
         }
         TypeKind::Alias { generics, ty, .. } => {
             let _ = writeln!(
                 out,
-                "{indent}{export_prefix}type {name}{} = {};\n",
+                "{indent}{export_prefix}type {name}{} = {};",
                 ts_generics(generics),
                 ts_type(ty)
             );
@@ -2119,6 +2623,7 @@ fn render_ts_type(
             statics,
             static_visibility,
             static_fields,
+            static_accessors,
             accessors,
             constructor,
             constructor_visibility,
@@ -2131,7 +2636,7 @@ fn render_ts_type(
             let extends = parent.map(|parent| format!(" extends {parent}"));
             let _ = writeln!(
                 out,
-                "{indent}{export_prefix}class {name}{}{} {{",
+                "{indent}{decl_export_prefix}class {declared_name}{}{} {{",
                 ts_generics(generics),
                 extends.unwrap_or_default()
             );
@@ -2153,6 +2658,13 @@ fn render_ts_type(
                     ts_type(&field.ty)
                 );
             }
+            render_class_static_accessors(
+                out,
+                static_accessors,
+                &inner,
+                DocAudience::Author,
+                ts_type,
+            );
             for (mname, m) in statics {
                 let visibility = static_visibility.get(mname).copied().unwrap_or_default();
                 let Some(modifier) = member_modifier(visibility, m.private_name) else {
@@ -2188,7 +2700,15 @@ fn render_ts_type(
                     ts_type(&field.ty)
                 );
             }
-            render_class_accessors(out, fields, accessors, &inner, DocAudience::Author, ts_type);
+            render_class_accessors(
+                out,
+                fields,
+                accessors,
+                &inner,
+                DocAudience::Author,
+                AccessorVisibility::AllExported,
+                ts_type,
+            );
             // A private constructor still renders, so a TypeScript consumer can't
             // call an implicit public one, but as `protected`: a subclass in the
             // class's own module is legal here, and tsc rejects `extends` of a
@@ -2223,9 +2743,24 @@ fn render_ts_type(
                     );
                 }
             }
-            let _ = writeln!(out, "{indent}}}\n");
+            let _ = writeln!(out, "{indent}}}");
         }
     }
+    if type_only_export {
+        if declared_name == name {
+            let _ = writeln!(out, "{indent}export type {{ {name} }};");
+        } else {
+            let _ = writeln!(out, "{indent}export type {{ {declared_name} as {name} }};");
+        }
+    }
+    out.push('\n');
+}
+
+fn is_value_bearing_type(kind: &TypeKind) -> bool {
+    matches!(
+        kind,
+        TypeKind::Class { .. } | TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. }
+    )
 }
 
 /// The modifier a class member renders with on the public surface, or `None`
@@ -2245,6 +2780,69 @@ fn exported_member_modifier(visibility: crate::Visibility) -> Option<&'static st
     }
 }
 
+/// Render a class's static accessors (`static get`/`static set`) for the
+/// public surface (docs / `.d.ts`). Each half retains its `get`/`set` form,
+/// matching `tsc --declaration` so subclass overrides check cleanly and each
+/// half keeps its own documentation and visibility.
+fn render_class_static_accessors<'a>(
+    out: &mut String,
+    static_accessors: impl IntoIterator<Item = &'a crate::StaticAccessorSig>,
+    inner: &str,
+    audience: DocAudience,
+    fmt_ty: impl Fn(&Type) -> String,
+) {
+    use crate::AccessorSig;
+    type GetterEntry<'a> = (&'static str, &'a Option<DocComment>, &'a Type);
+    type SetterEntry<'a> = (&'static str, &'a Option<DocComment>, &'a Param);
+    let mut by_name: BTreeMap<&'a str, (Option<GetterEntry<'a>>, Option<SetterEntry<'a>>)> =
+        BTreeMap::new();
+    for entry in static_accessors {
+        let Some(modifier) = member_modifier(entry.visibility, entry.accessor.private_name())
+        else {
+            continue;
+        };
+        let slot = by_name.entry(entry.accessor.name()).or_insert((None, None));
+        match &entry.accessor {
+            AccessorSig::Getter { ret_ty, .. } => slot.0 = Some((modifier, &entry.doc, ret_ty)),
+            AccessorSig::Setter { param, .. } => slot.1 = Some((modifier, &entry.doc, param)),
+        }
+    }
+    for (name, (getter, setter)) in by_name {
+        let name = member_name(name);
+        if let Some((modifier, doc, ret_ty)) = getter {
+            push_doc_for(out, doc, inner, audience);
+            let _ = writeln!(
+                out,
+                "{inner}{modifier}static get {name}(): {};",
+                fmt_ty(ret_ty)
+            );
+        }
+        if let Some((modifier, doc, param)) = setter {
+            push_doc_for(out, doc, inner, audience);
+            let display_names = parameter_display_names(std::slice::from_ref(param), doc.as_ref());
+            let raw_name = display_names
+                .first()
+                .map_or(param.name.as_str(), String::as_str);
+            let param_name = if valid_parameter_name(raw_name) {
+                raw_name
+            } else {
+                "value"
+            };
+            let _ = writeln!(
+                out,
+                "{inner}{modifier}static set {name}({param_name}: {});",
+                fmt_ty(&param.ty)
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccessorVisibility {
+    AllExported,
+    PublicOnly,
+}
+
 /// Render a class's accessor properties for the public surface (docs / `.d.ts`).
 /// Public accessors can render as properties. Protected accessors retain their
 /// `get` and `set` declarations so TypeScript checks overrides in subclasses.
@@ -2254,6 +2852,7 @@ fn render_class_accessors(
     accessors: &[crate::AccessorSig],
     inner: &str,
     audience: DocAudience,
+    visibility_filter: AccessorVisibility,
     fmt_ty: impl Fn(&Type) -> String,
 ) {
     use crate::AccessorSig;
@@ -2270,6 +2869,9 @@ fn render_class_accessors(
         let visibility = fields
             .get(name)
             .map_or_else(Default::default, |field| field.visibility);
+        if visibility_filter == AccessorVisibility::PublicOnly && !visibility.is_public() {
+            continue;
+        }
         let Some(modifier) = exported_member_modifier(visibility) else {
             continue;
         };
@@ -2304,33 +2906,46 @@ fn render_class_accessors(
 
 fn render_ts_type_with_ctor(
     out: &mut String,
+    values: &BTreeMap<String, crate::ValueSymbol>,
     types: &BTreeMap<String, TypeSymbol>,
     name: &str,
     indent: &str,
     export_prefix: &str,
-    synthesize_binding: bool,
+    parent: Option<&str>,
 ) {
+    let ctor = format!("{name}Constructor");
+    let ctor_sym = types.get(&ctor);
+    let synthesize_binding = !values.contains_key(name);
     if let Some(sym) = types.get(name) {
         if !matches!(sym.kind, TypeKind::Interface { .. }) {
             push_doc(out, type_doc(&sym.kind), indent);
         }
-        render_ts_type(
-            out,
-            name,
-            sym,
-            indent,
-            export_prefix,
-            None,
-            &types.keys().cloned().collect(),
-        );
+        let render_as_interface = matches!(sym.kind, TypeKind::Class { .. })
+            && ctor_sym.is_some_and(|ctor| {
+                synthesize_binding || value_typed_by_constructor(values, name, ctor)
+            });
+        if render_as_interface {
+            render_class_as_interface(out, name, sym, indent, export_prefix, parent);
+        } else {
+            render_ts_type(
+                out,
+                name,
+                name,
+                sym,
+                indent,
+                export_prefix,
+                parent,
+                &types.keys().cloned().collect(),
+            );
+        }
     }
-    let ctor = format!("{name}Constructor");
-    if let Some(sym) = types.get(&ctor) {
+    if let Some(sym) = ctor_sym {
         if !matches!(sym.kind, TypeKind::Interface { .. }) {
             push_doc(out, type_doc(&sym.kind), indent);
         }
         render_ts_type(
             out,
+            &ctor,
             &ctor,
             sym,
             indent,
@@ -2372,12 +2987,124 @@ fn render_ts_namespace(
         if !matches!(sym.kind, TypeKind::Interface { .. }) {
             push_doc(out, type_doc(&sym.kind), &inner);
         }
-        render_ts_type(out, tname, sym, &inner, "", None, &occupied);
+        if class_paired_with_constructor_value(&ns.values, &ns.types, tname, sym) {
+            render_class_as_interface(out, tname, sym, &inner, "", None);
+        } else {
+            render_ts_type(out, tname, tname, sym, &inner, "", None, &occupied);
+        }
     }
     for (nname, sub) in &ns.namespaces {
         render_ts_namespace(out, nname, sub, &inner, "");
     }
     let _ = writeln!(out, "{indent}}}\n");
+}
+
+/// Render a `TypeKind::Class` as a TypeScript `interface` with only its public
+/// instance members (no constructors, statics, or non-public members).
+fn render_class_as_interface(
+    out: &mut String,
+    name: &str,
+    sym: &TypeSymbol,
+    indent: &str,
+    export_prefix: &str,
+    parent: Option<&str>,
+) {
+    let TypeKind::Class {
+        generics,
+        fields,
+        methods,
+        method_visibility,
+        accessors,
+        ..
+    } = &sym.kind
+    else {
+        return;
+    };
+    let inner = format!("{indent}  ");
+    let extends = parent.map(|parent| format!(" extends {parent}"));
+    let _ = writeln!(
+        out,
+        "{indent}{export_prefix}interface {name}{}{} {{",
+        ts_generics(generics),
+        extends.unwrap_or_default()
+    );
+    for (fname, field) in fields {
+        if !field.visibility.is_public() || field.private_name {
+            continue;
+        }
+        if accessors.iter().any(|a| a.name() == fname) {
+            continue;
+        }
+        push_doc(out, &field.doc, &inner);
+        let ro = if field.readonly { "readonly " } else { "" };
+        let opt = if field.optional { "?" } else { "" };
+        let fname = member_name(fname);
+        let _ = writeln!(out, "{inner}{ro}{fname}{opt}: {};", ts_type(&field.ty));
+    }
+    render_class_accessors(
+        out,
+        fields,
+        accessors,
+        &inner,
+        DocAudience::Author,
+        AccessorVisibility::PublicOnly,
+        ts_type,
+    );
+    for (mname, m) in methods {
+        let visibility = method_visibility.get(mname).copied().unwrap_or_default();
+        if !visibility.is_public() || m.private_name {
+            continue;
+        }
+        for m in m.signatures() {
+            push_doc(out, &m.doc, &inner);
+            let ret = ts_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
+            let optional = if m.optional { "?" } else { "" };
+            let mname = method_name(mname);
+            let _ = writeln!(
+                out,
+                "{inner}{mname}{optional}{}({}): {ret};",
+                ts_generics(&m.generics),
+                ts_params_str(&m.params, m.doc.as_ref())
+            );
+        }
+    }
+    let _ = writeln!(out, "{indent}}}\n");
+}
+
+/// Whether `sym` is a class paired with a value of the same name typed by its
+/// `{name}Constructor` interface. In TypeScript, declaring both `const X` and
+/// `class X` is a duplicate identifier; rendering the class as an `interface`
+/// keeps its public instance type alongside the constructor binding.
+fn class_paired_with_constructor_value(
+    values: &BTreeMap<String, crate::ValueSymbol>,
+    types: &BTreeMap<String, TypeSymbol>,
+    name: &str,
+    sym: &TypeSymbol,
+) -> bool {
+    matches!(sym.kind, TypeKind::Class { .. })
+        && types
+            .get(&format!("{name}Constructor"))
+            .is_some_and(|ctor| value_typed_by_constructor(values, name, ctor))
+}
+
+/// Whether `values[name]` is a `const`/`let` binding typed by `ctor`'s
+/// constructor interface (e.g. `const RegExp: RegExpConstructor`).
+fn value_typed_by_constructor(
+    values: &BTreeMap<String, crate::ValueSymbol>,
+    name: &str,
+    ctor: &TypeSymbol,
+) -> bool {
+    matches!(ctor.kind, TypeKind::Interface { .. })
+        && values.get(name).is_some_and(|value| {
+            let ty = match &value.kind {
+                ValueKind::Const { ty, .. } | ValueKind::Let { ty, .. } => ty,
+                ValueKind::Function { .. } => return false,
+            };
+            matches!(
+                ty.peel(),
+                Type::InterfaceRef { mangled, .. } if mangled == &ctor.mangled_name
+            )
+        })
 }
 
 fn ts_callable_property_type(method: &crate::MethodSig, value: &Type) -> String {
@@ -2431,12 +3158,28 @@ fn ts_return_type(
         .unwrap_or_else(|| ts_type(ret))
 }
 
+fn doc_return_type(
+    params: &[Param],
+    ret: &Type,
+    predicate: Option<&TypePredicate>,
+    doc: Option<&DocComment>,
+) -> String {
+    predicate
+        .and_then(|predicate| render_type_predicate(params, predicate, doc, ToString::to_string))
+        .unwrap_or_else(|| ret.to_string())
+}
+
 fn render_type_predicate(
     params: &[Param],
     predicate: &TypePredicate,
     doc: Option<&DocComment>,
     format_type: impl Fn(&Type) -> String,
 ) -> Option<String> {
+    if predicate.subject.is_this() {
+        return Some(ts_predicate(predicate, "this", || {
+            format_type(&predicate.asserted_type)
+        }));
+    }
     let index = predicate.parameter_index as usize;
     let param = params.get(index)?;
     let names = parameter_display_names(params, doc);
@@ -2516,7 +3259,11 @@ fn ts_type(ty: &Type) -> String {
             let ret = predicate.as_deref().map_or_else(
                 || ts_type(ret),
                 |p| {
-                    let name = format!("arg{}", p.parameter_index);
+                    let name = if p.subject.is_this() {
+                        "this".to_string()
+                    } else {
+                        format!("arg{}", p.parameter_index)
+                    };
                     ts_predicate(p, &name, || ts_type(&p.asserted_type))
                 },
             );
@@ -2574,10 +3321,13 @@ fn ts_type(ty: &Type) -> String {
             }
             format!("[{}]", rendered.join(", "))
         }
-        Type::Readonly(inner) if matches!(inner.as_ref(), Type::InterfaceRef { .. }) => {
+        Type::Readonly(inner) if is_named_readonly_collection(inner) => {
             format!("Readonly{}", ts_type(inner))
         }
-        Type::Readonly(inner) => format!("readonly {}", ts_type(inner)),
+        Type::Readonly(inner) if matches!(inner.as_ref(), Type::Array(_) | Type::Tuple(_)) => {
+            format!("readonly {}", ts_type(inner))
+        }
+        Type::Readonly(inner) => format!("Readonly<{}>", ts_type(inner)),
         Type::Error => "never".to_string(),
         Type::Never => "never".to_string(),
         Type::TypeVar(name) | Type::GenericParam { name, .. } => name.clone(),
@@ -2616,12 +3366,23 @@ fn ts_named_type(name: &str, args: &[Type]) -> String {
     format!("{name}<{args}>")
 }
 
+fn is_named_readonly_collection(inner: &Type) -> bool {
+    match inner {
+        Type::InterfaceRef { mangled, name, .. } | Type::ClassRef { mangled, name, .. } => {
+            matches!(name.as_str(), "Map" | "Set" | "Array")
+                && mangled == &crate::mangle::prelude(name)
+        }
+        _ => false,
+    }
+}
+
 fn ts_type_array_element(ty: &Type) -> String {
     match ty {
-        Type::Readonly(inner) if matches!(inner.as_ref(), Type::InterfaceRef { .. }) => ts_type(ty),
+        Type::Readonly(inner) if matches!(inner.as_ref(), Type::Array(_) | Type::Tuple(_)) => {
+            format!("({})", ts_type(ty))
+        }
         Type::Function { .. }
         | Type::Union(_)
-        | Type::Readonly(_)
         | Type::KeyOf(_)
         | Type::Conditional { .. }
         | Type::Intersection(_) => {
@@ -2638,7 +3399,9 @@ fn ts_type_union_member(ty: &Type) -> String {
     }
 }
 
-fn is_ts_reserved_word(name: &str) -> bool {
+/// ECMAScript hard reserved words, forbidden as identifier bindings and
+/// `class`/`enum` declaration names alike.
+fn is_js_reserved_word(name: &str) -> bool {
     matches!(
         name,
         "break"
@@ -2677,18 +3440,52 @@ fn is_ts_reserved_word(name: &str) -> bool {
             | "void"
             | "while"
             | "with"
-            | "as"
-            | "async"
-            | "await"
-            | "from"
-            | "get"
-            | "let"
-            | "of"
-            | "set"
-            | "static"
-            | "using"
-            | "yield"
     )
+}
+
+fn is_ts_reserved_word(name: &str) -> bool {
+    is_js_reserved_word(name)
+        || matches!(
+            name,
+            "as" | "async"
+                | "await"
+                | "from"
+                | "get"
+                | "let"
+                | "of"
+                | "set"
+                | "static"
+                | "using"
+                | "yield"
+        )
+}
+
+/// Names TypeScript forbids on a `class` or `enum` declaration (`TS1005`/
+/// `TS1359` for reserved words; `TS2414`/`TS2431` for built-in type keywords)
+/// or in same-module type references and `extends` clauses (`infer`, `keyof`,
+/// `readonly`, `unique`, `implements`, `await`). Contextual keywords such as
+/// `get`, `from`, `as`, `let`, and `async` stay unrenamed.
+fn is_disallowed_type_decl_name(name: &str) -> bool {
+    is_js_reserved_word(name)
+        || matches!(
+            name,
+            "any"
+                | "unknown"
+                | "never"
+                | "number"
+                | "string"
+                | "boolean"
+                | "bigint"
+                | "symbol"
+                | "object"
+                | "undefined"
+                | "infer"
+                | "keyof"
+                | "readonly"
+                | "unique"
+                | "implements"
+                | "await"
+        )
 }
 
 fn render_value_with_doc(
@@ -2703,18 +3500,8 @@ fn render_value_with_doc(
             let doc = value_doc(kind);
             for sig in kind.function_signatures().unwrap_or_default() {
                 push_doc_for(out, doc, indent, audience);
-                let ret = sig
-                    .predicate
-                    .as_ref()
-                    .and_then(|predicate| {
-                        render_type_predicate(
-                            &sig.params,
-                            predicate,
-                            doc.as_ref(),
-                            ToString::to_string,
-                        )
-                    })
-                    .unwrap_or_else(|| sig.ret.to_string());
+                let ret =
+                    doc_return_type(&sig.params, &sig.ret, sig.predicate.as_ref(), doc.as_ref());
                 let _ = writeln!(
                     out,
                     "{indent}function {name}{}({}): {ret};\n",
@@ -2735,7 +3522,7 @@ fn render_value_with_doc(
 }
 
 fn render_type(out: &mut String, name: &str, sym: &TypeSymbol, indent: &str) {
-    render_type_for(out, name, sym, indent, DocAudience::Author);
+    render_type_for(out, name, sym, indent, DocAudience::Author, false);
 }
 
 fn render_type_for(
@@ -2744,8 +3531,11 @@ fn render_type_for(
     sym: &TypeSymbol,
     indent: &str,
     audience: DocAudience,
+    allow_type_only_export: bool,
 ) {
     let inner = format!("{indent}  ");
+    let type_only_export =
+        allow_type_only_export && sym.type_only && is_value_bearing_type(&sym.kind);
     match &sym.kind {
         TypeKind::Interface {
             extends,
@@ -2780,13 +3570,13 @@ fn render_type_for(
             }
             for (prefix, m) in interface_signatures(call, construct) {
                 push_doc_for(out, &m.doc, &inner, audience);
+                let ret = doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
                 let _ = writeln!(
                     out,
-                    "{inner}{}{}({}): {};",
+                    "{inner}{}{}({}): {ret};",
                     prefix,
                     generics_str(&m.generics),
                     params_str(&m.params, m.doc.as_ref()),
-                    m.ret
                 );
             }
             for (mname, m) in methods {
@@ -2801,43 +3591,40 @@ fn render_type_for(
                 for m in m.signatures() {
                     push_doc_for(out, &m.doc, &inner, audience);
                     let mname = method_name(mname);
+                    let ret =
+                        doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
                     let _ = writeln!(
                         out,
-                        "{inner}{mname}{}{}({}): {};",
+                        "{inner}{mname}{}{}({}): {ret};",
                         if m.optional { "?" } else { "" },
                         generics_str(&m.generics),
                         params_str(&m.params, m.doc.as_ref()),
-                        m.ret
                     );
                 }
             }
-            let _ = writeln!(out, "{indent}}}\n");
+            let _ = writeln!(out, "{indent}}}");
         }
         TypeKind::NumberEnum { variants, .. } => {
             let _ = writeln!(out, "{indent}enum {name} {{");
             for (v, value) in variants {
                 let _ = writeln!(out, "{inner}{v} = {value},");
             }
-            let _ = writeln!(out, "{indent}}}\n");
+            let _ = writeln!(out, "{indent}}}");
         }
         TypeKind::StringEnum { variants, .. } => {
             let _ = writeln!(out, "{indent}enum {name} {{");
             for (v, value) in variants {
                 let _ = writeln!(out, "{inner}{v} = \"{}\",", escape_string_literal(value));
             }
-            let _ = writeln!(out, "{indent}}}\n");
+            let _ = writeln!(out, "{indent}}}");
         }
         TypeKind::Alias { ty, .. }
             if let Some(text) = utility_declaration(name, ty, &sym.mangled_name) =>
         {
-            let _ = writeln!(out, "{indent}{text}\n");
+            let _ = writeln!(out, "{indent}{text}");
         }
         TypeKind::Alias { generics, ty, .. } => {
-            let _ = writeln!(
-                out,
-                "{indent}type {name}{} = {ty};\n",
-                generics_str(generics)
-            );
+            let _ = writeln!(out, "{indent}type {name}{} = {ty};", generics_str(generics));
         }
         TypeKind::Class {
             generics,
@@ -2847,6 +3634,7 @@ fn render_type_for(
             statics,
             static_visibility,
             static_fields,
+            static_accessors,
             accessors,
             constructor,
             constructor_visibility,
@@ -2866,6 +3654,13 @@ fn render_type_for(
                 let fname = member_name(fname);
                 let _ = writeln!(out, "{inner}{modifier}static {ro}{fname}: {};", field.ty);
             }
+            render_class_static_accessors(
+                out,
+                static_accessors,
+                &inner,
+                audience,
+                ToString::to_string,
+            );
             for (mname, m) in statics {
                 let visibility = static_visibility.get(mname).copied().unwrap_or_default();
                 let Some(modifier) = member_modifier(visibility, m.private_name) else {
@@ -2874,12 +3669,13 @@ fn render_type_for(
                 for m in m.signatures() {
                     push_doc_for(out, &m.doc, &inner, audience);
                     let mname = member_name(mname);
+                    let ret =
+                        doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
                     let _ = writeln!(
                         out,
-                        "{inner}{modifier}static {mname}{}({}): {};",
+                        "{inner}{modifier}static {mname}{}({}): {ret};",
                         generics_str(&m.generics),
                         params_str(&m.params, m.doc.as_ref()),
-                        m.ret
                     );
                 }
             }
@@ -2902,6 +3698,7 @@ fn render_type_for(
                 accessors,
                 &inner,
                 audience,
+                AccessorVisibility::AllExported,
                 ToString::to_string,
             );
             if let Some(modifier) = exported_member_modifier(*constructor_visibility) {
@@ -2919,19 +3716,24 @@ fn render_type_for(
                 for m in m.signatures() {
                     push_doc_for(out, &m.doc, &inner, audience);
                     let mname = member_name(mname);
+                    let ret =
+                        doc_return_type(&m.params, &m.ret, m.predicate.as_ref(), m.doc.as_ref());
                     let _ = writeln!(
                         out,
-                        "{inner}{modifier}{mname}{}{}({}): {};",
+                        "{inner}{modifier}{mname}{}{}({}): {ret};",
                         if m.optional { "?" } else { "" },
                         generics_str(&m.generics),
                         params_str(&m.params, m.doc.as_ref()),
-                        m.ret
                     );
                 }
             }
-            let _ = writeln!(out, "{indent}}}\n");
+            let _ = writeln!(out, "{indent}}}");
         }
     }
+    if type_only_export {
+        let _ = writeln!(out, "{indent}export type {{ {name} }};");
+    }
+    out.push('\n');
 }
 
 /// Render `name`'s interface followed by its `{name}Constructor` (the `new` /
@@ -2993,9 +3795,17 @@ fn format_generics(
             "<{}>",
             generics
                 .iter()
-                .map(|name| match generics.constraints.get(name) {
-                    Some(constraint) => format!("{name} extends {}", format_type(constraint)),
-                    None => name.clone(),
+                .map(|name| {
+                    let mut out = name.clone();
+                    if let Some(constraint) = generics.constraints.get(name) {
+                        out.push_str(" extends ");
+                        out.push_str(&format_type(constraint));
+                    }
+                    if let Some(default) = generics.defaults.get(name) {
+                        out.push_str(" = ");
+                        out.push_str(&format_type(default));
+                    }
+                    out
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -3862,7 +4672,10 @@ mod tests {
     #[test]
     fn builtin_docs_print_a_built_in_class_without_its_internal_slot() {
         let docs = builtin_docs("Map").expect("Map built-in");
-        assert!(docs.contains("class Map<K, V> {"), "{docs}");
+        assert!(
+            docs.contains("class Map<K = unknown, V = unknown> {"),
+            "{docs}"
+        );
         assert!(docs.contains("  constructor(entries?: "), "{docs}");
         assert!(docs.contains("  static groupBy<K, T>("), "{docs}");
         assert!(!docs.contains("[[MapData]]"), "{docs}");
@@ -3884,6 +4697,7 @@ mod tests {
                 let TypeKind::Class {
                     fields,
                     accessors,
+                    static_accessors,
                     methods,
                     ..
                 } = &symbol.kind
@@ -3905,6 +4719,7 @@ mod tests {
                     .keys()
                     .map(String::as_str)
                     .chain(accessors.iter().map(crate::AccessorSig::name))
+                    .chain(static_accessors.iter().map(|sa| sa.accessor.name()))
                 {
                     assert!(
                         !is_internal_slot_name(name),
@@ -4047,6 +4862,7 @@ mod tests {
                 ty: Type::Number,
                 doc: None,
             },
+            type_only: false,
         }
     }
 
@@ -4224,10 +5040,12 @@ mod tests {
                 statics: BTreeMap::new(),
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
                 extends,
                 implements: Vec::new(),
                 doc: None,
             },
+            type_only: false,
         }
     }
 
@@ -5524,11 +6342,13 @@ mod tests {
             parameter_index: 0,
             asserted_type: Type::String,
             kind: crate::PredicateKind::Asserts,
+            subject: crate::PredicateSubject::Parameter,
         };
         let truthy = TypePredicate {
             parameter_index: 0,
             asserted_type: Type::Unknown,
             kind: crate::PredicateKind::AssertsTruthy,
+            subject: crate::PredicateSubject::Parameter,
         };
         let params = [Param::new("x", Type::Unknown)];
         assert_eq!(
@@ -5557,6 +6377,258 @@ mod tests {
         );
     }
 
+    #[test]
+    fn d_ts_and_docs_renderers_print_this_predicate_signatures() {
+        let leaf_ty = Type::ClassRef {
+            mangled: crate::mangle::package_symbol("@test/tree", "Leaf"),
+            package: crate::Package("@test/tree".into()),
+            name: "Leaf".into(),
+            args: Vec::new(),
+        };
+        let guard = TypePredicate {
+            parameter_index: 0,
+            asserted_type: leaf_ty.clone(),
+            kind: crate::PredicateKind::Guard,
+            subject: crate::PredicateSubject::This,
+        };
+        let guard_ignored_index = TypePredicate {
+            parameter_index: 9,
+            ..guard.clone()
+        };
+        let asserts = TypePredicate {
+            parameter_index: 0,
+            asserted_type: leaf_ty.clone(),
+            kind: crate::PredicateKind::Asserts,
+            subject: crate::PredicateSubject::This,
+        };
+        let truthy = TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::Unknown,
+            kind: crate::PredicateKind::AssertsTruthy,
+            subject: crate::PredicateSubject::This,
+        };
+        assert_eq!(
+            ts_return_type(&[], &Type::Boolean, Some(&guard), None),
+            "this is Leaf"
+        );
+        assert_eq!(
+            ts_return_type(&[], &Type::Boolean, Some(&guard_ignored_index), None),
+            "this is Leaf"
+        );
+        assert_eq!(
+            ts_return_type(&[], &Type::Void, Some(&asserts), None),
+            "asserts this is Leaf"
+        );
+        assert_eq!(
+            ts_return_type(&[], &Type::Void, Some(&truthy), None),
+            "asserts this"
+        );
+        let fn_ty = |predicate: &TypePredicate| Type::Function {
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: Box::new(predicate.kind.return_type()),
+            predicate: Some(Box::new(predicate.clone())),
+            has_rest: false,
+            optional: 0,
+        };
+        assert_eq!(ts_type(&fn_ty(&guard)), "() => this is Leaf");
+        assert_eq!(ts_type(&fn_ty(&asserts)), "() => asserts this is Leaf");
+        assert_eq!(ts_type(&fn_ty(&truthy)), "() => asserts this");
+
+        let method = |predicate: TypePredicate| crate::MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: Vec::new(),
+            ret: predicate.kind.return_type(),
+            predicate: Some(predicate),
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        let mut overloaded = method(guard.clone());
+        overloaded.params = vec![Param::new("tag", Type::StringLiteral("leaf".into()))];
+        overloaded.overloads = vec![crate::MethodOverload {
+            generics: crate::GenericParameters::unconstrained(vec!["T".into()]),
+            params: vec![Param::new("tag", Type::StringLiteral("box".into()))],
+            ret: Type::Boolean,
+            predicate: Some(TypePredicate {
+                parameter_index: 0,
+                asserted_type: Type::ClassRef {
+                    mangled: crate::mangle::package_symbol("@test/tree", "Leaf"),
+                    package: crate::Package("@test/tree".into()),
+                    name: "Leaf".into(),
+                    args: vec![Type::TypeVar("T".into())],
+                },
+                kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::This,
+            }),
+        }];
+        let mut defs = PackageDeclaration::with_package("@test/tree");
+        let methods = BTreeMap::from([
+            ("isLeaf".into(), method(guard.clone())),
+            ("isKind".into(), overloaded),
+            ("assertLeaf".into(), method(asserts.clone())),
+            ("assertTruthy".into(), method(truthy.clone())),
+        ]);
+        let static_guard = crate::MethodSig {
+            overloads: Vec::new(),
+            optional: false,
+            generics: Default::default(),
+            params: vec![Param::new("v", Type::Unknown)],
+            ret: Type::Boolean,
+            predicate: Some(TypePredicate {
+                parameter_index: 0,
+                asserted_type: leaf_ty.clone(),
+                kind: crate::PredicateKind::Guard,
+                subject: crate::PredicateSubject::Parameter,
+            }),
+            private_name: false,
+            abstract_member: false,
+            doc: None,
+        };
+        defs.types.insert(
+            "Node".into(),
+            TypeSymbol {
+                name: "Node".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
+                declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: methods.clone(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: crate::Visibility::Public,
+                    statics: BTreeMap::from([("isLeafValue".into(), static_guard)]),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        defs.types.insert(
+            "INode".into(),
+            TypeSymbol {
+                name: "INode".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "INode"),
+                declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: Default::default(),
+                    methods,
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: crate::Dispatch::VTable,
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        defs.types.insert(
+            "Leaf".into(),
+            TypeSymbol {
+                name: "Leaf".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "Leaf"),
+                declaration_span: Span::new(FileId(0), 0, 0).unwrap(),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::from([(
+                        "value".into(),
+                        crate::FieldSig {
+                            ty: Type::Number,
+                            visibility: crate::Visibility::Public,
+                            readonly: false,
+                            optional: false,
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            private_name: false,
+                            doc: None,
+                        },
+                    )]),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: crate::Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+
+        let d_ts = render_packages_d_ts(&[&defs], &[]);
+        assert!(d_ts.contains("isLeaf(): this is Leaf;"), "{d_ts}");
+        assert!(
+            d_ts.contains("isKind(tag: \"leaf\"): this is Leaf;"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("isKind<T>(tag: \"box\"): this is Leaf<T>;"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("assertLeaf(): asserts this is Leaf;"),
+            "{d_ts}"
+        );
+        assert!(d_ts.contains("assertTruthy(): asserts this;"), "{d_ts}");
+
+        let docs = render_declarations(&defs);
+        assert!(docs.contains("isLeaf(): this is Leaf;"), "{docs}");
+        assert!(
+            docs.contains("isKind(tag: \"leaf\"): this is Leaf;"),
+            "{docs}"
+        );
+        assert!(
+            docs.contains("isKind<T>(tag: \"box\"): this is Leaf<T>;"),
+            "{docs}"
+        );
+        assert!(
+            docs.contains("assertLeaf(): asserts this is Leaf;"),
+            "{docs}"
+        );
+        assert!(docs.contains("assertTruthy(): asserts this;"), "{docs}");
+
+        let member = render_type_member("Node", &defs.types["Node"].kind, "isLeaf").unwrap();
+        assert!(member.contains("isLeaf(): this is Leaf;"), "{member}");
+        let overloaded_member =
+            render_type_member("Node", &defs.types["Node"].kind, "isKind").unwrap();
+        assert!(
+            overloaded_member.contains("isKind(tag: \"leaf\"): this is Leaf;")
+                && overloaded_member.contains("isKind<T>(tag: \"box\"): this is Leaf<T>;"),
+            "{overloaded_member}"
+        );
+        let static_member =
+            render_type_member("Node", &defs.types["Node"].kind, "isLeafValue").unwrap();
+        assert!(
+            static_member.contains("static isLeafValue(v: unknown): v is Leaf;"),
+            "{static_member}"
+        );
+        let iface_member =
+            render_type_member("INode", &defs.types["INode"].kind, "assertLeaf").unwrap();
+        assert!(
+            iface_member.contains("assertLeaf(): asserts this is Leaf;"),
+            "{iface_member}"
+        );
+    }
+
     fn class_with_constructor(
         package: &str,
         name: &str,
@@ -5580,10 +6652,12 @@ mod tests {
                 statics: BTreeMap::new(),
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
                 extends,
                 implements: Vec::new(),
                 doc: None,
             },
+            type_only: false,
         }
     }
 
@@ -5703,16 +6777,19 @@ mod tests {
             name: "value".into(),
             ret_ty: Type::Number,
             private_name: false,
+            abstract_member: false,
         });
         accessors.push(AccessorSig::Getter {
             name: "adjustment".into(),
             ret_ty: Type::Number,
             private_name: false,
+            abstract_member: false,
         });
         accessors.push(AccessorSig::Setter {
             name: "adjustment".into(),
             param: Param::new("next", Type::Number),
             private_name: false,
+            abstract_member: false,
         });
         let method = MethodSig {
             overloads: Vec::new(),
@@ -5723,6 +6800,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         methods.insert("area".into(), method.clone());
         method_visibility.insert("area".into(), protected);
@@ -5776,6 +6854,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
 
         let mut fields = BTreeMap::new();
@@ -5810,10 +6889,12 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -5859,11 +6940,13 @@ mod tests {
             name: name.to_string(),
             param: Param::new("v", ty),
             private_name: false,
+            abstract_member: false,
         };
         let getter = |name: &str, ty: Type| AccessorSig::Getter {
             name: name.to_string(),
             ret_ty: ty,
             private_name: false,
+            abstract_member: false,
         };
         let accessors = vec![
             getter("area", Type::Number),
@@ -5893,10 +6976,12 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -5905,6 +6990,7 @@ mod tests {
         let mut dts = String::new();
         render_ts_type(
             &mut dts,
+            "Shape",
             "Shape",
             shape,
             "",
@@ -5937,6 +7023,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let mut statics = BTreeMap::new();
         statics.insert("make".to_string(), method(Type::Number));
@@ -6021,10 +7108,12 @@ mod tests {
                     statics,
                     static_visibility,
                     static_fields,
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -6033,6 +7122,7 @@ mod tests {
         let mut dts = String::new();
         render_ts_type(
             &mut dts,
+            "Calc",
             "Calc",
             calc,
             "",
@@ -6121,5 +7211,2173 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn generic_type_parameter_defaults_render_in_declarations_and_d_ts() {
+        use crate::{
+            Dispatch, FieldSig, FileId, GenericParameters, MethodSig, Package, Param, PropertySig,
+            Span, TypeKind, TypeSymbol, ValueKind, ValueSymbol, Visibility, mangle,
+        };
+
+        let span = Span::at(FileId(0));
+        let mut dep = PackageDeclaration::with_package("@test/dep");
+        let item_mangled = mangle::package_symbol("@test/dep", "Item");
+        dep.types.insert(
+            "Item".into(),
+            TypeSymbol {
+                name: "Item".into(),
+                mangled_name: item_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters::default(),
+                    methods: BTreeMap::new(),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::from([(
+                        "id".into(),
+                        PropertySig {
+                            ty: Type::String,
+                            readonly: false,
+                            optional: false,
+                            intrinsic: false,
+                            doc: None,
+                        },
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        let item_ref = Type::interface_ref(
+            Package("@test/dep".into()),
+            "Item",
+            item_mangled,
+            Vec::new(),
+        );
+
+        let mut defs = PackageDeclaration::with_package("@test/defaults");
+        defs.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "Box"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters {
+                        names: vec!["T".into()],
+                        constraints: Box::default(),
+                        defaults: Box::new(BTreeMap::from([("T".into(), item_ref)])),
+                    },
+                    methods: BTreeMap::new(),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::from([(
+                        "value".into(),
+                        PropertySig {
+                            ty: Type::TypeVar("T".into()),
+                            readonly: false,
+                            optional: false,
+                            intrinsic: false,
+                            doc: None,
+                        },
+                    )]),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        defs.types.insert(
+            "Pair".into(),
+            TypeSymbol {
+                name: "Pair".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "Pair"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters {
+                        names: vec!["T".into(), "U".into()],
+                        constraints: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+                        defaults: Box::new(BTreeMap::from([
+                            ("T".into(), Type::StringLiteral("a".into())),
+                            ("U".into(), Type::TypeVar("T".into())),
+                        ])),
+                    },
+                    methods: BTreeMap::from([(
+                        "swap".into(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: GenericParameters {
+                                names: vec!["V".into()],
+                                constraints: Box::default(),
+                                defaults: Box::new(BTreeMap::from([(
+                                    "V".into(),
+                                    Type::TypeVar("U".into()),
+                                )])),
+                            },
+                            params: vec![Param::new("v", Type::TypeVar("V".into()))],
+                            ret: Type::TypeVar("V".into()),
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: None,
+                        },
+                    )]),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        defs.types.insert(
+            "Cell".into(),
+            TypeSymbol {
+                name: "Cell".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "Cell"),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: GenericParameters {
+                        names: vec!["T".into()],
+                        constraints: Box::default(),
+                        defaults: Box::new(BTreeMap::from([("T".into(), Type::Boolean)])),
+                    },
+                    fields: BTreeMap::from([(
+                        "value".into(),
+                        FieldSig {
+                            ty: Type::TypeVar("T".into()),
+                            visibility: Visibility::Public,
+                            readonly: false,
+                            optional: false,
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            private_name: false,
+                            doc: None,
+                        },
+                    )]),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: vec![Param::new("value", Type::TypeVar("T".into()))],
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        defs.types.insert(
+            "Alias".into(),
+            TypeSymbol {
+                name: "Alias".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "Alias"),
+                declaration_span: span,
+                kind: TypeKind::Alias {
+                    generics: GenericParameters {
+                        names: vec!["T".into()],
+                        constraints: Box::default(),
+                        defaults: Box::new(BTreeMap::from([("T".into(), Type::Number)])),
+                    },
+                    ty: Type::Array(Box::new(Type::TypeVar("T".into()))),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        defs.values.insert(
+            "id".into(),
+            ValueSymbol {
+                name: "id".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "id"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters {
+                        names: vec!["T".into()],
+                        constraints: Box::default(),
+                        defaults: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+                    },
+                    params: vec![Param::new("x", Type::TypeVar("T".into()))],
+                    ret: Type::TypeVar("T".into()),
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        defs.values.insert(
+            "fnVal".into(),
+            ValueSymbol {
+                name: "fnVal".into(),
+                mangled_name: mangle::package_symbol("@test/defaults", "fnVal"),
+                declaration_span: span,
+                kind: ValueKind::Const {
+                    ty: Type::Function {
+                        generics: GenericParameters {
+                            names: vec!["T".into()],
+                            constraints: Box::default(),
+                            defaults: Box::new(BTreeMap::from([("T".into(), Type::String)])),
+                        },
+                        params: vec![Type::TypeVar("T".into())],
+                        optional: 0,
+                        ret: Box::new(Type::TypeVar("T".into())),
+                        predicate: None,
+                        has_rest: false,
+                    },
+                    doc: None,
+                },
+            },
+        );
+
+        let docs = render_declarations(&defs);
+        let d_ts = render_packages_d_ts(&[&defs], &[&dep]);
+        assert!(
+            d_ts.contains("import type { Item } from \"@test/dep\";"),
+            "{d_ts}"
+        );
+        for rendered in [&docs, &d_ts] {
+            assert!(rendered.contains("interface Box<T = Item>"), "{rendered}");
+            assert!(
+                rendered.contains("interface Pair<T extends string = \"a\", U = T>"),
+                "{rendered}"
+            );
+            assert!(rendered.contains("swap<V = U>(v: V): V;"), "{rendered}");
+            assert!(rendered.contains("class Cell<T = boolean>"), "{rendered}");
+            assert!(
+                rendered.contains("type Alias<T = number> = T[];"),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains("function id<T = string>(x: T): T;"),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains("const fnVal: <T = string>(arg0: T) => T;"),
+                "{rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_declarations_render_static_accessors_across_surfaces() {
+        use crate::{AccessorSig, Param, StaticAccessorSig, Visibility, mangle};
+
+        let span = Span::at(FileId(0));
+        let mut dep = PackageDeclaration::with_package("@test/dep");
+        let external_mangled = mangle::package_symbol("@test/dep", "External");
+        let secret_mangled = mangle::package_symbol("@test/dep", "Secret");
+        for (name, mangled) in [("External", &external_mangled), ("Secret", &secret_mangled)] {
+            dep.types.insert(
+                name.into(),
+                TypeSymbol {
+                    name: name.into(),
+                    mangled_name: mangled.clone(),
+                    declaration_span: span,
+                    kind: TypeKind::Interface {
+                        extends: Vec::new(),
+                        generics: Default::default(),
+                        methods: BTreeMap::new(),
+                        call: None,
+                        construct: None,
+                        properties: BTreeMap::new(),
+                        index: None,
+                        more_indexes: Vec::new(),
+                        dispatch: crate::Dispatch::VTable,
+                        doc: None,
+                    },
+                    type_only: false,
+                },
+            );
+        }
+        let external_ty = Type::InterfaceRef {
+            mangled: external_mangled,
+            package: crate::Package("@test/dep".into()),
+            name: "External".into(),
+            args: Vec::new(),
+        };
+        let secret_ty = Type::InterfaceRef {
+            mangled: secret_mangled,
+            package: crate::Package("@test/dep".into()),
+            name: "Secret".into(),
+            args: Vec::new(),
+        };
+        let box_mangled = mangle::package_symbol("@test/boxes", "Box");
+        let fn_name = |prop: &str, suffix: &str| {
+            mangle::extend(&mangle::static_member(&box_mangled, prop), suffix)
+        };
+        let static_accessors = vec![
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "count".into(),
+                    param: Param::new("v", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("count", "<set>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "count".into(),
+                    ret_ty: Type::Number,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("count", "<get>"),
+                visibility: Visibility::Public,
+                doc: crate::doc_comment::doc(FileId(0), "/** Total instances. */"),
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "size".into(),
+                    ret_ty: external_ty,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("size", "<get>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "label".into(),
+                    ret_ty: Type::String,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("label", "<get>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "label".into(),
+                    param: Param::new("n", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("label", "<set>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "onlySet".into(),
+                    param: Param::anon(Type::Boolean),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("onlySet", "<set>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "cfg".into(),
+                    param: Param::new("#pattern_p_0", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("cfg", "<set>"),
+                visibility: Visibility::Public,
+                doc: crate::doc_comment::doc(FileId(0), "/** @param cfg The config. */"),
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "pair".into(),
+                    param: Param::new("#pattern_p_0", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("pair", "<set>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "prot".into(),
+                    ret_ty: Type::Number,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("prot", "<get>"),
+                visibility: Visibility::Protected,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Setter {
+                    name: "prot".into(),
+                    param: Param::new("v", Type::Number),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("prot", "<set>"),
+                visibility: Visibility::Protected,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "hidden".into(),
+                    ret_ty: secret_ty.clone(),
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("hidden", "<get>"),
+                visibility: Visibility::Private,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "#brand".into(),
+                    ret_ty: secret_ty,
+                    private_name: true,
+                    abstract_member: false,
+                },
+                function: fn_name("#brand", "<get>"),
+                visibility: Visibility::Private,
+                doc: None,
+            },
+            StaticAccessorSig {
+                accessor: AccessorSig::Getter {
+                    name: "weird key".into(),
+                    ret_ty: Type::Number,
+                    private_name: false,
+                    abstract_member: false,
+                },
+                function: fn_name("weird key", "<get>"),
+                visibility: Visibility::Public,
+                doc: None,
+            },
+        ];
+
+        let mut defs = PackageDeclaration::with_package("@test/boxes");
+        defs.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: mangle::package_symbol("@test/boxes", "Box"),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors,
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+
+        let docs = render_declarations(&defs);
+        let d_ts = render_packages_d_ts(&[&defs], &[&dep]);
+        assert!(
+            d_ts.contains("import type { External } from \"@test/dep\";"),
+            "{d_ts}"
+        );
+        assert!(
+            !d_ts.contains("Secret"),
+            "private accessor leaked Secret: {d_ts}"
+        );
+        assert!(d_ts.contains("#private;"), "{d_ts}");
+
+        for rendered in [&docs, &d_ts] {
+            for expected in [
+                "Total instances.",
+                "static get count(): number;",
+                "static set count(v: number);",
+                "static set cfg(cfg: number);",
+                "static get label(): string;",
+                "static set label(n: number);",
+                "static set onlySet(arg0: boolean);",
+                "static set pair(arg0: number);",
+                "protected static get prot(): number;",
+                "protected static set prot(v: number);",
+                "static get size(): External;",
+                "static get \"weird key\"(): number;",
+            ] {
+                assert!(
+                    rendered.contains(expected),
+                    "missing `{expected}` in:\n{rendered}"
+                );
+            }
+            assert!(!rendered.contains("hidden"), "{rendered}");
+            assert!(!rendered.contains("#brand"), "{rendered}");
+            assert!(!rendered.contains("#pattern_p_0"), "{rendered}");
+            // Getter always renders before setter even when setter appeared first in the Vec.
+            let get_pos = rendered.find("static get count(): number;").unwrap();
+            let set_pos = rendered.find("static set count(v: number);").unwrap();
+            assert!(get_pos < set_pos, "{rendered}");
+        }
+
+        // Single-member lookup and member listing see public/protected static accessors only.
+        let members = type_member_names(&defs.types, "Box");
+        for expected in ["count", "label", "onlySet", "prot", "size", "weird key"] {
+            assert!(members.contains(&expected.to_string()), "{members:?}");
+        }
+        assert!(!members.contains(&"hidden".to_string()), "{members:?}");
+        assert!(!members.contains(&"#brand".to_string()), "{members:?}");
+
+        let box_kind = &defs.types["Box"].kind;
+        let count_doc = render_class_member("Box", box_kind, "COUNT").unwrap();
+        assert!(
+            count_doc.contains("static get count(): number;"),
+            "{count_doc}"
+        );
+        assert!(
+            count_doc.contains("static set count(v: number);"),
+            "{count_doc}"
+        );
+        assert!(render_class_member("Box", box_kind, "hidden").is_none());
+        assert!(render_class_member("Box", box_kind, "#brand").is_none());
+    }
+
+    #[test]
+    fn type_only_class_and_enum_render_with_export_type() {
+        use crate::{
+            ClassExtends, Dispatch, FieldSig, FileId, GenericParameters, NamespaceSymbol, Package,
+            Param, Span, TypeKind, TypeSymbol, ValueKind, ValueSymbol, Visibility, mangle,
+        };
+
+        let span = Span::at(FileId(0));
+        let mut defs = PackageDeclaration::with_package("@test/typeonly");
+        let base_mangled = mangle::package_symbol("@test/typeonly", "Base");
+        defs.types.insert(
+            "Base".into(),
+            TypeSymbol {
+                name: "Base".into(),
+                mangled_name: base_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: GenericParameters::unconstrained(vec!["T".into()]),
+                    fields: BTreeMap::from([(
+                        "value".into(),
+                        FieldSig {
+                            ty: Type::TypeVar("T".into()),
+                            visibility: Visibility::Public,
+                            readonly: false,
+                            optional: false,
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            private_name: false,
+                            doc: None,
+                        },
+                    )]),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: vec![Param::new("value", Type::TypeVar("T".into()))],
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::from([(
+                        "tag".into(),
+                        FieldSig {
+                            ty: Type::String,
+                            visibility: Visibility::Public,
+                            readonly: true,
+                            optional: false,
+                            method: false,
+                            over_prototype: false,
+                            abstract_property: false,
+                            private_name: false,
+                            doc: None,
+                        },
+                    )]),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        defs.types.insert(
+            "Sub".into(),
+            TypeSymbol {
+                name: "Sub".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "Sub"),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: GenericParameters::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: Some(ClassExtends {
+                        parent: base_mangled.clone(),
+                        args: vec![Type::Number],
+                    }),
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        defs.types.insert(
+            "Mode".into(),
+            TypeSymbol {
+                name: "Mode".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "Mode"),
+                declaration_span: span,
+                kind: TypeKind::NumberEnum {
+                    variants: vec![("Fast".into(), 0.0), ("Safe".into(), 1.0)],
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        defs.types.insert(
+            "Tag".into(),
+            TypeSymbol {
+                name: "Tag".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "Tag"),
+                declaration_span: span,
+                kind: TypeKind::StringEnum {
+                    variants: vec![("Ok".into(), "ok".into())],
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        defs.types.insert(
+            "LiveEnum".into(),
+            TypeSymbol {
+                name: "LiveEnum".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "LiveEnum"),
+                declaration_span: span,
+                kind: TypeKind::NumberEnum {
+                    variants: vec![("A".into(), 0.0)],
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        // `type_only: true` on an interface or alias does not add a redundant `export type { ... }`.
+        defs.types.insert(
+            "Shape".into(),
+            TypeSymbol {
+                name: "Shape".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "Shape"),
+                declaration_span: span,
+                kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    generics: GenericParameters::default(),
+                    methods: BTreeMap::new(),
+                    call: None,
+                    construct: None,
+                    properties: BTreeMap::new(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        defs.types.insert(
+            "Alias".into(),
+            TypeSymbol {
+                name: "Alias".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "Alias"),
+                declaration_span: span,
+                kind: TypeKind::Alias {
+                    generics: GenericParameters::default(),
+                    ty: Type::String,
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        // Reserved-word type-only export with a colliding `default_` value in scope.
+        defs.values.insert(
+            "default_".into(),
+            ValueSymbol {
+                name: "default_".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "default_"),
+                declaration_span: span,
+                kind: ValueKind::Const {
+                    ty: Type::Number,
+                    doc: None,
+                },
+            },
+        );
+        defs.types.insert(
+            "default".into(),
+            TypeSymbol {
+                name: "default".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "default"),
+                declaration_span: span,
+                kind: TypeKind::NumberEnum {
+                    variants: vec![("Only".into(), 1.0)],
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        // Namespace-nested types never emit `export type { ... }`.
+        let mut ns = NamespaceSymbol {
+            name: "Ns".into(),
+            mangled_prefix: mangle::package_symbol("@test/typeonly", "Ns"),
+            declaration_span: span,
+            values: BTreeMap::new(),
+            types: BTreeMap::new(),
+            namespaces: BTreeMap::new(),
+            doc: None,
+        };
+        ns.types.insert(
+            "Inner".into(),
+            TypeSymbol {
+                name: "Inner".into(),
+                mangled_name: mangle::package_symbol("@test/typeonly", "Ns.Inner"),
+                declaration_span: span,
+                kind: TypeKind::NumberEnum {
+                    variants: vec![("X".into(), 0.0)],
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        defs.namespaces.insert("Ns".into(), ns);
+
+        let mut consumer = PackageDeclaration::with_package("@test/consumer");
+        consumer.values.insert(
+            "Base".into(),
+            ValueSymbol {
+                name: "Base".into(),
+                mangled_name: mangle::package_symbol("@test/consumer", "Base"),
+                declaration_span: span,
+                kind: ValueKind::Const {
+                    ty: Type::Number,
+                    doc: None,
+                },
+            },
+        );
+        consumer.values.insert(
+            "useBase".into(),
+            ValueSymbol {
+                name: "useBase".into(),
+                mangled_name: mangle::package_symbol("@test/consumer", "useBase"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: vec![Param::new(
+                        "b",
+                        Type::ClassRef {
+                            package: Package("@test/typeonly".into()),
+                            name: "Base".into(),
+                            mangled: base_mangled,
+                            args: vec![Type::String],
+                        },
+                    )],
+                    ret: Type::Void,
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+
+        let d_ts = render_packages_d_ts(&[&defs, &consumer], &[]);
+        assert!(
+            d_ts.contains("  class Base<T> {\n"),
+            "type-only class should not carry export keyword: {d_ts}"
+        );
+        assert!(!d_ts.contains("export class Base"), "{d_ts}");
+        assert!(d_ts.contains("  }\n  export type { Base };\n"), "{d_ts}");
+        assert!(
+            d_ts.contains("  export class Sub extends Base<number> {\n"),
+            "regular class stays exported and can extend same-module Base: {d_ts}"
+        );
+        assert!(!d_ts.contains("export type { Sub }"), "{d_ts}");
+        assert!(
+            d_ts.contains(
+                "  enum Mode {\n    Fast = 0,\n    Safe = 1,\n  }\n  export type { Mode };\n"
+            ),
+            "{d_ts}"
+        );
+        assert!(!d_ts.contains("export enum Mode"), "{d_ts}");
+        assert!(
+            d_ts.contains("  enum Tag {\n    Ok = \"ok\",\n  }\n  export type { Tag };\n"),
+            "{d_ts}"
+        );
+        assert!(!d_ts.contains("export enum Tag"), "{d_ts}");
+        assert!(d_ts.contains("  export enum LiveEnum {\n"), "{d_ts}");
+        assert!(!d_ts.contains("export type { LiveEnum }"), "{d_ts}");
+        assert!(d_ts.contains("  export interface Shape {\n"), "{d_ts}");
+        assert!(!d_ts.contains("export type { Shape }"), "{d_ts}");
+        assert!(d_ts.contains("  export type Alias = string;\n"), "{d_ts}");
+        assert!(!d_ts.contains("export type { Alias }"), "{d_ts}");
+        assert!(
+            d_ts.contains(
+                "  enum default_1 {\n    Only = 1,\n  }\n  export type { default_1 as default };\n"
+            ),
+            "reserved-word type-only export should pick a collision-free local name: {d_ts}"
+        );
+        assert!(!d_ts.contains("export type { Inner }"), "{d_ts}");
+        // Consumer declaring `const Base` must not emit conflicting `import type { Base }`.
+        assert!(
+            !d_ts.contains("import type { Base } from \"@test/typeonly\";"),
+            "class import conflicts with local value even when type-only: {d_ts}"
+        );
+
+        let docs = render_declarations(&defs);
+        assert!(docs.contains("class Base<T> {\n"), "{docs}");
+        assert!(docs.contains("}\nexport type { Base };\n"), "{docs}");
+        assert!(
+            docs.contains("enum Mode {\n  Fast = 0,\n  Safe = 1,\n}\nexport type { Mode };\n"),
+            "{docs}"
+        );
+        assert!(
+            docs.contains("enum Tag {\n  Ok = \"ok\",\n}\nexport type { Tag };\n"),
+            "{docs}"
+        );
+        assert!(!docs.contains("export type { Sub }"), "{docs}");
+        assert!(!docs.contains("export type { LiveEnum }"), "{docs}");
+        assert!(!docs.contains("export type { Shape }"), "{docs}");
+        assert!(!docs.contains("export type { Alias }"), "{docs}");
+
+        let selected = render_selected_declarations(&defs);
+        assert!(selected.contains("export type { Base };"), "{selected}");
+        assert!(selected.contains("export type { Mode };"), "{selected}");
+        assert!(selected.contains("export type { Tag };"), "{selected}");
+        assert!(!selected.contains("export type { Inner }"), "{selected}");
+    }
+
+    #[test]
+    fn type_only_local_names_preserve_contextual_keywords_and_rewrite_references() {
+        use crate::{
+            ClassExtends, FileId, GenericParameters, MethodSig, Package, Param, Span, TypeKind,
+            TypeSymbol, ValueKind, ValueSymbol, Visibility, mangle,
+            types::{EnumMember, LiteralF64},
+        };
+
+        let span = Span::at(FileId(0));
+
+        // 1. Contextual keyword (`get`) is legal on `class`/`enum` and stays unrenamed.
+        let mut contextual = PackageDeclaration::with_package("@test/contextual");
+        let get_mangled = mangle::package_symbol("@test/contextual", "get");
+        let get_ref = Type::ClassRef {
+            package: Package("@test/contextual".into()),
+            name: "get".into(),
+            mangled: get_mangled.clone(),
+            args: Vec::new(),
+        };
+        contextual.types.insert(
+            "get".into(),
+            TypeSymbol {
+                name: "get".into(),
+                mangled_name: get_mangled,
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: GenericParameters::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::from([(
+                        "next".into(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: GenericParameters::default(),
+                            params: Vec::new(),
+                            ret: get_ref.clone(),
+                            predicate: None,
+                            private_name: false,
+                            abstract_member: false,
+                            doc: None,
+                        },
+                    )]),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        contextual.values.insert(
+            "make".into(),
+            ValueSymbol {
+                name: "make".into(),
+                mangled_name: mangle::package_symbol("@test/contextual", "make"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: get_ref,
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        let contextual_dts = render_packages_d_ts(&[&contextual], &[]);
+        assert!(
+            contextual_dts.contains("  export function make(): get;\n"),
+            "{contextual_dts}"
+        );
+        assert!(
+            contextual_dts.contains("  class get {\n"),
+            "{contextual_dts}"
+        );
+        assert!(
+            contextual_dts.contains("    next(): get;\n"),
+            "{contextual_dts}"
+        );
+        assert!(
+            contextual_dts.contains("  }\n  export type { get };\n"),
+            "{contextual_dts}"
+        );
+
+        // 2. Disallowed names (`default`, `string`) rewrite same-module references,
+        //    enum-member references, and same-module `extends` while avoiding
+        //    imported parent bindings (`default_`, `default_1`) and preserving
+        //    primitive `string`.
+        let mut other = PackageDeclaration::with_package("@test/other");
+        let other_default_mangled = mangle::package_symbol("@test/other", "default_");
+        other.types.insert(
+            "default_".into(),
+            class_symbol("@test/other", "default_", None),
+        );
+
+        let mut pkg = PackageDeclaration::with_package("@test/disallowed");
+        let base_mangled = mangle::package_symbol("@test/disallowed::./internal", "Base");
+        let str_class_mangled = mangle::package_symbol("@test/disallowed::./internal", "Text");
+        let enum_mangled = mangle::package_symbol("@test/disallowed::./internal", "Kind");
+        pkg.values.insert(
+            "default_".into(),
+            ValueSymbol {
+                name: "default_".into(),
+                mangled_name: mangle::package_symbol("@test/disallowed", "default_"),
+                declaration_span: span,
+                kind: ValueKind::Const {
+                    ty: Type::Number,
+                    doc: None,
+                },
+            },
+        );
+        pkg.types.insert(
+            "OtherSub".into(),
+            class_symbol(
+                "@test/disallowed",
+                "OtherSub",
+                Some(ClassExtends::plain(other_default_mangled)),
+            ),
+        );
+        pkg.types.insert(
+            "default".into(),
+            TypeSymbol {
+                name: "default".into(),
+                mangled_name: base_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: GenericParameters::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        pkg.types.insert(
+            "Sub".into(),
+            class_symbol(
+                "@test/disallowed",
+                "Sub",
+                Some(ClassExtends::plain(base_mangled.clone())),
+            ),
+        );
+        pkg.types.insert(
+            "string".into(),
+            TypeSymbol {
+                name: "string".into(),
+                mangled_name: str_class_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: GenericParameters::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        pkg.types.insert(
+            "delete".into(),
+            TypeSymbol {
+                name: "delete".into(),
+                mangled_name: enum_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::NumberEnum {
+                    variants: vec![("Only".into(), 1.0)],
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        pkg.values.insert(
+            "makeBase".into(),
+            ValueSymbol {
+                name: "makeBase".into(),
+                mangled_name: mangle::package_symbol("@test/disallowed", "makeBase"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::ClassRef {
+                        package: Package("@test/disallowed".into()),
+                        name: "Base".into(),
+                        mangled: base_mangled,
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        pkg.values.insert(
+            "wrapText".into(),
+            ValueSymbol {
+                name: "wrapText".into(),
+                mangled_name: mangle::package_symbol("@test/disallowed", "wrapText"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: vec![Param::new("s", Type::String)],
+                    ret: Type::ClassRef {
+                        package: Package("@test/disallowed".into()),
+                        name: "Text".into(),
+                        mangled: str_class_mangled,
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        pkg.values.insert(
+            "onlyMember".into(),
+            ValueSymbol {
+                name: "onlyMember".into(),
+                mangled_name: mangle::package_symbol("@test/disallowed", "onlyMember"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::NumberEnum {
+                        mangled: enum_mangled,
+                        package: Package("@test/disallowed".into()),
+                        name: "Kind".into(),
+                        member: Some(EnumMember {
+                            name: "Only".into(),
+                            value: LiteralF64(1.0),
+                            member_count: 1,
+                        }),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+
+        let renamed = with_public_type_names(&pkg);
+        assert!(
+            renamed.types["default"].type_only,
+            "with_public_type_names must preserve type_only"
+        );
+
+        let d_ts = render_packages_d_ts(&[&pkg], &[&other]);
+        // `default_` is taken by the local const and `default_1` by the imported
+        // parent from `@test/other`, so the type-only `default` class picks `default_2`.
+        assert!(
+            d_ts.contains("  import type { default_ as default_1 } from \"@test/other\";\n"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("  export function makeBase(): default_2;\n"),
+            "{d_ts}"
+        );
+        assert!(d_ts.contains("  class default_2 {\n"), "{d_ts}");
+        assert!(
+            d_ts.contains("  export type { default_2 as default };\n"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("  export class Sub extends default_2 {\n"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("  export class OtherSub extends default_1 {\n"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("  export function wrapText(s: string): string_;\n"),
+            "primitive `string` stays `string` while the class ref rewrites to `string_`: {d_ts}"
+        );
+        assert!(d_ts.contains("  class string_ {\n"), "{d_ts}");
+        assert!(
+            d_ts.contains("  export type { string_ as string };\n"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains("  export function onlyMember(): delete_.Only;\n"),
+            "{d_ts}"
+        );
+        assert!(
+            d_ts.contains(
+                "  enum delete_ {\n    Only = 1,\n  }\n  export type { delete_ as delete };\n"
+            ),
+            "{d_ts}"
+        );
+
+        // 3. A module whose ONLY export is a `type_only` class renders without any
+        //    other `export` keyword.
+        let mut only = PackageDeclaration::with_package("@test/only");
+        let mut lone = class_symbol("@test/only", "Lone", None);
+        lone.type_only = true;
+        only.types.insert("Lone".into(), lone);
+        let only_dts = render_packages_d_ts(&[&only], &[]);
+        assert_eq!(
+            only_dts,
+            "declare module \"@test/only\" {\n  class Lone {\n    constructor();\n  }\n  export type { Lone };\n\n}"
+        );
+
+        // 4. Dual value + disallowed `type_only` export (`export class Base` +
+        //    `export type { Base as default }`) keeps one nominal class declaration
+        //    and lets consumers import `Base` rather than `default`.
+        let mut dual = PackageDeclaration::with_package("@test/dual");
+        let dual_mangled = mangle::package_symbol("@test/dual", "Base");
+        let mut base_cls = class_symbol("@test/dual", "Base", None);
+        if let TypeKind::Class { fields, .. } = &mut base_cls.kind {
+            fields.insert(
+                "#secret".into(),
+                crate::FieldSig {
+                    ty: Type::Number,
+                    visibility: Visibility::Private,
+                    readonly: false,
+                    optional: false,
+                    method: false,
+                    over_prototype: false,
+                    abstract_property: false,
+                    private_name: true,
+                    doc: None,
+                },
+            );
+        }
+        dual.types.insert("Base".into(), base_cls.clone());
+        dual.types.insert(
+            "default".into(),
+            TypeSymbol {
+                name: "default".into(),
+                type_only: true,
+                ..base_cls
+            },
+        );
+        dual.types.insert(
+            "Sub".into(),
+            class_symbol(
+                "@test/dual",
+                "Sub",
+                Some(ClassExtends::plain(dual_mangled.clone())),
+            ),
+        );
+        dual.values.insert(
+            "make".into(),
+            ValueSymbol {
+                name: "make".into(),
+                mangled_name: mangle::package_symbol("@test/dual", "make"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::ClassRef {
+                        package: Package("@test/dual".into()),
+                        name: "Base".into(),
+                        mangled: dual_mangled.clone(),
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        let mut dual_consumer = PackageDeclaration::with_package("@test/dual-consumer");
+        dual_consumer.types.insert(
+            "Child".into(),
+            class_symbol(
+                "@test/dual-consumer",
+                "Child",
+                Some(ClassExtends::plain(dual_mangled)),
+            ),
+        );
+        let dual_dts = render_packages_d_ts(&[&dual, &dual_consumer], &[]);
+        assert!(
+            dual_dts.contains("  export function make(): Base;\n"),
+            "{dual_dts}"
+        );
+        assert!(
+            dual_dts.contains("  export class Base {\n    #private;\n"),
+            "{dual_dts}"
+        );
+        assert!(
+            dual_dts.contains("  export type { Base as default };\n"),
+            "{dual_dts}"
+        );
+        assert!(
+            !dual_dts.contains("class default_"),
+            "must not emit a second class: {dual_dts}"
+        );
+        assert!(
+            dual_dts.contains("  export class Sub extends Base {\n"),
+            "{dual_dts}"
+        );
+        assert!(
+            dual_dts.contains("  import type { Base } from \"@test/dual\";\n"),
+            "consumer must import Base, not default: {dual_dts}"
+        );
+        assert!(
+            dual_dts.contains("  export class Child extends Base {\n"),
+            "{dual_dts}"
+        );
+
+        // 5. Two disallowed `type_only` exports for one class emit a single class
+        //    declaration plus both `export type` clauses, and consumers importing
+        //    under an explicit alias vs an inferred disallowed name both render
+        //    valid TypeScript.
+        let mut two_disallowed = PackageDeclaration::with_package("@test/two");
+        let two_mangled = mangle::package_symbol("@test/two::./inner", "Hidden");
+        let mut hidden_cls = class_symbol("@test/two", "default", None);
+        hidden_cls.mangled_name = two_mangled.clone();
+        hidden_cls.type_only = true;
+        two_disallowed
+            .types
+            .insert("default".into(), hidden_cls.clone());
+        two_disallowed.types.insert(
+            "string".into(),
+            TypeSymbol {
+                name: "string".into(),
+                ..hidden_cls
+            },
+        );
+        two_disallowed.types.insert(
+            "Sub".into(),
+            class_symbol(
+                "@test/two",
+                "Sub",
+                Some(ClassExtends::plain(two_mangled.clone())),
+            ),
+        );
+        two_disallowed.values.insert(
+            "make".into(),
+            ValueSymbol {
+                name: "make".into(),
+                mangled_name: mangle::package_symbol("@test/two", "make"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::ClassRef {
+                        package: Package("@test/two".into()),
+                        name: "Hidden".into(),
+                        mangled: two_mangled.clone(),
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        let mut two_consumer = PackageDeclaration::with_package("@test/two-consumer");
+        two_consumer.values.insert(
+            "aliased".into(),
+            ValueSymbol {
+                name: "aliased".into(),
+                mangled_name: mangle::package_symbol("@test/two-consumer", "aliased"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::ClassRef {
+                        package: Package("@test/two".into()),
+                        name: "S".into(),
+                        mangled: two_mangled.clone(),
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        let mut inferred_consumer = PackageDeclaration::with_package("@test/inferred-consumer");
+        inferred_consumer.values.insert(
+            "inferred".into(),
+            ValueSymbol {
+                name: "inferred".into(),
+                mangled_name: mangle::package_symbol("@test/inferred-consumer", "inferred"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: vec![Param::new("label", Type::String)],
+                    ret: Type::ClassRef {
+                        package: Package("@test/two".into()),
+                        name: "string".into(),
+                        mangled: two_mangled,
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        let two_dts =
+            render_packages_d_ts(&[&two_disallowed, &two_consumer, &inferred_consumer], &[]);
+        assert!(
+            two_dts.contains("  export function make(): default_;\n"),
+            "{two_dts}"
+        );
+        assert!(two_dts.contains("  class default_ {\n"), "{two_dts}");
+        assert!(
+            two_dts.contains("  export type { default_ as default };\n"),
+            "{two_dts}"
+        );
+        assert!(
+            two_dts.contains("  export type { default_ as string };\n"),
+            "{two_dts}"
+        );
+        assert!(
+            !two_dts.contains("class string_"),
+            "must not emit a second class: {two_dts}"
+        );
+        assert!(
+            two_dts.contains("  export class Sub extends default_ {\n"),
+            "{two_dts}"
+        );
+        assert!(
+            two_dts.contains("  import type { default as S } from \"@test/two\";\n"),
+            "{two_dts}"
+        );
+        assert!(
+            two_dts.contains("  import type { default as default_ } from \"@test/two\";\n"),
+            "foreign disallowed reference must be aliased: {two_dts}"
+        );
+        assert!(
+            two_dts.contains("  export function inferred(label: string): default_;\n"),
+            "primitive string stays string while foreign disallowed ref rewrites: {two_dts}"
+        );
+
+        // 6. Type/clause keywords (`infer`, `keyof`, `readonly`, `unique`,
+        //    `implements`, `await`) are renamed locally so references and `extends`
+        //    remain valid TypeScript.
+        for kw in [
+            "infer",
+            "keyof",
+            "readonly",
+            "unique",
+            "implements",
+            "await",
+        ] {
+            let mut kw_pkg = PackageDeclaration::with_package("@test/kw");
+            let kw_mangled = mangle::package_symbol("@test/kw", kw);
+            let mut kw_cls = class_symbol("@test/kw", kw, None);
+            kw_cls.type_only = true;
+            kw_pkg.types.insert(kw.into(), kw_cls);
+            kw_pkg.types.insert(
+                "Child".into(),
+                class_symbol(
+                    "@test/kw",
+                    "Child",
+                    Some(ClassExtends::plain(kw_mangled.clone())),
+                ),
+            );
+            kw_pkg.values.insert(
+                "make".into(),
+                ValueSymbol {
+                    name: "make".into(),
+                    mangled_name: mangle::package_symbol("@test/kw", "make"),
+                    declaration_span: span,
+                    kind: ValueKind::Function {
+                        overloads: Vec::new(),
+                        generics: GenericParameters::default(),
+                        params: Vec::new(),
+                        ret: Type::ClassRef {
+                            package: Package("@test/kw".into()),
+                            name: kw.into(),
+                            mangled: kw_mangled,
+                            args: Vec::new(),
+                        },
+                        type_predicate: None,
+                        doc: None,
+                    },
+                },
+            );
+            let kw_dts = render_packages_d_ts(&[&kw_pkg], &[]);
+            assert!(
+                kw_dts.contains(&format!("  class {kw}_ {{\n")),
+                "keyword `{kw}` should be renamed locally: {kw_dts}"
+            );
+            assert!(
+                kw_dts.contains(&format!("  export type {{ {kw}_ as {kw} }};\n")),
+                "{kw_dts}"
+            );
+            assert!(
+                kw_dts.contains(&format!("  export function make(): {kw}_;\n")),
+                "{kw_dts}"
+            );
+            assert!(
+                kw_dts.contains(&format!("  export class Child extends {kw}_ {{\n")),
+                "{kw_dts}"
+            );
+        }
+
+        // 7. Cross-package re-exports of a disallowed `type_only` class never
+        //    create cyclic self-imports or split `#private` nominal identity.
+        let mut orig = PackageDeclaration::with_package("@test/orig");
+        let orig_mangled = mangle::package_symbol("@test/orig", "Base");
+        let mut orig_base = class_symbol("@test/orig", "default", None);
+        orig_base.mangled_name = orig_mangled.clone();
+        orig_base.type_only = true;
+        orig.types.insert("default".into(), orig_base.clone());
+        orig.types.insert(
+            "Sub".into(),
+            class_symbol(
+                "@test/orig",
+                "Sub",
+                Some(ClassExtends::plain(orig_mangled.clone())),
+            ),
+        );
+        orig.values.insert(
+            "make".into(),
+            ValueSymbol {
+                name: "make".into(),
+                mangled_name: mangle::package_symbol("@test/orig", "make"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::ClassRef {
+                        package: Package("@test/orig".into()),
+                        name: "Base".into(),
+                        mangled: orig_mangled.clone(),
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        let mut reexporter = PackageDeclaration::with_package("@test/reexporter");
+        reexporter.types.insert(
+            "Base".into(),
+            TypeSymbol {
+                name: "Base".into(),
+                ..orig_base
+            },
+        );
+        let reexport_dts = render_packages_d_ts(&[&orig, &reexporter], &[]);
+        assert!(
+            !reexport_dts.contains("import type { Base } from \"@test/reexporter\""),
+            "origin module must not import its own type back from a re-exporter: {reexport_dts}"
+        );
+        assert!(
+            reexport_dts.contains("  export function make(): default_;\n"),
+            "{reexport_dts}"
+        );
+        assert!(
+            reexport_dts.contains("  export class Sub extends default_ {\n"),
+            "{reexport_dts}"
+        );
+
+        // 8. Foreign disallowed reference + reserved-word value export (`default`)
+        //    avoids `render_ts_value`'s `default_` alias, and a local `type_only`
+        //    class named `default_` also renames around it.
+        let mut res_val_consumer = PackageDeclaration::with_package("@test/res-val");
+        res_val_consumer.values.insert(
+            "default".into(),
+            ValueSymbol {
+                name: "default".into(),
+                mangled_name: mangle::package_symbol("@test/res-val", "default"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::ClassRef {
+                        package: Package("@test/orig".into()),
+                        name: "default".into(),
+                        mangled: orig_mangled,
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        let mut colliding_local = class_symbol("@test/res-val", "default_", None);
+        colliding_local.type_only = true;
+        res_val_consumer
+            .types
+            .insert("default_".into(), colliding_local);
+        let res_val_dts = render_packages_d_ts(&[&res_val_consumer], &[&orig]);
+        assert!(
+            res_val_dts.contains("  import type { default as default_1 } from \"@test/orig\";\n"),
+            "must avoid `default_` synthesized by `render_ts_value`: {res_val_dts}"
+        );
+        assert!(
+            res_val_dts
+                .contains("  function default_(): default_1;\n  export { default_ as default };\n"),
+            "{res_val_dts}"
+        );
+        assert!(
+            res_val_dts.contains("  class default__ {\n"),
+            "local type-only class named `default_` must avoid `render_ts_value`'s `default_`: {res_val_dts}"
+        );
+        assert!(
+            res_val_dts.contains("  export type { default__ as default_ };\n"),
+            "{res_val_dts}"
+        );
+
+        // 9. Pass ordering: a foreign disallowed reference whose exported name is
+        //    `Foo` must not steal `Foo` from a later ordinary reference to a
+        //    different module's `Foo`.
+        let mut mod_a = PackageDeclaration::with_package("@test/mod-a");
+        let mod_a_foo = mangle::package_symbol("@test/mod-a", "Foo");
+        mod_a
+            .types
+            .insert("Foo".into(), class_symbol("@test/mod-a", "Foo", None));
+        let mut mod_b = PackageDeclaration::with_package("@test/mod-b");
+        let mod_b_foo = mangle::package_symbol("@test/mod-b", "Foo");
+        mod_b
+            .types
+            .insert("Foo".into(), class_symbol("@test/mod-b", "Foo", None));
+        let mut order_consumer = PackageDeclaration::with_package("@test/order");
+        order_consumer.values.insert(
+            "a_disallowed".into(),
+            ValueSymbol {
+                name: "a_disallowed".into(),
+                mangled_name: mangle::package_symbol("@test/order", "a_disallowed"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::ClassRef {
+                        package: Package("@test/mod-b".into()),
+                        name: "default".into(),
+                        mangled: mod_b_foo,
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        order_consumer.values.insert(
+            "z_ordinary".into(),
+            ValueSymbol {
+                name: "z_ordinary".into(),
+                mangled_name: mangle::package_symbol("@test/order", "z_ordinary"),
+                declaration_span: span,
+                kind: ValueKind::Function {
+                    overloads: Vec::new(),
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: Type::ClassRef {
+                        package: Package("@test/mod-a".into()),
+                        name: "Foo".into(),
+                        mangled: mod_a_foo,
+                        args: Vec::new(),
+                    },
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        );
+        let order_dts = render_packages_d_ts(&[&order_consumer], &[&mod_a, &mod_b]);
+        assert!(
+            order_dts.contains("  import type { Foo } from \"@test/mod-a\";\n"),
+            "{order_dts}"
+        );
+        assert!(
+            order_dts.contains("  import type { Foo as Foo1 } from \"@test/mod-b\";\n"),
+            "{order_dts}"
+        );
+        assert!(
+            order_dts.contains("  export function a_disallowed(): Foo1;\n"),
+            "{order_dts}"
+        );
+        assert!(
+            order_dts.contains("  export function z_ordinary(): Foo;\n"),
+            "{order_dts}"
+        );
+
+        // Type-only class with static accessors referencing a foreign type, a foreign
+        // disallowed name, and a same-module renamed type-only type, plus private/#private accessors.
+        let mut ext = PackageDeclaration::with_package("@test/ext-sa");
+        let ext_item_mangled = mangle::package_symbol("@test/ext-sa", "Item");
+        let ext_default_mangled = mangle::package_symbol("@test/ext-sa", "default");
+        let ext_secret_mangled = mangle::package_symbol("@test/ext-sa", "Hidden");
+        for (name, mangled) in [
+            ("Item", &ext_item_mangled),
+            ("default", &ext_default_mangled),
+            ("Hidden", &ext_secret_mangled),
+        ] {
+            ext.types.insert(
+                name.into(),
+                TypeSymbol {
+                    name: name.into(),
+                    mangled_name: mangled.clone(),
+                    declaration_span: span,
+                    kind: TypeKind::Interface {
+                        extends: Vec::new(),
+                        generics: GenericParameters::default(),
+                        methods: BTreeMap::new(),
+                        call: None,
+                        construct: None,
+                        properties: BTreeMap::new(),
+                        index: None,
+                        more_indexes: Vec::new(),
+                        dispatch: crate::Dispatch::VTable,
+                        doc: None,
+                    },
+                    type_only: false,
+                },
+            );
+        }
+        let mut sa_pkg = PackageDeclaration::with_package("@test/typeonly-sa");
+        let local_default_mangled = mangle::package_symbol("@test/typeonly-sa", "LocalDefault");
+        sa_pkg.types.insert(
+            "default".into(),
+            TypeSymbol {
+                name: "default".into(),
+                mangled_name: local_default_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::NumberEnum {
+                    variants: vec![("One".into(), 1.0)],
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        let box_mangled = mangle::package_symbol("@test/typeonly-sa", "Box");
+        sa_pkg.types.insert(
+            "Box".into(),
+            TypeSymbol {
+                name: "Box".into(),
+                mangled_name: box_mangled.clone(),
+                declaration_span: span,
+                kind: TypeKind::Class {
+                    generics: GenericParameters::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::new(),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: vec![
+                        crate::StaticAccessorSig {
+                            accessor: crate::AccessorSig::Getter {
+                                name: "item".into(),
+                                ret_ty: Type::InterfaceRef {
+                                    package: Package("@test/ext-sa".into()),
+                                    name: "Item".into(),
+                                    mangled: ext_item_mangled,
+                                    args: Vec::new(),
+                                },
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(
+                                &mangle::static_member(&box_mangled, "item"),
+                                "<get>",
+                            ),
+                            visibility: Visibility::Public,
+                            doc: None,
+                        },
+                        crate::StaticAccessorSig {
+                            accessor: crate::AccessorSig::Setter {
+                                name: "extDefault".into(),
+                                param: Param::new(
+                                    "v",
+                                    Type::InterfaceRef {
+                                        package: Package("@test/ext-sa".into()),
+                                        name: "default".into(),
+                                        mangled: ext_default_mangled,
+                                        args: Vec::new(),
+                                    },
+                                ),
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(
+                                &mangle::static_member(&box_mangled, "extDefault"),
+                                "<set>",
+                            ),
+                            visibility: Visibility::Protected,
+                            doc: None,
+                        },
+                        crate::StaticAccessorSig {
+                            accessor: crate::AccessorSig::Getter {
+                                name: "localDefault".into(),
+                                ret_ty: Type::NumberEnum {
+                                    package: Package("@test/typeonly-sa".into()),
+                                    name: "default".into(),
+                                    mangled: local_default_mangled,
+                                    member: None,
+                                },
+                                private_name: false,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(
+                                &mangle::static_member(&box_mangled, "localDefault"),
+                                "<get>",
+                            ),
+                            visibility: Visibility::Public,
+                            doc: None,
+                        },
+                        crate::StaticAccessorSig {
+                            accessor: crate::AccessorSig::Getter {
+                                name: "#brand".into(),
+                                ret_ty: Type::InterfaceRef {
+                                    package: Package("@test/ext-sa".into()),
+                                    name: "Hidden".into(),
+                                    mangled: ext_secret_mangled,
+                                    args: Vec::new(),
+                                },
+                                private_name: true,
+                                abstract_member: false,
+                            },
+                            function: mangle::extend(
+                                &mangle::static_member(&box_mangled, "#brand"),
+                                "<get>",
+                            ),
+                            visibility: Visibility::Private,
+                            doc: None,
+                        },
+                    ],
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: true,
+            },
+        );
+        let sa_dts = render_packages_d_ts(&[&sa_pkg], &[&ext]);
+        assert!(
+            sa_dts.contains("  import type { Item } from \"@test/ext-sa\";\n"),
+            "{sa_dts}"
+        );
+        assert!(
+            sa_dts.contains("  import type { default as default_ } from \"@test/ext-sa\";\n"),
+            "{sa_dts}"
+        );
+        assert!(
+            !sa_dts.contains("Hidden"),
+            "private static accessor leaked Hidden: {sa_dts}"
+        );
+        assert!(sa_dts.contains("  class Box {\n"), "{sa_dts}");
+        assert!(sa_dts.contains("    #private;\n"), "{sa_dts}");
+        assert!(
+            sa_dts.contains("    static get item(): Item;\n"),
+            "{sa_dts}"
+        );
+        assert!(
+            sa_dts.contains("    protected static set extDefault(v: default_);\n"),
+            "{sa_dts}"
+        );
+        assert!(
+            sa_dts.contains("    static get localDefault(): default_1;\n"),
+            "{sa_dts}"
+        );
+        assert!(sa_dts.contains("  }\n  export type { Box };\n"), "{sa_dts}");
+        assert!(
+            sa_dts.contains("  export type { default_1 as default };\n"),
+            "{sa_dts}"
+        );
+    }
+
+    #[test]
+    fn lib_submilli_d_ts_has_no_class_const_name_collisions() {
+        let lib = render_lib_submilli_d_ts();
+        // Top-level constructor-paired classes render as interfaces alongside
+        // their `const` bindings, while standalone classes remain classes.
+        for name in ["RegExp", "TextEncoder", "TextDecoder"] {
+            assert!(
+                lib.contains(&format!("declare interface {name} {{\n")),
+                "expected `{name}` to render as an interface:\n{lib}"
+            );
+            assert!(
+                lib.contains(&format!("declare const {name}: {name}Constructor;")),
+                "expected `declare const {name}: {name}Constructor;`:\n{lib}"
+            );
+            assert!(
+                !lib.contains(&format!("declare class {name}")),
+                "unexpected `declare class {name}` colliding with `const {name}`:\n{lib}"
+            );
+        }
+        for name in ["Error", "Map<K = unknown, V = unknown>", "Set<T = unknown>"] {
+            assert!(
+                lib.contains(&format!("declare class {name} {{\n")),
+                "expected `{name}` to remain a class:\n{lib}"
+            );
+        }
+        // Temporal namespace classes paired with `const X: Temporal.XConstructor`
+        // likewise render as interfaces.
+        for name in [
+            "Duration",
+            "Instant",
+            "PlainDate",
+            "PlainDateTime",
+            "PlainMonthDay",
+            "PlainTime",
+            "PlainYearMonth",
+            "ZonedDateTime",
+        ] {
+            assert!(
+                lib.contains(&format!("  interface {name} {{\n")),
+                "expected `Temporal.{name}` to render as an interface"
+            );
+            assert!(
+                lib.contains(&format!("  const {name}: Temporal.{name}Constructor;")),
+                "expected `Temporal.{name}` const binding"
+            );
+            assert!(
+                !lib.contains(&format!("  class {name} {{")),
+                "unexpected `class {name}` colliding with `const {name}` in Temporal"
+            );
+        }
+
+        // General invariant: no scope in lib.submilli.d.ts or stdlib.d.ts
+        // declares both a `class X` and a `const`/`let X`.
+        assert_no_class_value_collisions(&lib);
+        assert_no_class_value_collisions(&render_stdlib_d_ts());
+    }
+
+    fn assert_no_class_value_collisions(rendered: &str) {
+        let mut scope_depth = 0usize;
+        let mut classes_by_scope: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        let mut values_by_scope: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        for line in rendered.lines() {
+            let trimmed = line.trim();
+            let rest = trimmed.strip_prefix("declare ").unwrap_or(trimmed);
+            let rest = rest.strip_prefix("export ").unwrap_or(rest);
+            if let Some(after) = rest.strip_prefix("class ")
+                && let Some(ident) = after
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                && !ident.is_empty()
+            {
+                classes_by_scope
+                    .entry(scope_depth)
+                    .or_default()
+                    .insert(ident.to_string());
+            } else if let Some(after) = rest
+                .strip_prefix("const ")
+                .or_else(|| rest.strip_prefix("let "))
+                && let Some(ident) = after
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                && !ident.is_empty()
+            {
+                values_by_scope
+                    .entry(scope_depth)
+                    .or_default()
+                    .insert(ident.to_string());
+            }
+            if trimmed.ends_with('{') {
+                scope_depth += 1;
+            } else if trimmed == "}" {
+                classes_by_scope.remove(&scope_depth);
+                values_by_scope.remove(&scope_depth);
+                scope_depth = scope_depth.saturating_sub(1);
+            }
+            if let (Some(classes), Some(values)) = (
+                classes_by_scope.get(&scope_depth),
+                values_by_scope.get(&scope_depth),
+            ) {
+                let collisions: Vec<_> = classes.intersection(values).collect();
+                assert!(
+                    collisions.is_empty(),
+                    "class/value name collisions at depth {scope_depth}: {collisions:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn paired_class_renders_public_instance_members_as_interface() {
+        let field = |ty: Type, visibility: crate::Visibility| crate::FieldSig {
+            ty,
+            visibility,
+            readonly: false,
+            optional: false,
+            method: false,
+            over_prototype: false,
+            abstract_property: false,
+            doc: None,
+            private_name: false,
+        };
+        let void_method = || {
+            crate::MethodSig::from_function_type(
+                &Type::Function {
+                    generics: Default::default(),
+                    params: Vec::new(),
+                    ret: Box::new(Type::Void),
+                    predicate: None,
+                    has_rest: false,
+                    optional: 0,
+                },
+                false,
+            )
+            .expect("function type builds MethodSig")
+        };
+
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "pubField".into(),
+            field(Type::Number, crate::Visibility::Public),
+        );
+        fields.insert(
+            "protField".into(),
+            field(Type::String, crate::Visibility::Protected),
+        );
+        fields.insert(
+            "privField".into(),
+            field(Type::Boolean, crate::Visibility::Private),
+        );
+        fields.insert(
+            "pubAcc".into(),
+            field(Type::String, crate::Visibility::Public),
+        );
+        fields.insert(
+            "protAcc".into(),
+            field(Type::Number, crate::Visibility::Protected),
+        );
+
+        let mut methods = BTreeMap::new();
+        methods.insert("pubMethod".into(), void_method());
+        methods.insert("protMethod".into(), void_method());
+        let mut method_visibility = BTreeMap::new();
+        method_visibility.insert("protMethod".into(), crate::Visibility::Protected);
+
+        let accessors = vec![
+            crate::AccessorSig::Getter {
+                name: "pubAcc".into(),
+                ret_ty: Type::String,
+                private_name: false,
+                abstract_member: false,
+            },
+            crate::AccessorSig::Getter {
+                name: "protAcc".into(),
+                ret_ty: Type::Number,
+                private_name: false,
+                abstract_member: false,
+            },
+        ];
+
+        let sym = TypeSymbol {
+            name: "Sample".into(),
+            mangled_name: crate::mangle::prelude("Sample"),
+            declaration_span: crate::Span::at(crate::FileId(0)),
+            type_only: false,
+            kind: TypeKind::Class {
+                generics: Default::default(),
+                extends: None,
+                implements: Vec::new(),
+                fields,
+                narrowing_checks: BTreeMap::new(),
+                methods,
+                method_visibility,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
+                accessors,
+                constructor: Vec::new(),
+                constructor_visibility: crate::Visibility::Public,
+                doc: None,
+            },
+        };
+
+        let mut out = String::new();
+        render_class_as_interface(&mut out, "Sample", &sym, "", "declare ", Some("Base"));
+        assert!(
+            out.contains("declare interface Sample extends Base {"),
+            "{out}"
+        );
+        assert!(out.contains("  pubField: number;"), "{out}");
+        assert!(out.contains("  readonly pubAcc: string;"), "{out}");
+        assert!(out.contains("  pubMethod(): void;"), "{out}");
+        assert!(!out.contains("protField"), "{out}");
+        assert!(!out.contains("privField"), "{out}");
+        assert!(!out.contains("protAcc"), "{out}");
+        assert!(!out.contains("protMethod"), "{out}");
+        assert!(!out.contains("constructor("), "{out}");
+    }
+
+    #[test]
+    fn lib_submilli_d_ts_renders_readonly_types_without_invalid_modifiers() {
+        let lib = render_lib_submilli_d_ts();
+        assert!(
+            lib.contains("difference<U>(other: ReadonlySet<U>): Set<T>;"),
+            "expected ReadonlySet<U> in Set methods"
+        );
+        assert!(
+            !lib.contains("readonly Set<"),
+            "unexpected `readonly Set<` modifier in lib.submilli.d.ts"
+        );
+        assert!(
+            !lib.contains("readonly Map<"),
+            "unexpected `readonly Map<` modifier in lib.submilli.d.ts"
+        );
+
+        let ro_set = Type::Readonly(Box::new(Type::prelude_class("Set", vec![Type::String])));
+        let ro_map = Type::Readonly(Box::new(Type::prelude_class(
+            "Map",
+            vec![Type::String, Type::Number],
+        )));
+        let ro_prelude_arr = Type::Readonly(Box::new(Type::prelude_interface(
+            "Array",
+            vec![Type::String],
+        )));
+        let ro_user_set = Type::Readonly(Box::new(Type::ClassRef {
+            package: crate::Package("main".into()),
+            name: "Set".into(),
+            mangled: crate::mangle::package_symbol("main", "Set"),
+            args: Vec::new(),
+        }));
+        let ro_arr = Type::Readonly(Box::new(Type::Array(Box::new(Type::String))));
+        let ro_obj = Type::Readonly(Box::new(Type::Object {
+            fields: BTreeMap::from([("x".into(), crate::ObjectField::required(Type::Number))]),
+            index: None,
+            more_indexes: Vec::new(),
+        }));
+        let ro_tuple = Type::Readonly(Box::new(Type::Tuple(crate::TupleType {
+            elements: vec![Type::Number, Type::String],
+            optional: 0,
+            variadic: None,
+        })));
+        let ro_iface = Type::Readonly(Box::new(Type::InterfaceRef {
+            package: crate::Package("main".into()),
+            name: "Item".into(),
+            mangled: crate::mangle::package_symbol("main", "Item"),
+            args: Vec::new(),
+        }));
+        let ro_alias = Type::Readonly(Box::new(Type::Alias {
+            package: crate::Package("main".into()),
+            name: "Pair".into(),
+            mangled: crate::mangle::package_symbol("main", "Pair"),
+            args: Vec::new(),
+            ty: Box::new(Type::Number),
+        }));
+        let ro_union = Type::Readonly(Box::new(Type::Union(vec![Type::Number, Type::String])));
+        assert_eq!(ts_type(&ro_set), "ReadonlySet<string>");
+        assert_eq!(ts_type(&ro_map), "ReadonlyMap<string, number>");
+        assert_eq!(ts_type(&ro_prelude_arr), "ReadonlyArray<string>");
+        assert_eq!(ts_type(&ro_user_set), "Readonly<Set>");
+        assert_eq!(ts_type(&ro_arr), "readonly string[]");
+        assert_eq!(ts_type(&ro_obj), "Readonly<{ x: number }>");
+        assert_eq!(ts_type(&ro_tuple), "readonly [number, string]");
+        assert_eq!(ts_type(&ro_iface), "Readonly<Item>");
+        assert_eq!(ts_type(&ro_alias), "Readonly<Pair>");
+        assert_eq!(ts_type(&ro_union), "Readonly<number | string>");
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_set))),
+            "ReadonlySet<string>[]"
+        );
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_arr))),
+            "(readonly string[])[]"
+        );
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_tuple))),
+            "(readonly [number, string])[]"
+        );
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_obj))),
+            "Readonly<{ x: number }>[]"
+        );
+        assert_eq!(
+            ts_type(&Type::Array(Box::new(ro_iface))),
+            "Readonly<Item>[]"
+        );
     }
 }

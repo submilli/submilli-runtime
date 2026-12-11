@@ -301,6 +301,7 @@ impl<'a> Inferer<'a> {
                             predicate: None,
                             doc: m_doc.clone(),
                             private_name: false,
+                            abstract_member: false,
                         },
                     );
                     static_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -366,6 +367,7 @@ impl<'a> Inferer<'a> {
                             predicate: None,
                             doc: m_doc.clone(),
                             private_name: false,
+                            abstract_member: false,
                         },
                     );
                     method_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -489,6 +491,7 @@ impl<'a> Inferer<'a> {
                                 name: a_name.name.clone(),
                                 ret_ty,
                                 private_name: false,
+                                abstract_member: false,
                             });
                         }
                         AccessorKind::Set => {
@@ -525,6 +528,7 @@ impl<'a> Inferer<'a> {
                                     rest: false,
                                 },
                                 private_name: false,
+                                abstract_member: false,
                             });
                         }
                     }
@@ -551,10 +555,12 @@ impl<'a> Inferer<'a> {
                 statics,
                 static_visibility,
                 static_fields,
+                static_accessors: Vec::new(),
                 extends: extends_clause,
                 implements: implements_mangled,
                 doc,
             },
+            type_only: false,
         };
         self.types
             .insert(name.name.clone(), self.package_name.to_string(), symbol);
@@ -1854,11 +1860,17 @@ impl<'a> Inferer<'a> {
         );
         let (index, more_indexes) =
             crate::split_index_signatures(self.resolver().index_signatures(interface_ty));
+        let all_methods = members
+            .iter()
+            .filter(|(_, field)| field.method)
+            .map(|(name, _)| name.clone())
+            .chain(methods.keys().cloned())
+            .collect();
         Some(crate::InterfaceNarrowingTest {
             more_indexes,
             index,
             members,
-            methods: methods.keys().cloned().collect(),
+            methods: all_methods,
             call,
             shape_allowed: *dispatch == crate::Dispatch::VTable
                 || non_shape_carriers.contains(&crate::InterfaceCarrier::ObjectShape)
@@ -1934,7 +1946,91 @@ impl<'a> Inferer<'a> {
             &candidates,
             members,
         ));
+        if !carriers.contains(&crate::InterfaceCarrier::ArrayAny) {
+            for (carrier_name, carrier) in [
+                (
+                    "RegExpMatchArray",
+                    crate::InterfaceCarrier::RegExpMatchArray,
+                ),
+                ("RegExpExecArray", crate::InterfaceCarrier::RegExpMatch),
+            ] {
+                if self.interface_carrier_member_names_fit(carrier_name, target, members)
+                    && super::assignable(
+                        &Type::prelude_interface(carrier_name, Vec::new()),
+                        target,
+                        self.resolver(),
+                    )
+                {
+                    carriers.insert(carrier);
+                    break;
+                }
+            }
+        }
         carriers
+    }
+
+    /// Cheap member-name pre-filter for non-generic prelude interface carriers
+    /// (such as `RegExpMatchArray` and `RegExpExecArray`) before invoking full
+    /// structural assignability. Avoids instantiating inherited generic bases
+    /// like `Array<string>` for unrelated interfaces in diamond graphs.
+    /// Returns `true` conservatively when a declaration or non-`InterfaceRef`
+    /// base cannot be inspected.
+    fn interface_carrier_member_names_fit(
+        &self,
+        carrier_name: &str,
+        target: &Type,
+        target_members: &std::collections::BTreeMap<String, crate::ObjectField>,
+    ) -> bool {
+        if target_members.is_empty() {
+            return true;
+        }
+        let resolver = self.resolver();
+        let root_mangled = crate::mangle::prelude(carrier_name);
+        let mut carrier_members = std::collections::BTreeSet::new();
+        let mut has_signature = false;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![(&root_mangled, carrier_name)];
+        while let Some((mangled, name)) = stack.pop() {
+            if !seen.insert(mangled) {
+                continue;
+            }
+            let Some(symbol) = resolver.lookup(mangled, name) else {
+                return true;
+            };
+            let TypeKind::Interface {
+                extends,
+                properties,
+                methods,
+                call,
+                construct,
+                ..
+            } = &symbol.kind
+            else {
+                return true;
+            };
+            has_signature |= call.is_some() || construct.is_some();
+            carrier_members.extend(properties.keys().map(String::as_str));
+            carrier_members.extend(methods.keys().map(String::as_str));
+            for base in extends {
+                if let Type::InterfaceRef {
+                    mangled: base_mangled,
+                    name: base_name,
+                    ..
+                } = base.peel()
+                {
+                    stack.push((base_mangled, base_name.as_str()));
+                } else {
+                    return true;
+                }
+            }
+        }
+        let apply_weak_check = !has_signature && !resolver.has_index_signature(target);
+        member_names_fit(
+            target_members,
+            !carrier_members.is_empty(),
+            apply_weak_check,
+            |member| carrier_members.contains(member),
+        )
     }
 
     /// How the instantiations of a collection carrier relate to `target`, where
@@ -1978,14 +2074,9 @@ impl<'a> Inferer<'a> {
         let Some(form) = form else {
             return CarrierFit::TryEach;
         };
-        if target_members
-            .iter()
-            .any(|(member, field)| !field.optional && !form.contains_key(member))
-        {
-            return CarrierFit::None;
-        }
-        let weak = !target_members.is_empty() && target_members.values().all(|f| f.optional);
-        if weak && !form.is_empty() && !target_members.keys().any(|k| form.contains_key(k)) {
+        if !member_names_fit(target_members, !form.is_empty(), true, |member| {
+            form.contains_key(member)
+        }) {
             return CarrierFit::None;
         }
         // An index signature of `unknown` admits every member of every
@@ -2198,9 +2289,6 @@ impl<'a> Inferer<'a> {
                 }
                 "RegExpExecArray" => {
                     carriers.insert(crate::InterfaceCarrier::RegExpMatch);
-                }
-                "TextEncoder" | "TextDecoder" => {
-                    carriers.insert(crate::InterfaceCarrier::ObjectShape);
                 }
                 _ => {}
             }
@@ -4400,6 +4488,7 @@ impl<'a> Inferer<'a> {
                     .unwrap_or(Visibility::Public),
                 doc: doc.clone(),
                 private_name: false,
+                abstract_member: false,
             });
         }
         Ok(out)
@@ -4580,6 +4669,7 @@ impl<'a> Inferer<'a> {
                         visibility,
                         body: body_id,
                         private_name: false,
+                        abstract_member: false,
                     });
                 }
                 AccessorKind::Set => {
@@ -4618,6 +4708,7 @@ impl<'a> Inferer<'a> {
                         visibility,
                         body: body_id,
                         private_name: false,
+                        abstract_member: false,
                     });
                 }
             }
@@ -4701,6 +4792,29 @@ impl CarrierFit {
             }
         }
     }
+}
+
+fn member_names_fit(
+    target_members: &std::collections::BTreeMap<String, crate::ObjectField>,
+    carrier_non_empty: bool,
+    apply_weak_check: bool,
+    mut has_member: impl FnMut(&str) -> bool,
+) -> bool {
+    if target_members
+        .iter()
+        .any(|(member, field)| !field.optional && !has_member(member))
+    {
+        return false;
+    }
+    if apply_weak_check
+        && carrier_non_empty
+        && !target_members.is_empty()
+        && target_members.values().all(|field| field.optional)
+        && !target_members.keys().any(|member| has_member(member))
+    {
+        return false;
+    }
+    true
 }
 
 fn runtime_carrier_candidates(
@@ -5057,15 +5171,18 @@ fn substitute_accessor_sig(
             name,
             ret_ty,
             private_name,
+            abstract_member,
         } => AccessorSig::Getter {
             name: name.clone(),
             ret_ty: substitute_typevars(ret_ty, bindings, limits)?,
             private_name: *private_name,
+            abstract_member: *abstract_member,
         },
         AccessorSig::Setter {
             name,
             param,
             private_name,
+            abstract_member,
         } => AccessorSig::Setter {
             name: name.clone(),
             param: Param {
@@ -5073,6 +5190,7 @@ fn substitute_accessor_sig(
                 ..param.clone()
             },
             private_name: *private_name,
+            abstract_member: *abstract_member,
         },
     })
 }

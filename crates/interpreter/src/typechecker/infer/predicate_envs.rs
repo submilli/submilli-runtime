@@ -574,6 +574,9 @@ impl<'a> Inferer<'a> {
                 return Ok(());
             }
         }
+        if !predicate.subject.is_parameter() {
+            return Ok(());
+        }
         let Some(&arg) = args.get(predicate.parameter_index as usize) else {
             return Ok(());
         };
@@ -680,7 +683,9 @@ impl<'a> Inferer<'a> {
         else {
             return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
         };
-        if let Some(&arg) = args.get(predicate.parameter_index as usize) {
+        if predicate.subject.is_parameter()
+            && let Some(&arg) = args.get(predicate.parameter_index as usize)
+        {
             self.forget_later_writes(&mut true_env, arg, call)?;
             self.forget_later_writes(&mut false_env, arg, call)?;
         }
@@ -713,8 +718,12 @@ impl<'a> Inferer<'a> {
         else {
             return Ok(empty());
         };
-        // An assertion is not a guard: tsc picks the plain overload for it.
-        if !predicate.kind.is_guard() || predicate.parameter_index != 0 {
+        // An assertion or `this` predicate is not a parameter guard: tsc picks
+        // the plain overload for it.
+        if !predicate.kind.is_guard()
+            || !predicate.subject.is_parameter()
+            || predicate.parameter_index != 0
+        {
             return Ok(empty());
         }
         let asserted = Type::Array(Box::new(predicate.asserted_type));

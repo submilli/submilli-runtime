@@ -35,39 +35,31 @@ const a4: 0 | undefined | null = null as unknown as (0 | undefined | null);
 const a5: true | undefined | null = null as unknown as (true | undefined | null);
 >a5 : true | null | undefined
 >   : ^^^^^^^^^^^^^^^^^^^^^^^
->true : true
->     : ^^^^
 >null as unknown as (true | undefined | null) : true | null | undefined
 >                                             : ^^^^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
->true : true
->     : ^^^^
 
 const a6: false | undefined | null = null as unknown as (false | undefined | null);
 >a6 : false | null | undefined
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^
->false : false
->      : ^^^^^
 >null as unknown as (false | undefined | null) : false | null | undefined
 >                                              : ^^^^^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
->false : false
->      : ^^^^^
 
 
 
 const aa1 = a1 ?? a2 ?? a3 ?? a4 ?? a5 ?? a6 ?? 'whatever'
->aa1 : boolean | "" | 0 | "literal" | 1 | "whatever"
+>aa1 : "" | "literal" | "whatever" | 0 | 1 | boolean
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a1 ?? a2 ?? a3 ?? a4 ?? a5 ?? a6 ?? 'whatever' : boolean | "" | 0 | "literal" | 1 | "whatever"
+>a1 ?? a2 ?? a3 ?? a4 ?? a5 ?? a6 ?? 'whatever' : "" | "literal" | "whatever" | 0 | 1 | boolean
 >                                               : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a1 ?? a2 ?? a3 ?? a4 ?? a5 ?? a6 : boolean | "" | 0 | "literal" | 1 | null | undefined
+>a1 ?? a2 ?? a3 ?? a4 ?? a5 ?? a6 : "" | "literal" | 0 | 1 | boolean | null | undefined
 >                                 : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a1 ?? a2 ?? a3 ?? a4 ?? a5 : true | "" | 0 | "literal" | 1 | null | undefined
+>a1 ?? a2 ?? a3 ?? a4 ?? a5 : "" | "literal" | 0 | 1 | true | null | undefined
 >                           : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a1 ?? a2 ?? a3 ?? a4 : "" | 0 | "literal" | 1 | null | undefined
+>a1 ?? a2 ?? a3 ?? a4 : "" | "literal" | 0 | 1 | null | undefined
 >                     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a1 ?? a2 ?? a3 : "" | "literal" | 1 | null | undefined
 >               : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

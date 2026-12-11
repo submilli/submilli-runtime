@@ -1816,6 +1816,10 @@ impl Inferer<'_> {
             *constraint = substitute_typevars(constraint, opaque, &self.type_limits)
                 .map_err(type_limit_unlocated)?;
         }
+        for default in expected_generics.defaults.values_mut() {
+            *default = substitute_typevars(default, opaque, &self.type_limits)
+                .map_err(type_limit_unlocated)?;
+        }
         target_bindings.extend(self.push_body_generics(expected_generics)?);
         self.pop_body_generics();
         // A target generic method promises every instantiation. A source generic
@@ -2263,29 +2267,35 @@ fn interface_method_contract(
     method: &crate::MethodSig,
     limits: &TypeLimits,
 ) -> Result<InterfaceMemberContract, TypeTooLarge> {
-    let bindings = method
+    let names: Vec<String> = (0..method.generics.len())
+        .map(|i| format!("$method{i}"))
+        .collect();
+    let bindings: BTreeMap<String, Type> = method
         .generics
         .iter()
-        .enumerate()
-        .map(|(i, name)| (name.clone(), Type::TypeVar(format!("$method{i}"))))
+        .zip(&names)
+        .map(|(name, renamed)| (name.clone(), Type::TypeVar(renamed.clone())))
         .collect();
+    let mut constraints = BTreeMap::new();
+    let mut defaults = BTreeMap::new();
+    for (name, renamed) in method.generics.iter().zip(&names) {
+        if let Some(bound) = method.generics.constraints.get(name) {
+            constraints.insert(
+                renamed.clone(),
+                substitute_typevars(bound, &bindings, limits)?,
+            );
+        }
+        if let Some(default) = method.generics.defaults.get(name) {
+            defaults.insert(
+                renamed.clone(),
+                substitute_typevars(default, &bindings, limits)?,
+            );
+        }
+    }
     let generics = crate::GenericParameters {
-        names: (0..method.generics.len())
-            .map(|i| format!("$method{i}"))
-            .collect(),
-        constraints: Box::new(
-            method
-                .generics
-                .iter()
-                .enumerate()
-                .filter_map(|(i, name)| {
-                    method.generics.constraints.get(name).map(|bound| {
-                        substitute_typevars(bound, &bindings, limits)
-                            .map(|bound| (format!("$method{i}"), bound))
-                    })
-                })
-                .collect::<Result<_, _>>()?,
-        ),
+        names,
+        constraints: Box::new(constraints),
+        defaults: Box::new(defaults),
     };
     let ty = Type::Function {
         generics: Default::default(),

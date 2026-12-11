@@ -1807,6 +1807,7 @@ mod missing_import_tests {
                     ty: Type::String,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         package

@@ -4,11 +4,6 @@ description: "Configuration, commands, lifecycle states, and limits for durable 
 slug: reference/run-recovery
 sidebar:
   order: 15
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "c94b218ee6786af2cad82faf058627e791d7a0ba25273788478166983c735171"
-  confirmedAt: "2026-10-21T15:20:00Z"
 ---
 
 ## Configuration

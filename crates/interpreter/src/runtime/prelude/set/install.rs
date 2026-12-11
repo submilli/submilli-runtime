@@ -8,7 +8,7 @@ use wasmtime::{FuncType, Linker, RefType, Store, Val, ValType};
 
 use crate::runtime::StoreData;
 use crate::runtime::host::{register_host_fn, register_host_fn_async};
-use crate::runtime::host_class::{self, HostClass, HostClassSpec, SlotDecl};
+use crate::runtime::host_class::{self, ACCEPTS_UNDEFINED, HostClass, HostClassSpec, SlotDecl};
 use crate::runtime::intrinsic_types::{IntrinsicTypes, build_intrinsic_types};
 use crate::runtime::prelude::{MODULE_NAME, closure};
 use crate::{MangledName, Type};
@@ -20,14 +20,18 @@ const SET_DATA: &str = "[[SetData]]";
 
 /// The vtable slots, in vtable order.
 const SLOTS: [SlotDecl; 17] = [
-    SlotDecl::new("add", 1),
+    SlotDecl::new("add", 1).with_parameters(ACCEPTS_UNDEFINED),
     SlotDecl::new("clear", 0),
-    SlotDecl::new("delete", 1).returns_boolean(),
+    SlotDecl::new("delete", 1)
+        .with_parameters(ACCEPTS_UNDEFINED)
+        .returns_boolean(),
     SlotDecl::new("difference", 1).generic(),
     SlotDecl::new("entries", 0),
     SlotDecl::new("forEach", 1),
     SlotDecl::new("get size", 0),
-    SlotDecl::new("has", 1).returns_boolean(),
+    SlotDecl::new("has", 1)
+        .with_parameters(ACCEPTS_UNDEFINED)
+        .returns_boolean(),
     SlotDecl::new("intersection", 1).generic(),
     SlotDecl::new("isDisjointFrom", 1)
         .generic()
@@ -321,6 +325,7 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         predicate: None,
         doc: crate::runtime::prelude::declaration::doc(doc),
         private_name: false,
+        abstract_member: false,
     }
 }
 
@@ -367,6 +372,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ty: Type::Readonly(Box::new(set(t()))),
                 doc: doc("/** A `Set` that can only be read: `has`, `size`, `forEach`, iteration and the set algebra, but not `add`, `delete` or `clear`. Every `Set<T>` is a `ReadonlySet<T>`. */"),
             },
+            type_only: false,
         },
     );
     let methods = BTreeMap::from([
@@ -518,7 +524,11 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("Set"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
-                generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
+                generics: crate::GenericParameters {
+                    names: vec!["T".to_string()],
+                    constraints: Box::new(BTreeMap::new()),
+                    defaults: Box::new(BTreeMap::from([("T".to_string(), Type::Unknown)])),
+                },
                 fields: BTreeMap::from([
                     (
                         SET_DATA.to_string(),
@@ -556,18 +566,21 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     name: "size".to_string(),
                     ret_ty: Type::Number,
                     private_name: false,
+                    abstract_member: false,
                 }],
                 constructor: vec![values_param],
                 constructor_visibility: Visibility::Public,
                 statics: BTreeMap::new(),
                 static_visibility: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
+                static_accessors: Vec::new(),
                 extends: None,
                 implements: Vec::new(),
                 doc: doc(
                     "/** A hash-backed unique-value collection. Elements are compared by structural equality through each element's `equals` method; lookup buckets via `hash`. Iteration follows insertion order. Construct one with `new Set<T>()`, optionally from values: `new Set([1, 2, 2])` dedups to size 2. */",
                 ),
             },
+            type_only: false,
         },
     );
 }

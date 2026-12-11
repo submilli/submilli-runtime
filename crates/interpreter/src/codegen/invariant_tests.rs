@@ -36,6 +36,7 @@ pub(super) fn with_context_and_strings<T>(
         validator_bodies: &validator_bodies,
         type_info: &type_info,
         package_string_global_idx: None,
+        arities: None,
         failure: std::cell::Cell::new(None),
         validator_steps_left: std::cell::Cell::new(
             crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS,
@@ -193,7 +194,10 @@ fn structural_symbols(with_walk_guard: bool) -> SymbolTable {
     symbols.record_global(crate::mangle::prelude("object_vtable"), 1);
     symbols.record_func(crate::mangle::prelude("string_concat"), 0);
     symbols.record_func(crate::mangle::prelude("string_eq"), 1);
-    symbols.record_func(crate::mangle::prelude("ObjectConstructor##toJson"), 2);
+    symbols.record_func(
+        crate::mangle::extend(&crate::mangle::prelude("ObjectConstructor"), "#toJson"),
+        2,
+    );
     symbols.record_optional_field_name_type(99);
     symbols
 }

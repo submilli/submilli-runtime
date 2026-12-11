@@ -206,6 +206,7 @@ impl<'a> Inferer<'a> {
                                 dispatch: crate::Dispatch::VTable,
                                 doc: None,
                             },
+                            type_only: false,
                         },
                     );
                     self.unbound_types.insert(name.name.clone());
@@ -245,10 +246,12 @@ impl<'a> Inferer<'a> {
                                 statics: BTreeMap::new(),
                                 static_visibility: BTreeMap::new(),
                                 static_fields: BTreeMap::new(),
+                                static_accessors: Vec::new(),
                                 extends: None,
                                 implements: Vec::new(),
                                 doc: None,
                             },
+                            type_only: false,
                         },
                     );
                     self.unbound_types.insert(name.name.clone());
@@ -296,6 +299,7 @@ impl<'a> Inferer<'a> {
                                 ty: Type::Error,
                                 doc: doc.clone(),
                             },
+                            type_only: false,
                         },
                     );
                     self.pending_aliases.insert(
@@ -471,6 +475,7 @@ impl<'a> Inferer<'a> {
                         predicate: None,
                         doc: s_doc,
                         private_name: false,
+                        abstract_member: false,
                     });
                 }
                 InterfaceMember::ConstructSignature {
@@ -511,6 +516,7 @@ impl<'a> Inferer<'a> {
                         predicate: None,
                         doc: s_doc,
                         private_name: false,
+                        abstract_member: false,
                     });
                 }
                 InterfaceMember::Method {
@@ -569,6 +575,7 @@ impl<'a> Inferer<'a> {
                             predicate: None,
                             doc: m_doc,
                             private_name: false,
+                            abstract_member: false,
                         },
                     );
                 }
@@ -646,6 +653,7 @@ impl<'a> Inferer<'a> {
                 dispatch: crate::Dispatch::VTable,
                 doc,
             },
+            type_only: false,
         };
         self.add_typed_type_decl(typed_decl, symbol.clone())?;
         self.types

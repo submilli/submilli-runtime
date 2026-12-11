@@ -4,11 +4,6 @@ description: "The Packages Submilli maintains for common services: each Package,
 slug: reference/curated-packages
 sidebar:
   order: 7
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "a6e378c9e2145b0ddd07ef9c82a9fca421caacdf49180a5ac43ef4b39122106d"
-  confirmedAt: "2026-10-05T13:07:41.890Z"
 ---
 
 This page lists the curated Packages, the `@submilli/*` Packages maintained
@@ -28,6 +23,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/browserbase-stagehand`](#submillibrowserbase-stagehand) | Hosted Stagehand `act`, `extract`, `observe`, and multi-tab `openTab` and `closeTab` on a cloud browser. | `BROWSERBASE_API_KEY` | `api.browserbase.com`, `api.stagehand.browserbase.com`, `api.use1.stagehand.browserbase.com`, `api.euc1.stagehand.browserbase.com`, `api.apse1.stagehand.browserbase.com`, `connect.browserbase.com`, `connect.use1.browserbase.com`, `connect.euc1.browserbase.com`, `connect.apse1.browserbase.com` |
 | [`@submilli/cloudflare-clef`](#submillicloudflare-clef) | Semantic judgments by Cloudflare's Clef model on Workers AI: the same choice, yes/no, and rubric-scored questions as `@submilli/typesafe`. | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | `api.cloudflare.com` |
 | [`@submilli/exa`](#submilliexa) | Web search with highlights, and extraction of known URLs with a status for each URL. | `EXA_API_KEY` | `api.exa.ai` |
+| [`@submilli/fathom`](#submillifathom) | Read-only Fathom meetings, AI summaries, action items, CRM matches, teams, meeting types, and speaker-attributed transcripts written to session files or read in memory. | `FATHOM_API_KEY` | `api.fathom.ai` |
 | [`@submilli/firecrawl`](#submillifirecrawl) | Firecrawl v2 web search, page scraping, site URL discovery, and explicit Batch Scrape and Crawl jobs. | `FIRECRAWL_API_KEY` | `api.firecrawl.dev` |
 | [`@submilli/github`](#submilligithub) | GitHub.com repositories, file contents, commits, branches, issues, pull requests, teams, releases, and search. | `GITHUB_TOKEN` | `api.github.com` |
 | [`@submilli/gmail`](#submilligmail) | Gmail profiles, thread search and triage, messages, drafts, sending and replying, labels, and attachment downloads. | `GOOGLE_ACCESS_TOKEN` | `gmail.googleapis.com` |
@@ -35,6 +31,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/google-docs`](#submilligoogle-docs) | Google Docs full typed document components, typed batch updates with automatic field masks, structured block writers, and Markdown/text/table/range helpers. | `GOOGLE_ACCESS_TOKEN` | `docs.googleapis.com` |
 | [`@submilli/google-drive`](#submilligoogle-drive) | Google Drive files and folders in My Drive and Shared Drives: search, read, download, upload, organize, and share. | `GOOGLE_ACCESS_TOKEN` | `www.googleapis.com` |
 | [`@submilli/google-sheets`](#submilligoogle-sheets) | Google Sheets typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers. | `GOOGLE_ACCESS_TOKEN` | `sheets.googleapis.com` |
+| [`@submilli/google-slides`](#submilligoogle-slides) | Google Slides presentations, pages, thumbnails, text and speaker-notes extraction, placeholder replacement, slide duplication and deletion, and typed batch updates. | `GOOGLE_ACCESS_TOKEN` | `slides.googleapis.com` |
 | [`@submilli/jina`](#submillijina) | Web pages and search results as Markdown or structured data, through Jina Reader and Search. | `JINA_API_KEY` | `r.jina.ai`, `s.jina.ai` |
 | [`@submilli/linear`](#submillilinear) | Linear issues, comments, teams, projects, users, and agent sessions, through Linear's GraphQL API. | `LINEAR_API_KEY` | `api.linear.app` |
 | [`@submilli/notion`](#submillinotion) | Notion search, pages as enhanced Markdown, databases, data sources, views, comments, users, blocks, and file uploads. | `NOTION_ACCESS_TOKEN` | `api.notion.com` |
@@ -189,6 +186,28 @@ submilli blueprint capability list @submilli/exa
 submilli blueprint capability add exa.ai/search
 ```
 
+## @submilli/fathom
+
+Read-only Fathom meetings, AI summaries, action items, CRM matches, teams, meeting types, and speaker-attributed transcripts written to session files or read in memory.
+
+| | |
+| --- | --- |
+| Secret | `FATHOM_API_KEY` |
+| Credential | A Fathom personal or internal API key from User Settings → API Access |
+| Without the secret | Throws `FathomError` with code `missing_credentials` |
+| HTTP | `api.fathom.ai`: GET |
+| Filesystem | `fs.write` (used by `downloadTranscript`) |
+| Readme | [`packages/fathom/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/fathom/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/fathom
+submilli blueprint add-package @submilli/fathom --no-capabilities
+submilli blueprint capability list @submilli/fathom
+submilli blueprint capability add fathom.ai/listMeetings --filter 'includeTranscript == false'
+submilli blueprint capability add fathom.ai/downloadTranscript
+submilli blueprint capability add fs.write --filter 'path glob "/transcripts/*"'
+```
+
 ## @submilli/firecrawl
 
 Firecrawl v2 web search, page scraping, site URL discovery, and explicit Batch Scrape and Crawl jobs.
@@ -337,6 +356,26 @@ submilli install submilli/submilli-runtime @submilli/google-sheets
 submilli blueprint add-package @submilli/google-sheets --no-capabilities
 submilli blueprint capability list @submilli/google-sheets
 submilli blueprint capability add submilli/google-sheets.getValues
+```
+
+## @submilli/google-slides
+
+Google Slides presentations, pages, thumbnails, text and speaker-notes extraction, placeholder replacement, slide duplication and deletion, and typed batch updates.
+
+| | |
+| --- | --- |
+| Secret | `GOOGLE_ACCESS_TOKEN` |
+| Credential | A Google OAuth access token with a Google Slides scope (`presentations` covers every operation; `presentations.readonly` covers reads). The Package doesn't refresh it |
+| Without the secret | Throws `SlidesError` with code `missing_token` |
+| HTTP | `slides.googleapis.com`: GET, POST |
+| Filesystem | None |
+| Readme | [`packages/google-slides/readme.md`](https://github.com/submilli/submilli-runtime/blob/main/packages/google-slides/readme.md) |
+
+```sh
+submilli install submilli/submilli-runtime @submilli/google-slides
+submilli blueprint add-package @submilli/google-slides --no-capabilities
+submilli blueprint capability list @submilli/google-slides
+submilli blueprint capability add submilli/google-slides.getPresentation
 ```
 
 ## @submilli/jina

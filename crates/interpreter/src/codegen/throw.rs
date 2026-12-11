@@ -26,6 +26,13 @@ pub const NON_NULL_ASSERT_MESSAGE: &str = "non-null assertion failed: value is n
 pub const READ_ONLY_PROPERTY_MESSAGE: &str =
     "cannot assign to a property backed by a getter with no setter";
 
+/// Thrown by a call of an abstract method that nothing implements: JavaScript
+/// finds no function on the prototype. Interned per method by the analysis
+/// pass.
+pub(crate) fn absent_method_message(name: &str) -> String {
+    format!("{name} is not a function")
+}
+
 /// Thrown when a function that must return a value reaches its end. The
 /// missing-return rule leaves that possible only through an exhaustive
 /// `switch` whose value a call or closure moved outside the type a narrowing
@@ -49,7 +56,7 @@ pub(crate) fn emit_type_error_throw(
     ctx: &CodegenCtx,
     message: &str,
 ) {
-    emit_builtin_error_throw(emitter, ctx, "TypeError#constructor", message);
+    emit_builtin_error_throw(emitter, ctx, "TypeError", message);
 }
 
 /// Raise a `ReferenceError` carrying `message`, under the same interning
@@ -59,7 +66,7 @@ pub(crate) fn emit_reference_error_throw(
     ctx: &CodegenCtx,
     message: &str,
 ) {
-    emit_builtin_error_throw(emitter, ctx, "ReferenceError#constructor", message);
+    emit_builtin_error_throw(emitter, ctx, "ReferenceError", message);
 }
 
 /// Raise a `MissingValueError` carrying `message`, under the same interning
@@ -69,13 +76,13 @@ pub(crate) fn emit_missing_value_error_throw(
     ctx: &CodegenCtx,
     message: &str,
 ) {
-    emit_builtin_error_throw(emitter, ctx, "MissingValueError#constructor", message);
+    emit_builtin_error_throw(emitter, ctx, "MissingValueError", message);
 }
 
 fn emit_builtin_error_throw(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    constructor: &str,
+    error_class: &str,
     message: &str,
 ) {
     if ctx
@@ -85,7 +92,7 @@ fn emit_builtin_error_throw(
         return;
     }
     let Some(new_idx) = ctx.require(
-        ctx.symbols.prelude_func_idx(constructor),
+        ctx.symbols.prelude_member_idx(error_class, "constructor"),
         "built-in error constructor imported from prelude",
     ) else {
         return;

@@ -1,8 +1,8 @@
 //! The keys block-local types get when lifted to module scope, and how
 //! diagnostics show them.
 
-/// Separates a local type's source name from the rest of its key. No
-/// identifier, package or mangled name contains it.
+/// Separates a local type's source name from the rest of its key. No source
+/// identifier contains it.
 pub const MARKER: char = '%';
 
 /// The source name of a type: a local type's key without its suffix.

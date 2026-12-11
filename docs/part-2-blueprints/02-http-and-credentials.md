@@ -4,11 +4,6 @@ description: "How to let programs call an HTTP endpoint that has no Package, giv
 slug: blueprints/http-and-credentials
 sidebar:
   order: 2
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "579e5b1eb06b9b76403d633ba4ae7774730f3541448c063318fe90a5c3ab0b4c"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 This guide shows you how to let programs call an HTTP endpoint that has no

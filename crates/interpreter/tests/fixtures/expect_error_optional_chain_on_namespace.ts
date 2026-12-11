@@ -1,6 +1,5 @@
 // expect-error: `Number` is a namespace, not a value — `?.` has nothing to guard
 // expect-error: write `Number.EPSILON`, not `Number?.EPSILON`
-// expect-error: `console` is a namespace, not a value — `?.` has nothing to guard
 // expect-error: `Temporal.Instant` is a namespace, not a value — `?.` has nothing to guard
 // expect-error: write `Temporal.Instant.from`, not `Temporal.Instant?.from`
 // expect-error: `Temporal.Duration` is a namespace, not a value — `?.` has nothing to guard
@@ -14,7 +13,6 @@
 
 function main(): void {
   const e = Number?.EPSILON;
-  console?.log("x");
   // Reached by a dotted path.
   const i = Temporal.Instant?.from("2020-01-01T00:00:00Z");
   // Parenthesized: the parens are not part of the name.

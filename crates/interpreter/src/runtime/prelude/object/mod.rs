@@ -680,6 +680,9 @@ fn spread(
             )?;
             for (name, value) in indexed {
                 let units = read_string_units(caller, &name, FIELD_NAME)?;
+                if source_index == 1 && omitted.contains(&units) {
+                    continue;
+                }
                 let integer = integer_key(&units);
                 if integer.is_some() {
                     has_integer = true;
@@ -1037,30 +1040,86 @@ pub(crate) fn object_from_fields(
     Ok(object)
 }
 
-/// Refuse a new own property named for a method of a `Map`, `Set` or
-/// `RegExp` (a subclass's included): a call on the instance runs the method
-/// through its vtable, which an own property can't shadow, so the write would
-/// leave the instance with two methods of one name.
-pub(super) fn refuse_collection_method_shadow(
+/// A built-in object whose properties a program can't change freely. A
+/// method `Object.assign` copies from a class instance over one of the
+/// object's methods, or onto `console`, is skipped, as JavaScript copies no
+/// prototype member; other writes that add a property or replace a method go
+/// through [`refuse_built_in_write`].
+pub(super) enum BuiltIn {
+    /// `console`: the runtime's own object, shared by every module, holds
+    /// nothing a caller wrote, so a package's `console.log` never runs its
+    /// caller's code. Unlike in JavaScript, any new property or method
+    /// replacement is refused.
+    Console,
+    /// An instance of a built-in class (`Map`, `Set`, `RegExp`,
+    /// `TextEncoder`, `TextDecoder`, a Temporal class) or of a subclass: a
+    /// call runs its methods through the class's vtable, which an own
+    /// property can't shadow, so a write naming one is refused rather than
+    /// leave the instance with two methods of one name.
+    Class(std::borrow::Cow<'static, str>),
+}
+
+/// The built-in `object` is, if it is one.
+pub(super) fn built_in(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+) -> wasmtime::Result<Option<BuiltIn>> {
+    if !crate::runtime::host_class::is_class_instance(caller, object)? {
+        return Ok(None);
+    }
+    if super::console::is_console(caller, object)? {
+        return Ok(Some(BuiltIn::Console));
+    }
+    let class = if super::map::is_map(caller, object)? {
+        "Map".into()
+    } else if super::set::is_set(caller, object)? {
+        "Set".into()
+    } else if super::regex::is_regexp(caller, object)? {
+        "RegExp".into()
+    } else if let Some(codec) = super::textcodec::codec_of(caller, object)? {
+        codec.name().into()
+    } else if let Some(class) = super::temporal::class_of(caller, object)? {
+        format!("Temporal.{}", class.local()).into()
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(BuiltIn::Class(class)))
+}
+
+/// Whether `key` names a method of `object`, its class's or an ancestor's.
+pub(super) fn names_method(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
     key: &[u16],
-) -> wasmtime::Result<()> {
-    let class = if super::map::is_map(caller, object)? {
-        "Map"
-    } else if super::set::is_set(caller, object)? {
-        "Set"
-    } else if super::regex::is_regexp(caller, object)? {
-        "RegExp"
-    } else {
-        return Ok(());
-    };
+) -> wasmtime::Result<bool> {
     let receiver = as_struct(caller, object, "property receiver")?;
     let Some(slot) = index::lookup(caller, &receiver, key, false, false)? else {
-        return Ok(());
+        return Ok(false);
     };
     let name = field_array(caller, &receiver, 1)?.get(&mut *caller, slot)?;
-    if !is_method_slot(caller, &name)? {
+    is_method_slot(caller, &name)
+}
+
+/// Refuse, with a `TypeError`, a new property `key` or a replacement of the
+/// method `key` that the built-in `object` can't take. A write to a field the
+/// object already has, a subclass's own, is not checked here.
+pub(super) fn refuse_built_in_write(
+    caller: &mut Caller<'_, StoreData>,
+    built_in: BuiltIn,
+    object: &Val,
+    key: &[u16],
+) -> wasmtime::Result<()> {
+    let class = match built_in {
+        BuiltIn::Console => {
+            let property = String::from_utf16_lossy(key);
+            return Err(crate::runtime::host::throw_host_error(
+                caller,
+                type_error(format!("Cannot assign to '{property}' of console")),
+            ));
+        }
+        BuiltIn::Class(class) => class,
+    };
+    if !names_method(caller, object, key)? {
         return Ok(());
     }
     let method = String::from_utf16_lossy(key);
@@ -1332,7 +1391,7 @@ pub(crate) fn field_was_inserted(
     Ok(matches!(name.field(&mut *caller, 3)?, Val::I32(2)))
 }
 
-/// The compiler marks rejected known fields with non-null mask slots.
+/// The compiler marks omitted object-rest property names with non-null mask slots.
 fn spread_omitted_fields(
     caller: &mut Caller<'_, StoreData>,
     mask: &Val,
@@ -1586,7 +1645,9 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         ft(vec![obj.clone(), string, obj.clone()], vec![]),
         |caller, params, _| {
             let key = read_string_units(caller, abi_arg(params, 1)?, FIELD_NAME)?;
-            refuse_collection_method_shadow(caller, abi_arg(params, 0)?, &key)?;
+            if let Some(built_in) = built_in(caller, abi_arg(params, 0)?)? {
+                refuse_built_in_write(caller, built_in, abi_arg(params, 0)?, &key)?;
+            }
             insert_field(
                 caller,
                 abi_arg(params, 0)?,
@@ -1940,6 +2001,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns `\"[object Object]\"`. */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1954,6 +2016,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns the JSON representation of this object — `\"{\"` + `\"key\":value-json` pairs joined with `\",\"` + `\"}\"`. Field iteration order matches the type's struct layout. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -1967,6 +2030,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::VTable,
                 doc: doc("/** Universal base type for every object shape. */"),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -1990,6 +2054,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns the object's field names in canonical sorted order (the same order JSON output uses).\n * An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2004,6 +2069,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`.\n * A string or array lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2021,6 +2087,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them.\n * A string or array lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     ("assign".into(), MethodSig { overloads: Vec::new(),
@@ -2028,12 +2095,14 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ret: Type::TypeVar("T".into()), predicate: None,
                         doc: doc("/** Copies own enumerable values from sources to the original target, in source order. Nullish sources are ignored. */"),
                         private_name: false,
+                        abstract_member: false,
                     }),
                     ("groupBy".into(), MethodSig { overloads: Vec::new(),
                         optional: false, generics: crate::GenericParameters::unconstrained(vec!["K".into(), "T".into()]), params: group_by_params(),
                         ret: group_by_output(), predicate: None,
                         doc: doc("/** Groups iterable elements by the callback's property key. The callback receives the element and its index; missing groups read as undefined. */"),
                         private_name: false,
+                        abstract_member: false,
                     }),
                     (
                         "fromEntries".to_string(),
@@ -2047,6 +2116,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Creates a string-keyed object from entry pairs. Later entries replace earlier values with the same key. Numeric keys are converted to strings. Object.keys preserves entry insertion order; JSON output uses canonical key order. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2064,6 +2134,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns `true` when `obj` has a field named `key`: an omitted optional field answers `false`, one holding `undefined` answers `true`. Non-object values have no fields; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to test.\n * @param key The field name.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2081,6 +2152,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * SameValue comparison: like `===` but `Object.is(NaN, NaN)` is `true` and `Object.is(0, -0)` is `false`.\n * Two objects or arrays are the same value only when they are one object, while `===` compares them by structure.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -2092,6 +2164,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `Object` — the enumeration statics (`keys`/`values`/`entries`/`hasOwn`), `assign`, `fromEntries`, `groupBy` and `is`. Accessed via the global `Object` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
 

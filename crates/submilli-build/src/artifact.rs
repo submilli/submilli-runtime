@@ -813,6 +813,7 @@ mod tests {
                         parameter_index: 0,
                         asserted_type: Type::String,
                         kind: interpreter::PredicateKind::Guard,
+                        subject: interpreter::PredicateSubject::Parameter,
                     }),
                     doc: doc(file, "/** Greet someone. @param name who */"),
                 },
@@ -842,6 +843,7 @@ mod tests {
                 predicate: None,
                 doc: doc(file, "/** Rename. */"),
                 private_name: false,
+                abstract_member: false,
             },
         );
         defs.types.insert(
@@ -862,6 +864,7 @@ mod tests {
                     dispatch: Dispatch::Direct,
                     doc: doc(file, "/** Thing docs. */"),
                 },
+                type_only: false,
             },
         );
 
@@ -870,7 +873,10 @@ mod tests {
             "version".to_string(),
             ValueSymbol {
                 name: "version".to_string(),
-                mangled_name: mangle::package_symbol("@pied-piper/util", "Meta#version"),
+                mangled_name: mangle::extend(
+                    &mangle::package_symbol("@pied-piper/util", "Meta"),
+                    "version",
+                ),
                 declaration_span: Span::new(file, 45, 60).unwrap(),
                 kind: ValueKind::Const {
                     ty: Type::StringLiteral("1.0.0".to_string()),

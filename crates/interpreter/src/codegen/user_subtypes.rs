@@ -287,11 +287,13 @@ fn emit_subtype_to_string_body(
 
     if !fields.contains_key("toString") {
         let mut f = Function::new(std::iter::empty());
+        let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 1, 0, 5);
         emit_indexed_object_dispatch(
             &mut f,
             intrinsics,
             object_vtable_global,
             IndexedSlot::ToString,
+            stack_guard,
         );
         crate::codegen::intrinsics::push_string_literal(
             &mut f,
@@ -299,6 +301,9 @@ fn emit_subtype_to_string_body(
             string_vtable_global_idx,
             "[object Object]",
         )?;
+        if let Some(guard) = stack_guard {
+            guard.emit_epilogue(&mut f);
+        }
         f.instruction(&Instruction::End);
         return Ok(f);
     }
@@ -340,6 +345,7 @@ fn emit_subtype_to_json_body(
         .ok_or_else(|| internal_failure("submilli:json.stringifyTypedObject is not imported"))?;
 
     let mut f = Function::new(std::iter::empty());
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 1, 0, 5);
 
     f.instruction(&Instruction::GlobalGet(string_vtable_global_idx));
 
@@ -357,6 +363,9 @@ fn emit_subtype_to_json_body(
     f.instruction(&Instruction::Call(stringify_func_idx));
     f.instruction(&Instruction::I64Const(0));
     f.instruction(&Instruction::StructNew(intrinsics.string));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -367,9 +376,10 @@ pub(super) fn emit_grown_object_to_json(
     intrinsics: IntrinsicTypeIndices,
     symbols: &SymbolTable,
     original_len: u32,
+    stack_guard: Option<super::stack_guard::FrameGuard>,
 ) -> Result<(), CompilerFailure> {
     let dynamic_serializer = symbols
-        .prelude_func_idx("ObjectConstructor##toJson")
+        .prelude_member_idx("ObjectConstructor", "#toJson")
         .ok_or_else(|| internal_failure("the dynamic object serializer is not imported"))?;
     function.instruction(&Instruction::LocalGet(0));
     function.instruction(&Instruction::RefCastNonNull(HeapType::Concrete(
@@ -385,7 +395,7 @@ pub(super) fn emit_grown_object_to_json(
     function.instruction(&Instruction::If(BlockType::Empty));
     function.instruction(&Instruction::LocalGet(0));
     function.instruction(&Instruction::Call(dynamic_serializer));
-    function.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(function, stack_guard);
     function.instruction(&Instruction::End);
     Ok(())
 }
@@ -411,8 +421,26 @@ fn emit_subtype_to_json_vtable_body(
         (1, to_json_fn_ref),
         (1, ValType::I32), // Whether any serializable field has been emitted.
     ];
+    let max_inline_key = fields
+        .keys()
+        .map(|name| json_escape_key(name).len().saturating_add(4))
+        .max()
+        .unwrap_or(2);
     let mut f = Function::new(locals);
-    emit_grown_object_to_json(&mut f, intrinsics, symbols, wasm_u32(fields.len())?)?;
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(
+        &mut f,
+        symbols,
+        1,
+        5,
+        max_inline_key.saturating_add(8),
+    );
+    emit_grown_object_to_json(
+        &mut f,
+        intrinsics,
+        symbols,
+        wasm_u32(fields.len())?,
+        stack_guard,
+    )?;
     let self_t = 1u32;
     let acc = 2u32;
     let elem = 3u32;
@@ -433,6 +461,9 @@ fn emit_subtype_to_json_vtable_body(
             intrinsics.raw_string,
             string_vtable_global_idx,
         )?;
+        if let Some(guard) = stack_guard {
+            guard.emit_epilogue(&mut f);
+        }
         f.instruction(&Instruction::End);
         return Ok(f);
     }
@@ -543,6 +574,9 @@ fn emit_subtype_to_json_vtable_body(
         string_vtable_global_idx,
     )?;
     f.instruction(&Instruction::Call(string_concat_func_idx));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -627,6 +661,7 @@ fn emit_conversion_override_body(
             }),
         ),
     ]);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 1, 2, 6);
     let closure = 1u32;
     let env = 2u32;
 
@@ -696,6 +731,9 @@ fn emit_conversion_override_body(
     });
     f.instruction(&Instruction::CallRef(slot.function_type(intrinsics)));
     f.instruction(&Instruction::End);
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -726,6 +764,7 @@ fn emit_indexed_object_dispatch(
     intrinsics: IntrinsicTypeIndices,
     vtable_global: u32,
     slot: IndexedSlot,
+    stack_guard: Option<super::stack_guard::FrameGuard>,
 ) {
     let operands = slot.operands();
     for operand in 0..operands {
@@ -773,7 +812,7 @@ fn emit_indexed_object_dispatch(
         IndexedSlot::Equals => intrinsics.equals_fn,
         IndexedSlot::Hash => intrinsics.hash_fn,
     }));
-    body.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(body, stack_guard);
     body.instruction(&Instruction::End);
 }
 
@@ -805,6 +844,7 @@ fn emit_subtype_equals_body(
         (2, object_null_ref),
     ];
     let mut f = Function::new(locals);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 2, 6, 6);
     let (a, b) = (0u32, 1u32);
     let (a_t, b_t) = (2u32, 3u32);
     let field_lhs = 4u32;
@@ -814,7 +854,7 @@ fn emit_subtype_equals_body(
 
     // Dispatched off a union value, `other` may not be a same-arity object; a
     // mismatched runtime shape is unequal, not a cast trap.
-    emit_equals_type_guard(&mut f, intrinsics.object_shape);
+    emit_equals_type_guard(&mut f, intrinsics.object_shape, stack_guard);
 
     // Nominal values (class instances, `$Error`) are `$ObjectShape` subtypes
     // too, but never equal structural values — their own equals bodies guard
@@ -831,7 +871,7 @@ fn emit_subtype_equals_body(
     )));
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(&mut f, stack_guard);
     f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::LocalGet(a));
@@ -839,7 +879,7 @@ fn emit_subtype_equals_body(
     f.instruction(&Instruction::RefEq);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(&mut f, stack_guard);
     f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::LocalGet(a));
@@ -858,6 +898,7 @@ fn emit_subtype_equals_body(
         intrinsics,
         object_vtable_global,
         IndexedSlot::Equals,
+        stack_guard,
     );
 
     emit_shape_guard(
@@ -866,6 +907,7 @@ fn emit_subtype_equals_body(
         intrinsics,
         string_eq_func_idx,
         (a_t, b_t),
+        stack_guard,
     );
 
     for (slot, field) in fields.values().enumerate() {
@@ -883,7 +925,7 @@ fn emit_subtype_equals_body(
         f.instruction(&Instruction::I32Ne);
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::Return);
+        super::stack_guard::emit_return(&mut f, stack_guard);
         f.instruction(&Instruction::End);
 
         emit_field_compare(
@@ -898,11 +940,14 @@ fn emit_subtype_equals_body(
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::Return);
+        super::stack_guard::emit_return(&mut f, stack_guard);
         f.instruction(&Instruction::End);
     }
 
     f.instruction(&Instruction::I32Const(1));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -1012,6 +1057,7 @@ fn emit_subtype_hash_body(
         (1, object_null_ref),
     ];
     let mut f = Function::new(locals);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 1, 5, 5);
     let self_param = 0u32;
     let self_t = 1u32;
     let hash = 2u32;
@@ -1024,7 +1070,13 @@ fn emit_subtype_hash_body(
     )));
     f.instruction(&Instruction::LocalSet(self_t));
 
-    emit_indexed_object_dispatch(&mut f, intrinsics, object_vtable_global, IndexedSlot::Hash);
+    emit_indexed_object_dispatch(
+        &mut f,
+        intrinsics,
+        object_vtable_global,
+        IndexedSlot::Hash,
+        stack_guard,
+    );
 
     // hash = FNV-1a offset basis
     f.instruction(&Instruction::I32Const(0x811c9dc5u32.cast_signed()));
@@ -1076,6 +1128,9 @@ fn emit_subtype_hash_body(
     }
 
     f.instruction(&Instruction::LocalGet(hash));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -1308,13 +1363,17 @@ fn ref_null(idx: u32) -> ValType {
 /// `equals(self, other)` is dispatched off `self`'s vtable, so when `self` is a
 /// union value its `other` may be any `$Object` subtype; a different runtime type
 /// is unequal, never a cast trap. (Param 1 is always `other`.)
-fn emit_equals_type_guard(f: &mut Function, type_idx: u32) {
+fn emit_equals_type_guard(
+    f: &mut Function,
+    type_idx: u32,
+    stack_guard: Option<super::stack_guard::FrameGuard>,
+) {
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::RefTestNonNull(HeapType::Concrete(type_idx)));
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(f, stack_guard);
     f.instruction(&Instruction::End);
 }
 
@@ -1333,6 +1392,7 @@ fn emit_shape_guard(
     intrinsics: IntrinsicTypeIndices,
     string_eq_func_idx: u32,
     (a_t, b_t): (u32, u32),
+    stack_guard: Option<super::stack_guard::FrameGuard>,
 ) {
     let load_names = |f: &mut Function, side: u32| {
         f.instruction(&Instruction::LocalGet(side));
@@ -1359,7 +1419,7 @@ fn emit_shape_guard(
     f.instruction(&Instruction::I32Ne);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(f, stack_guard);
     f.instruction(&Instruction::End);
 
     for i in 0..n_fields {
@@ -1369,7 +1429,7 @@ fn emit_shape_guard(
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::Return);
+        super::stack_guard::emit_return(f, stack_guard);
         f.instruction(&Instruction::End);
     }
 

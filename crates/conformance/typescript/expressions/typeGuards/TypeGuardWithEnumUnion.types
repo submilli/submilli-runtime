@@ -19,7 +19,7 @@ function f1(x: Color | string): void {
     if (typeof x === "number") {
 >typeof x === "number" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : string | Color
 >  : ^^^^^^^^^^^^^^
@@ -62,15 +62,15 @@ function f1(x: Color | string): void {
 function f2(x: Color | string | string[]): void {
 >f2 : (x: Color | string | string[]) => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->x : string | Color | string[]
+>x : string | string[] | Color
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
 
     if (typeof x === "object") {
 >typeof x === "object" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->x : string | Color | string[]
+>x : string | string[] | Color
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >"object" : "object"
 >         : ^^^^^^^^
@@ -93,9 +93,9 @@ function f2(x: Color | string | string[]): void {
     if (typeof x === "number") {
 >typeof x === "number" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->x : string | Color | string[]
+>x : string | string[] | Color
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >"number" : "number"
 >         : ^^^^^^^^
@@ -134,9 +134,9 @@ function f2(x: Color | string | string[]): void {
     if (typeof x === "string") {
 >typeof x === "string" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->x : string | Color | string[]
+>x : string | string[] | Color
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >"string" : "string"
 >         : ^^^^^^^^
@@ -158,15 +158,15 @@ function f2(x: Color | string | string[]): void {
     }
     else {
         let b = x;
->b : Color | string[]
+>b : string[] | Color
 >  : ^^^^^^^^^^^^^^^^
->x : Color | string[]
+>x : string[] | Color
 >  : ^^^^^^^^^^^^^^^^
 
         let b_2: Color | string[] = null as unknown as (Color | string[]);
->b_2 : Color | string[]
+>b_2 : string[] | Color
 >    : ^^^^^^^^^^^^^^^^
->null as unknown as (Color | string[]) : Color | string[]
+>null as unknown as (Color | string[]) : string[] | Color
 >                                      : ^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^

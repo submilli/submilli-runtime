@@ -185,7 +185,8 @@ impl<'a> Inferer<'a> {
             mangled,
         } = class;
         let display_name = display.as_str();
-        if args.len() != generics.len() {
+        let required = super::generic::required_type_argument_count(generics);
+        if args.len() < required || args.len() > generics.len() {
             if generics.is_empty() {
                 self.error(
                     span,
@@ -197,25 +198,29 @@ impl<'a> Inferer<'a> {
                 display_name,
                 generics,
             ));
-            let plural = if generics.len() == 1 {
-                "argument"
+            let expected = if required == generics.len() {
+                let plural = if generics.len() == 1 {
+                    "argument"
+                } else {
+                    "arguments"
+                };
+                format!("{} type {}", generics.len(), plural)
             } else {
-                "arguments"
+                format!("{required}-{} type arguments", generics.len())
             };
             self.error_with_help(
                 span,
                 format!(
-                    "class `{}` expects {} type {}, got {}",
+                    "class `{}` expects {}, got {}",
                     display_name,
-                    generics.len(),
-                    plural,
+                    expected,
                     args.len(),
                 ),
                 vec![header],
             );
             return Ok(Type::Error);
         }
-        let resolved_args: Vec<Type> = args
+        let mut resolved_args: Vec<Type> = args
             .iter()
             .map(|a| self.resolve_type(a))
             .collect::<Result<_, _>>()?;
@@ -231,6 +236,21 @@ impl<'a> Inferer<'a> {
                     ),
                 );
                 return Ok(Type::Error);
+            }
+        }
+        let provided = resolved_args.len();
+        if provided < generics.len() {
+            let mut sub =
+                crate::typechecker::type_param_substitution::TypeParamSubstitution::from_pairs(
+                    &generics.names[..provided],
+                    &resolved_args,
+                );
+            self.fill_default_type_arguments(generics, provided, &mut sub, span)?;
+            for param_name in &generics.names[provided..] {
+                let resolved = sub.get(param_name).cloned().ok_or_else(|| {
+                    super::inference_failure("filled default type argument missing")
+                })?;
+                resolved_args.push(resolved);
             }
         }
         Ok(Type::class_ref(package, name, mangled, resolved_args))
@@ -1302,6 +1322,7 @@ mod tests {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         };
         let box_type = TypeSymbol {
             name: "Box".to_string(),
@@ -1319,6 +1340,7 @@ mod tests {
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
+            type_only: false,
         };
         let result_list = TypeSymbol {
             name: "ResultList".to_string(),
@@ -1334,6 +1356,7 @@ mod tests {
                 ))),
                 doc: None,
             },
+            type_only: false,
         };
         package
             .types
@@ -1806,6 +1829,7 @@ mod tests {
                 predicate: None,
                 doc: None,
                 private_name: false,
+                abstract_member: false,
             },
         );
         methods.insert(
@@ -1819,6 +1843,7 @@ mod tests {
                 predicate: None,
                 doc: None,
                 private_name: false,
+                abstract_member: false,
             },
         );
         package.types.insert(
@@ -1839,10 +1864,12 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends: None,
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
         package

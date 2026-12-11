@@ -17,6 +17,8 @@ use crate::{
 
 /// A recursive alias reaches itself again, so expanding one has to be bounded.
 const MAX_ALIAS_EXPANSIONS: u32 = 32;
+/// Bounds total traversal steps across diamond inheritance/alias graphs.
+const MAX_DECLARATION_STEPS: u32 = 1024;
 
 pub(super) struct TypeDeclarations<'a> {
     /// A script's own declarations. A package's own are the first of `packages`.
@@ -68,6 +70,63 @@ impl<'a> TypeDeclarations<'a> {
         self.find(mangled, name)?.enum_values()
     }
 
+    /// Expands a type alias reference by one step, returning `None` when the
+    /// alias is unknown or substitution exceeds type limits.
+    pub(super) fn expand_alias(
+        &self,
+        mangled: &MangledName,
+        name: &str,
+        args: &[Type],
+    ) -> Option<Type> {
+        let (generics, body) = self.find(mangled, name)?.alias()?;
+        TypeParamSubstitution::from_pairs(generics, args)
+            .apply(body, &TypeLimits::default())
+            .ok()
+    }
+
+    /// Own enumerable property names declared by a user data interface,
+    /// including inherited bases and literal-keyed index signatures. Built-in
+    /// and non-vtable interfaces return empty because their members are
+    /// host/prototype properties rather than own enumerable data slots.
+    pub(super) fn user_interface_property_names(
+        &self,
+        mangled: &MangledName,
+        name: &str,
+    ) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let mut visited_interfaces = std::collections::BTreeSet::new();
+        let mut visited_classes = std::collections::BTreeSet::new();
+        let mut budget = MAX_DECLARATION_STEPS;
+        self.collect_user_interface_property_names(
+            mangled,
+            name,
+            &mut visited_interfaces,
+            &mut visited_classes,
+            &mut budget,
+            &mut names,
+        );
+        names.into_iter().collect()
+    }
+
+    /// Own enumerable instance data field names of a class and its non-built-in
+    /// ancestors. Excludes `#private` fields, abstract properties, bodyless
+    /// optional method signatures, accessors, and built-in class internal slots.
+    pub(super) fn user_class_enumerable_field_names(&self, mangled: &MangledName) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let mut visited = std::collections::BTreeSet::new();
+        self.collect_user_class_enumerable_field_names(mangled, &mut visited, &mut names);
+        names.into_iter().collect()
+    }
+
+    /// Statically known string keys named by `key` (`"a"`, `"a" | "b"`, string
+    /// enum / narrowed string enum member, or aliases to them).
+    pub(super) fn literal_string_keys(&self, key: &Type) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let mut budget = MAX_DECLARATION_STEPS;
+        self.collect_literal_index_key_names(key, &mut budget, &mut names);
+        names.into_iter().collect()
+    }
+
     /// The declared type of `member` on a value of type `ty`. A nullable value
     /// is read as its non-null type, and a union has the member only when
     /// every alternative does.
@@ -79,6 +138,250 @@ impl<'a> TypeDeclarations<'a> {
     /// A union can report a property from any alternative at runtime.
     pub(super) fn property_names(&self, ty: &Type) -> Option<Vec<String>> {
         self.property_names_within(ty, MAX_ALIAS_EXPANSIONS)
+    }
+
+    fn collect_user_interface_property_names(
+        &self,
+        mangled: &MangledName,
+        name: &str,
+        visited_interfaces: &mut std::collections::BTreeSet<MangledName>,
+        visited_classes: &mut std::collections::BTreeSet<MangledName>,
+        budget: &mut u32,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        if crate::mangle::is_builtin(mangled) || !visited_interfaces.insert(mangled.clone()) {
+            return;
+        }
+        let Some(next) = budget.checked_sub(1) else {
+            return;
+        };
+        *budget = next;
+        let Some(declared) = self.find(mangled, name) else {
+            return;
+        };
+        match declared {
+            Declared::Typed(TypedTypeDecl::Interface(declaration)) => {
+                out.extend(declaration.property_names.iter().cloned());
+                for member in &declaration.members {
+                    if let TypedInterfaceMember::Property { name, .. } = member {
+                        out.insert(name.name.clone());
+                    }
+                }
+                for sig in declaration.index.iter().chain(&declaration.more_indexes) {
+                    self.collect_literal_index_key_names(&sig.key, budget, out);
+                }
+                for base in &declaration.extends {
+                    self.collect_interface_base_property_names(
+                        base,
+                        visited_interfaces,
+                        visited_classes,
+                        budget,
+                        out,
+                    );
+                }
+            }
+            Declared::Symbol(TypeSymbol {
+                kind:
+                    TypeKind::Interface {
+                        dispatch: crate::Dispatch::VTable,
+                        properties,
+                        index,
+                        more_indexes,
+                        extends,
+                        ..
+                    },
+                ..
+            }) => {
+                out.extend(properties.keys().cloned());
+                for sig in index.iter().chain(more_indexes) {
+                    self.collect_literal_index_key_names(&sig.key, budget, out);
+                }
+                for base in extends {
+                    self.collect_interface_base_property_names(
+                        base,
+                        visited_interfaces,
+                        visited_classes,
+                        budget,
+                        out,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_interface_base_property_names(
+        &self,
+        ty: &Type,
+        visited_interfaces: &mut std::collections::BTreeSet<MangledName>,
+        visited_classes: &mut std::collections::BTreeSet<MangledName>,
+        budget: &mut u32,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        let Some(next) = budget.checked_sub(1) else {
+            return;
+        };
+        *budget = next;
+        match ty.peel() {
+            Type::InterfaceRef { mangled, name, .. } => {
+                self.collect_user_interface_property_names(
+                    mangled,
+                    name,
+                    visited_interfaces,
+                    visited_classes,
+                    budget,
+                    out,
+                );
+            }
+            Type::ClassRef { mangled, .. } => {
+                self.collect_user_class_enumerable_field_names(mangled, visited_classes, out);
+            }
+            Type::AliasRef {
+                mangled,
+                name,
+                args,
+                ..
+            } => {
+                if let Some(expanded) = self.expand_alias(mangled, name, args) {
+                    self.collect_interface_base_property_names(
+                        &expanded,
+                        visited_interfaces,
+                        visited_classes,
+                        budget,
+                        out,
+                    );
+                }
+            }
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                out.extend(fields.keys().cloned());
+                for sig in index.iter().chain(more_indexes) {
+                    self.collect_literal_index_key_names(&sig.key, budget, out);
+                }
+            }
+            Type::Intersection(members) => {
+                for member in members {
+                    self.collect_interface_base_property_names(
+                        member,
+                        visited_interfaces,
+                        visited_classes,
+                        budget,
+                        out,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_literal_index_key_names(
+        &self,
+        key: &Type,
+        budget: &mut u32,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        let Some(next) = budget.checked_sub(1) else {
+            return;
+        };
+        *budget = next;
+        match key.peel() {
+            Type::StringLiteral(name) => {
+                out.insert(name.clone());
+            }
+            Type::Union(members) => {
+                for member in members {
+                    self.collect_literal_index_key_names(member, budget, out);
+                }
+            }
+            Type::AliasRef {
+                mangled,
+                name,
+                args,
+                ..
+            } => {
+                if let Some(expanded) = self.expand_alias(mangled, name, args) {
+                    self.collect_literal_index_key_names(&expanded, budget, out);
+                }
+            }
+            Type::StringEnum {
+                member: Some(member),
+                ..
+            } => {
+                out.insert(member.value.clone());
+            }
+            Type::StringEnum {
+                mangled,
+                name,
+                member: None,
+                ..
+            } => {
+                if let Some(values) = self.enum_values(mangled, name) {
+                    for value in values {
+                        if let LiteralValue::String(text) = value {
+                            out.insert(text);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_user_class_enumerable_field_names(
+        &self,
+        mangled: &MangledName,
+        visited: &mut std::collections::BTreeSet<MangledName>,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        let mut next = Some(mangled);
+        while let Some(current) = next.take() {
+            if crate::mangle::is_builtin(current) || !visited.insert(current.clone()) {
+                break;
+            }
+            let Some(declared) = self.find_class(current) else {
+                break;
+            };
+            match declared {
+                Declared::Typed(TypedTypeDecl::Class(class)) => {
+                    for field in &class.fields {
+                        if !field.private_name
+                            && !field.abstract_property
+                            && !field.method_signature
+                        {
+                            out.insert(field.name.name.clone());
+                        }
+                    }
+                    next = class.parent();
+                }
+                Declared::Symbol(TypeSymbol {
+                    kind:
+                        TypeKind::Class {
+                            fields,
+                            accessors,
+                            extends,
+                            ..
+                        },
+                    ..
+                }) => {
+                    for (name, field) in fields {
+                        if !field.private_name
+                            && !field.abstract_property
+                            && !field.method
+                            && !accessors
+                                .iter()
+                                .any(|accessor| accessor.name() == name.as_str())
+                        {
+                            out.insert(name.clone());
+                        }
+                    }
+                    next = extends.as_ref().map(|base| &base.parent);
+                }
+                _ => {}
+            }
+        }
     }
 
     fn property_names_within(&self, ty: &Type, remaining: u32) -> Option<Vec<String>> {
@@ -112,10 +415,7 @@ impl<'a> TypeDeclarations<'a> {
                 args,
                 ..
             } => {
-                let (generics, body) = self.find(mangled, name)?.alias()?;
-                let body = TypeParamSubstitution::from_pairs(generics, args)
-                    .apply(body, &TypeLimits::default())
-                    .ok()?;
+                let body = self.expand_alias(mangled, name, args)?;
                 self.property_names_within(&body, remaining)
             }
             _ => None,
@@ -124,20 +424,7 @@ impl<'a> TypeDeclarations<'a> {
 
     fn class_property_names(&self, mangled: &MangledName, remaining: u32) -> Option<Vec<String>> {
         let remaining = remaining.checked_sub(1)?;
-        let declared = self
-            .script
-            .and_then(|ta| {
-                ta.types.iter().find(|declared| {
-            matches!(declared, TypedTypeDecl::Class(class) if &class.mangled_name == mangled)
-        })
-            })
-            .map(Declared::Typed)
-            .or_else(|| {
-                self.packages
-                    .iter()
-                    .find_map(|package| package.type_symbol(mangled))
-                    .map(Declared::Symbol)
-            })?;
+        let declared = self.find_class(mangled)?;
         let (parent, fields): (_, Vec<_>) = match declared {
             Declared::Typed(TypedTypeDecl::Class(class)) => {
                 // An authored serializer can report unrelated keys; its result has no
@@ -340,15 +627,26 @@ impl<'a> TypeDeclarations<'a> {
         let Some(expansions_left) = expansions_left.checked_sub(1) else {
             return Member::Unresolved;
         };
-        let Some((generics, body)) = self.find(mangled, name).and_then(Declared::alias) else {
-            return Member::Unresolved;
-        };
-        let Ok(body) =
-            TypeParamSubstitution::from_pairs(generics, args).apply(body, &TypeLimits::default())
-        else {
+        let Some(body) = self.expand_alias(mangled, name, args) else {
             return Member::Unresolved;
         };
         self.member_within(&body, member, expansions_left)
+    }
+
+    fn find_class(&self, mangled: &MangledName) -> Option<Declared<'a>> {
+        self.script
+            .and_then(|ta| {
+                ta.types.iter().find(|declared| {
+                    matches!(declared, TypedTypeDecl::Class(class) if &class.mangled_name == mangled)
+                })
+            })
+            .map(Declared::Typed)
+            .or_else(|| {
+                self.packages
+                    .iter()
+                    .find_map(|package| package.type_symbol(mangled))
+                    .map(Declared::Symbol)
+            })
     }
 
     fn find(&self, mangled: &MangledName, name: &str) -> Option<Declared<'a>> {
@@ -921,6 +1219,7 @@ mod tests {
                     ty: itself.clone(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
         let declarations = TypeDeclarations::for_script(&ta, &[&declaration]);

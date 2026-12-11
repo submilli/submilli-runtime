@@ -111,6 +111,13 @@ fn emit_body(
         locals.push((1, super::generic_binding::types_value_type(ctx.symbols)?));
     }
     let mut body = Function::new(locals);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(
+        &mut body,
+        ctx.symbols,
+        usize::from(target.arity).saturating_add(1),
+        if generic.is_some() { 4 } else { 3 },
+        usize::from(target.arity).saturating_add(8),
+    );
     body.instruction(&Instruction::LocalGet(0));
     body.instruction(&Instruction::RefCastNonNull(HeapType::Concrete(wrapper)));
     body.instruction(&Instruction::StructGet {
@@ -172,6 +179,9 @@ fn emit_body(
     emit_default_adapter_call(&mut body, ctx, target, original, receiver)?;
     for _ in &sources {
         body.instruction(&Instruction::End);
+    }
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut body);
     }
     body.instruction(&Instruction::End);
     Ok(body)

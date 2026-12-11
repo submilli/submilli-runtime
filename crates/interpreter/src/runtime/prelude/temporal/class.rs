@@ -419,6 +419,21 @@ impl TemporalClasses {
     }
 }
 
+/// The Temporal class `value` is an instance of, directly or through a
+/// subclass.
+pub(crate) fn class_of(
+    caller: &mut Caller<'_, StoreData>,
+    value: &Val,
+) -> wasmtime::Result<Option<TemporalClass>> {
+    let classes = temporal_abi(caller)?.classes.clone();
+    for class in TemporalClass::ALL {
+        if classes.get(class)?.is_instance(caller, value)? {
+            return Ok(Some(class));
+        }
+    }
+    Ok(None)
+}
+
 /// A new `Temporal.<class>` holding `state`.
 pub(super) fn wrap(
     caller: &mut Caller<'_, StoreData>,

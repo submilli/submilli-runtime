@@ -18,6 +18,16 @@ use super::{Inferer, type_limit_at};
 use crate::type_size::{TypeBudget, TypeLimits, TypeTooLarge, map_children};
 use crate::typechecker::type_param_substitution::{CloseMatch, TypeParamSubstitution, UnifyError};
 
+/// Number of leading type parameters that must be supplied before trailing
+/// defaults can fill the rest.
+pub(super) fn required_type_argument_count(generics: &crate::GenericParameters) -> usize {
+    generics
+        .names
+        .iter()
+        .rposition(|param| !generics.defaults.contains_key(param))
+        .map_or(0, |index| index + 1)
+}
+
 /// What a receiver-less generic call is calling. Only diagnostics differ: a
 /// constructor has to be described as one, because `function Box<T>(…)` is not
 /// a form anyone can write and `Box<string>(…)` without `new` is two more
@@ -102,7 +112,7 @@ struct InferredCallArguments {
 /// limit.
 ///
 /// [`TypeParamSubstitution::apply`]: crate::typechecker::type_param_substitution::TypeParamSubstitution::apply
-pub(super) fn substitute_typevars(
+pub(crate) fn substitute_typevars(
     ty: &Type,
     bindings: &BTreeMap<String, Type>,
     limits: &TypeLimits,
@@ -179,6 +189,19 @@ pub(super) fn erase_listed_generic_params(ty: &Type, listed: &BTreeMap<u32, Stri
             Some(name) => Type::TypeVar(name.clone()),
             None => ty.clone(),
         },
+        Type::Function { generics, .. }
+            if !generics.is_empty()
+                && generics
+                    .names
+                    .iter()
+                    .any(|name| listed.values().any(|erased| erased == name)) =>
+        {
+            let avoid: std::collections::BTreeSet<String> = listed.values().cloned().collect();
+            let renamed = crate::type_size::rename_capturing_binders(ty, &avoid);
+            crate::type_size::map_children_infallible(&renamed, |child| {
+                erase_listed_generic_params(child, listed)
+            })
+        }
         _ => crate::type_size::map_children_infallible(ty, |child| {
             erase_listed_generic_params(child, listed)
         }),
@@ -272,36 +295,17 @@ pub(super) fn erase_generic_params(ty: &Type) -> Type {
         Type::Array(elem) => Type::Array(Box::new(erase_generic_params(elem))),
         Type::Readonly(inner) => Type::Readonly(Box::new(erase_generic_params(inner))),
         Type::Tuple(elements) => Type::Tuple(elements.map(erase_generic_params)),
-        Type::Function {
-            generics,
-            params,
-            ret,
-            predicate,
-            has_rest,
-            optional,
-        } => Type::Function {
-            generics: crate::GenericParameters {
-                names: generics.names.clone(),
-                constraints: Box::new(
-                    generics
-                        .constraints
-                        .iter()
-                        .map(|(name, bound)| (name.clone(), erase_generic_params(bound)))
-                        .collect(),
-                ),
-            },
-            params: params.iter().map(erase_generic_params).collect(),
-            ret: Box::new(erase_generic_params(ret)),
-            predicate: predicate.as_ref().map(|p| {
-                Box::new(crate::TypePredicate {
-                    parameter_index: p.parameter_index,
-                    asserted_type: erase_generic_params(&p.asserted_type),
-                    kind: p.kind,
-                })
-            }),
-            has_rest: *has_rest,
-            optional: *optional,
-        },
+        Type::Function { generics, .. } if !generics.is_empty() => {
+            let avoid = collect_generic_param_names(ty);
+            if generics.names.iter().any(|name| avoid.contains(name)) {
+                let renamed = crate::type_size::rename_capturing_binders(ty, &avoid);
+                return crate::type_size::map_children_infallible(&renamed, erase_generic_params);
+            }
+            crate::type_size::map_children_infallible(ty, erase_generic_params)
+        }
+        Type::Function { .. } => {
+            crate::type_size::map_children_infallible(ty, erase_generic_params)
+        }
         Type::InterfaceRef {
             mangled,
             package,
@@ -369,6 +373,18 @@ pub(super) fn erase_generic_params(ty: &Type) -> Type {
         | Type::NumberEnum { .. }
         | Type::StringEnum { .. } => ty.clone(),
     }
+}
+
+fn collect_generic_param_names(ty: &Type) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut pending = vec![ty];
+    while let Some(node) = pending.pop() {
+        if let Type::GenericParam { name, .. } = node {
+            names.insert(name.clone());
+        }
+        crate::type_size::for_each_child(node, |child| pending.push(child));
+    }
+    names
 }
 
 /// Erase a typed expression's own type *and* every type embedded in its kind.
@@ -652,7 +668,9 @@ impl Inferer<'_> {
             // narrowings.
             let prev_reachable = self.enter_body_reachability();
             let prev_predicate = self.current_type_predicate.take();
-            if let Some(pred) = &resolved_predicate {
+            if let Some(pred) = &resolved_predicate
+                && pred.subject.is_parameter()
+            {
                 let idx = pred.parameter_index as usize;
                 if let Some(param) = params.get(idx) {
                     self.current_type_predicate = Some((pred.clone(), param.name.clone()));
@@ -808,18 +826,26 @@ impl Inferer<'_> {
             .collect();
 
         if let Some(targs) = &type_args {
-            if targs.len() != sig.generics.len() && !(array_flat && targs.len() == 1) {
+            let required = required_type_argument_count(&sig.generics);
+            if (targs.len() < required || targs.len() > sig.generics.len())
+                && !(array_flat && targs.len() == 1)
+            {
                 let help = self.format_signature(SignatureKind::Method {
                     receiver_ty: &receiver_ty,
                     member: key,
                     sig: &sig,
                 });
+                let expected = if required == sig.generics.len() {
+                    format!("{}", sig.generics.len())
+                } else {
+                    format!("{required}-{}", sig.generics.len())
+                };
                 self.error_with_help(
                     span,
                     format!(
                         "{} expects {} type argument(s), got {}",
                         key.describe(),
-                        sig.generics.len(),
+                        expected,
                         targs.len(),
                     ),
                     vec![help],
@@ -835,6 +861,8 @@ impl Inferer<'_> {
                     "D".into(),
                     Type::NumberLiteral(crate::types::LiteralF64(1.0)),
                 );
+            } else if targs.len() >= required && targs.len() < sig.generics.len() {
+                self.fill_default_type_arguments(&sig.generics, targs.len(), &mut sub, span)?;
             }
         }
 
@@ -1119,6 +1147,7 @@ impl Inferer<'_> {
                 parameter_index: p.parameter_index,
                 asserted_type: self.instantiate(&sub, &p.asserted_type, span)?,
                 kind: p.kind,
+                subject: p.subject,
             })),
             None => None,
         };
@@ -1479,6 +1508,30 @@ impl Inferer<'_> {
             )],
         );
         Ok(Err(()))
+    }
+
+    /// Fill trailing omitted type parameters from `generics.defaults`, applying
+    /// earlier bindings in `sub` as each default is resolved.
+    pub(super) fn fill_default_type_arguments(
+        &mut self,
+        generics: &crate::GenericParameters,
+        provided: usize,
+        sub: &mut TypeParamSubstitution,
+        span: Span,
+    ) -> Result<(), CompilerFailure> {
+        for param_name in &generics.names[provided..] {
+            let default = generics.defaults.get(param_name).ok_or_else(|| {
+                super::inference_failure(
+                    "required count ensures every omitted trailing parameter has a default",
+                )
+            })?;
+            let applied = sub
+                .apply(default, &self.type_limits)
+                .map_err(type_limit_at(span))?;
+            let normalized = self.normalize_at(&applied, span)?;
+            sub.insert(param_name.clone(), normalized);
+        }
+        Ok(())
     }
 
     /// Bind uninferred parameters to their substituted constraints, resolving
@@ -2441,6 +2494,7 @@ impl Inferer<'_> {
                         let parameters = crate::GenericParameters {
                             names: inferred_generics.to_vec(),
                             constraints: Box::new(constraints.clone()),
+                            defaults: Box::default(),
                         };
                         let mut defaults = sub.clone();
                         self.bind_constraint_defaults(
@@ -3272,15 +3326,21 @@ impl Inferer<'_> {
         let checked = crate::stdlib::checked_call::checked_call(&mangled);
 
         if let Some(targs) = &type_args {
-            if targs.len() != generics.len() {
+            let required = required_type_argument_count(&generics);
+            if targs.len() < required || targs.len() > generics.len() {
                 let help =
                     self.generic_callee_lift(callee, &callee_ident, &generics, &params, &ret);
+                let expected = if required == generics.len() {
+                    format!("{}", generics.len())
+                } else {
+                    format!("{required}-{}", generics.len())
+                };
                 self.error_with_help(
                     span,
                     format!(
                         "{} expects {} type argument(s), got {}",
                         callee.subject(&callee_ident.name, &generics),
-                        generics.len(),
+                        expected,
                         targs.len(),
                     ),
                     vec![help],
@@ -3290,6 +3350,9 @@ impl Inferer<'_> {
             for (name, annot) in generics.iter().zip(targs.iter()) {
                 let resolved = self.resolve_call_type_argument(annot, &subject)?;
                 sub.insert(name.clone(), resolved);
+            }
+            if targs.len() >= required && targs.len() < generics.len() {
+                self.fill_default_type_arguments(&generics, targs.len(), &mut sub, span)?;
             }
         }
 
@@ -3500,6 +3563,7 @@ impl Inferer<'_> {
                 parameter_index: p.parameter_index,
                 asserted_type: self.instantiate(&sub, &p.asserted_type, span)?,
                 kind: p.kind,
+                subject: p.subject,
             })),
             None => None,
         };

@@ -1,4 +1,4 @@
-types: 130 of 292 tsc entries compared, 19 differ
+types: 130 of 292 tsc entries compared, 10 differ
 
 line 22: b
   tsc:  { [key: string]: number; }
@@ -10,11 +10,7 @@ line 24: b
 
 line 28: b
   tsc:  { [key: string]: number; }
-  ours: T & { [key: string]: number }
-
-line 29: c
-  tsc:  T
-  ours: T & { [key: string]: number }
+  ours: T
 
 line 45: a
   tsc:  number
@@ -36,45 +32,13 @@ line 54: k2
   tsc:  keyof Item
   ours: "a" | "b"
 
-line 68: obj
-  tsc:  T
-  ours: T & Readonly<Dict>
-
 line 90: ids.map(id => entities[id])
   tsc:  { [key: string]: E; [key: number]: E; }[IdOf<E>][]
   ours: E[]
 
-line 123: cb
-  tsc:  (element: T["elements"][number]) => void
-  ours: (arg0: T["elements"][number]) => void
-
-line 124: cb
-  tsc:  (element: T["elements"][number]) => void
-  ours: (arg0: T["elements"][number]) => void
-
 line 124: param
   tsc:  { elements: Array<string>; } | { elements: Array<number>; }
   ours: T
-
-line 127: cb
-  tsc:  (element: T[number]) => void
-  ours: (arg0: T[number]) => void
-
-line 128: cb
-  tsc:  (element: T[number]) => void
-  ours: (arg0: T[number]) => void
-
-line 133: cb
-  tsc:  (element: T[number]) => void
-  ours: (arg0: T[number]) => void
-
-line 134: cb
-  tsc:  (element: T[number]) => void
-  ours: (arg0: T[number]) => void
-
-line 139: y
-  tsc:  (readonly string[])[K]
-  ours: readonly string[][K]
 
 errors:
 line 22: tsc TS2322: Type '{ [key: string]: number; }' is not assignable to type 'T'.   '{ [key: string]: number; }' is assignable to the constraint of type 'T', but 'T' could be instantiated with a different subtype of constraint '{ [key: string]: number; }'. (we accept)

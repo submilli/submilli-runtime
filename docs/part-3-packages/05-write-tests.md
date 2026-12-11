@@ -4,11 +4,6 @@ description: "How to test a Package with submilli build test: a test file and it
 slug: packages/write-tests
 sidebar:
   order: 5
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "da71b3c600a31150f8dd805574e89a456bc65087ea8a6edf69b81c7deca8571e"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 A Package is reviewed once and then called by programs nobody reviews.

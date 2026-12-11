@@ -12,11 +12,6 @@ slug: server/deploy-with-compose
 # application CA trust, and persistence across container recreation and down/up.
 sidebar:
   order: 6
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "cb076fe29f494f82253eb8959a058a4b7e73407d5823d1fd9fa667b83717ec09"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 If your application runs in containers on one host, the server runs as

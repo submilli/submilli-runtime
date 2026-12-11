@@ -1503,6 +1503,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             predicate: None,
                             doc: doc("/** Returns this string unchanged (identity). */"),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1517,6 +1518,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns this string wrapped in `\"…\"` with JSON escapes applied (`\\\"`, `\\\\`, `\\b`, `\\f`, `\\n`, `\\r`, `\\t`, and `\\u00XX` for control codepoints). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1534,6 +1536,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string with each of `strings` appended, in order.\n * The receiver is not modified.\n * @param strings Zero or more strings to append.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1548,6 +1551,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns `true` when both strings have identical code units.\n * @param other String to compare against.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1562,6 +1566,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Compares this string with `other` by the Unicode root collation, the order `Intl.Collator` gives for the root or an English locale: lower case before upper case, accented letters beside their base letter.\n * @param other The string to compare against.\n * @returns `-1` if this sorts before `other`, `0` if they are equal (including canonically equivalent spellings), `1` if after. The order is the same on every machine; the relational operators (`<`, `>`) compare UTF-16 code units instead.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1576,6 +1581,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns an `Iterator<string>` of CODE POINTS — surrogate pairs arrive as one two-unit string. Drives `for-of` over a string. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1590,6 +1596,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns `true` when the string contains no lone surrogates (it round-trips losslessly through UTF-8). */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1604,6 +1611,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** Returns a copy with every lone surrogate replaced by U+FFFD (`\u{fffd}`); well-formed strings come back unchanged. */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1618,6 +1626,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns the UTF-16 code unit at `index` as a single-character string.\n * Returns `\"\"` if `index` is negative or beyond the string length.\n * @param index Zero-based index of the code unit.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1632,6 +1641,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns the code unit at `index` as a single-character string. Negative `index` counts from the end.\n * Returns `undefined` on out-of-range. Use `charAt` for the `\"\"`-on-miss form.\n * @param index Zero-based index; negatives count from the end.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1646,6 +1656,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns the UTF-16 code unit at `index` as an integer (0..65535), or `NaN` if out of range.\n * @param index Zero-based index of the code unit.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1660,6 +1671,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns the Unicode code point starting at `index`, decoding surrogate pairs into values up to 0x10FFFF.\n * Returns `undefined` if `index` is out of range.\n * @param index Zero-based index of the first code unit of the code point.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1686,6 +1698,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string containing the code units from `start` (inclusive) to `end` (exclusive).\n * Negative values count from the end. The receiver is not modified.\n * @param start First index to copy. Defaults to `0`.\n * @param end Index one past the last to copy. Defaults to the string length.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1707,6 +1720,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns `length` code units starting at `start`; a negative `start` counts from the end. Deprecated in JavaScript in favour of `slice`.\n * @param start First index to copy.\n * @param length How many code units to copy. Defaults to the rest of the string.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1732,6 +1746,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Like `slice`, but negative values clamp to `0`, and `start` and `end` are swapped when `start > end`.\n * @param start First index to copy. Defaults to `0`.\n * @param end Index one past the last to copy. Defaults to the string length.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1753,6 +1768,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns the index of the first occurrence of `search` at or after `fromIndex`, or `-1` if none.\n * An empty `search` returns `min(fromIndex, length)`.\n * @param search Substring to search for.\n * @param fromIndex Index to begin searching from.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1774,6 +1790,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns the index of the last occurrence of `search` at or before `fromIndex`, or `-1` if none.\n * @param search Substring to search for.\n * @param fromIndex Highest valid start position to consider. Defaults to the string length.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1795,6 +1812,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns `true` if `search` occurs at or after `fromIndex`.\n * @param search Substring to search for.\n * @param fromIndex Index to begin searching from.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1816,6 +1834,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns `true` if the substring starting at `position` begins with `search`.\n * @param search Prefix to test for.\n * @param position Index at which to start the comparison.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1837,6 +1856,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns `true` if the substring ending at `endPosition` ends with `search`.\n * @param search Suffix to test for.\n * @param endPosition Index marking the end (exclusive) of the substring considered.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1851,6 +1871,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string containing `count` copies of this string concatenated.\n * Zero `count` (or an empty receiver) returns `\"\"`; a negative `count` throws a `RangeError`.\n * @param count Number of repetitions.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1872,6 +1893,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Pads this string with `padString` on the left until the result reaches `targetLength` code units. Returns this string unchanged when no padding is needed or when `padString` is empty.\n * @param targetLength Length of the padded result.\n * @param padString Filler repeated to reach the target.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1893,6 +1915,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Pads this string with `padString` on the right until the result reaches `targetLength` code units. Returns this string unchanged when no padding is needed or when `padString` is empty.\n * @param targetLength Length of the padded result.\n * @param padString Filler repeated to reach the target.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1907,6 +1930,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string with every character converted to its Unicode uppercase form.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1921,6 +1945,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string with every character converted to its Unicode lowercase form.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1935,6 +1960,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string with Unicode whitespace removed from both ends.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1949,6 +1975,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string with Unicode whitespace removed from the start.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1963,6 +1990,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * The older name of `trimStart`: returns a new string with Unicode whitespace removed from the start.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1977,6 +2005,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * The older name of `trimEnd`: returns a new string with Unicode whitespace removed from the end.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -1991,6 +2020,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string with Unicode whitespace removed from the end.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2009,6 +2039,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Returns a new string in the specified Unicode normalization form.\n * @param form One of `\"NFC\"`, `\"NFD\"`, `\"NFKC\"`, `\"NFKD\"`; any other value throws `Error`. Defaults to `\"NFC\"`.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     // regex-arm String overloads. `match`
@@ -2036,6 +2067,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Find the next match of `re` in this string. Global patterns return full-match strings; other patterns return the full match and captures.\n * @param re The pattern to search for; a string is compiled as a pattern, as `new RegExp(re)` does.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2056,6 +2088,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Index of the first match of `re` in this string, or `-1` if no match.\n * @param re The pattern to search for; a string is compiled as a pattern, as `new RegExp(re)` does.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2082,6 +2115,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Replace the first match of `search` with `replacement`. For a `RegExp` `search`, the replacement may reference numbered captures (`$1`, `$2`) and named captures (`$<name>`); for both `string` and `RegExp` arms, the special tokens `$$` (literal `$`), `$&` (matched substring), `` $` `` (substring before the match), and `$'` (substring after the match) are honoured.\n * @param search Substring or pattern to match.\n * @param replacement The replacement string, or a function called for each match with the matched text, each capture (`undefined` if it didn't participate), the match's offset, the whole string and, when the pattern names groups, an object of them, whose result replaces the match.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2108,6 +2142,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Replace every non-overlapping match of `search` with `replacement`. Replacement-token semantics match `replace`.\n * @param search Substring or pattern to match.\n * @param replacement The replacement string.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2135,6 +2170,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Split this string into pieces by matches of `separator`. For an empty string `separator`, returns each code unit as a separate part. For a `RegExp` `separator`, each match's captured groups are inserted after the part before it, as in JavaScript (`undefined` for a group that didn't participate).\n * @param separator Substring or pattern to split on.\n * @param limit Optional cap on the number of returned parts (default: no limit).\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2152,6 +2188,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Find every non-overlapping match of `re` in this string. Zero-length matches advance by one to avoid infinite loops, per ECMA-262.\n * @param re The pattern to match.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -2170,6 +2207,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 dispatch: Dispatch::Direct,
                 doc: doc("/** The UTF-16 string type. */"),
             },
+            type_only: false,
         },
     );
     defs.types.insert(
@@ -2193,6 +2231,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Builds a string from UTF-16 code units — one unit per argument.\n * Each value is truncated and reduced modulo 65536, as JavaScript does, so `-1` is U+FFFF.\n * @param codes Zero or more UTF-16 code units (0–65535).\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                     (
@@ -2210,6 +2249,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Builds a string from Unicode code points; astral code points (> U+FFFF) encode as surrogate pairs.\n * Throws a `RangeError` on a negative, non-integer, or > U+10FFFF input.\n * @param codePoints Zero or more Unicode code points (0–0x10FFFF).\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         },
                     ),
                 ]),
@@ -2224,6 +2264,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/**\n * Convert any value to its string representation: `\"null\"` and `\"undefined\"` for those values, otherwise the value's `toString()` method. Called with no argument, the result is `\"\"`.\n */",
                             ),
                             private_name: false,
+                            abstract_member: false,
                         }),
                 construct: None,
                 dispatch: Dispatch::Static,
@@ -2231,6 +2272,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "/** Constructor object for `string`. Accessed via the global `String` binding. */",
                 ),
             },
+            type_only: false,
         },
     );
     defs.values.insert(

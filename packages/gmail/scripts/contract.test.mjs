@@ -349,3 +349,19 @@ test('searchThreads handles empty-body 404s, non-404 errors, and malformed or pa
         );
     }
 });
+
+test('deleteDraft checks capability and sends HTTP DELETE, treating 404 as already deleted', () => {
+    host.reset();
+    host.response(() => ({ status: 204, data: {} }));
+    gmail.deleteDraft('draft/1');
+    assert.deepEqual(host.checks[0], { capability: 'submilli/gmail.deleteDraft', context: {} });
+    assert.equal(host.requests.length, 1);
+    assert.equal(host.requests[0].method, 'delete');
+    assert.equal(new URL(host.requests[0].url).pathname, '/gmail/v1/users/me/drafts/draft%2F1');
+
+    host.reset();
+    host.response(() => ({ status: 404, data: {} }));
+    gmail.deleteDraft('missing');
+    assert.equal(host.requests.length, 1);
+    assert.equal(host.requests[0].method, 'delete');
+});

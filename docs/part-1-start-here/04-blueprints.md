@@ -4,19 +4,14 @@ description: "The Blueprint in full: default deny, rules per caller, the variabl
 slug: blueprints
 sidebar:
   order: 4
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "9aa57135b9b515a42f06f565dd6f7a9d648c690aeba576748ed3d25efd9092d2"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 Your agent's program has to run somewhere. That somewhere is an environment
 the server builds for each run: the Packages the program can import, the
 files it can see, the secrets its Packages may use, and the rules for all
 of it. A Blueprint is the plan for that environment.
-It is to the environment what a blueprint is to a house, or an image to a
-container. It is the definition the environment is built from. The
+Like a blueprint for a house or an image for a
+container, it is the definition the environment is built from. The
 server keeps the plan under a name. Each time your application opens a
 session and names it, the server builds an environment to that plan and
 runs the agent's programs inside. What the plan doesn't include, the
@@ -31,7 +26,7 @@ what it says, how a call is decided against it, and where its power stops.
 
 ## What the plan says
 
-Before the details, the shopping list. A Blueprint has these parts:
+A Blueprint has six parts:
 
 1. **Packages.** The Submilli Packages the program may import. They are like
    npm packages, but written for Submilli, so every operation in them can
@@ -78,9 +73,9 @@ Package operation, fails with a permission error. Each rule you add widens that.
 
 ## Rules
 
-A rule has three fields: `capability`, the name the Package or the standard
-library gave the operation; an optional `filter` over the fields the
-operation reports; and `action`, `allow` or `deny`.
+A rule has three fields. `capability` is the name the Package or the standard
+library gave the operation. `filter` is optional and tests the fields the
+operation reports. `action` is `allow` or `deny`.
 
 ```yaml
 permissions:

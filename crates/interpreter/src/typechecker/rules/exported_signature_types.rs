@@ -85,17 +85,13 @@ fn run_symbols<'a>(
         let (noun, usage) = match &value.kind {
             ValueKind::Function { .. } => {
                 for sig in value.kind.function_signatures().unwrap_or_default() {
-                    for param in &sig.params {
-                        collect_signature_named_types(package_name, &param.ty, &mut used);
-                    }
-                    collect_signature_named_types(package_name, &sig.ret, &mut used);
-                    if let Some(predicate) = &sig.predicate {
-                        collect_signature_named_types(
-                            package_name,
-                            &predicate.asserted_type,
-                            &mut used,
-                        );
-                    }
+                    collect_signature_types(
+                        package_name,
+                        &sig.params,
+                        &sig.ret,
+                        sig.predicate.as_ref(),
+                        &mut used,
+                    );
                 }
                 ("function", "signature")
             }
@@ -139,19 +135,7 @@ fn run_symbols<'a>(
                     collect_signature_named_types(package_name, &index.value, &mut used);
                 }
                 for method in methods.values().chain(call).chain(construct) {
-                    for method in method.signatures() {
-                        for param in &method.params {
-                            collect_signature_named_types(package_name, &param.ty, &mut used);
-                        }
-                        collect_signature_named_types(package_name, &method.ret, &mut used);
-                        if let Some(predicate) = &method.predicate {
-                            collect_signature_named_types(
-                                package_name,
-                                &predicate.asserted_type,
-                                &mut used,
-                            );
-                        }
-                    }
+                    collect_method_types(package_name, method, &mut used);
                 }
                 for property in properties.values() {
                     collect_signature_named_types(package_name, &property.ty, &mut used);
@@ -162,6 +146,7 @@ fn run_symbols<'a>(
                 methods,
                 statics,
                 static_fields,
+                static_accessors,
                 constructor,
                 ..
             } => {
@@ -169,11 +154,19 @@ fn run_symbols<'a>(
                     collect_signature_named_types(package_name, &field.ty, &mut used);
                 }
                 for method in methods.values().chain(statics.values()) {
-                    for method in method.signatures() {
-                        for param in &method.params {
+                    collect_method_types(package_name, method, &mut used);
+                }
+                for sa in static_accessors {
+                    if sa.accessor.private_name() || sa.visibility == crate::Visibility::Private {
+                        continue;
+                    }
+                    match &sa.accessor {
+                        crate::AccessorSig::Getter { ret_ty, .. } => {
+                            collect_signature_named_types(package_name, ret_ty, &mut used);
+                        }
+                        crate::AccessorSig::Setter { param, .. } => {
                             collect_signature_named_types(package_name, &param.ty, &mut used);
                         }
-                        collect_signature_named_types(package_name, &method.ret, &mut used);
                     }
                 }
                 for param in constructor {
@@ -198,6 +191,38 @@ fn run_symbols<'a>(
             },
             diagnostics,
         );
+    }
+}
+
+fn collect_method_types(
+    package_name: &str,
+    method: &crate::MethodSig,
+    out: &mut BTreeMap<MangledName, String>,
+) {
+    for sig in method.signatures() {
+        collect_signature_types(
+            package_name,
+            &sig.params,
+            &sig.ret,
+            sig.predicate.as_ref(),
+            out,
+        );
+    }
+}
+
+fn collect_signature_types(
+    package_name: &str,
+    params: &[crate::Param],
+    ret: &Type,
+    predicate: Option<&crate::TypePredicate>,
+    out: &mut BTreeMap<MangledName, String>,
+) {
+    for param in params {
+        collect_signature_named_types(package_name, &param.ty, out);
+    }
+    collect_signature_named_types(package_name, ret, out);
+    if let Some(predicate) = predicate {
+        collect_signature_named_types(package_name, &predicate.asserted_type, out);
     }
 }
 
@@ -411,5 +436,78 @@ fn collect_if_package_type(
     if package.as_str() == package_name {
         out.entry(mangled.clone())
             .or_insert_with(|| name.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        FileId, MethodSig, PackageDeclaration, PredicateKind, PredicateSubject, Span, TypeKind,
+        TypePredicate, TypeSymbol, Visibility,
+    };
+
+    #[test]
+    fn diagnoses_private_type_in_exported_class_this_predicate() {
+        let mut defs = PackageDeclaration::with_package("@test/tree");
+        let private_leaf = Type::ClassRef {
+            mangled: crate::mangle::package_symbol("@test/tree", "PrivateLeaf"),
+            package: Package("@test/tree".into()),
+            name: "PrivateLeaf".into(),
+            args: Vec::new(),
+        };
+        defs.types.insert(
+            "Node".into(),
+            TypeSymbol {
+                name: "Node".into(),
+                mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
+                declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
+                kind: TypeKind::Class {
+                    generics: Default::default(),
+                    fields: BTreeMap::new(),
+                    narrowing_checks: BTreeMap::new(),
+                    methods: BTreeMap::from([(
+                        "isLeaf".into(),
+                        MethodSig {
+                            overloads: Vec::new(),
+                            optional: false,
+                            generics: Default::default(),
+                            params: Vec::new(),
+                            ret: Type::Boolean,
+                            predicate: Some(TypePredicate {
+                                parameter_index: 0,
+                                asserted_type: private_leaf,
+                                kind: PredicateKind::Guard,
+                                subject: PredicateSubject::This,
+                            }),
+                            private_name: false,
+                            abstract_member: false,
+                            doc: None,
+                        },
+                    )]),
+                    method_visibility: BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: Visibility::Public,
+                    statics: BTreeMap::new(),
+                    static_visibility: BTreeMap::new(),
+                    static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
+                    extends: None,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+        let mut diagnostics = Vec::new();
+        run("@test/tree", "package", &defs, &[], &mut diagnostics);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("uses private type `PrivateLeaf`"),
+            "{diagnostics:?}"
+        );
     }
 }

@@ -242,10 +242,10 @@ function main(): void {
   assert(readMixed(new APlain()) === "plain", "a union receiver, interface arm");
 
   assert(
-    JSON.stringify(new SerAcc()) === '{"area":4,"sn":4}',
-    "an accessor-backed class serializes its public getter and own backing field",
+    JSON.stringify(new SerAcc()) === '{"sn":4}',
+    "an accessor-backed class serializes only its own backing field",
   );
-  assert(JSON.stringify(new ASub()) === '{"a":"sub"}', "an inherited getter uses the override");
+  assert(JSON.stringify(new ASub()) === '{}', "inherited prototype getters are omitted from JSON");
 
   const g = new GenericSub<string>("gen");
   const asGenericBase: GenericBase<string> = g;

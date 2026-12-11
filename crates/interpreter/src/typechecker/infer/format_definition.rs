@@ -829,6 +829,7 @@ mod tests {
                     dispatch: crate::Dispatch::VTable,
                     doc: None,
                 },
+                type_only: false,
             },
         );
         ns
@@ -854,6 +855,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         }
     }
 
@@ -944,6 +946,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let ns = ns_with(
             "Array",
@@ -1004,6 +1007,7 @@ mod tests {
             predicate: None,
             doc: None,
             private_name: false,
+            abstract_member: false,
         };
         let ns = ns_with(
             "Map",
@@ -1127,6 +1131,7 @@ mod tests {
                 dispatch: crate::Dispatch::Direct,
                 doc: None,
             },
+            type_only: false,
         };
         let mut registry = TypeRegistry::new();
         registry.insert_owned(sym);
@@ -1182,10 +1187,12 @@ mod tests {
                     statics: BTreeMap::new(),
                     static_visibility: BTreeMap::new(),
                     static_fields: BTreeMap::new(),
+                    static_accessors: Vec::new(),
                     extends,
                     implements: Vec::new(),
                     doc: None,
                 },
+                type_only: false,
             });
         }
         let dump = |name, mangled| {
@@ -1240,10 +1247,12 @@ mod tests {
                 statics: BTreeMap::new(),
                 static_visibility: BTreeMap::new(),
                 static_fields,
+                static_accessors: Vec::new(),
                 extends: None,
                 implements: Vec::new(),
                 doc: None,
             },
+            type_only: false,
         });
 
         let out = format_definition(

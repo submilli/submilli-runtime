@@ -102,6 +102,7 @@ impl<'a> Inferer<'a> {
             mangled_name: mangled,
             declaration_span: name.span,
             kind: TypeKind::NumberEnum { variants, doc },
+            type_only: false,
         };
         self.add_typed_type_decl(typed_decl, symbol.clone())?;
         self.types
@@ -176,6 +177,7 @@ impl<'a> Inferer<'a> {
             mangled_name: mangled,
             declaration_span: name.span,
             kind: TypeKind::StringEnum { variants, doc },
+            type_only: false,
         };
         self.add_typed_type_decl(typed_decl, symbol.clone())?;
         self.types

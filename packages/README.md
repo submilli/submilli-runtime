@@ -14,6 +14,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/browserbase-stagehand`](browserbase-stagehand/readme.md) | Hosted Stagehand `act`, `extract`, and `observe` on a cloud browser. |
 | [`@submilli/cloudflare-clef`](cloudflare-clef/readme.md) | Cloudflare's Clef model on Workers AI for the same yes/no, choice, and scoring judgments as Jev. |
 | [`@submilli/exa`](exa/readme.md) | Exa web search with highlights and content extraction from known URLs. |
+| [`@submilli/fathom`](fathom/readme.md) | Read-only Fathom meetings, AI summaries, action items, CRM matches, teams, meeting types, and session-file transcript downloads. |
 | [`@submilli/firecrawl`](firecrawl/readme.md) | Web search, page scraping, site URL discovery, and batch scrape and crawl jobs. |
 | [`@submilli/github`](github/readme.md) | GitHub repositories, files, commits, branches, issues, pull requests, teams, releases, and search. |
 | [`@submilli/gmail`](gmail/readme.md) | Gmail search, threads, messages, drafts, labels, attachments, and sending mail. |
@@ -21,6 +22,7 @@ Missing an integration? [Request a curated Package](https://github.com/submilli/
 | [`@submilli/google-docs`](google-docs/readme.md) | Google Docs full typed document components, typed batch updates, structured block writers, and Markdown/table/range helpers. |
 | [`@submilli/google-drive`](google-drive/readme.md) | Google Drive files, folders, Shared Drives, uploads, downloads, and sharing. |
 | [`@submilli/google-sheets`](google-sheets/readme.md) | Google Sheets typed spreadsheet components, A1 values, typed batch updates with automatic field masks, and tabular/A1 helpers. |
+| [`@submilli/google-slides`](google-slides/readme.md) | Google Slides presentations, pages, thumbnails, text and speaker-notes extraction, placeholder replacement, slide duplication/deletion, and typed batch updates. |
 | [`@submilli/jina`](jina/readme.md) | Jina Reader and Search for web pages and search results as Markdown or structured data. |
 | [`@submilli/linear`](linear/readme.md) | Linear issues, comments, teams, projects, users, and agent sessions. |
 | [`@submilli/notion`](notion/readme.md) | Notion search, pages, Markdown, databases, data sources, views, comments, blocks, and file uploads. |

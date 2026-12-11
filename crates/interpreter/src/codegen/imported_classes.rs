@@ -43,8 +43,14 @@ pub struct ImportedClassLayout {
     pub privacy: BTreeMap<String, Privacy>,
     /// The built-in classes' internal slots among its fields (`[[MapData]]`).
     pub internal_slots: BTreeSet<String>,
+    /// Class's own type parameter names, for substituting inherited field types.
+    pub generics: Vec<String>,
     /// Full data-field names (inherited prefix then own), object-payload order.
     pub fields: Vec<String>,
+    /// Declared read type of each field carrying a `narrowing_check`
+    /// (inherited and own), expressed in terms of this class's own type
+    /// parameters.
+    pub field_types: BTreeMap<String, crate::Type>,
     pub optional_fields: std::collections::BTreeSet<String>,
     pub over_prototype_fields: std::collections::BTreeSet<String>,
     /// Data fields implementing an inherited `abstract_property`, allocated
@@ -75,6 +81,7 @@ pub struct ImportedSlot {
     pub ret_ty: crate::Type,
     pub generic: bool,
     pub accessor: Option<crate::AccessorKind>,
+    /// Nothing backs the slot on the prototype, as `classes::MethodSlot`'s.
     pub absent: bool,
 }
 
@@ -84,12 +91,14 @@ pub struct ImportedSlot {
 /// has to cross the package boundary.
 struct ClassInfo<'a> {
     generics: &'a [String],
-    package: &'a str,
+    package: Cow<'a, str>,
     compiled_class: bool,
     runtime_generics: &'a BTreeSet<MangledName>,
+    runtime_globals: &'a BTreeMap<MangledName, crate::Type>,
     name: &'a str,
     mangled: &'a MangledName,
     extends: Option<MangledName>,
+    extends_args: &'a [crate::Type],
     fields: &'a BTreeMap<String, crate::FieldSig>,
     narrowing_checks: &'a BTreeMap<String, crate::FieldNarrowingCheck>,
     methods: &'a BTreeMap<String, crate::MethodSig>,
@@ -100,6 +109,7 @@ struct ClassInfo<'a> {
     statics: &'a BTreeMap<String, crate::MethodSig>,
     static_visibility: &'a BTreeMap<String, crate::Visibility>,
     static_fields: &'a BTreeMap<String, crate::FieldSig>,
+    static_accessors: &'a [crate::StaticAccessorSig],
 }
 
 impl<'a> ClassInfo<'a> {
@@ -117,54 +127,85 @@ impl<'a> ClassInfo<'a> {
             !field.private_name && field.visibility != crate::Visibility::Private
         })
     }
+
+    fn public_static_accessors(&self) -> impl Iterator<Item = &'a crate::StaticAccessorSig> {
+        self.static_accessors
+            .iter()
+            .filter(|sa| !sa.accessor.private_name() && sa.visibility != crate::Visibility::Private)
+    }
+}
+
+/// One entry of [`vtable_methods`].
+struct VtableMethod {
+    param_tys: Vec<crate::Type>,
+    has_rest: bool,
+    ret_ty: crate::Type,
+    /// A generic method, whose slot takes a trailing `$types`.
+    generic: bool,
+    accessor: Option<crate::AccessorKind>,
+    /// An abstract method or accessor half, which defines nothing on the
+    /// prototype. See [`crate::TypedClassDecl`].
+    abstract_member: bool,
 }
 
 /// The producer's vtable-method set for an imported class: real methods plus the
-/// synthetic getter/setter methods derived from its accessors, each as
-/// `(name, params, ret, accessor)`. Mirrors `codegen::classes::accessor_methods`
-/// so slot indices and signatures line up across the package boundary.
-fn vtable_methods(
-    class: &ClassInfo<'_>,
-) -> BTreeMap<String, (Vec<crate::Type>, crate::Type, Option<crate::AccessorKind>)> {
-    let mut out: BTreeMap<String, (Vec<crate::Type>, crate::Type, Option<crate::AccessorKind>)> =
-        class
-            .methods
-            .iter()
-            .map(|(name, sig)| {
-                (
-                    name.clone(),
-                    (
-                        sig.params.iter().map(|p| p.ty.clone()).collect(),
-                        sig.ret.clone(),
-                        None,
-                    ),
-                )
-            })
-            .collect();
+/// synthetic getter/setter methods derived from its accessors, keyed by name.
+/// Mirrors `codegen::classes::accessor_methods` so slot indices and signatures
+/// line up across the package boundary.
+fn vtable_methods(class: &ClassInfo<'_>) -> BTreeMap<String, VtableMethod> {
+    let mut out: BTreeMap<String, VtableMethod> = class
+        .methods
+        .iter()
+        .map(|(name, sig)| {
+            (
+                name.clone(),
+                VtableMethod {
+                    param_tys: sig.params.iter().map(|p| p.ty.clone()).collect(),
+                    has_rest: sig.params.last().is_some_and(|p| p.rest),
+                    ret_ty: sig.ret.clone(),
+                    generic: !sig.generics.is_empty(),
+                    accessor: None,
+                    abstract_member: sig.abstract_member,
+                },
+            )
+        })
+        .collect();
     for acc in class.accessors {
         match acc {
             crate::AccessorSig::Getter {
                 name,
                 ret_ty,
                 private_name: _,
+                abstract_member,
             } => {
                 out.insert(
                     crate::codegen::classes::accessor_getter_name(name),
-                    (Vec::new(), ret_ty.clone(), Some(crate::AccessorKind::Get)),
+                    VtableMethod {
+                        param_tys: Vec::new(),
+                        has_rest: false,
+                        ret_ty: ret_ty.clone(),
+                        generic: false,
+                        accessor: Some(crate::AccessorKind::Get),
+                        abstract_member: *abstract_member,
+                    },
                 );
             }
             crate::AccessorSig::Setter {
                 name,
                 param,
                 private_name: _,
+                abstract_member,
             } => {
                 out.insert(
                     crate::codegen::classes::accessor_setter_name(name),
-                    (
-                        vec![param.ty.clone()],
-                        crate::Type::Void,
-                        Some(crate::AccessorKind::Set),
-                    ),
+                    VtableMethod {
+                        param_tys: vec![param.ty.clone()],
+                        has_rest: false,
+                        ret_ty: crate::Type::Void,
+                        generic: false,
+                        accessor: Some(crate::AccessorKind::Set),
+                        abstract_member: *abstract_member,
+                    },
                 );
             }
         }
@@ -176,8 +217,8 @@ fn vtable_methods(
 /// package for user classes and prelude-declared (host-implemented) classes
 /// alike: `Error`'s constructor/ctor-init are Rust host fns registered under
 /// `submilli:prelude`.
-fn host_module_for<'a>(class: &ClassInfo<'a>) -> &'a str {
-    class.package
+fn host_module_for<'a>(class: &'a ClassInfo<'_>) -> &'a str {
+    class.package.as_ref()
 }
 
 /// Reconstruct every imported class reachable from this module: emit its rec
@@ -329,6 +370,79 @@ fn import_statics(
         );
         symbols.record_typed_global(key, next_index(next_global_idx)?, field.ty.clone());
     }
+    // Import runtime-exported static globals not listed in `public_static_fields`
+    // (inherited mutable static slots with `#own` flags, and own mutable static
+    // fields of hidden intermediate ancestor classes).
+    for (key, global_ty) in class.runtime_globals {
+        let Some(field_name) = super::class_static_field_name(mangled, key) else {
+            continue;
+        };
+        if !usage.is_value_used(key) || symbols.global_idx(key).is_some() {
+            continue;
+        }
+        imports.import(
+            host_module_for(class),
+            key.as_str(),
+            EntityType::Global(GlobalType {
+                val_type: super::global_val_type(global_ty, symbols)?,
+                mutable: true,
+                shared: false,
+            }),
+        );
+        symbols.record_typed_global(key.clone(), next_index(next_global_idx)?, global_ty.clone());
+        let own_flag_key = super::inherited_static_own_flag(key);
+        if class.runtime_globals.contains_key(&own_flag_key)
+            && let Some(parent_mangled) = &class.extends
+        {
+            imports.import(
+                host_module_for(class),
+                own_flag_key.as_str(),
+                EntityType::Global(GlobalType {
+                    val_type: ValType::I32,
+                    mutable: true,
+                    shared: false,
+                }),
+            );
+            let own_idx = next_index(next_global_idx)?;
+            symbols.record_inherited_static(
+                key.clone(),
+                own_idx,
+                crate::mangle::static_member(parent_mangled, &field_name),
+            );
+        }
+    }
+    for sa in class.public_static_accessors() {
+        let key = &sa.function;
+        if !usage.is_value_used(key) || symbols.func_idx(key).is_some() {
+            continue;
+        }
+        let (param_tys, ret_ty) = match &sa.accessor {
+            crate::AccessorSig::Getter { ret_ty, .. } => (Vec::new(), ret_ty.clone()),
+            crate::AccessorSig::Setter { param, .. } => (vec![param.ty.clone()], crate::Type::Void),
+        };
+        let param_types: Vec<ValType> = param_tys
+            .iter()
+            .map(|ty| symbols.value_type(ty))
+            .collect::<Result<_, _>>()?;
+        let results = if super::is_resultless(host_module_for(class), &ret_ty) {
+            Vec::new()
+        } else {
+            symbols.wasm_result(&ret_ty)?
+        };
+        let resultless = results.is_empty();
+        let sig_idx = next_index(next_type_idx)?;
+        types.ty().function(param_types, results);
+        imports.import(
+            host_module_for(class),
+            key.as_str(),
+            EntityType::Function(sig_idx),
+        );
+        let idx = next_index(next_func_idx)?;
+        if resultless {
+            symbols.resultless_functions.insert(idx);
+        }
+        symbols.record_imported_fn(key.clone(), idx, param_tys, ret_ty, false);
+    }
     Ok(())
 }
 
@@ -336,45 +450,57 @@ fn collect_class_info<'a>(
     dependencies: &'a [&'a crate::PackageDeclaration],
 ) -> BTreeMap<MangledName, ClassInfo<'a>> {
     let mut info = BTreeMap::new();
-    for defs in dependencies {
-        for sym in defs.runtime_types.values().chain(defs.types.values()) {
-            if let TypeKind::Class {
-                generics,
-                extends,
-                fields,
-                narrowing_checks,
-                methods,
-                accessors,
-                constructor,
-                statics,
-                static_visibility,
-                static_fields,
-                ..
-            } = &sym.kind
-            {
-                info.insert(
-                    sym.mangled_name.clone(),
-                    ClassInfo {
-                        generics,
-                        runtime_generics: &defs.runtime_generics,
-                        package: defs.package_name.as_str(),
-                        compiled_class: defs.runtime_types.contains_key(sym.mangled_name.as_str()),
-                        name: sym.name.as_str(),
-                        mangled: &sym.mangled_name,
-                        // Layout and vtables depend on the parent's name;
-                        // concrete arguments travel in the instance context.
-                        extends: extends.as_ref().map(|e| e.parent.clone()),
-                        fields,
-                        narrowing_checks,
-                        methods,
-                        constructor,
-                        accessors,
-                        statics,
-                        static_visibility,
-                        static_fields,
-                    },
-                );
-            }
+    for (mangled, selected) in super::select_dependency_type_symbols(dependencies) {
+        let defs = selected.package;
+        let sym = selected.symbol;
+        if let TypeKind::Class {
+            generics,
+            extends,
+            fields,
+            narrowing_checks,
+            methods,
+            accessors,
+            constructor,
+            statics,
+            static_visibility,
+            static_fields,
+            static_accessors,
+            ..
+        } = &sym.kind
+        {
+            let package = super::import_module_for(defs, mangled);
+            // An owning declaration's `runtime_types` is authoritative, but a
+            // re-exporting declaration omits foreign `runtime_types`; when the
+            // owner is absent from `dependencies`, non-host foreign classes are
+            // still compiled guest classes while host classes stay non-compiled.
+            let compiled_class = defs.runtime_types.contains_key(mangled.as_str())
+                || (!super::is_owning_declaration(defs, mangled)
+                    && !super::is_host_package(package.as_ref()));
+            info.insert(
+                mangled.clone(),
+                ClassInfo {
+                    generics,
+                    runtime_generics: &defs.runtime_generics,
+                    runtime_globals: &defs.runtime_globals,
+                    package,
+                    compiled_class,
+                    name: sym.name.as_str(),
+                    mangled,
+                    // Layout and vtables depend on the parent's name;
+                    // concrete arguments travel in the instance context.
+                    extends: extends.as_ref().map(|e| e.parent.clone()),
+                    extends_args: extends.as_ref().map_or(&[], |e| e.args.as_slice()),
+                    fields,
+                    narrowing_checks,
+                    methods,
+                    constructor,
+                    accessors,
+                    statics,
+                    static_visibility,
+                    static_fields,
+                    static_accessors,
+                },
+            );
         }
     }
     info
@@ -506,9 +632,25 @@ fn reconstruct_one(
     let mut narrowing_checks = parent_layout
         .map(|layout| layout.narrowing_checks.clone())
         .unwrap_or_default();
+    let mut field_types: BTreeMap<String, crate::Type> = BTreeMap::new();
+    if let Some(layout) = parent_layout {
+        for (name, ty) in &layout.field_types {
+            let substituted =
+                super::substitute_type_params(ty, &layout.generics, class.extends_args)?;
+            field_types.insert(name.clone(), substituted);
+        }
+    }
     for (name, field) in class.fields {
         if class.accessors.iter().any(|a| a.name() == name.as_str()) {
             continue;
+        }
+        if narrowing_checks.contains_key(name) || class.narrowing_checks.contains_key(name) {
+            let read_ty = if field.optional {
+                crate::Type::union(vec![field.ty.clone(), crate::Type::Undefined])
+            } else {
+                field.ty.clone()
+            };
+            field_types.insert(name.clone(), read_ty);
         }
         if field.abstract_property {
             if !shadows_inherited_field(fields.iter().map(String::as_str), name) {
@@ -542,20 +684,37 @@ fn reconstruct_one(
         }
     }
     narrowing_checks.extend(class.narrowing_checks.clone());
-    for acc in class.accessors {
+    // An abstract method or accessor implements nothing.
+    for acc in class.accessors.iter().filter(|acc| !acc.abstract_member()) {
         if abstract_fields.remove(acc.name()) {
             narrowing_checks.remove(acc.name());
+            field_types.remove(acc.name());
         }
     }
-    for method in class.methods.keys() {
+    for (method, _) in class.methods.iter().filter(|(_, sig)| !sig.abstract_member) {
         if abstract_fields.remove(method) {
             narrowing_checks.remove(method);
+            field_types.remove(method);
         }
     }
 
     // The producer's full vtable-method set (real methods + accessor getter/setter),
-    // sorted by name to match the producer's slot assignment.
-    let methods = vtable_methods(class);
+    // sorted by name to match the producer's slot assignment. As the producer
+    // does, it sets apart an abstract member over an inherited slot, which
+    // adds no body but a calling convention; an abstract member with none
+    // takes an absent slot.
+    let (abstract_redeclarations, methods): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        vtable_methods(class)
+            .into_iter()
+            .partition(|(name, method)| {
+                method.abstract_member
+                    && parent_layout.is_some_and(|parent| {
+                        parent
+                            .methods
+                            .iter()
+                            .any(|slot| &slot.name == name && slot.accessor == method.accessor)
+                    })
+            });
 
     // Active methods/accessors = parent's slots, then fold in own methods
     // (override → same slot/owner-of-body, new → appended owned by this class).
@@ -576,52 +735,55 @@ fn reconstruct_one(
                 .collect()
         })
         .unwrap_or_default();
-    for (name, (param_tys, ret_ty, accessor)) in &methods {
+    for (name, method) in &methods {
         let argument_metadata = match class.methods.get(name) {
-            Some(sig) if accessor.is_none() => super::call_arguments::param_metadata(
+            Some(sig) if method.accessor.is_none() => super::call_arguments::param_metadata(
                 &sig.params,
-                symbols.authored_fn_param_types(&crate::mangle::extend(mangled, name)),
+                symbols.authored_fn_param_types(&super::classes::method_export_name(mangled, name)),
                 Some(validator_bodies),
             )?,
             _ => None,
         };
-        let generic = accessor.is_none()
-            && class
-                .methods
-                .get(name)
-                .is_some_and(|sig| !sig.generics.is_empty());
         if let Some(slot) = slots
             .iter_mut()
-            .find(|s| &s.name == name && s.accessor == *accessor)
+            .find(|s| &s.name == name && s.accessor == method.accessor)
         {
             // Override: this class supplies the body, so the slot must describe
             // it rather than the ancestor's.
             slot.owner = mangled.clone();
-            slot.param_tys = param_tys.clone();
+            slot.param_tys = method.param_tys.clone();
             slot.argument_metadata = argument_metadata;
-            slot.ret_ty = ret_ty.clone();
-            slot.generic |= generic;
+            slot.ret_ty = method.ret_ty.clone();
+            slot.generic |= method.generic;
             slot.absent = false;
         } else {
             slots.push(ImportedSlot {
                 name: name.clone(),
                 owner: mangled.clone(),
-                param_tys: param_tys.clone(),
+                param_tys: method.param_tys.clone(),
                 argument_metadata,
-                ret_ty: ret_ty.clone(),
-                generic,
-                accessor: *accessor,
-                absent: false,
+                ret_ty: method.ret_ty.clone(),
+                generic: method.generic,
+                accessor: method.accessor,
+                absent: method.abstract_member,
             });
         }
     }
     // Mirror the producer's single-half accessor rule: declaring one half
     // replaces the whole prototype descriptor, clearing any inherited other half.
     let missing_halves = crate::codegen::classes::unpaired_accessor_halves(
-        class.accessors.iter().map(|acc| match acc {
-            crate::AccessorSig::Getter { name, .. } => (name.as_str(), crate::AccessorKind::Get),
-            crate::AccessorSig::Setter { name, .. } => (name.as_str(), crate::AccessorKind::Set),
-        }),
+        class
+            .accessors
+            .iter()
+            .filter(|acc| !acc.abstract_member())
+            .map(|acc| match acc {
+                crate::AccessorSig::Getter { name, .. } => {
+                    (name.as_str(), crate::AccessorKind::Get)
+                }
+                crate::AccessorSig::Setter { name, .. } => {
+                    (name.as_str(), crate::AccessorKind::Set)
+                }
+            }),
     );
     let mut cleared_own_methods: Vec<(String, crate::AccessorKind)> = Vec::new();
     for (prop, missing) in missing_halves {
@@ -629,9 +791,11 @@ fn reconstruct_one(
             crate::AccessorKind::Get => crate::codegen::classes::accessor_getter_name(prop),
             crate::AccessorKind::Set => crate::codegen::classes::accessor_setter_name(prop),
         };
+        // A missing half this class declares abstract is its own slot,
+        // absent already.
         if let Some(slot) = slots
             .iter_mut()
-            .find(|s| s.accessor == Some(missing) && s.name == slot_name)
+            .find(|s| s.accessor == Some(missing) && s.name == slot_name && &s.owner != mangled)
         {
             slot.owner = mangled.clone();
             slot.absent = true;
@@ -645,39 +809,17 @@ fn reconstruct_one(
     let mut vtable_slots: Vec<VtableSlot> = parent_layout
         .map(|l| l.vtable_slots.clone())
         .unwrap_or_default();
-    let mut own_candidates: Vec<OwnSlotCandidate<'_>> = class
-        .methods
+    let mut own_candidates: Vec<OwnSlotCandidate<'_>> = methods
         .iter()
-        .map(|(name, sig)| OwnSlotCandidate {
+        .chain(&abstract_redeclarations)
+        .map(|(name, method)| OwnSlotCandidate {
             name: Cow::Borrowed(name.as_str()),
-            accessor: None,
-            arity: sig.params.len(),
-            has_rest: sig.params.last().is_some_and(|p| p.rest),
-            ret_ty: &sig.ret,
-            generic: !sig.generics.is_empty(),
+            accessor: method.accessor,
+            arity: method.param_tys.len(),
+            has_rest: method.has_rest,
+            ret_ty: &method.ret_ty,
+            generic: method.generic,
         })
-        .chain(class.accessors.iter().map(|acc| match acc {
-            crate::AccessorSig::Getter {
-                name,
-                ret_ty,
-                private_name: _,
-            } => OwnSlotCandidate {
-                name: Cow::Owned(crate::codegen::classes::accessor_getter_name(name)),
-                accessor: Some(crate::AccessorKind::Get),
-                arity: 0,
-                has_rest: false,
-                ret_ty,
-                generic: false,
-            },
-            crate::AccessorSig::Setter { name, .. } => OwnSlotCandidate {
-                name: Cow::Owned(crate::codegen::classes::accessor_setter_name(name)),
-                accessor: Some(crate::AccessorKind::Set),
-                arity: 1,
-                has_rest: false,
-                ret_ty: &crate::Type::Void,
-                generic: false,
-            },
-        }))
         .chain(
             cleared_own_methods
                 .iter()
@@ -799,6 +941,9 @@ fn reconstruct_one(
     for (i, name) in fields.iter().enumerate() {
         symbols.record_class_field_slot(mangled.clone(), name.clone(), wasm_u32(i)?);
     }
+    for (name, ty) in &field_types {
+        symbols.record_class_field_declared_type(mangled.clone(), name.clone(), ty.clone());
+    }
     let mut own_abstract_guards = Vec::new();
     for (name, check) in &narrowing_checks {
         symbols.record_class_field_narrowing_check(mangled.clone(), name.clone(), check.clone());
@@ -882,7 +1027,7 @@ fn reconstruct_one(
     symbols.record_imported_fn(ctor_mangled, ctor_idx, ctor_param_tys, class_ref, false);
     // A host constructor can't fill its own defaults, so an argument that is
     // `undefined` takes the declared default at the call, as a host method's does.
-    let host_defaults = super::is_host_package(class.package).then(|| {
+    let host_defaults = super::is_host_package(host_module_for(class)).then(|| {
         class
             .constructor
             .iter()
@@ -927,6 +1072,7 @@ fn reconstruct_one(
 
     // Own method bodies — reuse the slot's `((ref $Object), params...) -> ret`
     // sig. A local subclass's vtable global `ref.func`s the inherited ones.
+    let is_host = super::is_host_package(host_module_for(class));
     for name in methods
         .keys()
         .chain(cleared_own_methods.iter().map(|(name, _)| name))
@@ -934,7 +1080,11 @@ fn reconstruct_one(
         let sig = symbols
             .class_method_sig(mangled, name)
             .ok_or_else(|| internal_failure("an imported class's own method has no signature"))?;
-        let method_mangled = crate::mangle::extend(mangled, name);
+        let method_mangled = if is_host {
+            crate::mangle::extend(mangled, name)
+        } else {
+            super::classes::method_export_name(mangled, name)
+        };
         imports.import(
             host_module_for(class),
             method_mangled.as_str(),
@@ -996,7 +1146,9 @@ fn reconstruct_one(
     Ok(ImportedClassLayout {
         privacy,
         internal_slots,
+        generics: class.generics.to_vec(),
         fields,
+        field_types,
         optional_fields,
         over_prototype_fields,
         starts_absent_fields,
@@ -1141,5 +1293,119 @@ mod tests {
             needed_in_topo_order(&info, &ta, &usage),
             Err(CompilerFailure::Internal { .. })
         ));
+    }
+
+    #[test]
+    fn collect_class_info_prefers_owning_declaration_and_mangled_package() {
+        let base_modules = [
+            PackageSourceModule {
+                path: crate::ModulePath::from("internal"),
+                source: r#"
+                    export class Inner {
+                        static tag: string = "inner";
+                        get(): number { return 7; }
+                    }
+                "#,
+            },
+            PackageSourceModule {
+                path: crate::ModulePath::from("lib"),
+                source: r#"
+                    export { Inner } from "./internal";
+                    export class C {
+                        static n: number = 1;
+                        static id<T>(x: T): T { return x; }
+                        get(): number { return 2; }
+                    }
+                "#,
+            },
+        ];
+        let base = compile_package_checked(
+            "@t/base",
+            crate::ModulePath::from("lib"),
+            &base_modules,
+            &[],
+        )
+        .unwrap()
+        .declaration;
+        let c_mangled = mangled(&base, "C");
+        let inner_mangled = mangled(&base, "Inner");
+
+        // Re-exporting package holds `@t/base`'s classes under `@t/base`'s
+        // mangled names, without `@t/base`'s runtime_types or runtime_generics.
+        let mut mid = crate::PackageDeclaration::with_package("@t/mid");
+        let mut mid_c = base.types["C"].clone();
+        mid_c.name = "MidC".to_string();
+        mid.types.insert("MidC".to_string(), mid_c);
+        mid.types
+            .insert("Inner".to_string(), base.types["Inner"].clone());
+
+        for deps in [[&base, &mid], [&mid, &base]] {
+            let info = collect_class_info(&deps);
+            let c_info = &info[&c_mangled];
+            assert_eq!(host_module_for(c_info), "@t/base");
+            assert!(c_info.compiled_class);
+            assert!(c_info.statics.contains_key("id"));
+            assert!(c_info.static_fields.contains_key("n"));
+            assert!(
+                c_info
+                    .runtime_generics
+                    .contains(&crate::mangle::static_member(&c_mangled, "id"))
+            );
+
+            let inner_info = &info[&inner_mangled];
+            assert_eq!(host_module_for(inner_info), "@t/base");
+            assert!(inner_info.compiled_class);
+            assert!(inner_info.static_fields.contains_key("tag"));
+        }
+
+        // Even without `@t/base` in the slice, `package` comes from the mangled
+        // name, compiled guest classes stay marked compiled, and re-exported
+        // host classes stay non-compiled.
+        let (prelude, _, _) = crate::runtime::prelude::cached_runtime_package_declarations();
+        let error_sym = prelude[0].types["Error"].clone();
+        let error_mangled = error_sym.mangled_name.clone();
+        mid.types.insert("Error".to_string(), error_sym);
+        let mid_only = [&mid];
+        let info_mid_only = collect_class_info(&mid_only);
+        assert_eq!(host_module_for(&info_mid_only[&c_mangled]), "@t/base");
+        assert!(info_mid_only[&c_mangled].compiled_class);
+        assert_eq!(host_module_for(&info_mid_only[&inner_mangled]), "@t/base");
+        assert!(info_mid_only[&inner_mangled].compiled_class);
+        assert_eq!(
+            host_module_for(&info_mid_only[&error_mangled]),
+            crate::mangle::PRELUDE_PACKAGE
+        );
+        assert!(!info_mid_only[&error_mangled].compiled_class);
+
+        // Combined `@functions` declaration owns `@functions/<name>` symbols
+        // even when a non-owning declaration precedes it, imports from
+        // `@functions`, and preserves statics from `types` over `runtime_types`.
+        let mut fn_decl = crate::PackageDeclaration::with_package("@functions");
+        let mut fn_class = base.types["C"].clone();
+        fn_class.mangled_name = crate::mangle::package_symbol("@functions/worker", "C");
+        let mut fn_runtime_class = fn_class.clone();
+        if let TypeKind::Class {
+            statics,
+            static_fields,
+            ..
+        } = &mut fn_runtime_class.kind
+        {
+            statics.clear();
+            static_fields.clear();
+        }
+        fn_decl
+            .runtime_types
+            .insert(fn_class.mangled_name.to_string(), fn_runtime_class);
+        fn_decl.types.insert("C".to_string(), fn_class.clone());
+        let mut non_owner = crate::PackageDeclaration::with_package("@t/reexporter");
+        non_owner.types.insert("C".to_string(), fn_class.clone());
+        for fn_deps in [[&fn_decl, &non_owner], [&non_owner, &fn_decl]] {
+            let fn_info = collect_class_info(&fn_deps);
+            let worker_c = &fn_info[&fn_class.mangled_name];
+            assert_eq!(host_module_for(worker_c), "@functions");
+            assert!(worker_c.compiled_class);
+            assert!(worker_c.statics.contains_key("id"));
+            assert!(worker_c.static_fields.contains_key("n"));
+        }
     }
 }

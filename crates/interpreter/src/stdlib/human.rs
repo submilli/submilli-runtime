@@ -897,6 +897,7 @@ fn insert_interface(
                 dispatch: Dispatch::VTable,
                 doc: doc(text),
             },
+            type_only: false,
         },
     );
 }
@@ -913,6 +914,7 @@ fn insert_alias(defs: &mut PackageDeclaration, name: &str, ty: Type, text: &str)
                 ty,
                 doc: doc(text),
             },
+            type_only: false,
         },
     );
 }

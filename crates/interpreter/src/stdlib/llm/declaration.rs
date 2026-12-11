@@ -465,6 +465,7 @@ fn insert_completion_alias(defs: &mut PackageDeclaration) {
                     "/** One prompt's outcome: `Success<T>` when the model stopped naturally, `Failure` otherwise. Narrow on `ok` before reading `value`. `T` is `string` for `text` and `texts`. Constructed only by this package's calls, but a plain object of the same shape is one too. */",
                 ),
             },
+            type_only: false,
         },
     );
 }
@@ -526,6 +527,7 @@ fn insert_interface(
                 dispatch: Dispatch::VTable,
                 doc: crate::doc(crate::FileId::LLM, doc),
             },
+            type_only: false,
         },
     );
 }

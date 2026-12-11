@@ -13,7 +13,7 @@ function f10(x: string | number): void {
 >         : ^^^^^^^
 >typeof x === "string" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : string | number
 >  : ^^^^^^^^^^^^^^^
@@ -52,7 +52,7 @@ function f11(x: unknown): void {
 >         : ^^^^^^^
 >typeof x === "string" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : unknown
 >  : ^^^^^^^
@@ -83,7 +83,7 @@ function f12(x: string | number | boolean): void {
 >         : ^^^^^^^
 >typeof x === "string" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : string | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -95,7 +95,7 @@ function f12(x: string | number | boolean): void {
 >         : ^^^^^^^
 >typeof x === "number" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : string | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -138,7 +138,7 @@ function f13(x: string | number | boolean): void {
 >         : ^^^^^^^
 >typeof x === "string" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : string | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -150,7 +150,7 @@ function f13(x: string | number | boolean): void {
 >         : ^^^^^^^
 >typeof x === "number" : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : string | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -229,7 +229,7 @@ function f15(obj: { readonly x: string | number }): void {
 >         : ^^^^^^^
 >typeof obj.x === 'string' : boolean
 >                          : ^^^^^^^
->typeof obj.x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof obj.x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >obj.x : string | number
 >      : ^^^^^^^^^^^^^^^
@@ -270,7 +270,7 @@ function f16(obj: { readonly x: string | number }): void {
 >         : ^^^^^^^
 >typeof obj.x === 'string' : boolean
 >                          : ^^^^^^^
->typeof obj.x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof obj.x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >obj.x : string | number
 >      : ^^^^^^^^^^^^^^^
@@ -321,7 +321,7 @@ function f17(obj: readonly [string | number]): void {
 >         : ^^^^^^^
 >typeof obj[0] === 'string' : boolean
 >                           : ^^^^^^^
->typeof obj[0] : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof obj[0] : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >obj[0] : string | number
 >       : ^^^^^^^^^^^^^^^
@@ -360,7 +360,7 @@ function f18(obj: readonly [string | number]): void {
 >         : ^^^^^^^
 >typeof obj[0] === 'string' : boolean
 >                           : ^^^^^^^
->typeof obj[0] : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof obj[0] : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >obj[0] : string | number
 >       : ^^^^^^^^^^^^^^^
@@ -399,9 +399,9 @@ function f18(obj: readonly [string | number]): void {
 }
 
 function f20(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f20 : (obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f20 : (obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -417,11 +417,11 @@ function f20(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >      : ^^^^^^^
 >obj.kind === 'foo' : boolean
 >                   : ^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -433,7 +433,7 @@ function f20(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -443,7 +443,7 @@ function f20(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;
 >obj.bar : number
 >        : ^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -452,9 +452,9 @@ function f20(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f21(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f21 : (obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f21 : (obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -470,11 +470,11 @@ function f21(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >      : ^^^^^^^
 >obj.kind === 'foo' : boolean
 >                   : ^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -486,7 +486,7 @@ function f21(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;  // Not narrowed because isFoo has type annotation
 >obj.foo : any
 >        : ^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : any
 >    : ^^^
@@ -496,7 +496,7 @@ function f21(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;  // Not narrowed because isFoo has type annotation
 >obj.bar : any
 >        : ^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : any
 >    : ^^^
@@ -505,9 +505,9 @@ function f21(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f22(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f22 : (obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f22 : (obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -523,11 +523,11 @@ function f22(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >      : ^^^^^^^
 >obj.kind === 'foo' : boolean
 >                   : ^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -539,7 +539,7 @@ function f22(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;  // Not narrowed because isFoo is mutable
 >obj.foo : any
 >        : ^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : any
 >    : ^^^
@@ -549,7 +549,7 @@ function f22(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;  // Not narrowed because isFoo is mutable
 >obj.bar : any
 >        : ^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : any
 >    : ^^^
@@ -558,9 +558,9 @@ function f22(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f23(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f23 : (obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f23 : (obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -576,21 +576,21 @@ function f23(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >      : ^^^^^^^
 >obj.kind === 'foo' : boolean
 >                   : ^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
 
     obj = obj;
->obj = obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj = obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     if (isFoo) {
@@ -600,7 +600,7 @@ function f23(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;  // Not narrowed because obj is assigned in function body
 >obj.foo : any
 >        : ^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : any
 >    : ^^^
@@ -610,7 +610,7 @@ function f23(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;  // Not narrowed because obj is assigned in function body
 >obj.bar : any
 >        : ^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : any
 >    : ^^^
@@ -619,9 +619,9 @@ function f23(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f24(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f24 : (arg: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f24 : (arg: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->arg : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>arg : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -633,9 +633,9 @@ function f24(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >    : ^^^^^^
 
     const obj = arg;
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->arg : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>arg : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     const isFoo = obj.kind === 'foo';
@@ -643,11 +643,11 @@ function f24(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >      : ^^^^^^^
 >obj.kind === 'foo' : boolean
 >                   : ^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -659,7 +659,7 @@ function f24(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -669,7 +669,7 @@ function f24(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;
 >obj.bar : number
 >        : ^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -678,9 +678,9 @@ function f24(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f25(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f25 : (arg: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f25 : (arg: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->arg : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>arg : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -692,9 +692,9 @@ function f25(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >    : ^^^^^^
 
     let obj = arg;
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->arg : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>arg : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     const isFoo = obj.kind === 'foo';
@@ -702,11 +702,11 @@ function f25(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >      : ^^^^^^^
 >obj.kind === 'foo' : boolean
 >                   : ^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -718,7 +718,7 @@ function f25(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -728,7 +728,7 @@ function f25(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;
 >obj.bar : number
 >        : ^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -737,11 +737,11 @@ function f25(arg: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f26(outer: { readonly obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number } }): void {
->f26 : (outer: { readonly obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }) => void
+>f26 : (outer: { readonly obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->outer : { readonly obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }
+>outer : { readonly obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -757,15 +757,15 @@ function f26(outer: { readonly obj: { kind: 'foo', foo: string } | { kind: 'bar'
 >      : ^^^^^^^
 >outer.obj.kind === 'foo' : boolean
 >                         : ^^^^^^^
->outer.obj.kind : "foo" | "bar"
+>outer.obj.kind : "bar" | "foo"
 >               : ^^^^^^^^^^^^^
->outer.obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>outer.obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->outer : { readonly obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }
+>outer : { readonly obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -777,11 +777,11 @@ function f26(outer: { readonly obj: { kind: 'foo', foo: string } | { kind: 'bar'
         outer.obj.foo;
 >outer.obj.foo : string
 >              : ^^^^^^
->outer.obj : { kind: "foo"; foo: string; }
+>outer.obj : { kind: 'foo'; foo: string; }
 >          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->outer : { readonly obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }
+>outer : { readonly obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -791,11 +791,11 @@ function f26(outer: { readonly obj: { kind: 'foo', foo: string } | { kind: 'bar'
         outer.obj.bar;
 >outer.obj.bar : number
 >              : ^^^^^^
->outer.obj : { kind: "bar"; bar: number; }
+>outer.obj : { kind: 'bar'; bar: number; }
 >          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->outer : { readonly obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }
+>outer : { readonly obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -804,11 +804,11 @@ function f26(outer: { readonly obj: { kind: 'foo', foo: string } | { kind: 'bar'
 }
 
 function f27(outer: { obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number } }): void {
->f27 : (outer: { obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }) => void
+>f27 : (outer: { obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->outer : { obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }
+>outer : { obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -824,15 +824,15 @@ function f27(outer: { obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: nu
 >      : ^^^^^^^
 >outer.obj.kind === 'foo' : boolean
 >                         : ^^^^^^^
->outer.obj.kind : "foo" | "bar"
+>outer.obj.kind : "bar" | "foo"
 >               : ^^^^^^^^^^^^^
->outer.obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>outer.obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->outer : { obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }
+>outer : { obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -844,11 +844,11 @@ function f27(outer: { obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: nu
         outer.obj.foo;  // Not narrowed because obj is mutable
 >outer.obj.foo : any
 >              : ^^^
->outer.obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>outer.obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->outer : { obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }
+>outer : { obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : any
 >    : ^^^
@@ -858,11 +858,11 @@ function f27(outer: { obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: nu
         outer.obj.bar;  // Not narrowed because obj is mutable
 >outer.obj.bar : any
 >              : ^^^
->outer.obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>outer.obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >          : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->outer : { obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }; }
+>outer : { obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : any
 >    : ^^^
@@ -871,9 +871,9 @@ function f27(outer: { obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: nu
 }
 
 function f28(obj?: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f28 : (obj?: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f28 : (obj?: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; } | undefined
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; } | undefined
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -889,15 +889,15 @@ function f28(obj?: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }):
 >      : ^^^^^^^^^^^^^^^^^^^
 >obj && obj.kind === 'foo' : boolean | undefined
 >                          : ^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; } | undefined
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; } | undefined
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >obj.kind === 'foo' : boolean
 >                   : ^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -907,15 +907,15 @@ function f28(obj?: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }):
 >      : ^^^^^^^^^^^^^^^^^^^
 >obj && obj.kind === 'bar' : boolean | undefined
 >                          : ^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; } | undefined
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; } | undefined
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >obj.kind === 'bar' : boolean
 >                   : ^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'bar' : "bar"
 >      : ^^^^^
@@ -927,7 +927,7 @@ function f28(obj?: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }):
         obj.foo;
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -940,7 +940,7 @@ function f28(obj?: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }):
         obj.bar;
 >obj.bar : number
 >        : ^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -951,9 +951,9 @@ function f28(obj?: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }):
 // Narrowing by aliased discriminant property access
 
 function f30(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f30 : (obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f30 : (obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -965,19 +965,19 @@ function f30(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >    : ^^^^^^
 
     const kind = obj.kind;
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
->obj.kind : "foo" | "bar"
+>obj.kind : "bar" | "foo"
 >         : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 
     if (kind === 'foo') {
 >kind === 'foo' : boolean
 >               : ^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -985,7 +985,7 @@ function f30(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -995,7 +995,7 @@ function f30(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;
 >obj.bar : number
 >        : ^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -1004,9 +1004,9 @@ function f30(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f31(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f31 : (obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f31 : (obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -1018,15 +1018,15 @@ function f31(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >    : ^^^^^^
 
     const { kind } = obj;
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     if (kind === 'foo') {
 >kind === 'foo' : boolean
 >               : ^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -1034,7 +1034,7 @@ function f31(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -1044,7 +1044,7 @@ function f31(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;
 >obj.bar : number
 >        : ^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -1053,9 +1053,9 @@ function f31(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f32(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f32 : (obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f32 : (obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -1069,15 +1069,15 @@ function f32(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
     const { kind: k } = obj;
 >kind : any
 >     : ^^^
->k : "foo" | "bar"
+>k : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     if (k === 'foo') {
 >k === 'foo' : boolean
 >            : ^^^^^^^
->k : "foo" | "bar"
+>k : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -1085,7 +1085,7 @@ function f32(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.foo;
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -1095,7 +1095,7 @@ function f32(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
         obj.bar;
 >obj.bar : number
 >        : ^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -1104,9 +1104,9 @@ function f32(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 }
 
 function f33(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): void {
->f33 : (obj: { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }) => void
+>f33 : (obj: { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -1118,13 +1118,13 @@ function f33(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >    : ^^^^^^
 
     const { kind } = obj;
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo: string; } | { kind: "bar"; bar: number; }
+>obj : { kind: 'foo'; foo: string; } | { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     switch (kind) {
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 
         case 'foo': obj.foo; break;
@@ -1132,7 +1132,7 @@ function f33(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >      : ^^^^^
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo: string; }
+>obj : { kind: 'foo'; foo: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -1142,7 +1142,7 @@ function f33(obj: { kind: 'foo', foo: string } | { kind: 'bar', bar: number }): 
 >      : ^^^^^
 >obj.bar : number
 >        : ^^^^^^
->obj : { kind: "bar"; bar: number; }
+>obj : { kind: 'bar'; bar: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >bar : number
 >    : ^^^^^^
@@ -1164,7 +1164,7 @@ class C10 {
 >               : ^^^^^^^
 >typeof this.x === 'string' : boolean
 >                           : ^^^^^^^
->typeof this.x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof this.x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >this.x : string | number
 >       : ^^^^^^^^^^^^^^^
@@ -1180,7 +1180,7 @@ class C10 {
 >          : ^^^^^^^
 >typeof x === 'string' : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : string | number
 >  : ^^^^^^^^^^^^^^^
@@ -1240,7 +1240,7 @@ class C11 {
 >               : ^^^^^^^
 >typeof this.x === 'string' : boolean
 >                           : ^^^^^^^
->typeof this.x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof this.x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >this.x : string | number
 >       : ^^^^^^^^^^^^^^^
@@ -1256,7 +1256,7 @@ class C11 {
 >          : ^^^^^^^
 >typeof x === 'string' : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : string | number
 >  : ^^^^^^^^^^^^^^^
@@ -1329,9 +1329,9 @@ class C11 {
 // Mixing of aliased discriminants and conditionals
 
 function f40(obj: { kind: 'foo', foo?: string } | { kind: 'bar', bar?: number }): void {
->f40 : (obj: { kind: "foo"; foo?: string; } | { kind: "bar"; bar?: number; }) => void
+>f40 : (obj: { kind: 'foo'; foo?: string; } | { kind: 'bar'; bar?: number; }) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo?: string; } | { kind: "bar"; bar?: number; }
+>obj : { kind: 'foo'; foo?: string; } | { kind: 'bar'; bar?: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >kind : "foo"
 >     : ^^^^^
@@ -1343,9 +1343,9 @@ function f40(obj: { kind: 'foo', foo?: string } | { kind: 'bar', bar?: number })
 >    : ^^^^^^^^^^^^^^^^^^
 
     const { kind } = obj;
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
->obj : { kind: "foo"; foo?: string; } | { kind: "bar"; bar?: number; }
+>obj : { kind: 'foo'; foo?: string; } | { kind: 'bar'; bar?: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     const isFoo = kind == 'foo';
@@ -1353,7 +1353,7 @@ function f40(obj: { kind: 'foo', foo?: string } | { kind: 'bar', bar?: number })
 >      : ^^^^^^^
 >kind == 'foo' : boolean
 >              : ^^^^^^^
->kind : "foo" | "bar"
+>kind : "bar" | "foo"
 >     : ^^^^^^^^^^^^^
 >'foo' : "foo"
 >      : ^^^^^
@@ -1365,7 +1365,7 @@ function f40(obj: { kind: 'foo', foo?: string } | { kind: 'bar', bar?: number })
 >      : ^^^^^^^
 >obj.foo : string | undefined
 >        : ^^^^^^^^^^^^^^^^^^
->obj : { kind: "foo"; foo?: string; }
+>obj : { kind: 'foo'; foo?: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string | undefined
 >    : ^^^^^^^^^^^^^^^^^^
@@ -1375,7 +1375,7 @@ function f40(obj: { kind: 'foo', foo?: string } | { kind: 'bar', bar?: number })
 >  : ^^^^^^
 >obj.foo : string
 >        : ^^^^^^
->obj : { kind: "foo"; foo?: string; }
+>obj : { kind: 'foo'; foo?: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >foo : string
 >    : ^^^^^^
@@ -1407,11 +1407,11 @@ function gg2(obj: Data): void {
     if (obj.kind === 'str') {
 >obj.kind === 'str' : boolean
 >                   : ^^^^^^^
->obj.kind : "str" | "num"
+>obj.kind : "num" | "str"
 >         : ^^^^^^^^^^^^^
 >obj : Data
 >    : ^^^^
->kind : "str" | "num"
+>kind : "num" | "str"
 >     : ^^^^^^^^^^^^^
 >'str' : "str"
 >      : ^^^^^
@@ -1421,7 +1421,7 @@ function gg2(obj: Data): void {
 >  : ^^^^^^
 >obj.payload : string
 >            : ^^^^^^
->obj : { kind: "str"; payload: string; }
+>obj : { kind: 'str'; payload: string; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >payload : string
 >        : ^^^^^^
@@ -1433,7 +1433,7 @@ function gg2(obj: Data): void {
 >  : ^^^^^^
 >obj.payload : number
 >            : ^^^^^^
->obj : { kind: "num"; payload: number; }
+>obj : { kind: 'num'; payload: number; }
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >payload : number
 >        : ^^^^^^
@@ -1444,7 +1444,7 @@ function gg2(obj: Data): void {
 function foo({ kind, payload }: Data): void {
 >foo : ({ kind, payload }: Data) => void
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->kind : "str" | "num"
+>kind : "num" | "str"
 >     : ^^^^^^^^^^^^^
 >payload : string | number
 >        : ^^^^^^^^^^^^^^^
@@ -1452,7 +1452,7 @@ function foo({ kind, payload }: Data): void {
     if (kind === 'str') {
 >kind === 'str' : boolean
 >               : ^^^^^^^
->kind : "str" | "num"
+>kind : "num" | "str"
 >     : ^^^^^^^^^^^^^
 >'str' : "str"
 >      : ^^^^^

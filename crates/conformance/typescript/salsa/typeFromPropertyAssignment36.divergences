@@ -1,43 +1,43 @@
 types: 27 of 82 tsc entries compared, 17 differ
 
 line 38: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 39: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 42: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 44: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 46: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 49: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 51: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 53: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 56: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 58: d
-  tsc:  typeof d
+  tsc:  { (): void; e: number; q: boolean; r: number; }
   ours: () => void
 
 line 61: g

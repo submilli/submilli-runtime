@@ -45,6 +45,7 @@ mod runtime_descriptors;
 pub(crate) mod template_objects;
 pub(crate) use runtime_descriptors::entry_type_arguments;
 mod runtime_values;
+pub(crate) mod stack_guard;
 pub mod string_pool;
 pub mod symbol_table;
 mod this_binding;
@@ -92,8 +93,145 @@ pub(crate) fn is_host_package(name: &str) -> bool {
 /// A host package's `void` function returns no Wasm value, so each call site
 /// pushes `undefined` itself; a guest `void` function returns `undefined`.
 /// `owner` is a package name, or a mangled symbol, which begins with one.
-fn is_resultless(owner: &str, ret: &Type) -> bool {
+pub(crate) fn is_resultless(owner: &str, ret: &Type) -> bool {
     ret.is_void() && is_host_package(owner)
+}
+
+/// Whether `defs` is the declaration of the package that owns `mangled`
+/// (`@t/base` for `@t/base#C` and `mod:@t/base#internal#C` alike).
+///
+/// `@functions` is the one aggregator whose combined declaration owns every
+/// `@functions/<name>#…` and `mod:@functions/<name>#…` symbol forwarded onto
+/// `"@functions"` in the linker.
+pub(crate) fn is_owning_declaration(defs: &PackageDeclaration, mangled: &MangledName) -> bool {
+    let Some(owner) = crate::mangle::package_of(mangled) else {
+        return false;
+    };
+    owner.as_ref() == defs.package_name.as_str()
+        || (defs.package_name == crate::functions::FUNCTIONS_PACKAGE
+            && owner.starts_with(crate::functions::FUNCTIONS_MODULE_PREFIX))
+}
+
+/// The Wasm module name codegen imports `mangled` from when `defs` is the
+/// chosen declaration holding it.
+///
+/// A package's declaration may hold another package's re-exported class,
+/// function, or variable under that declaring package's mangled name
+/// (SUB-2675), so the import module comes from `mangled` unless `defs` itself
+/// owns it (which also keeps `@functions/<name>` imports on `"@functions"`).
+pub(crate) fn import_module_for<'a>(
+    defs: &'a PackageDeclaration,
+    mangled: &'a MangledName,
+) -> Cow<'a, str> {
+    if is_owning_declaration(defs, mangled) {
+        return Cow::Borrowed(defs.package_name.as_str());
+    }
+    crate::mangle::package_of(mangled).unwrap_or(Cow::Borrowed(defs.package_name.as_str()))
+}
+
+/// Precedence when selecting one `TypeSymbol` across dependency declarations.
+/// Derived `Ord` compares fields top-to-bottom: owning package first, then
+/// public `types` (which preserve statics) over `runtime_types`, then
+/// value-bearing exports over `type_only` aliases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TypeSymbolPriority {
+    owning_package: bool,
+    public: bool,
+    value_bearing: bool,
+}
+
+impl TypeSymbolPriority {
+    pub(crate) fn of(defs: &PackageDeclaration, symbol: &crate::TypeSymbol, public: bool) -> Self {
+        Self {
+            owning_package: is_owning_declaration(defs, &symbol.mangled_name),
+            public,
+            value_bearing: !symbol.type_only,
+        }
+    }
+}
+
+pub(crate) struct SelectedTypeSymbol<'a> {
+    pub package: &'a PackageDeclaration,
+    pub symbol: &'a crate::TypeSymbol,
+}
+
+/// Inserts `(priority, item)` under `mangled` when absent or strictly higher
+/// priority than the existing entry (preserving first-seen on ties).
+pub(crate) fn insert_higher_priority<'a, P: Ord, T>(
+    selected: &mut BTreeMap<&'a MangledName, (P, T)>,
+    mangled: &'a MangledName,
+    priority: P,
+    item: T,
+) {
+    match selected.entry(mangled) {
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            entry.insert((priority, item));
+        }
+        std::collections::btree_map::Entry::Occupied(mut entry) => {
+            if priority > entry.get().0 {
+                entry.insert((priority, item));
+            }
+        }
+    }
+}
+
+/// Selects the authoritative `TypeSymbol` for each mangled type across
+/// `dependencies` according to [`TypeSymbolPriority`].
+pub(crate) fn select_dependency_type_symbols<'a>(
+    dependencies: &'a [&'a PackageDeclaration],
+) -> BTreeMap<&'a MangledName, SelectedTypeSymbol<'a>> {
+    let mut selected: BTreeMap<&'a MangledName, (TypeSymbolPriority, SelectedTypeSymbol<'a>)> =
+        BTreeMap::new();
+    for defs in dependencies {
+        for (public, symbol) in defs
+            .runtime_types
+            .values()
+            .map(|sym| (false, sym))
+            .chain(defs.types.values().map(|sym| (true, sym)))
+        {
+            let priority = TypeSymbolPriority::of(defs, symbol, public);
+            insert_higher_priority(
+                &mut selected,
+                &symbol.mangled_name,
+                priority,
+                SelectedTypeSymbol {
+                    package: defs,
+                    symbol,
+                },
+            );
+        }
+    }
+    selected
+        .into_iter()
+        .map(|(mangled, (_, entry))| (mangled, entry))
+        .collect()
+}
+
+/// Finds the authoritative `TypeSymbol` for `mangled` across `dependencies`,
+/// preferring the owning package's declaration and public `types` over
+/// `runtime_types`.
+pub(crate) fn find_dependency_type_symbol<'a>(
+    dependencies: &'a [&'a PackageDeclaration],
+    mangled: &MangledName,
+) -> Option<&'a crate::TypeSymbol> {
+    let mut best: Option<(TypeSymbolPriority, &'a crate::TypeSymbol)> = None;
+    for defs in dependencies {
+        for (public, symbol) in defs
+            .types
+            .values()
+            .map(|sym| (true, sym))
+            .chain(defs.runtime_types.values().map(|sym| (false, sym)))
+        {
+            if &symbol.mangled_name != mangled {
+                continue;
+            }
+            let priority = TypeSymbolPriority::of(defs, symbol, public);
+            if best.is_none_or(|(best_priority, _)| priority > best_priority) {
+                best = Some((priority, symbol));
+            }
+        }
+    }
+    best.map(|(_, symbol)| symbol)
 }
 
 /// Allocates the next index in a WebAssembly index space. Like arena IDs,
@@ -154,6 +292,9 @@ fn record_function_value_tags(defs: &PackageDeclaration, symbols: &mut SymbolTab
         symbols: &mut SymbolTable,
     ) {
         for value in values.values() {
+            if !is_owning_declaration(defs, &value.mangled_name) {
+                continue;
+            }
             let ty = match &value.kind {
                 ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => ty,
                 ValueKind::Function { .. } => continue,
@@ -174,6 +315,167 @@ fn record_function_value_tags(defs: &PackageDeclaration, symbols: &mut SymbolTab
     walk(&defs.values, &defs.namespaces, defs, symbols);
 }
 
+/// Merges a `ValueKind::Function`'s primary signature and overloads into the
+/// single Wasm ABI parameter list and return type its import and closure
+/// adapter share.
+pub(crate) fn function_value_abi(
+    params: &[crate::Param],
+    ret: &crate::Type,
+    overloads: &[crate::MethodOverload],
+) -> (Vec<crate::Param>, crate::Type) {
+    if overloads.is_empty() {
+        return (params.to_vec(), ret.clone());
+    }
+    let mut all_params: Vec<&[crate::Param]> =
+        Vec::with_capacity(1usize.saturating_add(overloads.len()));
+    all_params.push(params);
+    all_params.extend(overloads.iter().map(|sig| sig.params.as_slice()));
+    let max_len = all_params.iter().map(|ps| ps.len()).max().unwrap_or(0);
+    let any_overload_has_rest = all_params
+        .iter()
+        .any(|ps| ps.iter().any(|param| param.rest));
+    let mut merged_params = Vec::with_capacity(max_len);
+    for index in 0..max_len {
+        let is_rest = index + 1 == max_len && any_overload_has_rest;
+        let mut tys = Vec::new();
+        let mut first_param = None;
+        let mut all_defaults_match = true;
+        let mut shared_default: Option<&Option<crate::DefaultValue>> = None;
+        let mut any_optional = false;
+        for sig_params in &all_params {
+            if let Some((rest_idx, rest_param)) =
+                sig_params.iter().enumerate().find(|(_, p)| p.rest)
+                && index >= rest_idx
+            {
+                first_param.get_or_insert(rest_param);
+                let elem_ty = rest_element_type(&rest_param.ty);
+                tys.push(elem_ty);
+                if !is_rest {
+                    tys.push(crate::Type::Undefined);
+                    any_optional = true;
+                }
+                all_defaults_match = false;
+            } else if let Some(param) = sig_params.get(index) {
+                first_param.get_or_insert(param);
+                tys.push(param.ty.clone());
+                if !is_rest {
+                    any_optional |= param.is_omittable();
+                    match shared_default {
+                        None => shared_default = Some(&param.default),
+                        Some(prev) if *prev != param.default => {
+                            all_defaults_match = false;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            } else if !is_rest {
+                tys.push(crate::Type::Undefined);
+                any_optional = true;
+                all_defaults_match = false;
+            }
+        }
+        let template = first_param.expect("index < max_len");
+        let merged_ty = if is_rest {
+            crate::Type::Array(Box::new(crate::Type::union(tys)))
+        } else {
+            crate::Type::union(tys)
+        };
+        merged_params.push(crate::Param {
+            name: template.name.clone(),
+            ty: merged_ty,
+            default: if !is_rest && all_defaults_match {
+                shared_default.and_then(Clone::clone)
+            } else {
+                None
+            },
+            optional: !is_rest && any_optional,
+            rest: is_rest,
+        });
+    }
+    let mut ret_tys = Vec::with_capacity(1usize.saturating_add(overloads.len()));
+    ret_tys.push(ret.clone());
+    ret_tys.extend(overloads.iter().map(|sig| sig.ret.clone()));
+    (merged_params, crate::Type::union(ret_tys))
+}
+
+fn rest_element_type(ty: &crate::Type) -> crate::Type {
+    match ty.peel() {
+        crate::Type::Array(elem) => (**elem).clone(),
+        _ => crate::Type::Unknown,
+    }
+}
+
+/// The maximal generic parameter list across a `ValueKind::Function`'s primary
+/// signature and its overloads, so untyped calls through an adapter allocate
+/// enough poisoned descriptor slots even when the primary overload is
+/// non-generic (or declares fewer type parameters than a later overload).
+pub(crate) fn merged_function_generics(
+    generics: &crate::GenericParameters,
+    overloads: &[crate::MethodOverload],
+) -> crate::GenericParameters {
+    std::iter::once(generics)
+        .chain(overloads.iter().map(|sig| &sig.generics))
+        .max_by_key(|params| params.names.len())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Ensures `generics` has at least `min_count` slots so a compiled
+/// implementation declaring more type parameters than its public overloads
+/// still receives enough poisoned descriptors on untyped or partially-typed
+/// calls through its closure adapter.
+pub(crate) fn pad_function_generics(
+    mut generics: crate::GenericParameters,
+    min_count: usize,
+) -> Result<crate::GenericParameters, crate::compiler_error::CompilerFailure> {
+    if min_count > crate::compiler_limits::MAX_FUNCTION_PARAMS {
+        return Err(crate::compiler_error::CompilerFailure::Limit {
+            stage: crate::compiler_error::CompilerStage::Codegen,
+            span: None,
+            message: format!(
+                "runtime function declares {min_count} generic type parameters; the maximum is {}",
+                crate::compiler_limits::MAX_FUNCTION_PARAMS,
+            ),
+            help: vec!["reduce the number of generic type parameters on this function".into()],
+        });
+    }
+    for index in generics.names.len()..min_count {
+        generics.names.push(format!("$T{index}"));
+    }
+    Ok(generics)
+}
+
+/// The `Type::Function` describing the single closure adapter of a package
+/// function (including an overloaded one, whose adapter matches its merged
+/// Wasm import ABI).
+pub(crate) fn adapter_function_type(
+    params: &[crate::Param],
+    ret: &crate::Type,
+    generics: &crate::GenericParameters,
+    overloads: &[crate::MethodOverload],
+    min_generic_count: usize,
+) -> Result<crate::Type, crate::compiler_error::CompilerFailure> {
+    let (abi_params, abi_ret) = function_value_abi(params, ret, overloads);
+    let has_rest = abi_params.last().is_some_and(|param| param.rest);
+    let optional = abi_params
+        .iter()
+        .rev()
+        .skip(usize::from(has_rest))
+        .take_while(|param| param.is_omittable())
+        .count();
+    Ok(crate::Type::Function {
+        generics: pad_function_generics(
+            merged_function_generics(generics, overloads),
+            min_generic_count,
+        )?,
+        params: abi_params.into_iter().map(|param| param.ty).collect(),
+        optional,
+        ret: Box::new(abi_ret),
+        predicate: None,
+        has_rest,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn import_value_symbol(
     name: &str,
@@ -189,6 +491,7 @@ fn import_value_symbol(
     symbols: &mut SymbolTable,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     use wasm_encoder::{EntityType, GlobalType, ValType};
+    let import_module = import_module_for(defs, &value.mangled_name);
     match &value.kind {
         ValueKind::Function {
             overloads,
@@ -200,69 +503,12 @@ fn import_value_symbol(
             crate::codegen::next_index(next_type_idx)?;
             // An overloaded function shares one Wasm import whose parameter and
             // return slots widen to the union across every declared signature.
-            let (abi_params, abi_ret): (Vec<crate::Param>, crate::Type) = if overloads.is_empty() {
-                (params.clone(), ret.clone())
-            } else {
-                let mut all_params: Vec<&[crate::Param]> =
-                    Vec::with_capacity(1usize.saturating_add(overloads.len()));
-                all_params.push(params.as_slice());
-                all_params.extend(overloads.iter().map(|sig| sig.params.as_slice()));
-                let max_len = all_params.iter().map(|ps| ps.len()).max().unwrap_or(0);
-                let mut merged_params = Vec::with_capacity(max_len);
-                for index in 0..max_len {
-                    let mut tys = Vec::new();
-                    let mut first_param = None;
-                    let mut all_defaults_match = true;
-                    let mut shared_default: Option<&Option<crate::DefaultValue>> = None;
-                    let mut any_optional = false;
-                    for sig_params in &all_params {
-                        if let Some(param) = sig_params.get(index) {
-                            if first_param.is_none() {
-                                first_param = Some(param);
-                            }
-                            tys.push(param.ty.clone());
-                            any_optional |= param.is_omittable();
-                            match shared_default {
-                                None => shared_default = Some(&param.default),
-                                Some(prev) if *prev != param.default => {
-                                    all_defaults_match = false;
-                                }
-                                Some(_) => {}
-                            }
-                        } else {
-                            tys.push(crate::Type::Undefined);
-                            any_optional = true;
-                            all_defaults_match = false;
-                        }
-                    }
-                    let template = first_param.expect("index < max_len");
-                    let merged_ty = if tys.len() == 1 {
-                        tys.into_iter().next().unwrap()
-                    } else {
-                        crate::Type::union(tys)
-                    };
-                    merged_params.push(crate::Param {
-                        name: template.name.clone(),
-                        ty: merged_ty,
-                        default: if all_defaults_match {
-                            shared_default.and_then(Clone::clone)
-                        } else {
-                            None
-                        },
-                        optional: any_optional,
-                        rest: false,
-                    });
-                }
-                let mut ret_tys = Vec::with_capacity(1usize.saturating_add(overloads.len()));
-                ret_tys.push(ret.clone());
-                ret_tys.extend(overloads.iter().map(|sig| sig.ret.clone()));
-                (merged_params, crate::Type::union(ret_tys))
-            };
+            let (abi_params, abi_ret) = function_value_abi(params, ret, overloads);
             // `submilli:json` is the last host package on the raw ABI: its host
             // fns take/return `$rawString` (codegen re-wraps at the boundary).
             // Every other host package speaks the real `$string`/`$Array` ABI,
             // so it goes through the normal `value_type` path, same as user modules.
-            let raw_string_abi = defs.package_name.as_str() == crate::runtime::JSON_MODULE_NAME;
+            let raw_string_abi = import_module.as_ref() == crate::runtime::JSON_MODULE_NAME;
             let (mut param_types, result_types): (Vec<ValType>, Vec<ValType>) = if raw_string_abi {
                 json_host_signature(name, &abi_params, symbols, intrinsics)?
             } else {
@@ -271,7 +517,7 @@ fn import_value_symbol(
                         .iter()
                         .map(|p| symbols.value_type(&p.ty))
                         .collect::<Result<_, _>>()?,
-                    if is_resultless(&defs.package_name, &abi_ret) {
+                    if is_resultless(import_module.as_ref(), &abi_ret) {
                         vec![]
                     } else {
                         symbols.wasm_result(&abi_ret)?
@@ -284,7 +530,7 @@ fn import_value_symbol(
                     .insert(value.mangled_name.clone());
                 param_types.push(runtime_descriptors::environment_type(symbols)?);
             }
-            if is_host_package(&defs.package_name) {
+            if is_host_package(import_module.as_ref()) {
                 symbols.record_host_parameter_defaults(
                     *next_func_idx,
                     abi_params
@@ -297,7 +543,7 @@ fn import_value_symbol(
                 || {
                     format!(
                         "the host function `{}` of package `{}`",
-                        value.name, defs.package_name
+                        value.name, import_module
                     )
                 },
                 &param_types,
@@ -307,7 +553,7 @@ fn import_value_symbol(
             }
             types.ty().function(param_types, result_types);
             import_section.import(
-                defs.package_name.as_str(),
+                import_module.as_ref(),
                 value.mangled_name.as_str(),
                 EntityType::Function(sig_idx),
             );
@@ -350,7 +596,7 @@ fn import_value_symbol(
                 shared: false,
             };
             import_section.import(
-                defs.package_name.as_str(),
+                import_module.as_ref(),
                 value.mangled_name.as_str(),
                 EntityType::Global(global_ty),
             );
@@ -520,6 +766,7 @@ pub struct CodegenCtx<'a> {
     pub validator_bodies: &'a recursive_validators::ValidatorBodies,
     pub type_info: &'a crate::TypeInfoTable,
     pub package_string_global_idx: Option<u32>,
+    pub(crate) arities: Option<&'a stack_guard::ModuleArities>,
     failure: std::cell::Cell<Option<CompilerFailure>>,
     /// Inline structural-test steps the current runtime check may still
     /// emit; see [`crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS`].
@@ -1011,7 +1258,7 @@ fn codegen_inner(
     let mut next_func_idx: u32 = 0;
 
     // Intrinsic types hard-coded locally in every consumer module; WasmGC canonicalization
-    // unifies them across modules at instantiation. Instance-interface types (e.g. $TextEncoder)
+    // unifies them across modules at instantiation. Instance-interface types (e.g. fs `Stat`)
     // stay in their owning module — consumers see them as (ref null $Object) via InterfaceRef.
     let intrinsics = intrinsics::declare_intrinsic_types(&mut types);
     symbols.set_intrinsic_type_indices(intrinsics);
@@ -1253,6 +1500,34 @@ fn codegen_inner(
     );
     symbols.record_global(undefined_value, next_global_idx);
     crate::codegen::next_index(&mut next_global_idx)?;
+    // Soft call-stack budget global and overflow throw helper: imported
+    // unconditionally so every module shares one stack budget and throws a
+    // catchable `RangeError("Maximum call stack size exceeded")` before the
+    // engine traps with `Trap::StackOverflow`.
+    let stack_remaining_global_idx = next_global_idx;
+    import_section.import(
+        crate::runtime::prelude::MODULE_NAME,
+        crate::runtime::stack::stack_remaining_name().as_str(),
+        EntityType::Global(GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        }),
+    );
+    crate::codegen::next_index(&mut next_global_idx)?;
+    let throw_stack_overflow_type_idx = next_type_idx;
+    types
+        .ty()
+        .function(Vec::<ValType>::new(), Vec::<ValType>::new());
+    crate::codegen::next_index(&mut next_type_idx)?;
+    let throw_stack_overflow_func_idx = next_func_idx;
+    import_section.import(
+        crate::runtime::prelude::MODULE_NAME,
+        crate::runtime::stack::throw_stack_overflow_name().as_str(),
+        EntityType::Function(throw_stack_overflow_type_idx),
+    );
+    crate::codegen::next_index(&mut next_func_idx)?;
+    symbols.set_stack_guard(stack_remaining_global_idx, throw_stack_overflow_func_idx);
     if dependency_usage.uses_bigint() {
         let mangled = crate::mangle::prelude("bigint_vtable");
         import_section.import(
@@ -1420,6 +1695,7 @@ fn codegen_inner(
         if *dispatch == crate::Dispatch::VTable {
             continue;
         }
+        let import_module = import_module_for(defs, &ty_sym.mangled_name);
         // Record dispatch so emit_method_call can branch without re-walking dependencies.
         symbols.record_iface_dispatch(ty_sym.mangled_name.clone(), *dispatch);
         let intrinsic_bigint_ref = ValType::Ref(RefType {
@@ -1459,7 +1735,7 @@ fn codegen_inner(
             // (stdlib host methods like `File#close`) import here.
             // The receiver, when the method has one, is a Wasm parameter
             // without a default.
-            let host_defaults = is_host_package(&defs.package_name).then(|| {
+            let host_defaults = is_host_package(import_module.as_ref()).then(|| {
                 std::iter::repeat_n(None, usize::from(receiver_wasm.is_some()))
                     .chain(sig.params.iter().map(|param| param.default.clone()))
                     .collect::<Vec<_>>()
@@ -1486,12 +1762,7 @@ fn codegen_inner(
                 symbols.record_host_parameter_defaults(next_func_idx, defaults);
             }
             check_function_parameters(
-                || {
-                    format!(
-                        "the host method `{mangled}` of package `{}`",
-                        defs.package_name
-                    )
-                },
+                || format!("the host method `{mangled}` of package `{import_module}`"),
                 &params,
             )?;
             let results: Vec<ValType> = abi.ret.into_iter().collect();
@@ -1499,7 +1770,7 @@ fn codegen_inner(
             crate::codegen::next_index(&mut next_type_idx)?;
             types.ty().function(params, results);
             import_section.import(
-                defs.package_name.as_str(),
+                import_module.as_ref(),
                 mangled.as_str(),
                 EntityType::Function(sig_idx),
             );
@@ -1533,7 +1804,7 @@ fn codegen_inner(
                 // global rather than a getter function. Mutable to match the
                 // prelude's value-global exports (const-ness is typecheck-enforced).
                 import_section.import(
-                    defs.package_name.as_str(),
+                    import_module.as_ref(),
                     mangled.as_str(),
                     EntityType::Global(wasm_encoder::GlobalType {
                         val_type: symbols.value_type(&sig.ty)?,
@@ -1551,7 +1822,7 @@ fn codegen_inner(
             crate::codegen::next_index(&mut next_type_idx)?;
             types.ty().function(params, results);
             import_section.import(
-                defs.package_name.as_str(),
+                import_module.as_ref(),
                 mangled.as_str(),
                 EntityType::Function(sig_idx),
             );
@@ -1661,16 +1932,22 @@ fn codegen_inner(
     for meta in &adapter_metas {
         let func_idx = next_func_idx;
         crate::codegen::next_index(&mut next_func_idx)?;
-        symbols.record_adapter_func_idx(meta.mangled.clone(), func_idx);
+        symbols.record_adapter(
+            meta.mangled.clone(),
+            symbol_table::FunctionAdapter {
+                func_idx,
+                closure: closures::classify(&meta.signature)?,
+                has_rest: closure_coercions::is_rest_function(&meta.signature),
+            },
+        );
         // A class read as a value constructs through this adapter, which a
         // dynamic `new` reaches; it applies the constructor's defaults.
-        if let Some(construct) = &meta.constructs {
-            symbols.record_class_value_signature(construct.class.clone(), meta.signature.clone());
-            if let Some(metadata) = construct.argument_metadata.clone() {
-                symbols
-                    .function_argument_metadata
-                    .insert(meta.mangled.clone(), metadata);
-            }
+        if let Some(construct) = &meta.constructs
+            && let Some(metadata) = construct.argument_metadata.clone()
+        {
+            symbols
+                .function_argument_metadata
+                .insert(meta.mangled.clone(), metadata);
         }
     }
 
@@ -1958,6 +2235,35 @@ fn codegen_inner(
             .checked_add(1)
             .ok_or_else(|| crate::codegen::internal_failure("Wasm index count overflow"))?;
     }
+    let local_inherited_statics = local_inherited_mutable_statics(ta);
+    let mut exported_inherited_statics: Vec<(MangledName, u32, u32)> = Vec::new();
+    let mut inherited_parent_globals: BTreeSet<MangledName> = BTreeSet::new();
+    for item in &local_inherited_statics {
+        let own_idx = next_global_idx;
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        crate::codegen::next_index(&mut next_global_idx)?;
+        globals_count = globals_count
+            .checked_add(1)
+            .ok_or_else(|| crate::codegen::internal_failure("Wasm index count overflow"))?;
+        symbols.record_inherited_static(
+            item.sub_global.clone(),
+            own_idx,
+            item.parent_global.clone(),
+        );
+        if item.public
+            && let Some(val_idx) = symbols.global_idx(&item.sub_global)
+        {
+            exported_inherited_statics.push((item.sub_global.clone(), val_idx, own_idx));
+            inherited_parent_globals.insert(item.parent_global.clone());
+        }
+    }
     let init_flags_count =
         init_guard::allocate_flags(ta, &mut globals, &mut symbols, &mut next_global_idx)?;
     globals_count = globals_count
@@ -2174,6 +2480,34 @@ fn codegen_inner(
     {
         exports.export(name.as_str(), WasmExportKind::Global, global_idx);
     }
+    let mut exported_global_names: BTreeSet<MangledName> = ta
+        .exports
+        .iter()
+        .chain(&ta.test_exports)
+        .filter(|entry| entry.kind == crate::ExportKind::Global)
+        .map(|entry| entry.public_name.clone())
+        .collect();
+    for (sub_global, val_idx, own_idx) in &exported_inherited_statics {
+        exports.export(sub_global.as_str(), WasmExportKind::Global, *val_idx);
+        exported_global_names.insert(sub_global.clone());
+        let own_flag_name = inherited_static_own_flag(sub_global);
+        exports.export(own_flag_name.as_str(), WasmExportKind::Global, *own_idx);
+        exported_global_names.insert(own_flag_name);
+    }
+    // Hidden local ancestors whose own mutable static field backs an exported
+    // subclass's inherited slot also need their Wasm global exported so
+    // cross-package consumers can link the delegation chain.
+    let local_global_names: BTreeSet<&MangledName> =
+        ta.globals.iter().map(|g| &g.mangled_name).collect();
+    for parent_global in &inherited_parent_globals {
+        if local_global_names.contains(parent_global)
+            && !exported_global_names.contains(parent_global)
+            && let Some(val_idx) = symbols.global_idx(parent_global)
+        {
+            exports.export(parent_global.as_str(), WasmExportKind::Global, val_idx);
+            exported_global_names.insert(parent_global.clone());
+        }
+    }
     for (public_name, function) in &exported_closure_caches {
         let global_idx = symbols
             .adapter_closure_global_idx(function)
@@ -2202,10 +2536,10 @@ fn codegen_inner(
         declared.push(idx);
     }
     for meta in &adapter_metas {
-        let idx = symbols
-            .adapter_func_idx(&meta.mangled)
+        let adapter = symbols
+            .adapter(&meta.mangled)
             .ok_or_else(|| crate::codegen::internal_failure("adapter func index allocated"))?;
-        declared.push(idx);
+        declared.push(adapter.func_idx);
     }
     declared.extend(
         closure_coercion_targets
@@ -2238,6 +2572,9 @@ fn codegen_inner(
         });
     }
 
+    let module_arities =
+        stack_guard::ModuleArities::from_sections(&types, &import_section, &functions)?;
+
     let ctx = CodegenCtx {
         ta,
         strings: &pool,
@@ -2249,6 +2586,7 @@ fn codegen_inner(
         validator_bodies: &validator_bodies,
         type_info: &type_info,
         package_string_global_idx: pkg_string_global_idx,
+        arities: Some(&module_arities),
         failure: std::cell::Cell::new(None),
         validator_steps_left: std::cell::Cell::new(
             crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS,
@@ -2444,7 +2782,7 @@ fn record_authored_param_types(
         if let crate::TypedTypeDecl::Class(class) = decl {
             for method in &class.methods {
                 symbols.record_authored_fn_param_types(
-                    crate::mangle::extend(&class.mangled_name, &method.name.name),
+                    classes::method_export_name(&class.mangled_name, &method.name.name),
                     method.params.iter().map(|p| p.ty.clone()).collect(),
                 );
             }
@@ -2464,25 +2802,13 @@ fn record_authored_param_types(
         if defs.runtime_functions.is_empty() {
             continue;
         }
-        for value in defs.values.values() {
-            if let ValueKind::Function {
-                params, overloads, ..
-            } = &value.kind
-                && overloads.is_empty()
-                && defs.runtime_functions.contains_key(&value.mangled_name)
-            {
-                symbols.record_authored_fn_param_types(
-                    value.mangled_name.clone(),
-                    params.iter().map(|p| p.ty.clone()).collect(),
-                );
-            }
-        }
+        record_authored_value_param_types(&defs.values, &defs.namespaces, defs, symbols);
         for symbol in defs.types.values().chain(defs.runtime_types.values()) {
             let TypeKind::Class { methods, .. } = &symbol.kind else {
                 continue;
             };
             for (name, method) in methods {
-                let key = crate::mangle::extend(&symbol.mangled_name, name);
+                let key = classes::method_export_name(&symbol.mangled_name, name);
                 if defs.runtime_functions.contains_key(&key) {
                     symbols.record_authored_fn_param_types(
                         key,
@@ -2493,6 +2819,57 @@ fn record_authored_param_types(
         }
     }
     Ok(())
+}
+
+fn record_authored_value_param_types(
+    values: &BTreeMap<String, crate::ValueSymbol>,
+    namespaces: &BTreeMap<String, crate::NamespaceSymbol>,
+    defs: &PackageDeclaration,
+    symbols: &mut SymbolTable,
+) {
+    for value in values.values() {
+        if let ValueKind::Function {
+            params,
+            ret,
+            overloads,
+            ..
+        } = &value.kind
+            && let Some(runtime_sig) = defs.runtime_functions.get(&value.mangled_name)
+        {
+            let authored = if overloads.is_empty() {
+                params.iter().map(|p| p.ty.clone()).collect()
+            } else {
+                let (abi_params, _) = function_value_abi(params, ret, overloads);
+                let runtime_len = runtime_sig.params.len();
+                runtime_sig
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(index, runtime_ty)| match abi_params.get(index) {
+                        // When an overload-merged rest slot maps to a non-rest
+                        // parameter in the compiled implementation (mirroring
+                        // `lower_overloaded_params`), the physical slot takes a
+                        // single optional element rather than a packed array.
+                        Some(param)
+                            if param.rest
+                                && !(runtime_sig.has_rest && index + 1 == runtime_len) =>
+                        {
+                            crate::Type::union(vec![
+                                rest_element_type(&param.ty),
+                                crate::Type::Undefined,
+                            ])
+                        }
+                        Some(param) => param.ty.clone(),
+                        None => runtime_ty.clone(),
+                    })
+                    .collect()
+            };
+            symbols.record_authored_fn_param_types(value.mangled_name.clone(), authored);
+        }
+    }
+    for namespace in namespaces.values() {
+        record_authored_value_param_types(&namespace.values, &namespace.namespaces, defs, symbols);
+    }
 }
 
 /// Backtrace names for functions without a source name: the start function,
@@ -2619,6 +2996,139 @@ fn global_val_type(
     })
 }
 
+pub(crate) fn inherited_static_own_flag(static_global: &MangledName) -> MangledName {
+    crate::mangle::extend(static_global, "own")
+}
+
+/// If `mangled` is a static member global of `class` (`Class#static#<field>`),
+/// return the unescaped source field name.
+pub(crate) fn class_static_field_name(
+    class: &MangledName,
+    mangled: &MangledName,
+) -> Option<String> {
+    let rest = mangled
+        .as_str()
+        .strip_prefix(class.as_str())?
+        .strip_prefix("#static#")?;
+    if rest.contains(crate::mangle::SEP) {
+        return None;
+    }
+    Some(crate::mangle::unescape_segment(rest).into_owned())
+}
+
+pub(crate) struct LocalInheritedStatic {
+    pub class: MangledName,
+    pub sub_global: MangledName,
+    pub parent_global: MangledName,
+    pub public: bool,
+}
+
+/// Inherited mutable static field slots declared on local subclasses in `ta`,
+/// ordered parents-before-children so chains can be linked in a single pass.
+/// Each slot delegates reads to its immediate parent's static global until
+/// written through the subclass.
+pub(crate) fn local_inherited_mutable_statics(ta: &TypedAst) -> Vec<LocalInheritedStatic> {
+    let local_classes: BTreeMap<&MangledName, &crate::TypedClassDecl> = ta
+        .types
+        .iter()
+        .filter_map(|decl| match decl {
+            crate::TypedTypeDecl::Class(class) => Some((&class.mangled_name, class)),
+            _ => None,
+        })
+        .collect();
+    // Order local classes parents-before-children iteratively (cycle-safe) so
+    // consumers like `authority.rs` can resolve `Base -> Mid -> Sub` in one pass.
+    let mut ordered: Vec<&crate::TypedClassDecl> = Vec::with_capacity(local_classes.len());
+    let mut placed: BTreeSet<&MangledName> = BTreeSet::new();
+    for &start in local_classes.keys() {
+        let mut chain: Vec<&crate::TypedClassDecl> = Vec::new();
+        let mut next = Some(start);
+        while let Some(mangled) = next {
+            if placed.contains(mangled) {
+                break;
+            }
+            let Some(&decl) = local_classes.get(mangled) else {
+                break;
+            };
+            if chain.iter().any(|c| c.mangled_name == *mangled) {
+                break;
+            }
+            chain.push(decl);
+            next = decl.parent();
+        }
+        for decl in chain.into_iter().rev() {
+            if placed.insert(&decl.mangled_name) {
+                ordered.push(decl);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for class in ordered {
+        let Some(parent) = class.parent() else {
+            continue;
+        };
+        for global in &ta.globals {
+            let Some(field_name) =
+                class_static_field_name(&class.mangled_name, &global.mangled_name)
+            else {
+                continue;
+            };
+            if class.static_fields.contains_key(&field_name) {
+                continue;
+            }
+            // Private statics from dependency packages are never added to
+            // `ta.globals`; a private static can only originate in a local
+            // ancestor.
+            let mut public = true;
+            let mut cursor = parent;
+            let mut visited: BTreeSet<&MangledName> = BTreeSet::from([&class.mangled_name]);
+            while visited.insert(cursor) {
+                let Some(ancestor) = local_classes.get(cursor) else {
+                    break;
+                };
+                if let Some(field) = ancestor.static_fields.get(&field_name) {
+                    public = field.visibility != crate::Visibility::Private;
+                    break;
+                }
+                match ancestor.parent() {
+                    Some(next) => cursor = next,
+                    None => break,
+                }
+            }
+            out.push(LocalInheritedStatic {
+                class: class.mangled_name.clone(),
+                sub_global: global.mangled_name.clone(),
+                parent_global: crate::mangle::static_member(parent, &field_name),
+                public,
+            });
+        }
+    }
+    out
+}
+
+/// Substitute `params[i] -> args[i]` in `ty` under the compiler's type size
+/// limits, returning a typed `CompilerFailure::Limit` on blowup.
+pub(crate) fn substitute_type_params(
+    ty: &Type,
+    params: &[String],
+    args: &[Type],
+) -> Result<Type, CompilerFailure> {
+    if params.is_empty() || args.is_empty() {
+        return Ok(ty.clone());
+    }
+    let bindings: BTreeMap<String, Type> = params
+        .iter()
+        .zip(args.iter())
+        .map(|(param, arg)| (param.clone(), arg.clone()))
+        .collect();
+    crate::typechecker::infer::generic::substitute_typevars(
+        ty,
+        &bindings,
+        &crate::type_size::TypeLimits::default(),
+    )
+    .map_err(|err| err.into_failure(crate::compiler_error::CompilerStage::Codegen, None))
+}
+
 /// Zero/null const-expr placeholder — value is overwritten by _start before any user code runs.
 fn default_const_expr(val_type: ValType) -> Result<ConstExpr, CompilerFailure> {
     Ok(match val_type {
@@ -2695,10 +3205,13 @@ pub(crate) fn field_write_needs_dynamic_receiver(ty: &Type) -> bool {
 pub(crate) fn may_hold_builtin_value(receiver_ty: &Type) -> bool {
     match receiver_ty.lowered() {
         // A hybrid (`F & { label: string }`) is a callable object shape,
-        // erased to `$Object`.
-        Type::Object { .. } | Type::InterfaceRef { .. } | Type::Unknown | Type::Intersection(_) => {
-            true
-        }
+        // erased to `$Object`. A bare `AliasRef` likewise lowers to
+        // `(ref null $Object)` and may resolve to an object, union, or built-in.
+        Type::Object { .. }
+        | Type::InterfaceRef { .. }
+        | Type::AliasRef { .. }
+        | Type::Unknown
+        | Type::Intersection(_) => true,
         Type::Union(_) => true,
         _ => false,
     }
@@ -2727,13 +3240,12 @@ pub(crate) mod tests {
             .chain(internal_defs.iter())
             .cloned()
             .collect();
+        let get_field =
+            crate::mangle::extend(&crate::mangle::prelude("ObjectConstructor"), "#getField");
         for declaration in &mut dependencies {
-            declaration.values.retain(|_, value| {
-                !value
-                    .mangled_name
-                    .as_str()
-                    .ends_with("ObjectConstructor##getField")
-            });
+            declaration
+                .values
+                .retain(|_, value| value.mangled_name != get_field);
         }
         let refs: Vec<_> = dependencies.iter().collect();
         let error = codegen_with_type_info(source, "record.ts", crate::FileId(0), &ta, &refs)
@@ -3677,7 +4189,12 @@ function main(): string {
     fn main_body_call_targets(bytes: &[u8]) -> Vec<u32> {
         let main_idx = main_export_func_idx(bytes).expect("main exported");
         let body_idx = (main_idx - imported_func_count(bytes)) as usize;
+        let overflow_idx = imported_func_idx(bytes, "submilli:prelude#__throw_stack_overflow");
+        // Exclude the unconditional stack-guard prologue call.
         body_call_targets(bytes, body_idx)
+            .into_iter()
+            .filter(|&idx| idx != overflow_idx)
+            .collect()
     }
 
     fn main_export_func_idx(bytes: &[u8]) -> Option<u32> {
@@ -4918,9 +5435,12 @@ function main(): number { return counter + max_iterations; }"#,
             ("Uint8Array", "length"),
             ("Uint8Array", "toHex"),
             ("Uint8ArrayConstructor", "fromHex"),
-            // TextEncoder/TextDecoder: stateless instance methods.
+            // TextEncoder/TextDecoder are classes: their slots and
+            // constructors import under the class's own name.
             ("TextEncoder", "encode"),
             ("TextDecoder", "decode"),
+            ("TextEncoder", "constructor"),
+            ("TextDecoder", "constructor"),
             // RegExp is a class: its slots and getter halves import under
             // the class's own name.
             ("RegExp", "test"),
@@ -4955,19 +5475,14 @@ function main(): number { return counter + max_iterations; }"#,
                 "{iface}#{method} should import from the prelude host module"
             );
         }
-        for iface in [
-            "TextEncoderConstructor",
-            "TextDecoderConstructor",
-            "RegExpConstructor",
-        ] {
-            let key = crate::mangle::construct_signature(&crate::mangle::prelude(iface));
-            assert!(
-                imp.iter()
-                    .any(|(m, n, _, _)| m == crate::runtime::prelude::MODULE_NAME
-                        && n == key.as_str()),
-                "{iface}'s construct signature should import from the prelude host module"
-            );
-        }
+        // `new TextEncoder()` calls the class's constructor; the construct
+        // signature of the `TextEncoder` value serves `new` through a value.
+        let key = crate::mangle::construct_signature(&crate::mangle::prelude("RegExpConstructor"));
+        assert!(
+            imp.iter()
+                .any(|(m, n, _, _)| m == crate::runtime::prelude::MODULE_NAME && n == key.as_str()),
+            "RegExpConstructor's construct signature should import from the prelude host module"
+        );
 
         for name in ["PI", "abs", "imul", "min", "random"] {
             let key = crate::runtime::prelude::math::math_key(name);
@@ -6205,16 +6720,16 @@ function main(): void {
 
     #[test]
     fn raw_trap_renders_an_error_header() {
+        // Fuel exhaustion is a raw engine trap (unlike call-stack overflow,
+        // which throws a catchable `RangeError`).
         let cfg = crate::runtime::RuntimeConfig {
-            max_wasm_stack: 64 * 1024,
+            fuel: 1024,
             ..Default::default()
         };
-        let dump = run_main_with_cfg_expecting_trap(
-            &cfg,
-            "function rec(): void { rec(); } function main(): void { rec(); }",
-        );
+        let dump =
+            run_main_with_cfg_expecting_trap(&cfg, "function main(): void { while (true) { } }");
         assert!(
-            dump.starts_with("error: call stack exhausted\n"),
+            dump.starts_with("error: fuel exhausted\n"),
             "expected an `error:` header naming the trap, got:\n{dump}",
         );
     }
@@ -6255,18 +6770,54 @@ function main(): void {
 
     #[test]
     fn stack_overflow_traps_with_label() {
+        // Test the engine-level `Trap::StackOverflow` backtrace formatting directly
+        // via a raw Wasm module (Submilli-compiled modules throw catchable RangeError).
         let cfg = crate::runtime::RuntimeConfig {
-            max_wasm_stack: 64 * 1024,
+            max_wasm_stack: 4096,
             ..Default::default()
         };
-        let dump = run_main_with_cfg_expecting_trap(
-            &cfg,
-            "function rec(): void { rec(); } \
-             function main(): void { rec(); }",
+        let engine = cfg.engine().expect("engine");
+        let mut store = cfg.store(&engine, ()).expect("store");
+        let wat = "(module (func $rec (export \"main\") (call $rec)))";
+        let buf = wast::parser::ParseBuffer::new(wat).expect("wat tokens");
+        let mut parsed = wast::parser::parse::<wast::Wat>(&buf).expect("parse wat");
+        let bytes = parsed.encode().expect("encode wat");
+        let module = wasmtime::Module::new(&engine, &bytes).expect("raw wat module");
+        let inst = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate");
+        let main = inst.get_func(&mut store, "main").expect("main");
+        let err = main
+            .call(&mut store, &[], &mut [])
+            .expect_err("raw Wasm recursion should hit Trap::StackOverflow");
+        let (sources, file) = crate::Sources::single("script.subm", "").unwrap();
+        let dump = crate::render_backtrace(&err, &sources, file, crate::BacktraceMode::Full)
+            .expect("backtrace present");
+        assert!(
+            dump.starts_with("error: call stack exhausted\n"),
+            "expected an `error:` header naming the trap, got:\n{dump}",
         );
         assert!(
             dump.contains("[stack overflow]"),
             "expected stack-overflow label, got:\n{dump}",
+        );
+    }
+
+    #[test]
+    fn uncaught_stack_overflow_renders_range_error_header() {
+        let cfg = crate::runtime::RuntimeConfig {
+            max_wasm_stack: 64 * 1024,
+            ..Default::default()
+        };
+        let source = "function rec(): void { rec(); } function main(): void { rec(); }";
+        let bytes = compile(source);
+        let (mut store, inst) = link_consumer_with(&cfg, &bytes);
+        let err = pollster::block_on(crate::runtime::dispatch_main_async(&mut store, &inst))
+            .expect_err("expected uncaught RangeError");
+        let (sources, file) = crate::Sources::single("script.subm", source).unwrap();
+        let dump = crate::render_backtrace(&err, &sources, file, crate::BacktraceMode::Full)
+            .expect("backtrace present");
+        assert!(
+            dump.starts_with("error: RangeError: Maximum call stack size exceeded\n"),
+            "expected RangeError header, got:\n{dump}",
         );
     }
 

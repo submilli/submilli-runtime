@@ -62,6 +62,13 @@ keywords = ["google", "sheets", "spreadsheets", "tables", "agents", "api"]
 path = "packages/google-sheets"
 
 [[package]]
+name = "@submilli/google-slides"
+version = "0.1.0"
+description = "Google Slides API v1 client with typed presentation and slide models, text and speaker-notes extraction, placeholder replacement, slide duplication/deletion, and typed batch updates."
+keywords = ["google", "slides", "presentations", "decks", "speaker-notes", "api"]
+path = "packages/google-slides"
+
+[[package]]
 name = "@submilli/notion"
 version = "0.1.0"
 description = "Native Notion client for agent discovery, enhanced Markdown, pages, data sources, views, comments, blocks, and file uploads."
@@ -173,3 +180,10 @@ version = "0.1.0"
 description = "Zendesk Support client for tickets, public replies and internal notes, attachments, users, organizations, groups, views, macros, Help Center articles, satisfaction ratings and ticket metrics."
 keywords = ["zendesk", "support", "helpdesk", "tickets", "customer-service", "help-center", "api"]
 path = "packages/zendesk"
+
+[[package]]
+name = "@submilli/fathom"
+version = "0.1.0"
+description = "Read-only Fathom Video client for meetings, AI summaries, action items, CRM matches, teams, meeting types, and speaker-attributed transcripts written to workspace files or read in memory."
+keywords = ["fathom", "meetings", "transcripts", "summaries", "recordings", "action-items", "api"]
+path = "packages/fathom"

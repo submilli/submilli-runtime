@@ -1,4 +1,4 @@
-types: 176 of 288 tsc entries compared, 3 differ
+types: 176 of 270 tsc entries compared, 3 differ
 
 line 140: x
   tsc:  StringEnum.A | StringEnum.B

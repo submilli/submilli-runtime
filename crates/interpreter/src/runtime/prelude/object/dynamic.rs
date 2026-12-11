@@ -275,7 +275,7 @@ pub(super) async fn set_property(
 ) -> wasmtime::Result<()> {
     let key = read_string_units(caller, name, FIELD_NAME)?;
     if shape_arrays(caller, object)?.is_none() {
-        return set_builtin_property(caller, object, &key, value);
+        return set_builtin_property(caller, object, &key, value).await;
     }
     let obj_struct = super::super::iterator::as_struct(caller, object, "property receiver")?;
     let incoming_method = super::is_method_slot(caller, name)?;
@@ -310,6 +310,20 @@ pub(super) async fn set_property(
             crate::runtime::host::type_error("cannot write a getter-only property"),
         ));
     }
+    // Own fields and setters were written above. Every write below adds a
+    // property or replaces a method, which a built-in object may refuse.
+    if let Some(built_in) = super::built_in(caller, object)? {
+        // A method `Object.assign` copies from a class instance is a
+        // prototype member, which JavaScript does not copy: one over a
+        // built-in's method, or onto `console`, is skipped.
+        if incoming_method
+            && (matches!(built_in, super::BuiltIn::Console)
+                || super::names_method(caller, object, &key)?)
+        {
+            return Ok(());
+        }
+        super::refuse_built_in_write(caller, built_in, object, &key)?;
+    }
     // A method-marked key copied by `Object.assign` must not resurrect an
     // absent/deleted own data slot into a present enumerable property.
     if !incoming_method && let Some((slot, false)) = own_data {
@@ -336,7 +350,6 @@ pub(super) async fn set_property(
             return Ok(());
         }
     }
-    super::refuse_collection_method_shadow(caller, object, &key)?;
     super::insert_field(caller, object, name, value)
 }
 
@@ -357,7 +370,7 @@ fn write_own_slot(
 /// prelude declares writable go to their host setters, and any other write
 /// throws a `TypeError`. JavaScript throws the same for a read-only property
 /// (`size`) but would add a new one; a built-in here has no room for it.
-fn set_builtin_property(
+async fn set_builtin_property(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
     key: &[u16],
@@ -383,10 +396,8 @@ fn set_builtin_property(
         && is_a(caller, &array)?
     {
         set_array_element(caller, object, index, value)
-    } else if let Some(index) = number
-        && is_a(caller, &uint8_array)?
-    {
-        set_uint8_element(caller, object, index, value)
+    } else if (number.is_some() || name == "-0") && is_a(caller, &uint8_array)? {
+        set_uint8_element(caller, object, number, value).await
     } else if name == "length" && is_a(caller, &array)? {
         let length = crate::runtime::host::read_boxed_number(caller, value, "Array#length")?;
         super::super::array::set_length(caller, object, length)
@@ -414,13 +425,19 @@ fn set_array_element(
         .map_err(crate::runtime::host::fatal_host_error)
 }
 
-/// A byte written through a generic `o[k]` wraps as a static write does.
-fn set_uint8_element(
+/// A byte written through a generic `o[k]` coerces the value with JS `ToNumber`
+/// and wraps as a static write does; `"-0"` (`index == None`), indices outside
+/// `0..length`, and non-integers are ignored without throwing.
+async fn set_uint8_element(
     caller: &mut Caller<'_, StoreData>,
     object: &Val,
-    index: f64,
+    index: Option<f64>,
     value: &Val,
 ) -> wasmtime::Result<()> {
+    let number = super::super::value::to_number(caller, value).await?;
+    let Some(index) = index else {
+        return Ok(());
+    };
     let object = super::super::iterator::as_struct(caller, object, "Uint8Array")?;
     let Val::AnyRef(Some(backing)) = object.field(&mut *caller, 1)? else {
         return Err(crate::runtime::host::fatal_host_error(
@@ -429,13 +446,14 @@ fn set_uint8_element(
     };
     let backing = backing.unwrap_array(&mut *caller)?;
     let len = backing.len(&mut *caller)?;
-    let index = existing_element(index, len, super::super::index::IndexAccess::FixedWrite)?;
-    let number = crate::runtime::host::read_boxed_number(caller, value, "Uint8Array element")?;
+    if !index.is_finite() || index.fract() != 0.0 || index < 0.0 || index >= f64::from(len) {
+        return Ok(());
+    }
     fuel::charge(&mut *caller, fuel::ELEM, 1)?;
     backing
         .set(
             &mut *caller,
-            index,
+            index as u32,
             Val::I32(i32::from(crate::runtime::number::to_uint8(number))),
         )
         .map_err(crate::runtime::host::fatal_host_error)

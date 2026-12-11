@@ -51,7 +51,8 @@ impl<'a> PackageFacts<'a> {
                     self.is_rebindable(mangled) || self.exported_globals.contains(mangled);
                 reachable.then_some(Some(global.span))
             }
-            // The runtime's own bindings, such as `console`, hold no state.
+            // The runtime's own bindings, such as `console`, hold no state
+            // (a write to `console` throws).
             // Another package's global is one the caller can import as well.
             None => (!is_runtime_symbol(mangled)).then_some(None),
         }
@@ -66,12 +67,17 @@ impl<'a> PackageFacts<'a> {
 
     /// How messages name a global, the same at every use whatever an import
     /// renames it to: a static field with its class, as `Config.mode`.
-    pub(super) fn global_shown<'s>(&'s self, mangled: &'s MangledName) -> &'s str {
+    pub(super) fn global_shown<'s>(
+        &'s self,
+        mangled: &'s MangledName,
+    ) -> std::borrow::Cow<'s, str> {
         if let Some(shown) = self.ta.rebindable_globals.get(mangled) {
-            return shown;
+            return std::borrow::Cow::Borrowed(shown.as_str());
         }
-        self.declared_global(mangled)
-            .map_or_else(|| source_name(mangled), |global| global.name.name.as_str())
+        self.declared_global(mangled).map_or_else(
+            || source_name(mangled),
+            |global| std::borrow::Cow::Borrowed(global.name.name.as_str()),
+        )
     }
 
     fn declared_global(&self, mangled: &MangledName) -> Option<&'a TypedGlobal> {
@@ -117,9 +123,8 @@ pub(super) fn is_synthetic(name: &str) -> bool {
 }
 
 /// The name a symbol has in the source: the last segment of its mangled name.
-pub(super) fn source_name(mangled: &MangledName) -> &str {
-    let mangled = mangled.as_str();
-    mangled.rsplit(crate::mangle::SEP).next().unwrap_or(mangled)
+pub(super) fn source_name(mangled: &MangledName) -> std::borrow::Cow<'_, str> {
+    crate::mangle::last_segment(mangled)
 }
 
 /// Whether `mangled` is one of the runtime's own bindings, such as `console`.

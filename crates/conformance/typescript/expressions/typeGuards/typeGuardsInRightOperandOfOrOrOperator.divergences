@@ -1,4 +1,4 @@
-types: 90 of 141 tsc entries compared, 5 differ
+types: 90 of 139 tsc entries compared, 5 differ
 
 line 39: typeof x === "string" || ((z = x) // number | boolean || (typeof x === "number" // change value of x ? ((x = 10) && x.toString()) // number | boolean | string // do not change value : ((y = x) && x.toString())))
   tsc:  string | number | boolean

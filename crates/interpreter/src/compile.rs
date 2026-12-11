@@ -1021,6 +1021,7 @@ mod importless_library_tests {
                 predicate: None,
                 doc: None,
                 private_name: false,
+                abstract_member: false,
             },
         );
         defs.types.insert(
@@ -1041,6 +1042,7 @@ mod importless_library_tests {
                     dispatch: Dispatch::Direct,
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -1054,6 +1056,7 @@ mod importless_library_tests {
                     variants: vec![("Red".to_string(), 0.0), ("Green".to_string(), 1.0)],
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -1090,6 +1093,7 @@ mod importless_library_tests {
                     ty: tree_body(),
                     doc: None,
                 },
+                type_only: false,
             },
         );
 
@@ -1647,6 +1651,7 @@ mod alias_reference_value_tests {
                         ty,
                         doc: None,
                     },
+                    type_only: false,
                 },
             );
         }

@@ -78,7 +78,7 @@ fn install_prelude(
     linker: &mut Linker<StoreData>,
     store: &mut Store<StoreData>,
 ) -> wasmtime::Result<()> {
-    let (vtables, error_host) = super::prelude::install_vtables(linker, store)?;
+    let (vtables, error_host, stack_remaining) = super::prelude::install_vtables(linker, store)?;
     let intr = build_intrinsic_types(store.engine())?;
     let map_tombstone =
         super::prelude::map::build_tombstone(store, intr.object.clone(), vtables.object)?;
@@ -93,6 +93,28 @@ fn install_prelude(
     let map_class = super::prelude::map::install_class(linker, store, &intr, string_vtable)?;
     let set_class = super::prelude::set::install_class(linker, store, &intr, string_vtable)?;
     let regexp_class = super::prelude::regex::install_class(linker, store, &intr, string_vtable)?;
+    let text_encoder_class = super::prelude::textcodec::install_class(
+        linker,
+        store,
+        &intr,
+        string_vtable,
+        super::prelude::textcodec::Codec::Encoder,
+    )?;
+    let text_decoder_class = super::prelude::textcodec::install_class(
+        linker,
+        store,
+        &intr,
+        string_vtable,
+        super::prelude::textcodec::Codec::Decoder,
+    )?;
+    let closure_vtable = vtables.closure.get(&mut *store);
+    let console_class = super::prelude::console::install_class(
+        linker,
+        store,
+        &intr,
+        string_vtable,
+        closure_vtable,
+    )?;
     let member_functions = super::prelude::member::functions(linker, store);
     let member_constants = super::prelude::member::constants(linker, store);
     store.data_mut().host_abi = Some(HostAbi {
@@ -112,6 +134,9 @@ fn install_prelude(
         map_class,
         set_class,
         regexp_class,
+        text_encoder_class,
+        text_decoder_class,
+        console_class,
         string_vtable: vtables.string,
         array_vtable: vtables.array,
         object_vtable: vtables.object,
@@ -142,6 +167,7 @@ fn install_prelude(
         permission_denied_field_names: error_host.permission_denied_field_names,
         no_answer_field_names: error_host.no_answer_field_names,
         error_tag: error_host.tag,
+        stack_remaining,
     });
     Ok(())
 }
@@ -824,6 +850,10 @@ pub struct HostAbi {
     pub(crate) map_class: super::host_class::HostClass,
     pub(crate) set_class: super::host_class::HostClass,
     pub(crate) regexp_class: super::host_class::HostClass,
+    pub(crate) text_encoder_class: super::host_class::HostClass,
+    pub(crate) text_decoder_class: super::host_class::HostClass,
+    /// The class of the one `console` object.
+    pub(crate) console_class: super::host_class::HostClass,
     // The host-owned vtable globals, kept as direct handles so host fns read
     // them straight from the store instead of via the prelude's re-exports.
     pub(crate) string_vtable: Global,
@@ -863,6 +893,7 @@ pub struct HostAbi {
     pub(crate) permission_denied_field_names: Global,
     pub(crate) no_answer_field_names: Global,
     pub(crate) error_tag: wasmtime::Tag,
+    pub(crate) stack_remaining: Global,
 }
 
 /// The store-bound handles the host Error constructors read per call.
@@ -1078,6 +1109,10 @@ pub(crate) fn read_boxed_number(
     let st = any
         .as_struct(&mut *caller)?
         .ok_or_else(|| type_error(format!("{context}: expected a boxed number")))?;
+    let boxed_number = intrinsic_types(&mut *caller)?.boxed_number.clone();
+    if !st.matches_ty(&*caller, &boxed_number)? {
+        return Err(type_error(format!("{context}: expected a boxed number")));
+    }
     match st.field(&mut *caller, 1)? {
         Val::F64(bits) => Ok(f64::from_bits(bits)),
         other => Err(wasmtime::Error::msg(format!(
@@ -1173,6 +1208,25 @@ impl std::fmt::Display for RangeError {
 }
 
 impl std::error::Error for RangeError {}
+
+/// A runtime-raised call-stack overflow: thrown as a catchable guest
+/// `RangeError("Maximum call stack size exceeded")` and tracked by object
+/// identity so an uncaught escape still classifies as stack exhaustion while a
+/// program-constructed `RangeError` remains an ordinary runtime error.
+#[derive(Debug)]
+pub(crate) struct StackOverflowError;
+
+impl std::fmt::Display for StackOverflowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(super::stack::MAX_CALL_STACK_MESSAGE)
+    }
+}
+
+impl std::error::Error for StackOverflowError {}
+
+pub(crate) fn stack_overflow_error() -> wasmtime::Error {
+    wasmtime::Error::new(StackOverflowError)
+}
 
 /// A host failure that throws the built-in `RangeError` at the guest boundary.
 pub fn range_error(message: impl Into<String>) -> wasmtime::Error {
@@ -1418,15 +1472,16 @@ pub(crate) struct ThrownDenials {
     entries: std::collections::VecDeque<(Rooted<StructRef>, Denial)>,
 }
 
-/// Bound on the table. Past it the oldest entries go, so at worst an old
-/// caught-and-rethrown denial escapes as an ordinary runtime error.
-const MAX_THROWN_DENIALS: usize = 64;
+/// Bound on each tracked-origin table ([`ThrownDenials`],
+/// [`ThrownStackOverflows`]). Past it the oldest entries go, so at worst an
+/// old caught-and-rethrown error escapes as an ordinary runtime error.
+const MAX_TRACKED_THROWN_ERRORS: usize = 64;
 
 impl ThrownDenials {
     /// Drops entries whose object was collected, then adds `denial`.
     fn record(&mut self, store: impl AsContext, handle: Rooted<StructRef>, denial: Denial) {
         self.entries.retain(|(entry, _)| entry.ty(&store).is_ok());
-        if self.entries.len() >= MAX_THROWN_DENIALS {
+        if self.entries.len() >= MAX_TRACKED_THROWN_ERRORS {
             self.entries.pop_front();
         }
         self.entries.push_back((handle, denial));
@@ -1446,6 +1501,41 @@ impl ThrownDenials {
             .find(|(entry, _)| Rooted::ref_eq(&store, entry, thrown).unwrap_or(false))
             .map(|(_, denial)| denial.clone())
     }
+}
+
+/// Runtime-thrown call-stack overflow `RangeError`s, tracked by generation-
+/// stamped handle so an uncaught escape classifies as stack exhaustion without
+/// letting a program-constructed `RangeError` spoof that classification.
+#[derive(Default)]
+pub(crate) struct ThrownStackOverflows {
+    entries: std::collections::VecDeque<Rooted<StructRef>>,
+}
+
+impl ThrownStackOverflows {
+    fn record(&mut self, store: impl AsContext, handle: Rooted<StructRef>) {
+        self.entries.retain(|entry| entry.ty(&store).is_ok());
+        if self.entries.len() >= MAX_TRACKED_THROWN_ERRORS {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(handle);
+    }
+
+    pub(crate) fn contains(&mut self, store: impl AsContext, thrown: &Rooted<AnyRef>) -> bool {
+        self.entries.retain(|entry| entry.ty(&store).is_ok());
+        self.entries
+            .iter()
+            .any(|entry| Rooted::ref_eq(&store, entry, thrown).unwrap_or(false))
+    }
+}
+
+pub(crate) fn with_thrown_stack_overflows<T: AsContextMut<Data = StoreData>, R>(
+    store: &mut T,
+    f: impl FnOnce(&mut ThrownStackOverflows, &T) -> R,
+) -> R {
+    let mut table = std::mem::take(&mut store.as_context_mut().data_mut().thrown_stack_overflows);
+    let result = f(&mut table, store);
+    store.as_context_mut().data_mut().thrown_stack_overflows = table;
+    result
 }
 
 /// Runs `f` on the store's denial table with the store readable alongside it.
@@ -1599,7 +1689,9 @@ fn denied(
 }
 
 fn builtin_class_of(err: &wasmtime::Error) -> super::prelude::error::BuiltinErrorClass {
-    if err.downcast_ref::<RangeError>().is_some() {
+    if err.downcast_ref::<RangeError>().is_some()
+        || err.downcast_ref::<StackOverflowError>().is_some()
+    {
         super::prelude::error::BuiltinErrorClass::Range
     } else if err.downcast_ref::<QuotaExceededError>().is_some() {
         super::prelude::error::BuiltinErrorClass::QuotaExceeded
@@ -1766,7 +1858,15 @@ pub(crate) fn throw_host_error(
     let denial = err
         .downcast_ref::<PermissionDenied>()
         .map(PermissionDenied::denial);
-    throw_error_with(caller, class, &err.to_string(), &own, denial)
+    let stack_overflow = err.is::<StackOverflowError>();
+    throw_error_with(
+        caller,
+        class,
+        &err.to_string(),
+        &own,
+        denial,
+        stack_overflow,
+    )
 }
 
 /// The `$Error` a thrown exception carries, with its `name` and `message`.
@@ -1828,8 +1928,9 @@ pub(crate) fn read_string_value(
 /// Whether `err` must reach the embedder as it is instead of becoming a guest
 /// throw. An engine trap is one: a host body that re-enters guest code (an
 /// array callback, a getter under `JSON.stringify`) returns the nested call's
-/// trap, and a program that could catch it there would outlive its fuel,
-/// deadline or stack limit.
+/// trap, and a program that could catch it there would outlive its fuel or
+/// deadline (call-stack exhaustion is converted to a catchable `RangeError`
+/// earlier in [`crate::runtime::stack::call_guest_async`]).
 pub(crate) fn ends_the_run(err: &wasmtime::Error) -> bool {
     err.is::<FatalHostError>()
         || err.is::<crate::stdlib::functions::Escalated>()
@@ -1843,18 +1944,20 @@ fn throw_error_as(
     message: &str,
     own_fields: &[&str],
 ) -> wasmtime::Error {
-    throw_error_with(caller, class, message, own_fields, None)
+    throw_error_with(caller, class, message, own_fields, None, false)
 }
 
-/// [`throw_error_as`], also remembering `denial` against the thrown object.
+/// [`throw_error_as`], also remembering `denial` or stack-overflow origin
+/// against the thrown object.
 fn throw_error_with(
     caller: &mut Caller<'_, StoreData>,
     class: super::prelude::error::BuiltinErrorClass,
     message: &str,
     own_fields: &[&str],
     denial: Option<Denial>,
+    stack_overflow: bool,
 ) -> wasmtime::Error {
-    match throw_error_inner(caller, class, message, own_fields, denial) {
+    match throw_error_inner(caller, class, message, own_fields, denial, stack_overflow) {
         Ok(err) => err,
         // Building a guest error can itself hit fuel or memory limits. Preserve
         // the run-ending cause instead of relabeling it as a host failure.
@@ -1869,6 +1972,7 @@ fn throw_error_inner(
     message: &str,
     own_fields: &[&str],
     denial: Option<Denial>,
+    stack_overflow: bool,
 ) -> wasmtime::Result<wasmtime::Error> {
     let tag = caller
         .data()
@@ -1887,6 +1991,11 @@ fn throw_error_inner(
             if let Some(denial) = denial {
                 with_thrown_denials(caller, |table, store| {
                     table.record(store, error_struct, denial);
+                });
+            }
+            if stack_overflow {
+                with_thrown_stack_overflows(caller, |table, store| {
+                    table.record(store, error_struct);
                 });
             }
             Ok(wasmtime::Error::new(thrown))
@@ -2310,18 +2419,18 @@ mod tests {
         let mut denials = ThrownDenials::default();
         let mut scope = wasmtime::RootScope::new(&mut store);
         let mut thrown = Vec::new();
-        for i in 0..=MAX_THROWN_DENIALS {
+        for i in 0..=MAX_TRACKED_THROWN_ERRORS {
             let object =
                 wasmtime::StructRef::new(&mut scope, &pre, &[Val::I32(i as i32)]).expect("alloc");
             denials.record(&scope, object, denial(&format!("cap.{i}")));
             thrown.push(object.to_anyref());
         }
-        assert_eq!(denials.entries.len(), MAX_THROWN_DENIALS);
+        assert_eq!(denials.entries.len(), MAX_TRACKED_THROWN_ERRORS);
         assert!(denials.find(&scope, &thrown[0]).is_none(), "oldest dropped");
-        let newest = denials.find(&scope, &thrown[MAX_THROWN_DENIALS]);
+        let newest = denials.find(&scope, &thrown[MAX_TRACKED_THROWN_ERRORS]);
         assert_eq!(
             newest.map(|d| d.capability),
-            Some(format!("cap.{MAX_THROWN_DENIALS}"))
+            Some(format!("cap.{MAX_TRACKED_THROWN_ERRORS}"))
         );
     }
 

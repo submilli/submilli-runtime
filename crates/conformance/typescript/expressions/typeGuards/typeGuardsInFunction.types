@@ -36,7 +36,7 @@ function f(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var1 === "string" : boolean
 >                         : ^^^^^^^
->typeof var1 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var1 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var1 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -68,7 +68,7 @@ function f(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var2 === "string" : boolean
 >                         : ^^^^^^^
->typeof var2 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var2 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var2 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -92,7 +92,7 @@ function f(param: string | number): void {
 >                                          : ^^^^^^^^^^^^^^
 >typeof param === "string" : boolean
 >                          : ^^^^^^^
->typeof param : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof param : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >param : string | number
 >      : ^^^^^^^^^^^^^^^
@@ -137,7 +137,7 @@ function f1(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var1 === "string" : boolean
 >                         : ^^^^^^^
->typeof var1 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var1 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var1 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -161,7 +161,7 @@ function f1(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var2 === "string" : boolean
 >                         : ^^^^^^^
->typeof var2 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var2 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var2 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -185,7 +185,7 @@ function f1(param: string | number): void {
 >                                          : ^^^^^^^^^^^^^^
 >typeof param === "string" : boolean
 >                          : ^^^^^^^
->typeof param : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof param : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >param : string | number
 >      : ^^^^^^^^^^^^^^^
@@ -217,7 +217,7 @@ function f1(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var3 === "string" : boolean
 >                         : ^^^^^^^
->typeof var3 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var3 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var3 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -239,7 +239,7 @@ function f1(param: string | number): void {
 >                                            : ^^^^^^^^^^^^^^
 >typeof param1 === "string" : boolean
 >                           : ^^^^^^^
->typeof param1 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof param1 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >param1 : string | number
 >       : ^^^^^^^^^^^^^^^
@@ -291,7 +291,7 @@ function f2(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var1 === "string" : boolean
 >                         : ^^^^^^^
->typeof var1 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var1 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var1 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -315,7 +315,7 @@ function f2(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var2 === "string" : boolean
 >                         : ^^^^^^^
->typeof var2 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var2 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var2 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -339,7 +339,7 @@ function f2(param: string | number): void {
 >                                          : ^^^^^^^^^^^^^^
 >typeof param === "string" : boolean
 >                          : ^^^^^^^
->typeof param : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof param : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >param : string | number
 >      : ^^^^^^^^^^^^^^^
@@ -371,7 +371,7 @@ function f2(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var3 === "string" : boolean
 >                         : ^^^^^^^
->typeof var3 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var3 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var3 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -393,7 +393,7 @@ function f2(param: string | number): void {
 >                                            : ^^^^^^^^^^^^^^
 >typeof param1 === "string" : boolean
 >                           : ^^^^^^^
->typeof param1 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof param1 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >param1 : string | number
 >       : ^^^^^^^^^^^^^^^
@@ -450,7 +450,7 @@ function f3(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var1 === "string" : boolean
 >                         : ^^^^^^^
->typeof var1 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var1 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var1 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -474,7 +474,7 @@ function f3(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var2 === "string" : boolean
 >                         : ^^^^^^^
->typeof var2 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var2 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var2 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -498,7 +498,7 @@ function f3(param: string | number): void {
 >                                          : ^^^^^^^^^^^^^^
 >typeof param === "string" : boolean
 >                          : ^^^^^^^
->typeof param : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof param : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >param : string | number
 >      : ^^^^^^^^^^^^^^^
@@ -530,7 +530,7 @@ function f3(param: string | number): void {
 >                                        : ^^^^^^^^^^^^^^
 >typeof var3 === "string" : boolean
 >                         : ^^^^^^^
->typeof var3 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof var3 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >var3 : string | number
 >     : ^^^^^^^^^^^^^^^
@@ -552,7 +552,7 @@ function f3(param: string | number): void {
 >                                            : ^^^^^^^^^^^^^^
 >typeof param1 === "string" : boolean
 >                           : ^^^^^^^
->typeof param1 : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof param1 : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >param1 : string | number
 >       : ^^^^^^^^^^^^^^^
@@ -604,7 +604,7 @@ strOrNum = typeof f4() === "string" && f4(); // string | number
 >                                 : ^^^^^^^^^^^^^^^^^^^^^^^
 >typeof f4() === "string" : boolean
 >                         : ^^^^^^^
->typeof f4() : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof f4() : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >f4() : string | number
 >     : ^^^^^^^^^^^^^^^

@@ -91,6 +91,7 @@ pub(super) fn emit_try_finally(
             ))
         })
         .transpose()?;
+    let saved_stack = crate::codegen::stack_guard::emit_save(emitter, ctx)?;
     // This statement may execute repeatedly; normal entry resets its completion.
     emitter.instruction(Instruction::I32Const(0));
     emitter.instruction(Instruction::LocalSet(action));
@@ -114,6 +115,7 @@ pub(super) fn emit_try_finally(
     emitter.instruction(Instruction::LocalSet(exception));
     emitter.instruction(Instruction::I32Const(-1));
     emitter.instruction(Instruction::LocalSet(action));
+    crate::codegen::stack_guard::emit_restore(emitter, ctx, saved_stack);
     emitter.emit_end();
     let frame = emitter
         .finally_stack

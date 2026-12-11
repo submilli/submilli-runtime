@@ -7,11 +7,6 @@ slug: reference/audit-trail
 # are described from the code; no example was captured.
 sidebar:
   order: 10
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "ddf0e73bedcb7c374e303f45a3638504dba5a7c6e18351c24ffbb15c59df56b1"
-  confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
 The server writes one audit record per line, in logfmt, to its log's

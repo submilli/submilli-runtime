@@ -40,15 +40,20 @@ class EntryKey {
 class RaisingDestination {
   set value(value: number) { RAISE; }
 }
-class ViaGetter {
+class ViaToJson {
   // The `if` keeps the `return` reachable when RAISE is a `throw`.
-  get value(): number { if (true) { RAISE; } return 0; }
+  toJson(): string { if (true) { RAISE; } return "{}"; }
+}
+// Wrapping `ViaToJson` forces `JSON.stringify` through the host
+// `ObjectConstructor#toJson` serializer before re-entering guest `toJson`.
+class JsonHolder {
+  item: ViaToJson = new ViaToJson();
 }
 "#;
 
-/// The ways a program hands a closure or getter to a host function, each
-/// wrapped in a `try`/`catch` whose handler returns normally. `RAISE` stands
-/// for the call that reaches the limit, here and in the prelude.
+/// The ways a program hands a closure, setter, or serializer hook to a host
+/// function, each wrapped in a `try`/`catch` whose handler returns normally.
+/// `RAISE` stands for the call that reaches the limit, here and in the prelude.
 const CALLBACK_SITES: &[(&str, &str)] = &[
     (
         "direct call",
@@ -136,8 +141,8 @@ const CALLBACK_SITES: &[(&str, &str)] = &[
            return "done";"#,
     ),
     (
-        "a getter under JSON.stringify",
-        r#"try { return JSON.stringify(new ViaGetter()); } catch (e) { return "caught"; }"#,
+        "a toJson override under JSON.stringify",
+        r#"try { return JSON.stringify(new JsonHolder()); } catch (e) { return "caught"; }"#,
     ),
     (
         "a finally around the callback",
@@ -177,8 +182,32 @@ fn assert_trap_ends_the_run(raise: &str, cfg: &RuntimeConfig, expected: Trap) {
 }
 
 #[test]
-fn stack_exhaustion_under_a_callback_is_not_catchable() {
-    assert_trap_ends_the_run("recurse(0)", &RuntimeConfig::default(), Trap::StackOverflow);
+fn stack_exhaustion_under_a_callback_is_catchable_as_range_error() {
+    // Exercise all 15 callback sites with a compact stack so debug runs stay
+    // fast, then verify the default budget on a callback site too.
+    let compact = RuntimeConfig {
+        max_wasm_stack: 256 * 1024,
+        ..RuntimeConfig::default()
+    };
+    for (name, body) in CALLBACK_SITES {
+        let result = run("recurse(0)", body, compact.clone());
+        assert!(
+            result.is_ok(),
+            "{name}: deep recursion should throw a catchable RangeError, got: {result:#?}"
+        );
+    }
+    let body = r#"
+        try { [1].map((x: number): number => recurse(x)); }
+        catch (e: RangeError) {
+            if (e.message !== "Maximum call stack size exceeded") {
+                throw new Error("unexpected message: " + e.message);
+            }
+            return "caught";
+        }
+        throw new Error("RangeError was not caught");
+    "#;
+    run("recurse(0)", body, RuntimeConfig::default())
+        .expect("catch (e: RangeError) should catch stack overflow from callback");
 }
 
 #[test]

@@ -67,6 +67,7 @@ TypedAst {
                 generics: GenericParameters {
                     names: [],
                     constraints: {},
+                    defaults: {},
                 },
                 params: [
                     Number,
@@ -409,6 +410,7 @@ TypedAst {
             generics: GenericParameters {
                 names: [],
                 constraints: {},
+                defaults: {},
             },
             params: [
                 TypedParam {
@@ -477,6 +479,7 @@ TypedAst {
             generics: GenericParameters {
                 names: [],
                 constraints: {},
+                defaults: {},
             },
             params: [],
             return_type: Void,
@@ -521,6 +524,7 @@ TypedAst {
             generics: GenericParameters {
                 names: [],
                 constraints: {},
+                defaults: {},
             },
             params: [
                 Number,
@@ -535,6 +539,7 @@ TypedAst {
                 generics: GenericParameters {
                     names: [],
                     constraints: {},
+                    defaults: {},
                 },
                 params: [
                     Number,

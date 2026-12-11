@@ -1,0 +1,30 @@
+kind: blueprint
+name: fathom-read-policy-test
+packages:
+  - '@submilli/fathom'
+default: deny
+permissions:
+  main:
+    - capability: fathom.ai/listMeetings
+      filter: teams contains "HR" or recordedBy contains "ceo@acme.com"
+      action: deny
+    - capability: fathom.ai/listMeetings
+      filter: includeTranscript == false and calendarInviteesDomainsType == "all"
+      action: allow
+    - capability: fathom.ai/getTranscript
+      filter: recordingId == 123
+      action: allow
+    - capability: fathom.ai/downloadTranscript
+      filter: recordingId == 123
+      action: allow
+    - capability: fathom.ai/getSummary
+      filter: recordingId == 123
+      action: allow
+    - capability: fathom.ai/listTeamMembers
+      filter: team == "Sales"
+      action: allow
+    - capability: fs.write
+      filter: path glob "/allowed/*" and max_bytes <= 10485760
+      action: allow
+  # Sentinel: approved reads stop at secret access before any HTTP request.
+  '@submilli/fathom': []

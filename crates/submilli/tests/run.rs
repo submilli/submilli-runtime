@@ -1843,6 +1843,22 @@ fn operations_charge_for_the_input_they_process() {
     }
     assert_eq!(copy_costs[1] - copy_costs[0], SYSCALL.cost(2));
 
+    // `console` is a host-class object implementing the `Console` interface, so
+    // each `console.log(s)` reads `"log"` through `#getField` and calls the
+    // host-class closure adapter before `Console#log`. Calling it twice checks
+    // both the one-time 1-slot index build and steady-state cached lookup.
+    let log_name_len = "log".len() as u64;
+    let first_index_build = ELEM.cost(8 + 2 + 1) // 8 min buckets + 2 header slots + 1 field
+        + COPY.cost(log_name_len)
+        + SCAN.cost(log_name_len)
+        + ELEM.cost(1); // hash and insert `"log"`
+    let get_field_lookup = CALL
+        + COPY.cost(log_name_len) // copy `"log"` key argument
+        + SCAN.cost(log_name_len) // hash lookup key
+        + ELEM.cost(1) // probe bucket
+        + COPY.cost(log_name_len)
+        + SCAN.cost(log_name_len); // read and compare stored slot name
+    let closure_adapter = CALL;
     for n in [128_u64, 256] {
         let input = format!("const s = \"x\".repeat({n});");
         let baseline = host_fuel(
@@ -1851,12 +1867,15 @@ fn operations_charge_for_the_input_they_process() {
         );
         let actual = host_fuel(
             &format!("usage-console-{n}"),
-            &format!("function main(): number {{ {input} console.log(s); return 0; }}"),
+            &format!(
+                "function main(): number {{ {input} console.log(s); console.log(s); return 0; }}"
+            ),
         ) - baseline;
         // Snapshot the one-element rest array, then convert and write the string.
+        let log_body = 2 * CALL + ELEM.cost(1) + COPY.cost(n) + SCAN.cost(n) + IO.cost(n + 1);
         assert_eq!(
             actual,
-            2 * CALL + ELEM.cost(1) + COPY.cost(n) + SCAN.cost(n) + IO.cost(n + 1)
+            first_index_build + 2 * (get_field_lookup + closure_adapter + log_body)
         );
     }
 

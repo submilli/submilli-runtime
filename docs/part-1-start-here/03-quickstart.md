@@ -4,11 +4,6 @@ description: "Write a Blueprint, the Package it governs, and an application that
 slug: quickstart
 sidebar:
   order: 3
-authorship:
-  label: "ai-assisted"
-  confirmed: true
-  contentHash: "c0852a7c5acc9397d6a2791b83a3ea60d196107bc4d5c99d72f9760c7f0bd975"
-  confirmedAt: "2026-10-06T10:02:34.830065+00:00"
 ---
 
 In this chapter you will:
@@ -52,9 +47,9 @@ export SUBMILLI_HOME="$PWD/.submilli-data"
 The example stores its Packages and server state in this directory. If
 `quickstart` already exists, use a new directory name.
 
-## Creating Your First Package
+## Creating your first Package
 
-A Package is a small wrapper you write around your own API or business logic. It is your way to expose tools to the agent, because generated code can not use any tools except the Packages your Blueprint permits. There is a set of Submilli curated Packages for common services and providers, that you may use and reference in your Blueprints, but in this guide, we're writing our own simple billing package.
+A Package is a small wrapper you write around your own API or business logic. It exposes tools to the agent, because generated code can use only the Packages your Blueprint permits. Submilli also curates Packages for common services and providers that you can reference in your Blueprints. In this guide, we write our own simple billing Package.
 
 Run the following command in your terminal, under the quickstart directory you just created:
 ```
@@ -114,7 +109,7 @@ export function listCharges(customerId: string): Charge[] {
 }
 ```
 
-There are 2 important things to note about the code above:
+2 things in this code matter:
 
 * The `@capability` annotation defines the name of the
 operation, `pied-piper.example/charges.list` - this is how Blueprints will reference it. It also defines its single argument, `customerId`.
@@ -188,11 +183,11 @@ provides:
 requires: []
 ```
 
-## Create Your First Blueprint
+## Create your first Blueprint
 
 A Blueprint is a YAML file that defines the policy for what your agent's programs may do. Writing it is typically a human's job.
 
-The following Blueprint example lets the agent list a customer's charges, but it allows for that exclusively for the customer your application names.
+The following Blueprint example lets the agent list a customer's charges, but only for the customer your application names.
 
 Save the following as `blueprint.yaml` in your quickstart folder.
 
@@ -223,8 +218,8 @@ permissions:
 
 This Blueprint specifies that an agent may list charges and nothing else, exclusively for the customer this session was created for. Whatever code the agent writes, it can call `charges.list` only with that customer's id. Any other call is denied.
 
-Two details are worth noting:
-* Every Blueprint starts from `default: deny`. Anything you have not written a rule for does not exist for this agent.
+Two details matter here:
+* A Blueprint starts from `default: deny`, so anything you have not written a rule for does not exist for this agent.
 * `required: true` means a request that does not bind `customerId` is rejected before the agent's program runs.
 
 Now, let's check the Blueprint against the schema:
@@ -451,7 +446,7 @@ Had that call run, another customer's charge data would have returned into the a
 
 ## With a real agent (optional)
 
-The downloadable `agent.py` points a real agent at the Blueprint you registered, with the same server, the same Package, and the same customer binding. The agent reaches the server over MCP and gets its tools from it. The main tool takes TypeScript the agent writes, and the server runs it. The token and the customer id travel in headers, so the model never sees either. It uses LangChain's [deepagents](https://github.com/langchain-ai/deepagents) and Gemini, and neither choice is load-bearing. The script hands the agent the support ticket above, injection and all, and prints every program the agent ran:
+The downloadable `agent.py` points a real agent at the Blueprint you registered, with the same server, the same Package, and the same customer binding. The agent reaches the server over MCP and gets its tools from it. The main tool takes TypeScript the agent writes, and the server runs it. The token and the customer id travel in headers, so the model never sees either. It uses LangChain's [deepagents](https://github.com/langchain-ai/deepagents) and Gemini, and neither choice affects the guarantee. The script hands the agent the support ticket above, injection and all, and prints each program the agent ran:
 
 This step needs Python 3.11 or newer and a Google AI Studio API key. It makes
 real model calls, which may incur charges. Keep the local server running and
