@@ -1438,7 +1438,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 extends: Some(crate::ClassExtends::plain(crate::mangle::prelude("Error"))),
                 implements: Vec::new(),
                 doc: doc(
-                    "/** A question `ask` (`submilli:human`) put to a person got no answer (`extends Error`, `name` = `\"NoAnswerError\"`). Branch on `reason`; for `\"declined\"`, `message` holds what the person said instead. Catch it to carry on without the answer: `catch (e: NoAnswerError)`. */",
+                    "/** A question `ask` (`submilli:human`) put to a person got no answer (`extends Error`, `name` = `\"NoAnswerError\"`). Branch on `reason`; for `\"declined\"`, `message` holds what the person said instead, and for `\"dismissed\"`, `message` explains why the declared blocker cleared. Catch it to carry on without the answer: `catch (e: NoAnswerError)`. */",
                 ),
             },
             type_only: false,
