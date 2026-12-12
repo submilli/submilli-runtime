@@ -22,11 +22,11 @@
 	--sub-blue-300: var(--accent);
 	--sub-blue-350: var(--blue-350);
 	--sub-blue-600: var(--blue-600);
-	/* Docs-only AA light-link adaptation; see DESIGN-SYSTEM.md. */
-	--sub-blue-800: #2b6d99;
-	--sub-cyan-300: var(--positive);
-	--sub-yellow: var(--warn);
-	--sub-red: var(--danger);
+	/* Docs-only AA light-link adaptation mapped onto canonical --blue-900; see DESIGN-SYSTEM.md. */
+	--sub-blue-800: var(--blue-900);
+	--sub-cyan-300: var(--status-positive-text);
+	--sub-yellow: var(--status-warn-text);
+	--sub-red: var(--status-danger-text);
 	--sub-slate-700: var(--slate-700);
 
 	/* Preserve the self-hosted Nunito Variable face before the canonical fallback. */
@@ -106,22 +106,22 @@
 	--sub-link-underline: color-mix(in srgb, var(--text-accent) 40%, transparent);
 	--sub-accent: var(--accent);
 	--sub-accent-ink: var(--accent-ink);
-	--sub-code-bg: #1b1c1f;
-	--sub-code-hl: rgba(196, 228, 249, 0.09);
+	--sub-code-bg: color-mix(in srgb, var(--surface-raised) 80%, var(--grey-800));
+	--sub-code-hl: color-mix(in srgb, var(--accent) 9%, transparent);
 	--sub-inline: color-mix(in srgb, var(--text-primary) 9%, transparent);
 	--sub-current: var(--accent-soft);
 	--sub-hover: color-mix(in srgb, var(--text-primary) 5%, transparent);
 	--sub-card: var(--surface-card);
 	--sub-kbd: color-mix(in srgb, var(--text-primary) 8%, transparent);
-	--sub-tip: var(--sub-cyan-300);
-	--sub-warn: var(--sub-yellow);
-	--sub-danger: var(--sub-red);
+	--sub-tip: var(--status-positive-text);
+	--sub-warn: var(--status-warn-text);
+	--sub-danger: var(--status-danger-text);
 	--sub-security: var(--sub-blue-600);
-	--sub-note-bg: rgba(196, 228, 249, 0.07);
-	--sub-tip-bg: rgba(136, 229, 255, 0.07);
-	--sub-warn-bg: rgba(245, 214, 50, 0.07);
-	--sub-danger-bg: rgba(255, 129, 129, 0.08);
-	--sub-security-bg: rgba(107, 173, 218, 0.09);
+	--sub-note-bg: color-mix(in srgb, var(--accent) 7%, transparent);
+	--sub-tip-bg: var(--status-positive-soft);
+	--sub-warn-bg: var(--status-warn-soft);
+	--sub-danger-bg: var(--status-danger-soft);
+	--sub-security-bg: color-mix(in srgb, var(--blue-600) 9%, transparent);
 	--sub-scrim: color-mix(in srgb, var(--black) 60%, transparent);
 	--sub-logo-mark: var(--blue-350);
 	--sub-logo-word: var(--text-primary);
@@ -164,48 +164,48 @@
 	--sub-line: var(--border-subtle);
 	--sub-line-strong: var(--border-strong);
 	--sub-fg: var(--text-primary);
-	/* Docs-only AA-muted-text adaptation; see DESIGN-SYSTEM.md. */
-	--sub-fg2: rgba(32, 32, 32, 0.76);
-	--sub-fg3: #6b6b6b;
+	/* Docs-only AA-muted-text adaptation derived from canonical tokens; see DESIGN-SYSTEM.md. */
+	--sub-fg2: color-mix(in srgb, var(--grey-900) 76%, transparent);
+	--sub-fg3: var(--grey-550);
 	--sub-link: var(--sub-blue-800);
-	--sub-link-underline: rgba(43, 109, 153, 0.4);
+	--sub-link-underline: color-mix(in srgb, var(--sub-blue-800) 40%, transparent);
 	--sub-accent: var(--accent);
 	--sub-accent-ink: var(--accent-ink);
-	--sub-code-bg: #f6f8fa;
-	--sub-code-hl: rgba(107, 173, 218, 0.14);
-	--sub-inline: rgba(107, 173, 218, 0.14);
-	--sub-current: rgba(107, 173, 218, 0.16);
-	--sub-hover: rgba(32, 32, 32, 0.04);
+	--sub-code-bg: color-mix(in srgb, var(--blue-100) 35%, var(--white));
+	--sub-code-hl: color-mix(in srgb, var(--blue-600) 14%, transparent);
+	--sub-inline: color-mix(in srgb, var(--blue-600) 14%, transparent);
+	--sub-current: var(--accent-soft);
+	--sub-hover: color-mix(in srgb, var(--grey-900) 4%, transparent);
 	--sub-card: var(--surface-card);
-	--sub-kbd: rgba(32, 32, 32, 0.06);
-	--sub-tip: #0f6f8f;
-	--sub-warn: #8a6d00;
-	--sub-danger: #b42318;
+	--sub-kbd: color-mix(in srgb, var(--grey-900) 6%, transparent);
+	--sub-tip: var(--status-positive-text);
+	--sub-warn: var(--status-warn-text);
+	--sub-danger: var(--status-danger-text);
 	--sub-security: var(--sub-slate-700);
-	--sub-note-bg: rgba(43, 109, 153, 0.06);
-	--sub-tip-bg: rgba(15, 111, 143, 0.06);
-	--sub-warn-bg: rgba(245, 214, 50, 0.14);
-	--sub-danger-bg: rgba(180, 35, 24, 0.06);
-	--sub-security-bg: rgba(49, 65, 92, 0.06);
-	--sub-scrim: rgba(32, 32, 32, 0.45);
+	--sub-note-bg: color-mix(in srgb, var(--sub-blue-800) 6%, transparent);
+	--sub-tip-bg: var(--status-positive-soft);
+	--sub-warn-bg: var(--status-warn-soft);
+	--sub-danger-bg: var(--status-danger-soft);
+	--sub-security-bg: color-mix(in srgb, var(--slate-700) 6%, transparent);
+	--sub-scrim: color-mix(in srgb, var(--grey-900) 45%, transparent);
 	--sub-logo-mark: var(--text-primary);
 	--sub-logo-word: var(--text-primary);
 
 	--sl-color-white: var(--sub-fg);
-	--sl-color-gray-1: #2a2a2a;
+	--sl-color-gray-1: var(--grey-800);
 	--sl-color-gray-2: var(--sub-fg2);
 	--sl-color-gray-3: var(--sub-fg3);
-	--sl-color-gray-4: #9a9da4;
+	--sl-color-gray-4: var(--grey-450);
 	--sl-color-gray-5: var(--sub-line);
 	--sl-color-gray-6: var(--sub-side);
 	--sl-color-gray-7: var(--sub-code-bg);
 	--sl-color-black: var(--sub-bg);
 	--sl-color-accent-low: var(--sub-current);
 	--sl-color-accent: var(--sub-link);
-	--sl-color-accent-high: #123449;
+	--sl-color-accent-high: var(--blue-900);
 	--sl-color-text: var(--sub-fg2);
 	--sl-color-text-accent: var(--sub-link);
-	--sl-color-text-invert: #ffffff;
+	--sl-color-text-invert: var(--white);
 	--sl-color-bg: var(--sub-bg);
 	--sl-color-bg-nav: var(--sub-bg);
 	--sl-color-bg-sidebar: var(--sub-side);
@@ -231,7 +231,7 @@ body {
 }
 
 ::selection {
-	background: rgba(196, 228, 249, 0.35);
+	background: color-mix(in srgb, var(--blue-300) 35%, transparent);
 }
 
 :focus-visible {
@@ -390,7 +390,7 @@ site-search dialog::backdrop {
 #starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)):focus-within,
 #starlight__search .pagefind-ui__result-nested:focus-within {
 	background-color: var(--sub-current);
-	outline: 1px solid rgba(196, 228, 249, 0.25);
+	outline: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
 }
 #starlight__search .pagefind-ui__result-link {
 	font: 700 0.96875rem/1.3 var(--sl-font);
@@ -754,6 +754,27 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 	font-size: 0.9375rem;
 	line-height: 1.5;
 }
+.sl-markdown-content table[data-scrollable='true']:not(:where(.not-content *)) {
+	border: 1px solid var(--sub-line);
+	border-radius: var(--radius-sm);
+	box-shadow: inset -1.5rem 0 1.25rem -1.25rem color-mix(in srgb, var(--sl-color-text-accent) 42%, var(--sub-bg));
+}
+.sl-markdown-content table[data-scrollable='true'][data-scrolled-end='true']:not(:where(.not-content *)) {
+	box-shadow: none;
+}
+.sl-markdown-content table[data-scrollable='true']:focus-visible:not(:where(.not-content *)) {
+	outline: 2px solid var(--sl-color-text-accent);
+	outline-offset: 2px;
+}
+.doc-table-scroll-hint {
+	margin: 0.375rem 0 0;
+	font: 500 0.78125rem/1.3 var(--sl-font-mono);
+	color: var(--sl-color-gray-2);
+	text-align: end;
+}
+.doc-table-scroll-hint[hidden] {
+	display: none;
+}
 .sl-markdown-content thead tr:not(:where(.not-content *)) {
 	background: var(--sub-card);
 }
@@ -985,20 +1006,157 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 	font-size: 0.84375rem;
 }
 
-/* Dual-theme architecture diagrams */
+/* Dual-theme architecture diagrams with keyboard-accessible lightbox and text summary */
+.doc-diagram-figure {
+	margin: 1.5rem 0;
+}
+.doc-diagram-trigger {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	width: 100%;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	cursor: zoom-in;
+	text-align: left;
+	border-radius: var(--radius-md);
+}
+.doc-diagram-trigger:focus-visible {
+	outline: 2px solid var(--sl-color-text-accent);
+	outline-offset: 3px;
+}
 .doc-diagram {
 	display: block;
 	width: 100%;
 	height: auto;
-	margin: 1.5rem 0;
-	border-radius: 12px;
+	margin: 0;
+	border-radius: var(--radius-md);
 	border: 1px solid var(--sl-color-hairline);
+}
+.doc-diagram-trigger:hover .doc-diagram,
+.doc-diagram-trigger:focus-visible .doc-diagram {
+	border-color: var(--sub-line-strong);
+}
+.doc-diagram-hint {
+	align-self: flex-end;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0.3125rem 0.75rem;
+	border-radius: var(--radius-xs);
+	border: 1px solid var(--sub-line);
+	background: var(--sub-card);
+	color: var(--sl-color-gray-2);
+	font: 500 0.78125rem/1.3 var(--sl-font-mono);
+	transition:
+		border-color var(--sub-dur-fast) var(--sub-ease-out),
+		color var(--sub-dur-fast) var(--sub-ease-out),
+		background-color var(--sub-dur-fast) var(--sub-ease-out);
+}
+.doc-diagram-trigger:hover .doc-diagram-hint,
+.doc-diagram-trigger:focus-visible .doc-diagram-hint {
+	border-color: var(--sub-line-strong);
+	background: var(--sub-hover);
+	color: var(--sl-color-white);
+}
+@media (max-width: 40rem) {
+	.doc-diagram-hint {
+		align-self: stretch;
+		min-height: 2.5rem;
+		border-color: var(--sub-line-strong);
+		color: var(--sl-color-white);
+	}
+	.doc-diagram-summary {
+		font-size: 0.9375rem;
+		padding: 0.75rem 0.9375rem;
+	}
 }
 :root[data-theme='light'] .doc-diagram-dark {
 	display: none;
 }
 :root:not([data-theme='light']) .doc-diagram-light {
 	display: none;
+}
+.doc-diagram-summary {
+	margin-top: 0.625rem;
+	padding: 0.625rem 0.875rem;
+	border: 1px solid var(--sub-line);
+	border-radius: var(--radius-sm);
+	background: var(--sub-card);
+	font-size: 0.90625rem;
+	line-height: 1.55;
+}
+.doc-diagram-summary > summary {
+	cursor: pointer;
+	font: 600 0.84375rem/1.4 var(--sl-font);
+	color: var(--sl-color-white);
+	list-style-position: inside;
+}
+.doc-diagram-summary[open] > summary {
+	margin-bottom: 0.5rem;
+}
+.doc-diagram-summary ul {
+	margin: 0;
+	padding-inline-start: 1.25rem;
+}
+.doc-diagram-summary li + li {
+	margin-top: 0.375rem;
+}
+.doc-diagram-dialog {
+	margin: auto;
+	padding: 0;
+	max-width: min(96vw, 68rem);
+	max-height: 92dvh;
+	width: min(96vw, 64rem);
+	border: 1px solid var(--sub-line-strong);
+	border-radius: var(--radius-md);
+	background: var(--sub-bg);
+	color: var(--sl-color-white);
+	box-shadow: var(--sl-shadow-lg);
+	overflow: hidden;
+}
+.doc-diagram-dialog::backdrop {
+	background: var(--sub-scrim);
+}
+.doc-diagram-dialog__bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	padding: 0.75rem 1rem;
+	border-bottom: 1px solid var(--sub-line);
+	background: var(--sub-side);
+}
+.doc-diagram-dialog__caption {
+	font: 600 0.9375rem/1.3 var(--sl-font);
+	color: var(--sl-color-white);
+}
+.doc-diagram-dialog__close {
+	min-height: 2.25rem;
+	padding: 0 0.875rem;
+	border: 1px solid var(--sub-line-strong);
+	border-radius: var(--radius-xs);
+	background: var(--sub-card);
+	color: var(--sl-color-white);
+	font: 600 0.84375rem/1 var(--sl-font);
+	cursor: pointer;
+}
+.doc-diagram-dialog__close:hover {
+	background: var(--sub-hover);
+}
+.doc-diagram-dialog__stage {
+	padding: 1rem;
+	max-height: calc(92dvh - 3.75rem);
+	overflow: auto;
+	background: var(--sub-bg);
+}
+.doc-diagram-dialog__stage img {
+	display: block;
+	width: 100%;
+	min-width: 44rem;
+	height: auto;
+	margin: 0 auto;
 }
 
 /* ------------------------------------------------------------------ */

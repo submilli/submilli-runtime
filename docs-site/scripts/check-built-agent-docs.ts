@@ -88,12 +88,29 @@ for (const film of films.filter((film) => film.canonicalPath?.split('#')[0] === 
   assert.ok(whyPage.includes(`data-video-id="${film.id}"`));
   assert.ok(whyPage.includes(film.embedUrl));
 }
-for (const [id, slug, heading] of [['helps', 'runtime/why', 'what-submilli-is'], ['using', 'runtime/quickstart', ''], ['works', 'runtime/server', 'what-happens-to-a-program'], ['packages', 'runtime/packages', ''], ['blueprints', 'runtime/blueprints', '']] as const) {
-  const film = films.find((film) => film.id === id);
-  assert.ok(film, `${id} is finalized and registered`);
+const filmPlacements: readonly [string, string, string][] = [
+  ['helps', 'runtime/why', 'what-submilli-is'],
+  ['using', 'runtime/quickstart', ''],
+  ['works', 'runtime/server', 'what-happens-to-a-program'],
+  ['packages', 'runtime/packages', ''],
+  ['blueprints', 'runtime/blueprints', ''],
+];
+for (const [id, slug, heading] of filmPlacements) {
+  const film = films.find((entry) => entry.id === id);
+  if (!film) continue;
   const page = await readFile(new URL(`docs/${slug}/index.html`, directory), 'utf8');
   assert.ok(page.includes(`data-video-id="${id}"`) && page.includes(film.embedUrl));
   if (heading) assert.ok(page.indexOf(`id="${heading}"`) < page.indexOf(`data-video-id="${id}"`));
+}
+const videosMarkdown = await readFile(new URL('docs/videos.md', directory), 'utf8');
+const fullAgentDocs = await readFile(new URL('docs/llms-full.txt', directory), 'utf8');
+for (const film of films) {
+  assert.ok(videosMarkdown.includes(film.title), `docs/videos.md includes ${film.title}`);
+  assert.ok(videosMarkdown.includes(film.description), `docs/videos.md includes description for ${film.id}`);
+  assert.ok(videosMarkdown.includes(film.watchUrl), `docs/videos.md includes watch URL for ${film.id}`);
+  assert.ok(!videosMarkdown.includes(film.embedUrl), `docs/videos.md uses watch URL instead of embed URL for ${film.id}`);
+  assert.ok(videosMarkdown.includes('Submilli Runtime'), `docs/videos.md names product for ${film.id}`);
+  assert.ok(fullAgentDocs.includes(film.watchUrl), `llms-full.txt includes watch URL for ${film.id}`);
 }
 const libraryPage = await readFile(new URL('docs/videos/index.html', directory), 'utf8');
 // Component-rendered headings must be present in both server-rendered menus.
@@ -116,7 +133,8 @@ for (const film of films) {
   assert.equal([...libraryPage.matchAll(new RegExp(`<h2\\b[^>]*id="video-${film.id}-title"`, 'g'))].length, 1, `${film.id}: one navigable heading`);
   const position = libraryPage.indexOf(`data-video-id="${film.id}"`);
   assert.ok(position > previousPosition, `${film.id} preserves series order`);
-  assert.ok(libraryPage.includes(film.embedUrl));
+  assert.ok(libraryPage.includes(film.embedUrl), `${film.id}: iframe embed URL`);
+  assert.ok(libraryPage.includes(`href="${film.watchUrl}"`), `${film.id}: Open watch page uses watch URL`);
   previousPosition = position;
 }
 for (const film of films) {
@@ -144,10 +162,16 @@ const oldQuickstartPage = await readFile(new URL('docs/quickstart/index.html', d
 assert.ok(oldQuickstartPage.includes('/docs/runtime/quickstart/'));
 const agentsAliasPage = await readFile(new URL('docs/agents/index.html', directory), 'utf8');
 assert.ok(agentsAliasPage.includes('/docs/'));
-assert.equal(introduction.id, 'code-execution-introduction');
+if (introduction) {
+  assert.equal(introduction.id, 'code-execution-introduction');
+}
 const retiredTranscriptPage = await readFile(new URL('docs/videos/code-execution-introduction/index.html', directory), 'utf8');
 assert.ok(retiredTranscriptPage.includes('http-equiv="refresh"') || retiredTranscriptPage.includes('http-equiv=\"refresh\"'));
-assert.ok(retiredTranscriptPage.includes('/docs/runtime/why/#video-code-execution-introduction'));
+assert.ok(
+  retiredTranscriptPage.includes(
+    introduction ? '/docs/runtime/why/#video-code-execution-introduction' : '/docs/runtime/why/',
+  ),
+);
 assert.ok(retiredTranscriptPage.includes('name="robots" content="noindex"'));
 assert.ok(!retiredTranscriptPage.includes('complete narration'));
 assert.deepEqual(Object.keys(legacyRedirectRoutes), ['/videos/code-execution-introduction', '/agents']);

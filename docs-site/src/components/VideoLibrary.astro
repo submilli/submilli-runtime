@@ -1,5 +1,5 @@
 ---
-import { films, videoHeadingId } from '../lib/videos';
+import { films, videoHeadingId, watchUrl } from '../lib/videos';
 import VideoPlayer from './VideoPlayer.astro';
 import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
 ---
@@ -8,19 +8,25 @@ import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
     <AnchorHeading level={2} id={videoHeadingId(film)}><span class="number">{String(index + 1).padStart(2,'0')}</span> {film.title}</AnchorHeading>
     <figure>
       <div class="player"><VideoPlayer film={film} /></div>
-      <figcaption>{film.description}</figcaption>
+      <figcaption>
+        <span class="video-summary">{film.description}</span>
+        <a class="video-watch-link" href={watchUrl(film)} target="_blank" rel="noopener noreferrer">Open watch page</a>
+      </figcaption>
     </figure>
   </article>) : <p>No videos available.</p>}
 </section>
 <style>
   .video-library { display: grid; gap: 2rem; margin-top: 1.5rem; }
-  article { min-width: 0; padding: 1rem; border: 1px solid var(--sl-color-hairline); border-radius: 12px; background: var(--sl-color-bg-sidebar); }
+  article { min-width: 0; padding: 1rem; border: 1px solid var(--sl-color-hairline); border-radius: var(--radius-md); background: var(--sl-color-bg-sidebar); }
   figure { margin: .75rem 0 0; }
-  .player { overflow: hidden; border-radius: 8px; }
+  .player { overflow: hidden; border-radius: var(--radius-sm); }
   article :global(.sl-heading-wrapper) { margin: 0; font-size: 1.35rem; }
   article :global(h2) { margin: 0; font-size: inherit; color: var(--sl-color-white); font-weight: 600; line-height: 1.35; }
-  .number { color: var(--sl-color-gray-2); font: .75em monospace; margin-right: .3em; }
-  figcaption { margin-top: .75rem; font-size: .9375rem; line-height: 1.5; color: var(--sl-color-gray-2); }
+  .number { color: var(--sl-color-gray-2); font: .75em var(--sl-font-mono); margin-right: .3em; }
+  figcaption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem 1rem; margin-top: .75rem; font-size: .9375rem; line-height: 1.5; color: var(--sl-color-gray-2); }
+  .video-summary { flex: 1 1 28ch; }
+  .video-watch-link { font-size: .875rem; font-weight: 600; color: var(--sl-color-text-accent); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+  .video-watch-link:hover { color: var(--sl-color-white); }
   @media (max-width: 480px) {
     article { padding: .75rem; }
     article :global(.sl-heading-wrapper) { font-size: 1.125rem; }

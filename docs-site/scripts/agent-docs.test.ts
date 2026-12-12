@@ -59,6 +59,13 @@ test('the index and exports cover both Submilli Agents (first) and Submilli Runt
 			full.indexOf('Source: https://submilli.ai/docs/runtime.md'),
 	);
 
+	const videosMd = outputs.get('/docs/videos.md')!;
+	assert.ok(videosMd.includes('Submilli Runtime'), 'videos.md includes product name');
+	assert.ok(videosMd.includes('https://submilli-videos.onrender.com/watch/'), 'videos.md includes watch URLs');
+	assert.ok(!videosMd.includes('https://submilli-videos.onrender.com/embed/'), 'videos.md avoids embed URLs');
+	assert.ok(!videosMd.includes('/docs/videos.md#video-support-demo-title'), 'videos.md avoids broken self-anchor');
+	assert.ok(!videosMd.includes('<!-- VideoLibrary renders'), 'videos.md replaces placeholder comment');
+
 	for (const path of expectedPaths) {
 		const markdown = outputs.get(path)!;
 		assert.match(markdown, /^# .+\n/);

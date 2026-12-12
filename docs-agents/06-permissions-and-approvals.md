@@ -40,7 +40,9 @@ After applying your rules, complete [Verify rules and approval handling](#verify
 
 Each `Agent` carries `spec.permissions`, compiled into the same semantic policy engine used by [Submilli Runtime Blueprints](/docs/runtime/reference/permissions/). Rules are grouped by caller (`main` for model-generated TypeScript, plus one optional list per attached Package) and evaluated in order from top to bottom. The first matching rule decides the call (`allow`, `deny`, `ask-human`, or `ask-admin`). Unmatched calls fall through to `permissions.default` (`deny` or `allow`).
 
-This Pied Piper billing agent lets `main` read charges for the active customer, asks the chat participant before issuing refunds up to `$500`, asks a Space approver for larger refunds, and denies all other calls:
+For `main`, the runtime also inserts generated session grants around your explicit rules: Memory grants (with fallback denies) and enabled agent/learner tools are prepended before your `main` rules, while pinned Skills (`skill.load`), human questions (`human.ask`), and session attachment reads (`/attachments`) are appended after your `main` rules so an earlier `deny` rule can block them. Attached top-level Packages remain importable under `default: deny`, while each gated operation enforces its `check()` call against those ordered rules. See [Tools and outbound MCP](/docs/agents/tools-and-mcp/) for the full evaluation order.
+
+This fictional sandbox test assumes you already have the `billing-api-key` Space `Secret` (from [Tools and outbound MCP](/docs/agents/tools-and-mcp/#wire-sealed-secrets-oauth-and-auth_proxy)), a mock `@pied-piper/billing` Package granted to `pied-piper`, and a Console `Channel` bound to `refund-assistant`. It lets `main` read charges and run step-up verification for a supplied `customerId`, asks the chat participant before issuing refunds up to `$500`, asks a Space approver for larger refunds, grants `@pied-piper/billing` only the HTTP, secret, and sensitive `human.ask` capabilities its code needs, and denies all other calls:
 
 ```yaml
 apiVersion: agents.submilli.ai/v1
@@ -64,6 +66,10 @@ spec:
         capability: pied-piper.com/charges.list
         filter: 'customerId == ${vars.customerId}'
         action: allow
+      - name: allow-step-up-verify
+        capability: pied-piper.com/step-up.verify
+        filter: 'accountId == ${vars.customerId}'
+        action: allow
       - name: ask-human-small-refund
         capability: pied-piper.com/refunds.create
         filter: 'customerId == ${vars.customerId} and amountCents <= 50000'
@@ -82,29 +88,75 @@ spec:
       - capability: secrets.get
         filter: 'name == "BILLING_API_KEY"'
         action: allow
+      - capability: human.ask
+        filter: 'to == "human" and answer == "text" and sensitive == true and count == 1'
+        action: allow
   execution:
     approval_timeout: 2h
   root:
     ephemeral: { size: 1Gi }
 ```
 
+:::caution[Do not rely on an unverified input variable for customer isolation]
+In the sandbox example above, `customerId` is an ordinary required variable supplied when opening a test chat. A filter like `customerId == ${vars.customerId}` checks only that the tool call matches that session variable; it does not prove the caller owns that customer account. In production, derive customer scope from verified identity:
+
+- For Console chat, only a variable literally named `email` is populated automatically by name from verified OIDC claims. Any other verified identity variable must declare `identity: true` in `spec.variables` (with no `default`, because `identity: true` implies required); an ordinary variable named `identity: { required: true }` without `identity: true` stays caller-supplied. Console binds an `identity: true` variable to the verified OIDC `<provider>:<subject>` string and rejects caller overrides:
+
+```yaml title="Agent (fragment)"
+spec:
+  variables:
+    userId:
+      identity: true
+```
+
+  Pass that verified variable into a trusted Package (or read it in a filter) and resolve customer ownership inside trusted Package code against your directory or billing system.
+- For embedded `useChat` and API triggers, inject `customerId` strictly from your own authenticated backend server state, never from untrusted client parameters.
+:::
+
 Filter expressions support `==`, `!=`, `<`, `<=`, `>`, `>=`, `glob`, `matches`, `contains`, boolean combinators `and`, `or`, `not`, parentheses, and `${vars.NAME}` substitution (any referenced variable must appear in `spec.variables`). See the [Runtime filter language reference](/docs/runtime/reference/filter-language/) for the complete grammar.
 
 Set `spec.execution.approval_timeout` to override the node's default 24-hour (`86400s`) wait deadline. Waiting on a person does not consume the program's `max_duration` budget, and restarting the server preserves the original deadline without extending it.
 
-## Understand how approvals are routed
+## Understand how approvals and questions are routed
 
-Where a pending prompt lands depends on the rule action and how the session started:
+Permission approval requests (`ask-human` / `ask-admin`) and explicit `submilli:human` questions (`to: "human"` / `to: "admin"`) share the same decision endpoint, yet several client surfaces expose them through different fields and events.
 
-| Session origin | `ask-human` | `ask-admin` |
-| --- | --- | --- |
-| Console chat | Inline card in the conversation (and **Approvals**) | Console **Approvals** queue (human **Approver**, **Space admin**, or **Workspace admin**) |
-| Slack channel or DM | Inline Block Kit card in the Slack thread (`Approve` / `Deny`, 100,000-byte detail cap) | Console **Approvals** queue |
-| Embedded `useChat` | Streamed `data-approval` event answered with the session's `sct_` chat token | Console **Approvals** queue |
-| Schedule or webhook trigger | Console **Approvals** queue | Console **Approvals** queue |
-| API trigger | Console **Approvals** queue, or decided via `POST /v1/approvals/{id}/decision` by the `trigger_runner` that started the run | Console **Approvals** queue (human approvers only) |
+### Permission approvals (`ask-human` and `ask-admin`)
 
-Service accounts cannot decide admin queue approvals. Each approval authorizes one specific call once. Repeating the same call asks again, while replaying a crashed turn reuses the recorded decision. If the person denies the request or the timeout expires, the runtime throws a catchable `PermissionDeniedError` inside the program.
+| Session origin | Rule action | Where it appears | Authorized responder |
+| --- | --- | --- | --- |
+| Console chat | `ask-human` | Inline approval card in chat (and **Approvals**) | Session opener (while they can still open sessions or use Console chat in the Space) |
+| Console chat | `ask-admin` | Console **Approvals** queue | Human **Approver**, **Space admin**, or **Workspace admin** |
+| Slack channel or DM | `ask-human` | Inline Block Kit card in the Slack thread (`Approve` / `Deny`, 100,000-byte detail cap) | Slack thread participant (or session opener) |
+| Slack channel or DM | `ask-admin` | Console **Approvals** queue | Human **Approver**, **Space admin**, or **Workspace admin** |
+| Embedded `useChat` | `ask-human` | Streamed `data-approval` event (and `GET /v1/sessions/{id}/approvals`) | Caller holding the session's `sct_` token (or session opener principal) |
+| Embedded `useChat` | `ask-admin` | Console **Approvals** queue | Human **Approver**, **Space admin**, or **Workspace admin** |
+| Schedule or webhook trigger | `ask-human` or `ask-admin` | Console **Approvals** queue | Human **Approver**, **Space admin**, or **Workspace admin** |
+| API trigger | `ask-human` | Console **Approvals** queue and `GET /v1/approvals` (not in API run `questions`) | Human **Approver**, **Space admin**, or **Workspace admin**, OR the initiating `trigger_runner` principal (including a `ServiceAccount`) while it still holds `triggers: run` |
+| API trigger | `ask-admin` | Console **Approvals** queue and `GET /v1/approvals` (not in API run `questions`) | Human **Approver**, **Space admin**, or **Workspace admin** only |
+
+### Explicit questions (`submilli:human` `ask()`)
+
+| Session origin | Question target | Where it appears | Authorized responder |
+| --- | --- | --- | --- |
+| Console chat | `to: "human"` | Inline question prompt in chat (and **Approvals**) | Session opener |
+| Slack channel or DM | `to: "human"` | Inline Block Kit prompt or private modal for `sensitive: true` | Slack thread participant (or session opener) |
+| Embedded `useChat` | `to: "human"` | Streamed `data-question` event (and `GET /v1/sessions/{id}/approvals`) | Caller holding the session's `sct_` token (or session opener principal) |
+| API trigger | `to: "human"` | `questions` array on `GET /v1/spaces/{space}/triggers/{name}/runs/{session}` (and **Approvals** / `GET /v1/approvals`) | Human **Approver**, **Space admin**, or **Workspace admin**, OR the initiating `trigger_runner` principal while it still holds `triggers: run` |
+| Any origin | `to: "admin"` | Console **Approvals** queue (and `questions` for API trigger runs, though only admins/approvers can decide) | Human **Approver**, **Space admin**, or **Workspace admin** |
+
+:::caution[API trigger `questions` omits permission approvals]
+On REST, `GET /v1/spaces/{space}/triggers/{name}/runs/{session}` returns `state` plus a `questions` array of pending `submilli:human` questions only; over Workspace MCP, `get_api_run_status` returns `state` plus a `pending_questions` integer count (not a `questions` array). Neither includes `ask-human` or `ask-admin` permission approvals, and a run paused on a permission rule still reports `state: "running"` with `questions: []` (or `pending_questions: 0`).
+:::
+
+To handle permission approvals programmatically for an API trigger run (or any Space workflow):
+
+1. List pending items with `GET /v1/approvals?space=<space>&status=pending`. The queue defaults to 100 rows per page (`limit` up to 500), so follow `next_cursor` until null when scanning active Spaces.
+2. Match rows to the run by `item.session == <session_id>`. Serialized permission approval items include `rule` and omit `questions` when empty; serialized question items include `questions` and omit `rule` when absent.
+3. Check `can_decide` on each item (or `can_decide_in_chat` on items returned by `GET /v1/sessions/{id}/approvals` for embedded chat callers).
+4. Submit a decision to `POST /v1/approvals/{id}/decision` (or `POST /v1/sessions/{session}/approvals/{id}/decision` for chat sessions) with `{"decision": "approve"}` or `{"decision": "deny", "reason": "..."}` for permission approvals, or `{"decision": "answer", "answers": [...]}` / `{"decision": "deny"}` for questions.
+
+Service accounts cannot decide `ask-admin` approvals or queue items from schedules and webhooks. The one service-account exception is an API trigger's initiating `ServiceAccount`, which can decide `ask-human` (`to: "human"`) items for runs it started while it still holds `trigger_runner`. Each approval authorizes one specific call once. Repeating the same call asks again, while replaying a crashed turn reuses the recorded decision. If the responder denies the request or the timeout expires, the runtime throws a catchable `PermissionDeniedError` inside the program.
 
 ## Handle upload-triggered approval escalation
 
@@ -141,33 +193,78 @@ function main(): string {
 
 When the person declines, the timeout runs out, or the channel cannot show the prompt, `ask` throws `NoAnswerError` with `reason` set to `"declined"`, `"expired"`, or `"unanswerable"`.
 
-For one-time passcodes or temporary credentials, Package code (never `main`) can set `answer: "text"` with `sensitive: true` and no `initial` value:
+For one-time passcodes or temporary credentials, Package code (never `main`) can set `answer: "text"` with `sensitive: true` and no `initial` value. Because the implicit `human.ask` grant applies only to `main`, the `Agent` must grant the Package its own narrowly scoped `human.ask` rule (as shown under `"@pied-piper/billing"` in `refund-assistant` above). Inside the exported Package function:
+
+1. Declare `@capability` in the JSDoc comment and call `check(...)` from `submilli:security` directly in the function body before asking or calling the external API, so the caller (`main`) is authorized for `accountId`.
+2. Pass the verification payload as the second argument (`body`) to `post(url, body, headers)` and put `Authorization` in a `Map<string, string>` as the third argument (`headers`), so credential-header masking protects the bearer key and it never lands in the JSON body.
+3. Return only a sanitized status object so the secret code never leaks back to `main` or the model.
 
 ```ts
 import { ask } from "submilli:human";
+import { post } from "submilli:http";
+import { check } from "submilli:security";
+import secrets from "submilli:secrets";
 
-export function requestVerificationCode(): string {
-  const reply = ask({
-    text: "Enter the 6-digit verification code from your authenticator app.",
-    answer: "text",
-    sensitive: true,
-    maxLength: 16,
-  });
-  return reply.answer === "text" ? reply.text : "";
+const STEP_UP_URL = "https://billing.pied-piper.example/v1/step-up/verify";
+
+export interface VerificationResult {
+  verified: boolean;
+  status: number;
+}
+
+/**
+ * Ask the user for a one-time code and verify it against the billing API.
+ * @param accountId The customer account identifier.
+ * @returns The sanitized verification result.
+ * @capability pied-piper.com/step-up.verify { accountId: string }
+ */
+export function verifyAccountStepUp(accountId: string): VerificationResult {
+  const id = accountId.trim();
+  check("pied-piper.com/step-up.verify", { accountId: id });
+
+  const reply = ask(
+    {
+      text: "Enter the 6-digit verification code from your authenticator app.",
+      answer: "text",
+      sensitive: true,
+      maxLength: 16,
+    },
+    { to: "human" },
+  );
+  if (reply.answer !== "text") {
+    return { verified: false, status: 400 };
+  }
+
+  const apiKey = secrets.get("BILLING_API_KEY");
+  if (apiKey === undefined) {
+    throw new Error("BILLING_API_KEY is not configured");
+  }
+  const headers = new Map<string, string>();
+  headers.set("Authorization", "Bearer " + apiKey);
+  headers.set("Content-Type", "application/json");
+
+  const response = post(
+    STEP_UP_URL,
+    JSON.stringify({ accountId: id, code: reply.text }),
+    headers,
+  );
+  return { verified: response.status === 200, status: response.status };
 }
 ```
 
+Test the compiled Package against a mock endpoint before publishing to confirm that `Authorization` is sent as a masked HTTP header, only `{ accountId, code }` appears in the request body, and no sensitive value appears in the transcript or response.
+
 Masked questions work differently from ordinary prompts:
 
-- `main` cannot set `sensitive: true`. Only Packages can ask for masked secrets.
+- `main` cannot set `sensitive: true`. Only Packages can ask for masked secrets, and Package code should use the unsealed answer directly instead of returning it to `main`.
 - Console chat and **Approvals** show a masked input box that collapses to `••••` after submission, and ordinary chat replies cannot answer the prompt. Slack ignores thread replies and collects the secret in a private Block Kit modal via **Answer** so it never lands in channel history.
-- The server seals the value under a per-session data key, leaves it out of transcripts, call logs, and API responses, and deletes it once the step finishes or the run closes.
+- **Vault envelope, digest, trace, and erasure:** The workspace vault (`SingleKeyVault`, `XChaCha20-Poly1305`) seals the sensitive answer envelope bound to the approval ID. Separately, a subkey derived from the per-session data key computes a keyed digest stored in SQL (`approval_questions.answer_digest`), leaving `answer_text` null and omitting plaintext from transcripts, call logs, and API responses. Structured approval `tracing` logs emit only state transition metadata (`approval_id`, `session_id`, `status`, `event`), never the plaintext or digest. Once the paused execution step records (or the session closes), the server erases the sealed envelope, leaving only the non-reversible digest in SQL.
 
 ## Review and decide requests in Console or Slack
 
 Pending approvals sit under **Work** -> **Approvals** in your Space, ordered in **Waiting on you** by soonest deadline.
 
-You do not need to read raw JSON to decide a request. Each card names the action in plain text, shows the agent's reason and arguments, and links straight to the run via **Open session**. Open **Technical details** to check the Capability, caller, rule name, filter, and raw payload.
+You do not need to read raw JSON to decide a request. Each card names the action in plain text and shows the agent's reason and arguments. When your account also has transcript-read access for that session, the card includes an **Open session** link; a standalone **Approver** without transcript access can decide the card without seeing the full transcript. Open **Technical details** to check the Capability, caller, rule name, filter, and raw payload.
 
 Approving or answering resumes the paused program. Denying or declining (with an optional note) throws `PermissionDeniedError` for a permission rule or `NoAnswerError` for a `submilli:human` question. Past decisions stay searchable under **Earlier approvals** by status (`Approved`, `Answered`, `Denied`, `Expired`, `Cancelled`).
 
@@ -175,12 +272,12 @@ In Slack, respond straight on the thread's Block Kit card with **Approve** / **D
 
 ## Verify rules and approval handling
 
-Test your rules before putting real customer traffic on them:
+Test your rules in a sandbox Space before putting real customer traffic on them. Make sure you have the `billing-api-key` Space `Secret`, a mock `@pied-piper/billing` Package granted to the Space, and a Console `Channel` bound to `refund-assistant`:
 
-1. Open a Console chat on `refund-assistant` with `customerId` set to `pied_piper`.
-2. In one message, ask the agent to list `pied_piper` charges, issue a `$50.00` refund (`amountCents: 5000`), and list `hooli` charges.
-3. Watch the three outcomes. Listing `pied_piper` runs right away, the `$50.00` refund stops on an inline **Approve** / **Deny** card, and the `hooli` lookup fails under `permissions.default: deny`.
-4. Decide the refund card, then open **Agents** -> `refund-assistant` -> **Activity**, click the session, and check both the **Approvals** count in the header and each recorded check in **Steps**.
+1. Open a Console chat on `refund-assistant` and supply the test variable `customerId` set to `pied_piper`.
+2. In one message, ask the agent to list `pied_piper` charges, issue a `$50.00` refund (`amountCents: 5000`), and attempt to list `hooli` charges without catching the error.
+3. Watch the three outcomes. Listing `pied_piper` runs right away, the `$50.00` refund stops on an inline **Approve** / **Deny** card, and the `hooli` lookup fails with `PermissionDeniedError` under `permissions.default: deny`.
+4. Decide the refund card, then open **Agents** -> `refund-assistant` -> **Activity**, click the session, and check the **Approvals** header count, the recorded approval card in **Steps**, and each executed **Program** alongside its **What came out** return or error output. (Console **Steps** records programs, step outputs or errors, and approval decisions rather than a separate per-call allow/deny log.)
 
 ## Next steps
 

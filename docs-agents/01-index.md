@@ -35,79 +35,107 @@ After sessions finish, learner agents look at what worked and extract repeatable
 
 An installation of Submilli Agents is called a workspace. Hosted workspaces live under a dedicated path such as `https://agents.submilli.ai/w/pied-piper/`, and teams on Enterprise can also deploy a workspace inside their own cloud account.
 
-<img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-topology-dark.svg" alt="Submilli Agents workspace topology diagram showing inbound channels, triggers, and Workspace MCP feeding governed Spaces with Agents, Functions, Learners, and approvals, connecting outbound to Packages, MCP servers, internal APIs, Volumes, and Git Memory." />
-<img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-topology-light.svg" alt="Submilli Agents workspace topology diagram showing inbound channels, triggers, and Workspace MCP feeding governed Spaces with Agents, Functions, Learners, and approvals, connecting outbound to Packages, MCP servers, internal APIs, Volumes, and Git Memory." />
+<figure class="doc-diagram-figure">
+  <button type="button" class="doc-diagram-trigger" aria-label="View Submilli Agents workspace topology diagram full size">
+    <img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-topology-dark.svg" alt="Submilli Agents workspace topology diagram showing control plane, inbound channels and triggers feeding governed Spaces with Agents, Functions, Learners, and approvals, connecting outbound to Packages, MCP servers, internal APIs, Volumes, Git Memory, transcripts, and vault." />
+    <img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-topology-light.svg" alt="Submilli Agents workspace topology diagram showing control plane, inbound channels and triggers feeding governed Spaces with Agents, Functions, Learners, and approvals, connecting outbound to Packages, MCP servers, internal APIs, Volumes, Git Memory, transcripts, and vault." />
+    <span class="doc-diagram-hint" aria-hidden="true">Expand diagram</span>
+  </button>
+  <details class="doc-diagram-summary">
+    <summary>Diagram summary</summary>
+    <ul>
+      <li><strong>Control plane:</strong> Web Console, Assistant, CLI, and Workspace MCP (OAuth 2.1, dry-run) for Codex, Claude Code, and Cursor.</li>
+      <li><strong>Inbound entry points:</strong> Console chat, Slack Socket Mode, embedded <code>useChat</code>, cron schedules, Linear and Pub/Sub webhooks, and HTTP API triggers.</li>
+      <li><strong>Governed Space:</strong> Agents and approved Functions run inside a WebAssembly sandbox alongside Learners, Proposals, and the Approvals queue, bounded by Workspace-granted resources, policy rules, and <code>auth_proxy</code>.</li>
+      <li><strong>Outbound tools and storage:</strong> GitHub-pinned Packages, outbound Streamable HTTP MCP servers, HTTPS internal and SaaS APIs, Volumes and Git Memory, and SQL transcripts plus the XChaCha20-Poly1305 vault.</li>
+    </ul>
+  </details>
+</figure>
 
 ### Spaces and declarative YAML
 
-A workspace is divided into Spaces, usually organized around a team or workflow such as Pied Piper's billing or support group. Authority is split across two layers. Workspace admins configure shared global resources (model providers, models, embedding models, typed TypeScript Packages, outbound MCP servers, webhooks, OAuth providers, skill repositories, global secrets, and global volumes) and grant chosen items to specific Spaces. Space admins build agents inside those grants and cannot widen them.
+A workspace is divided into Spaces, usually organized around a team or workflow such as Pied Piper's billing or support group. Workspace admins configure shared global resources (model providers, models, Packages, outbound MCP servers, webhooks, OAuth providers, skill repositories, global secrets, and global volumes) and grant chosen items to specific Spaces. Space admins build agents inside those grants and cannot widen them.
 
-Configuration lives in 27 declarative YAML resource kinds under `agents.submilli.ai/v1`. Applying a change stores an immutable revision, and you can dry-run a YAML stream before anything changes through the Console, CLI, [HTTP API](/docs/agents/reference/api/), or [Workspace MCP](/docs/agents/workspace-mcp/). See the [Resources reference](/docs/agents/reference/resources/) for the full list of shipped kinds.
+Configuration lives in 27 declarative YAML resource kinds under `agents.submilli.ai/v1`. Applying a change stores an immutable revision. To preview a YAML stream without changing anything, use Console **Review**, Workspace MCP `dry_run_resources`, or `POST /v1/documents?dry_run=true`. Direct YAML stream apply (including `submilli-agents apply`) evaluates documents in order and can persist earlier accepted documents even when a later document is rejected. See the [Resources reference](/docs/agents/reference/resources/) for all 27 kinds.
 
 ### Console, Space map, and session review
 
-Teams use the web Console to build agents, track costs, and review open work. Signing in opens **Submilli assistant** (`/`), where you can describe a new agent in chat, store credentials in masked secret forms, and preview a server-side dry run before applying YAML. Space admins can also use the step-by-step agent creation form from **Agents** -> **Create an agent**.
+Teams use the web Console to configure agents, watch spend, and inspect runs. If your account holds Console chat access in `system-assistant`, signing in opens **Submilli assistant** (`/`), where you describe an agent in chat, enter keys in masked fields, and check a dry run before applying YAML. Accounts with Space creation rights (such as Workspace admins) who lack `system-assistant` chat access also stay on `/`, where `/v1/assistant/status` returns `forbidden` before checking configuration so they can grant themselves `system-assistant` access on a separate role-binding screen before running setup. Accounts without either right land on Space **Home**, **Approvals**, or **Agents**, where Space admins can still create agents directly from **Agents** -> **Create an agent**.
 
-When you open a Space, **Home** brings together recent runs, spend, and open items under **Needs attention** (pending approvals, Proposals, and invalid agents). The **Map of `<space>`** view graphs connections from channels and triggers to each agent. On an agent's **Activity** tab, you can read any transcript, look at how revisions trend over time in **Track record**, or compare two individual runs in **Side by side**.
+From the Space home page you can see recent runs, spend, and open items needing attention (approvals, Proposals, and invalid agents). The Space map plots which channels and triggers feed each agent. Open an agent's **Activity** tab to read transcripts, check revision trends in **Track record**, or line up two sessions in **Side by side**.
 
 ### Channels and triggers
 
-Use a Channel for ongoing back-and-forth conversations, and use a Trigger when you want a fresh autonomous run.
+Use a `Channel` for chat conversations and a `Trigger` for autonomous runs:
 
-- Console chat handles signed-in staff conversations. Users can attach files or paste images, and take over the live cloud browser if the agent is using a browser Package.
-- Slack connects over Socket Mode, so you do not have to expose a public inbound webhook. Mention the bot in an allowed channel, message it in a DM, or wire a listen channel where it stays quiet using `no_response`. Approvals appear as Block Kit cards, masked prompts open private modals, and emoji reactions count as session feedback.
-- Embedded `useChat` (the Vercel AI SDK streaming chat protocol) puts an agent inside your own web app using backend-issued `sct_` session tokens and per-channel `allowed_origins` CORS settings.
-- Schedules, Linear and Google Cloud Pub/Sub webhooks, and HTTP API triggers start autonomous runs on a cron schedule, an inbound event, or an API call from your backend.
+- Console chat for signed-in staff, supporting file uploads, pasted images, and browser takeover when a browser Package is attached.
+- Slack over outbound Socket Mode, supporting mentions, DMs, listen channels (`no_response`), Block Kit approval cards, private modals, and emoji ratings.
+- Embedded `useChat` streaming into your own web app over the Vercel AI SDK protocol with backend-issued `sct_` tokens and per-channel `allowed_origins`.
+- Cron schedules, Linear or Google Cloud Pub/Sub webhooks, and HTTP API triggers for fresh autonomous runs.
 
-See [Channels and triggers](/docs/agents/channels-and-triggers/) to set up any of these entry points.
+See [Channels and triggers](/docs/agents/channels-and-triggers/) for setup and verification.
 
 ### The learning loop
 
-Chat and autonomous agents you create start with learning enabled by default. Learner agents read finished transcripts, errors, and human ratings. For an autonomous agent, its learner commits notes to a Git-backed `Memory` and opens `Proposal` diffs for new Functions, prompt edits, or trigger bindings. A chat agent's learner proposes Functions and prompt edits without writing to Memory. At the Space level, a Researcher looks across all agents in the Space and can propose shared Skills (reusable instruction bundles), cross-agent Functions, or new agents.
+New chat and autonomous agents start with learning enabled by default, and the node attempts to provision a companion Learner (provisioning can be skipped with a warning if, for example, the Space has no unambiguous default model or a resource name conflicts). Learner agents inspect finished transcripts, errors, and human ratings, commit notes directly to a Git-backed `Memory` for autonomous agents before any Proposal approval, and open `Proposal` diffs for new Functions, prompt edits, or trigger bindings. A Space-level Researcher looks across agents in a Space and can propose shared Skills, cross-agent Functions, or new agents.
 
-Nothing in a Proposal changes a live agent until a Space admin reviews the diff and approves it under **Proposals**. Approved Functions begin in `trial`, so the agent's model still verifies the output on live runs. After clean trial runs pass, an `active` Function runs bound triggers without calling the agent's model. If the code throws an error, hits a limit, or calls `escalate(reason)`, the node hands the turn back to the agent's model. Read [How agents learn](/docs/agents/learning/) for the full design, or [Review learned Functions](/docs/agents/review-learned-functions/) for the admin workflow.
+No code, agent, Skill, or trigger change applies until a Space admin approves the diff under **Proposals** (Memory commits from autonomous-agent learners and Researchers are tracked in Git and can be undone with **Revert run**). Approved Functions start in `trial` while the agent's model verifies live runs. After clean trial runs pass, an `active` Function runs bound triggers directly without calling the agent's model, and falls back to the model on errors, limits, or `escalate(reason)`. Read [How agents learn](/docs/agents/learning/) and [Review learned Functions](/docs/agents/review-learned-functions/).
 
 ### Isolation, permissions, and secrets
 
-Each program an agent writes compiles to WebAssembly and runs inside a sandbox with no raw network socket and no host filesystem access. Ordered per-caller rules on the `Agent` (`main` for code the agent writes, plus each attached Package) judge Capabilities and argument filters outside the model as `allow`, `deny`, `ask-human`, or `ask-admin`.
+Each program an agent writes compiles to WebAssembly inside a sandbox with no raw network socket and no host filesystem access. Ordered per-caller rules on the `Agent` (`main` plus each attached Package) judge Capabilities and argument filters outside the model as `allow`, `deny`, `ask-human`, or `ask-admin`.
 
-Stored secrets and OAuth tokens are sealed with XChaCha20-Poly1305. Model-written code in `main` cannot call `secrets.get` and authenticates outbound HTTPS requests through server-side `auth_proxy` rules that attach headers outside the sandbox. Attached Packages read declared secrets via `secrets.get` under their own rules and do not receive `auth_proxy` headers. Ephemeral `session` secrets use a per-session data key that is erased when the session closes. Read [Security architecture](/docs/agents/security/) for the full boundary and single-node durability model.
+Stored secrets and OAuth tokens are sealed with XChaCha20-Poly1305. Code in `main` cannot call `secrets.get` and authenticates outbound HTTPS through server-side `auth_proxy` rules. Attached Packages read declared secrets via `secrets.get` under their own rules. Ephemeral `session` secrets use a per-session data key erased on close. Read [Security architecture](/docs/agents/security/) for the full boundary and durability model.
 
 ## Submilli Agents vs. open-source Submilli Runtime
 
-<img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/two-products-foundation-dark.svg" alt="Two products built on one execution foundation where Submilli Agents embeds open-source Submilli Runtime and adds Console, the Space map, Approvals, Channels, Workspace MCP, and the learning loop." />
-<img class="doc-diagram doc-diagram-light" src="/docs/diagrams/two-products-foundation-light.svg" alt="Two products built on one execution foundation where Submilli Agents embeds open-source Submilli Runtime and adds Console, the Space map, Approvals, Channels, Workspace MCP, and the learning loop." />
+<figure class="doc-diagram-figure">
+  <button type="button" class="doc-diagram-trigger" aria-label="View two products on one execution foundation diagram full size">
+    <img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/two-products-foundation-dark.svg" alt="Two products built on one execution foundation where Submilli Agents embeds open-source Submilli Runtime in-process and adds Console, the Space map, Workspace MCP, Channels and triggers, Approvals, Vault, and the learning loop, while standalone Submilli Runtime offers WebAssembly isolation, Blueprint policy rules, durable execution, Packages, and optional standalone Runtime audit logging." />
+    <img class="doc-diagram doc-diagram-light" src="/docs/diagrams/two-products-foundation-light.svg" alt="Two products built on one execution foundation where Submilli Agents embeds open-source Submilli Runtime in-process and adds Console, the Space map, Workspace MCP, Channels and triggers, Approvals, Vault, and the learning loop, while standalone Submilli Runtime offers WebAssembly isolation, Blueprint policy rules, durable execution, Packages, and optional standalone Runtime audit logging." />
+    <span class="doc-diagram-hint" aria-hidden="true">Expand diagram</span>
+  </button>
+  <details class="doc-diagram-summary">
+    <summary>Diagram summary</summary>
+    <ul>
+      <li><strong>Submilli Agents (hosted cloud or BYOC):</strong> Adds Console, Space map, Workspace MCP, channels and triggers, Approvals queue, XChaCha20-Poly1305 vault, and the learning loop (Memory, Skills, Functions, Proposals). Embeds Submilli Runtime in-process.</li>
+      <li><strong>Submilli Runtime (open source, Apache-2.0):</strong> Shared foundation providing WebAssembly isolation, Blueprint per-argument policy rules (<code>allow</code>, <code>deny</code>, <code>ask-human</code>, <code>ask-admin</code>), TLA+ checked durable execution, typed Packages, and outbound MCP. External frameworks embed Runtime directly (no learning loop); the standalone Runtime server also provides an optional audit file sink.</li>
+    </ul>
+  </details>
+</figure>
 
 Submilli Agents embeds open-source [Submilli Runtime](/docs/runtime/) in the same server binary. Both execute agent-written TypeScript in a WebAssembly sandbox under the same semantic permission evaluator. Choose the product that matches how you run your agents.
 
 | Dimension | Submilli Agents | Submilli Runtime |
 | --- | --- | --- |
-| Role | Hosted and Enterprise platform for running agents under your rules with a learning loop | Open-source Apache-2.0 runtime for code-mode agents |
-| Best fit when | You want a full workspace with Console, channels, triggers, approvals queue, and learning without building control-plane software yourself | You keep an existing agent framework and want WebAssembly sandboxing, per-argument Blueprint rules, and durable execution |
-| Models and tools | Bring your own providers (Anthropic, OpenAI, OpenAI-compatible endpoints, Amazon Bedrock, Google Gemini, xAI), curated Packages, and outbound Streamable HTTP MCP servers | Bring your own model and harness (Vercel AI SDK, OpenAI Agents SDK, Claude Agent SDK, Mastra, Deep Agents, or custom HTTP and MCP) |
-| Where rules live | Directly on each `Agent` (`spec.permissions`) inside Space grants set by a workspace admin | In a standalone Blueprint file (`blueprint.yaml`) |
-| Channels, triggers, and Console | Console chat, Slack, `useChat`, schedules, Linear and Google Cloud Pub/Sub webhooks, API triggers, and Workspace MCP | Not included (CLI, Rust crates, HTTP server, and inbound `/mcp/<blueprint>`) |
-| Learning loop | Git-backed Memory, Skills, Functions, Learners, Researchers, and reviewed Proposals | Not included |
-| Deployment | Hosted cloud at `agents.submilli.ai` or deployment in your own cloud account | Self-hosted binary, container, or embedded Rust library |
+| Role | Hosted and Enterprise platform for agents with a learning loop | Open-source Apache-2.0 sandbox runtime for agent-written code |
+| Best fit when | You want a managed workspace with Console, channels, approvals, and learning | You keep your own agent framework and want WebAssembly sandboxing and Blueprint rules |
+| Models and tools | BYO providers (Anthropic, OpenAI, Bedrock, Gemini, xAI), Packages, outbound MCP | BYO model and harness (Vercel AI SDK, OpenAI Agents SDK, Claude Agent SDK, Mastra, or custom) |
+| Where rules live | On each `Agent` (`spec.permissions`) inside Space grants | In a standalone Blueprint file (`blueprint.yaml`) |
+| Channels and control plane | Console chat, Slack, `useChat`, triggers, approvals queue, Workspace MCP | Not included (CLI, Rust crates, HTTP API, inbound `/mcp/<blueprint>`) |
+| Learning loop | Memory, Skills, Functions, Learners, Researchers, Proposals | Not included |
+| Deployment | Hosted at `agents.submilli.ai` or BYOC in your cloud account | Self-hosted binary, container, or embedded Rust crate |
 
 Teams keeping an external agent framework can embed [Submilli Runtime](/docs/runtime/) directly, or call a workflow in Submilli Agents over its [HTTP API trigger endpoint](/docs/agents/channels-and-triggers/#call-an-agent-from-your-backend-with-an-api-trigger).
 
 ## Start with one workflow
 
-You do not have to move an existing fleet of agents all at once. Pick one recurring or permission-sensitive workflow first, such as Pied Piper's daily billing anomaly check or refund review. Put it in a dedicated Space with its own provider keys, outbound MCP servers, and approval rules, then watch real runs in the Console.
+You do not have to move an existing fleet of agents all at once. Start with one recurring or permission-sensitive workflow, such as Pied Piper's daily billing check or refund review, inside a dedicated Space with its own provider keys, outbound MCP servers, and approval rules.
 
-When an existing application needs to call that workflow, expose it as an API trigger (`kind: Trigger` with `spec.api`). Your backend starts runs with typed inputs, an `Idempotency-Key` header, and optional ephemeral `session` secrets, then polls run status and pending questions over HTTP while leaving the rest of your stack untouched.
+To call that workflow from an existing backend, expose it as an API trigger (`kind: Trigger` with `spec.api`). Your backend passes the trigger's required named string inputs, an `Idempotency-Key` header, and any session secrets the agent binds, then polls run status and pending questions over HTTP.
 
 ## What ships in v0.1.54 and what is planned
 
+Each chapter documents the full surface for its area. The summary below separates what is live in `v0.1.54` from planned work.
+
 | Area | Shipped in v0.1.54 | Planned |
 | --- | --- | --- |
-| Workspace provisioning | Dedicated hosted workspaces provisioned by the Submilli team, plus self-hosted container and cloud deployments | Self-serve hosted workspace signup and turnkey BYOC Terraform modules or Helm charts |
-| Control plane and Workspace MCP | 27 YAML resource kinds (`agents.submilli.ai/v1`), immutable revisions, dry runs, Console, CLI, REST API, and Workspace MCP with 31 tools across 10 OAuth scopes (including delegated `useChat`, API triggers, proposal review, and `access:manage`) | External identity-provider group claims in role bindings |
-| Models and tools | Anthropic, OpenAI, OpenAI-compatible endpoints, Amazon Bedrock, Google Gemini, xAI, embedding providers, GitHub-backed Packages, and outbound Streamable HTTP MCP servers (`@mcp/<alias>`) | Outbound `stdio` MCP servers, MCP resources, sampling, and elicitation |
-| Channels and triggers | Console chat (with S3 and GuardDuty uploads when configured, plus live cloud browser view), Slack Socket Mode (listen channels, Block Kit approvals, private modals, emoji reactions), `useChat` (`sct_` tokens and `allowed_origins`), cron schedules, Linear and Google Cloud Pub/Sub webhooks, and API triggers | `useChat` end-user JWT authentication, webhook expression filters, outbound signed callback delivery worker, and email reminders for pending waits |
-| Learning loop | Default-on learning (`spec.learning`), Git-backed `Memory`, `Skill` and `SkillRepository`, `Function` (`trial`, `active`, `deprecated`, `invalid`), Learners, Researchers, Proposals, **Track record**, **Side by side**, and **Revert run** | Per-space spend budgets, semantic search over Memory, per-end-user Memory, remote Git mirroring, and offline transcript replay |
-| Security and durability | Space grants, per-caller rules, XChaCha20-Poly1305 vault, `auth_proxy`, OAuth bindings, ephemeral `session` secrets, upload escalation, `submilli:human` questions, SQL transcripts, and single-node crash recovery on SQLite or PostgreSQL | Workspace-wide admin audit view and SIEM logfmt sink, AWS KMS vault key rotation, native time-window limits, multi-node clustering, and sagas |
+| Provisioning | Hosted workspaces provisioned by Submilli, plus BYOC container deployments ([Deploy BYOC](/docs/agents/deploy-byoc/)) | Self-serve workspace signup; Terraform modules and Helm charts |
+| Control plane and MCP | 27 YAML kinds, immutable revisions, dry runs, Console, CLI, REST API, and 31 Workspace MCP tools ([Resources](/docs/agents/reference/resources/)) | External IdP group claims in role bindings |
+| Models and tools | Anthropic, OpenAI, Bedrock, Gemini, xAI, GitHub Packages, and outbound Streamable HTTP MCP ([Tools](/docs/agents/tools-and-mcp/)) | Outbound `stdio` MCP, resources, sampling, and elicitation |
+| Channels and triggers | Console chat, Slack Socket Mode, `useChat`, cron schedules, Linear and Google Pub/Sub webhooks, and API triggers ([Channels](/docs/agents/channels-and-triggers/)) | `useChat` end-user JWT auth, webhook filters, signed callback delivery, email wait reminders |
+| Learning loop | Default-on learning, Git Memory, Skills, Functions, Learners, Researchers, Proposals, and revert ([Learning](/docs/agents/learning/)) | Per-space budgets, semantic Memory search, per-user Memory, remote Git mirror, offline replay |
+| Security and durability | Space grants, per-caller rules, XChaCha20-Poly1305 vault, `auth_proxy`, `submilli:human`, SQL transcripts, single-node crash recovery ([Security](/docs/agents/security/)) | Workspace audit view and SIEM sink, KMS key rotation, time-window limits, multi-node clustering, sagas |
 
 ## Next steps
 

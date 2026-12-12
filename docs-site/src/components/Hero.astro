@@ -120,7 +120,11 @@ const steps = nextSteps.flatMap((stepSlug) => {
 		left: -6rem;
 		width: 47.5rem;
 		height: 32.5rem;
-		background: radial-gradient(closest-side, rgba(107, 173, 218, 0.16), transparent 70%);
+		background: radial-gradient(
+			closest-side,
+			color-mix(in srgb, var(--blue-600) 16%, transparent),
+			transparent 70%
+		);
 		pointer-events: none;
 		z-index: -1;
 	}

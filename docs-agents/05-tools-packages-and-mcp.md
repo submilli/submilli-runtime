@@ -9,7 +9,18 @@ sidebar:
   order: 5
 ---
 
-By default, an agent running inside Submilli Agents can only run pure TypeScript math and logic inside its sandbox. To call internal billing services, read shared files, or query external SaaS tools, you attach Packages, outbound MCP servers, Volumes, and sealed Secrets.
+Under `permissions.default: deny` with no allow rules, `main` cannot call outbound network hosts (`submilli:http`, `submilli:ws`), outbound MCP servers, or gated operations inside Packages. Attached top-level Packages listed under `Agent.spec.packages` remain importable by `main`, while each gated operation inside an imported Package checks the caller's rules at runtime and throws `PermissionDeniedError` unless allowed.
+
+When evaluating `main`, the runtime combines generated session grants with your explicit rules in a fixed order (first match wins):
+
+1. **Prepended before your `main` rules:** Configured Memory grants (`submilli/memory.read`, `submilli/memory.remember`, and `submilli/memory.manage` scoped to each named memory, followed by fallback denies for those three Capabilities so author rules cannot widen Memory access; `@submilli/memory` receives its own scoped `fs.*`, `git.*`, and `variables.get` grants) plus enabled agent or learner tools (`tools.call` scoped to each enabled tool name).
+2. **Your explicit `main` rules**, evaluated top to bottom.
+3. **Appended after your `main` rules (so an earlier explicit `deny` rule can block or narrow them):** Attached Skills (`skill.load` scoped to each pinned Skill), human questions (`human.ask` from `submilli:human`), and session attachment reads (`fs.read`, `fs.stat`, `fs.list` scoped to `/attachments` when files are attached to the session).
+4. **`permissions.default`** (`deny` or `allow`) if no rule matched.
+
+Note the split between **module availability** (the compiler exposes a stdlib module whenever `main`'s rules could grant at least one of its Capabilities, while attached top-level Packages are always importable) and **per-call authorization** (the runtime checks every gated operation against those ordered rules and argument filters).
+
+To call internal billing services, read shared Volumes, or query external SaaS tools, you attach Packages, outbound MCP servers, Volumes, and sealed Secrets.
 
 Resources follow a two-step authority chain. A workspace admin registers shared global resources (`Package`, `McpServer`, `GlobalVolume`, `GlobalSecret`, `OAuthProvider`) and lists approved names in `Space.spec.grants`. A space admin then attaches a subset of those granted items on an `Agent` and writes permission rules for them.
 
@@ -59,27 +70,35 @@ spec:
 
 When applied, the node resolves `ref` to an immutable 40-character Git commit SHA in `status.commit` and validates `spec.settings` against the Package's `src/config.ts`. Re-applying an unchanged `source` keeps that pinned commit until `source` changes. (To build your own Package from scratch, follow the [Runtime Packages guide](/docs/runtime/packages/start-a-project/).)
 
-Next, the workspace admin grants the Package on the `Space`:
+Next, the workspace admin fetches the current `Space` document (`get_resource` over Workspace MCP or `GET /v1/spaces/pied-piper`), preserves its existing `spec.grants` (including granted `models`) and `status.revision`, and appends `"@pied-piper/billing"` to `spec.grants.packages`. Omitted grant collections default to empty when applying a `Space`, so applying a partial `Space` without existing grants would revoke models and invalidate agents in that Space:
 
 ```yaml
 apiVersion: agents.submilli.ai/v1
 kind: Space
 metadata:
   name: pied-piper
+status:
+  revision: "4"
 spec:
   grants:
+    models:
+      - claude-sonnet
     packages:
       - "@pied-piper/billing"
 ```
 
-Finally, the space admin attaches `@pied-piper/billing` on the `Agent` and grants `main` permission to call its Capabilities (plus any `http.*` or `secrets.get` rules the Package itself requires under its own caller key):
+Preview the updated `Space` with Console **Review**, Workspace MCP `dry_run_resources`, or `POST /v1/documents?dry_run=true` before applying. Confirm that `outcomes` has no `rejected` entries, `outcomes[].applied.validity` (when present) is `valid`, and `agents[].after` does not turn any existing agent `invalid`.
+
+Before creating the `Agent` below, create the `billing-api-key` Space `Secret` shown in [Wire sealed Secrets, OAuth, and `auth_proxy`](#wire-sealed-secrets-oauth-and-auth_proxy) (for sandbox testing, a placeholder value works if your mock Package targets a test endpoint), and plan to bind a Console `Channel` to `billing-accounts` before running the verification step at the end of this page.
+
+Finally, the space admin attaches `@pied-piper/billing` on a dedicated `Agent` (named `billing-accounts` here so adding a required `customerId` variable does not break the earlier `billing-helper` Slack channel, because Slack rejects required variables other than `email` unless they have a default) and grants `main` permission to call its Capabilities (plus any `http.*` or `secrets.get` rules the Package itself requires under its own caller key):
 
 ```yaml
 apiVersion: agents.submilli.ai/v1
 kind: Agent
 metadata:
   space: pied-piper
-  name: billing-helper
+  name: billing-accounts
 spec:
   model: claude-sonnet
   instructions: Help Pied Piper staff inspect charges for ${vars.customerId}.
@@ -116,7 +135,7 @@ function main(): Charge[] {
 }
 ```
 
-Only top-level Packages listed on the `Agent` are importable by `main`. Transitive Package dependencies provide types only.
+Only top-level Packages listed on the `Agent` are importable by `main` (and remain importable under `permissions.default: deny`, with their exported `check()` calls enforcing permission rules when invoked). Transitive Package dependencies provide types only.
 
 ## Connect an outbound MCP server
 
@@ -139,7 +158,7 @@ spec:
 
 For `type: oauth`, workspace admins can call `POST /v1/mcp-servers/discover-oauth` with `{ "endpoint": "..." }` to discover protected-resource and authorization-server endpoints before writing the `McpServer` document.
 
-Second, a space admin binds the granted server under `Agent.spec.mcp.<alias>` and adds `mcp.<alias>` permission rules for `main`. The filter context exposes `tool` (the MCP tool name) and `transport` (`"streamable_http"`):
+Second, create the Space `Secret` named `linear-api-token` (or swap in an existing opaque Space secret name), then bind the granted server under `Agent.spec.mcp.<alias>` and add `mcp.<alias>` permission rules for `main`. The filter context exposes `tool` (the MCP tool name) and `transport` (`"streamable_http"`):
 
 ```yaml title="Agent (fragment)"
 spec:
@@ -257,9 +276,9 @@ For third-party OAuth (`OAuthProvider` presets `slack`, `github`, `linear`, `not
 
 Check that the agent validates cleanly and reaches only the Capabilities you granted:
 
-1. Run a dry run (Console **Review**, `POST /v1/documents?dry_run=true`, or Workspace MCP `dry_run_resources`). Verify `status.validity.state` is `valid`, with no missing Space grants or rules pointing to unselected Packages.
-2. Call `list_capabilities` over Workspace MCP (passing `space` and `packages`) or `GET /v1/spaces/{space}/capabilities` to check exact Capability names and filter fields.
-3. Run one test turn in Console chat (or an API trigger) that calls the attached Package, `@mcp/<alias>` tool, or `/reports` mount. Open the session's **Steps** evidence pane and verify the executed TypeScript, the allowed Capability check, and the absence of raw secret values in the transcript.
+1. Run a dry run (Console **Review**, `POST /v1/documents?dry_run=true`, or Workspace MCP `dry_run_resources`). Check `outcomes` to confirm there are no `rejected` entries, inspect `outcomes[].applied.validity` (`state: "valid"` on the agent and any entry points), and check `agents[].after` to make sure no existing agent became `invalid` from a missing Space grant or dropped permission.
+2. Call `list_capabilities` over Workspace MCP (passing `space` and `packages`) or `GET /v1/spaces/{space}/capabilities?packages=@pied-piper/billing` (comma-separated Package names; omitting `packages` returns built-in capabilities only without the Package's declared operations) to check exact Capability names and filter fields.
+3. Attach a Console `Channel` to your test agent (or configure an API trigger) and run one test turn that calls the attached Package, `@mcp/<alias>` tool, or `/reports` mount. Open the session's **Steps** evidence pane and verify the executed TypeScript **Program**, the step return output in **What came out** (and any approval card if an `ask-*` rule matched), and the absence of raw secret values in the transcript. (Console **Steps** records executed code, step results or errors, and approval cards rather than a separate per-call allow/deny log.)
 
 ## Next steps
 

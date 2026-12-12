@@ -12,10 +12,10 @@ hero:
     permissions, durable execution, and a structured audit trail.
   actions:
     - text: Start the quickstart
-      link: /docs/quickstart
+      link: /docs/runtime/quickstart/
       variant: primary
     - text: Read the introduction
-      link: /docs/why
+      link: /docs/runtime/why/
       variant: secondary
 nextSteps:
   - why
@@ -24,6 +24,6 @@ nextSteps:
   - tutorials/connect-a-harness
 ---
 
-Start with the [introduction](/docs/why) for the argument and a first
-look at a Blueprint, then the quickstart to install the CLI and run your first
+Start with the [introduction](/docs/runtime/why/) for the argument and a first
+look at a Blueprint, then the [quickstart](/docs/runtime/quickstart/) to install the CLI and run your first
 agent-generated program.

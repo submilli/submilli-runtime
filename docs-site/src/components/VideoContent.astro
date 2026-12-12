@@ -48,17 +48,101 @@ const sections = rendered.split(/<!-- video:([a-z][a-z0-9-]*) -->/);
 </style>
 
 <script>
-  // Preserve native table semantics while making overflow keyboard-scrollable.
+  // Preserve native table semantics while making horizontal overflow keyboard-scrollable and visibly discoverable.
   const tables = document.querySelectorAll<HTMLTableElement>('.sl-markdown-content table');
+  const tableHints = new WeakMap<HTMLTableElement, HTMLParagraphElement>();
+  const syncScrollEdge = (table: HTMLTableElement) => {
+    const atEnd = table.scrollLeft + table.clientWidth >= table.scrollWidth - 2;
+    if (atEnd) table.dataset.scrolledEnd = 'true';
+    else delete table.dataset.scrolledEnd;
+  };
   const updateTable = (table: HTMLTableElement) => {
-    if (table.scrollWidth > table.clientWidth + 1) table.tabIndex = 0;
-    else table.removeAttribute('tabindex');
+    const scrollable = table.scrollWidth > table.clientWidth + 1;
+    let hint = tableHints.get(table);
+    if (scrollable) {
+      table.tabIndex = 0;
+      table.dataset.scrollable = 'true';
+      syncScrollEdge(table);
+      if (!hint) {
+        hint = document.createElement('p');
+        hint.className = 'doc-table-scroll-hint';
+        hint.setAttribute('aria-hidden', 'true');
+        hint.textContent = 'Scroll horizontally to see all columns ->';
+        table.insertAdjacentElement('afterend', hint);
+        tableHints.set(table, hint);
+      }
+      hint.hidden = false;
+    } else {
+      table.removeAttribute('tabindex');
+      delete table.dataset.scrollable;
+      delete table.dataset.scrolledEnd;
+      if (hint) hint.hidden = true;
+    }
   };
   const observer = new ResizeObserver((entries) => {
     for (const { target } of entries) if (target instanceof HTMLTableElement) updateTable(target);
   });
   for (const table of tables) {
+    table.addEventListener('scroll', () => syncScrollEdge(table), { passive: true });
     updateTable(table);
     observer.observe(table);
+  }
+
+  // On phone viewports, open diagram summaries by default so labels stay legible inline alongside zoom-to-pan.
+  const phoneMedia = window.matchMedia('(max-width: 40rem)');
+  if (phoneMedia.matches) {
+    for (const summary of document.querySelectorAll<HTMLDetailsElement>('.doc-diagram-summary')) {
+      summary.open = true;
+    }
+    for (const hint of document.querySelectorAll<HTMLElement>('.doc-diagram-hint')) {
+      hint.textContent = 'Tap to expand full-size diagram';
+    }
+  }
+
+  // Keyboard-accessible full-size lightbox for architecture diagrams.
+  const triggers = document.querySelectorAll<HTMLButtonElement>('.doc-diagram-trigger');
+  if (triggers.length > 0) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'doc-diagram-dialog';
+    dialog.setAttribute('aria-label', 'Full-size architecture diagram');
+    dialog.innerHTML =
+      '<div class="doc-diagram-dialog__bar">' +
+        '<span class="doc-diagram-dialog__caption"></span>' +
+        '<button type="button" class="doc-diagram-dialog__close" aria-label="Close full-size diagram">Close</button>' +
+      '</div>' +
+      '<div class="doc-diagram-dialog__stage"><img alt="" /></div>';
+    document.body.appendChild(dialog);
+
+    const dialogImg = dialog.querySelector('img')!;
+    const dialogCaption = dialog.querySelector('.doc-diagram-dialog__caption')!;
+    const closeBtn = dialog.querySelector<HTMLButtonElement>('.doc-diagram-dialog__close')!;
+    let lastTrigger: HTMLButtonElement | null = null;
+
+    const closeDialog = () => {
+      if (dialog.open) dialog.close();
+    };
+    closeBtn.addEventListener('click', closeDialog);
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) closeDialog();
+    });
+    dialog.addEventListener('close', () => {
+      lastTrigger?.focus();
+    });
+
+    for (const trigger of triggers) {
+      trigger.addEventListener('click', () => {
+        const isLight = document.documentElement.dataset.theme === 'light';
+        const img = trigger.querySelector<HTMLImageElement>(
+          isLight ? '.doc-diagram-light' : '.doc-diagram-dark',
+        ) ?? trigger.querySelector<HTMLImageElement>('img');
+        if (!img) return;
+        lastTrigger = trigger;
+        dialogImg.src = img.src;
+        dialogImg.alt = img.alt;
+        dialogCaption.textContent = trigger.getAttribute('aria-label')?.replace(/^View\s+|\s+full size$/gi, '') ?? 'Diagram';
+        dialog.showModal();
+        closeBtn.focus();
+      });
+    }
   }
 </script>

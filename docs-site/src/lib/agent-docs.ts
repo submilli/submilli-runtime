@@ -9,6 +9,7 @@ import {
 	rewriteRuntimeDocsHref,
 	runtimeSlugFromSource,
 } from './product-routing.ts';
+import { renderVideoLibraryMarkdown } from './videos.ts';
 
 export const DOCS_ORIGIN = 'https://submilli.ai';
 export const DOCS_INDEX = '/docs/llms.txt';
@@ -48,6 +49,8 @@ async function readDirectoryChapters(
 			throw new Error(`${file}: provide a URL-safe slug for the Markdown export`);
 		}
 		const slug = options.mapSlug ? options.mapSlug(data.slug) : data.slug;
+		const rawBody = content.replace(/^<!-- \/?generated:[a-z-]+ -->\n/gm, '').trim();
+		const body = slug === 'videos' ? renderVideoLibraryMarkdown() : rawBody;
 		chapters.push({
 			file: options.filePrefix ? `${options.filePrefix}${file}` : file,
 			slug,
@@ -55,8 +58,7 @@ async function readDirectoryChapters(
 			title: requiredText(data.title, file, 'title'),
 			description: requiredText(data.description, file, 'description'),
 			order: data.sidebar?.order ?? Number.POSITIVE_INFINITY,
-			// The reference generator's region markers mean nothing to a reader.
-			body: content.replace(/^<!-- \/?generated:[a-z-]+ -->\n/gm, '').trim(),
+			body,
 		});
 	}
 	return chapters;

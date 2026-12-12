@@ -1,3 +1,5 @@
+import { introduction, type Film } from "./videos.ts";
+
 // Pre-existing Submilli Runtime chapter slugs that moved under /docs/runtime/*
 // when /docs/ became the unified two-product documentation entry point.
 export const movedRuntimeSlugs = [
@@ -96,7 +98,16 @@ export const legacyDocsRoutes: Record<string, string> = {
 };
 
 // Redirects whose targets are anchors or the docs root, so they have no separate Markdown alias.
-export const legacyRedirectRoutes: Record<string, string> = {
-	"/videos/code-execution-introduction": "/docs/runtime/why/#video-code-execution-introduction",
-	"/agents": "/docs/",
-};
+// Guard the introduction video anchor when the introduction film is hidden in an emergency.
+export function buildLegacyRedirectRoutes(
+	intro: Pick<Film, "id"> | undefined,
+): Record<string, string> {
+	return {
+		"/videos/code-execution-introduction": intro
+			? "/docs/runtime/why/#video-code-execution-introduction"
+			: "/docs/runtime/why/",
+		"/agents": "/docs/",
+	};
+}
+
+export const legacyRedirectRoutes: Record<string, string> = buildLegacyRedirectRoutes(introduction);

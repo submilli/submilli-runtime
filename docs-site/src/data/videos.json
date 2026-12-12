@@ -6,8 +6,10 @@
       "description": "An online store’s support agent handles a replacement request within a shipping limit set by its Blueprint.",
       "language": "en",
       "status": "published",
-      "canonicalPath": "/docs/videos/#video-support-demo-title",
-      "embedUrl": "https://submilli-videos.onrender.com/embed/support-demo/"
+      "destination": "Start here → Blueprints",
+      "canonicalPath": "/docs/runtime/blueprints/#rules",
+      "embedUrl": "https://submilli-videos.onrender.com/embed/support-demo/",
+      "watchUrl": "https://submilli-videos.onrender.com/watch/support-demo/"
     },
     {
       "id": "code-execution-introduction",
@@ -17,7 +19,8 @@
       "status": "published",
       "canonicalPath": "/docs/runtime/why/",
       "contextualPaths": [],
-      "embedUrl": "https://submilli-videos.onrender.com/embed/why-code/"
+      "embedUrl": "https://submilli-videos.onrender.com/embed/why-code/",
+      "watchUrl": "https://submilli-videos.onrender.com/watch/why-code/"
     },
     {
       "id": "challenges",
@@ -27,16 +30,18 @@
       "description": "Latency, context, permissions, and recovery in agent execution.",
       "canonicalPath": "/docs/runtime/why/#this-code-is-a-stranger",
       "embedUrl": "https://submilli-videos.onrender.com/embed/challenges/",
+      "watchUrl": "https://submilli-videos.onrender.com/watch/challenges/",
       "language": "en"
     },
     {
       "id": "helps",
-      "title": "What Submilli is and how it helps",
+      "title": "What Submilli Runtime is and how it helps",
       "status": "published",
       "destination": "Start here → Why Submilli",
-      "description": "What Submilli provides and where it fits in an agent workflow.",
+      "description": "What Submilli Runtime provides and where it fits in an agent workflow.",
       "canonicalPath": "/docs/runtime/why/#what-submilli-is",
       "embedUrl": "https://submilli-videos.onrender.com/embed/submilli/",
+      "watchUrl": "https://submilli-videos.onrender.com/watch/submilli/",
       "language": "en"
     },
     {
@@ -47,6 +52,7 @@
       "description": "Define allowed operations ahead of time, deny everything else, and bind access to trusted customer information.",
       "canonicalPath": "/docs/runtime/blueprints/",
       "embedUrl": "https://submilli-videos.onrender.com/embed/blueprints/",
+      "watchUrl": "https://submilli-videos.onrender.com/watch/blueprints/",
       "language": "en"
     },
     {
@@ -57,26 +63,29 @@
       "description": "Curated and custom packages, typed operations, and how package checks and blueprint permissions control access.",
       "canonicalPath": "/docs/runtime/packages/",
       "embedUrl": "https://submilli-videos.onrender.com/embed/packages/",
+      "watchUrl": "https://submilli-videos.onrender.com/watch/packages/",
       "language": "en"
     },
     {
       "id": "works",
-      "title": "How Submilli works",
+      "title": "How Submilli Runtime works",
       "status": "published",
       "destination": "Start here → The server",
-      "description": "Why Submilli uses a constrained TypeScript language, WebAssembly execution, and packages with actionable errors.",
+      "description": "Why Submilli Runtime uses a constrained TypeScript language, WebAssembly execution, and packages with actionable errors.",
       "canonicalPath": "/docs/runtime/server/#what-happens-to-a-program",
       "embedUrl": "https://submilli-videos.onrender.com/embed/works/",
+      "watchUrl": "https://submilli-videos.onrender.com/watch/works/",
       "language": "en"
     },
     {
       "id": "using",
-      "title": "Submilli quickstart",
+      "title": "Submilli Runtime quickstart",
       "status": "published",
       "destination": "Start here → Quickstart",
-      "description": "Install the skill, create a package and blueprint, and run your first program with the Submilli server.",
+      "description": "Install the skill, create a package and blueprint, and run your first program with the Submilli Runtime server.",
       "canonicalPath": "/docs/runtime/quickstart/",
       "embedUrl": "https://submilli-videos.onrender.com/embed/using/",
+      "watchUrl": "https://submilli-videos.onrender.com/watch/using/",
       "language": "en"
     }
   ]

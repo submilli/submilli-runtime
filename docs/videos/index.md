@@ -1,6 +1,6 @@
 ---
 title: Videos
-description: Code execution, permissions, and building with Submilli.
+description: Code execution, permissions, and building with Submilli Runtime.
 slug: videos
 prev: false
 next: false

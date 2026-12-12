@@ -9,7 +9,7 @@ sidebar:
   order: 11
 ---
 
-Workspace configuration in Submilli Agents lives in YAML documents under `apiVersion: agents.submilli.ai/v1`. Each apply writes an immutable revision. The parser rejects unknown keys in `metadata` and `spec`, except under `Agent.spec.permissions` where attached Package names act as caller keys.
+Workspace configuration in Submilli Agents lives in YAML documents under `apiVersion: agents.submilli.ai/v1`. Applying a changed document writes an immutable revision; applying a document identical to the active revision returns `changed: false` without creating another revision. The parser rejects unknown keys in `metadata` and `spec`, except under `Agent.spec.permissions` where attached Package names act as caller keys.
 
 ## Document envelope and quantities
 
@@ -26,6 +26,42 @@ status:
 
 - Multi-document streams separate YAML mapping documents with `---` and enforce strict YAML 1.2 booleans.
 - On read, `status` carries server-maintained fields such as `revision`, `validity` (`valid` or `invalid` with `reason`), `session_secrets`, `managed_by` (`operator` or `system`), `commit`, `content_hash`, `memories`, `skill_repository`, Skill metadata, or Function status (`state`, `runtime_version`, `requires`, `statistics`). On apply, only `status.revision` is read.
+
+### Apply and dry-run response shapes
+
+`POST /v1/documents` returns a `DocumentOutcome[]` array (one outcome per submitted document, in order); `POST /v1/documents?dry_run=true` returns `{ "outcomes": [...], "agents"?: [...], "permission_findings"?: [...] }`, omitting `agents` and `permission_findings` whenever those arrays are empty.
+
+```json title="Successful change, unchanged apply, and rejected document"
+[
+  {
+    "applied": {
+      "resource": "Agent pied-piper/billing-helper",
+      "revision": "5",
+      "changed": true,
+      "validity": { "state": "valid" }
+    }
+  },
+  {
+    "applied": {
+      "resource": "Space pied-piper",
+      "revision": "4",
+      "changed": false
+    }
+  },
+  {
+    "rejected": {
+      "code": "changed_since_read",
+      "message": "expected revision 3, active revision is 4"
+    }
+  }
+]
+```
+
+```json title="Empty dry-run response (optional empty arrays omitted)"
+{
+  "outcomes": []
+}
+```
 
 | Quantity | Format | Examples |
 | --- | --- | --- |
