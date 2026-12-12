@@ -43,6 +43,7 @@ impl<'a> Inferer<'a> {
                     self.reject_parent_declared_later(&name.name, extends.as_ref(), &top_level)?;
                     self.record_class_declaration_point(&name.name);
                     self.infer_static_field_globals(&name, &members)?;
+                    self.infer_inherited_static_field_globals(&name)?;
                 }
                 StmtKind::Import { .. } => {}
                 StmtKind::Let {
@@ -466,6 +467,104 @@ impl<'a> Inferer<'a> {
             self.typed_ast.top_level_statements.push(assign_id);
         }
 
+        Ok(())
+    }
+
+    /// Own-property backing slots for mutable static fields inherited by
+    /// `class_name` from an ancestor. Unwritten slots delegate to the parent
+    /// at read time; a write through the subclass populates the subclass's own
+    /// slot and leaves the ancestor's unchanged, matching JavaScript.
+    fn infer_inherited_static_field_globals(
+        &mut self,
+        class_name: &crate::Ident,
+    ) -> Result<(), CompilerFailure> {
+        let Some(sym) = self.types.lookup(&class_name.name) else {
+            return Ok(());
+        };
+        let crate::TypeKind::Class {
+            extends,
+            statics,
+            static_fields,
+            ..
+        } = &sym.kind
+        else {
+            return Ok(());
+        };
+        let Some(mut cursor) = extends.as_ref().map(|e| e.parent.clone()) else {
+            return Ok(());
+        };
+        let class_mangled = sym.mangled_name.clone();
+        let mut seen: BTreeSet<String> = static_fields
+            .keys()
+            .chain(statics.keys())
+            .cloned()
+            .collect();
+        let mut inherited: Vec<(String, crate::Type)> = Vec::new();
+        let mut visited: BTreeSet<crate::MangledName> = BTreeSet::from([class_mangled.clone()]);
+        while visited.insert(cursor.clone()) {
+            let Some(ancestor) = self.class_by_mangled(&cursor) else {
+                break;
+            };
+            let crate::TypeKind::Class {
+                extends,
+                statics,
+                static_fields,
+                ..
+            } = &ancestor.kind
+            else {
+                break;
+            };
+            for name in statics.keys() {
+                seen.insert(name.clone());
+            }
+            for (name, field) in static_fields {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                if field.readonly {
+                    continue;
+                }
+                if field.visibility == crate::Visibility::Private
+                    && !self.local_class_mangles.contains(&cursor)
+                {
+                    continue;
+                }
+                if self.inherited_static_field_target_class(
+                    &class_mangled,
+                    &cursor,
+                    name,
+                    &field.ty,
+                    false,
+                ) != class_mangled
+                {
+                    continue;
+                }
+                inherited.push((name.clone(), field.ty.clone()));
+            }
+            match extends {
+                Some(e) => cursor = e.parent.clone(),
+                None => break,
+            }
+        }
+        let synthetic_name_span = crate::Span::at(crate::FileId::COMPILER);
+        for (name, ty) in inherited {
+            let ident = crate::Ident {
+                name: format!("{}.{name}", class_name.name),
+                span: synthetic_name_span,
+            };
+            let mangled = crate::mangle::static_member(&class_mangled, &name);
+            self.typed_ast
+                .rebindable_globals
+                .insert(mangled.clone(), ident.name.clone());
+            self.add_typed_global(crate::TypedGlobal {
+                name: ident,
+                mangled_name: mangled,
+                ty,
+                kind: crate::GlobalKind::Const,
+                doc: None,
+                span: class_name.span,
+            })?;
+        }
         Ok(())
     }
 }

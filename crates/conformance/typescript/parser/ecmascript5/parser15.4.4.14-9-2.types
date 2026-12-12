@@ -13,8 +13,6 @@
 function testcase(): true | undefined {
 >testcase : () => true | undefined
 >         : ^^^^^^^^^^^^^^^^^^^^^^
->true : true
->     : ^^^^
 
   let obj = {toString:function (){return 0}};
 >obj : { toString: () => number; }

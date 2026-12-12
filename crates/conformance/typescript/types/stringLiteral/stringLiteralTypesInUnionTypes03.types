@@ -6,9 +6,9 @@ type T = number | "foo" | "bar";
 
 
 let x: "foo" | "bar" | number = null as unknown as ("foo" | "bar" | number);
->x : number | "foo" | "bar"
+>x : number | "bar" | "foo"
 >  : ^^^^^^^^^^^^^^^^^^^^^^
->null as unknown as ("foo" | "bar" | number) : number | "foo" | "bar"
+>null as unknown as ("foo" | "bar" | number) : number | "bar" | "foo"
 >                                            : ^^^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -18,7 +18,7 @@ let x: "foo" | "bar" | number = null as unknown as ("foo" | "bar" | number);
 if (x === "foo") {
 >x === "foo" : boolean
 >            : ^^^^^^^
->x : number | "foo" | "bar"
+>x : number | "bar" | "foo"
 >  : ^^^^^^^^^^^^^^^^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^

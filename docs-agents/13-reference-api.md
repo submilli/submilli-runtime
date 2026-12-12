@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "HTTP API"
   order: 13
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "4cb1dac122000b11b13f68a44caf5a72c98d28d5a65cebc8170b86f6e842916b"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 On hosted cloud, all paths on this page live under your workspace base URL `https://agents.submilli.ai/w/<workspace>` (for example `https://agents.submilli.ai/w/pied-piper/v1/documents`). On single-tenant deployments, paths live directly under `public_url`.

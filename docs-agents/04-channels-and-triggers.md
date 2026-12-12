@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Channels and triggers"
   order: 4
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "7c8e9bbc601b19265122d08c05ec76c38ce54b675e22695c334a9a1dfb50d98d"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 An agent sits idle until an entry point opens a session for it. Attach a `Channel` (Console chat, Slack, or an embedded `useChat` app) when people talk back and forth with a `type: chat` agent. Attach a `Trigger` (cron schedule, webhook, or HTTP API) when an external event or clock starts a fresh run on a `type: autonomous` or `type: learner` agent.

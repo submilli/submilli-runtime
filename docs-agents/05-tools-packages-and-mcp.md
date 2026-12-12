@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Tools and outbound MCP"
   order: 5
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "6e0c408792cbb93ebacd78495dc44ca7dd36970404232e1606f4d243acbc7173"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 By default, an agent running inside Submilli Agents can only run pure TypeScript math and logic inside its sandbox. To call internal billing services, read shared files, or query external SaaS tools, you attach Packages, outbound MCP servers, Volumes, and sealed Secrets.

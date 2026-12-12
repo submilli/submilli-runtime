@@ -3,12 +3,12 @@
 // these are widened to any at the point of assignment
 
 let x1 = null;
->x1 : null
->   : ^^^^
+>x1 : any
+>   : ^^^
 
 let y1 = undefined;
->y1 : undefined
->   : ^^^^^^^^^
+>y1 : any
+>   : ^^^
 >undefined : undefined
 >          : ^^^^^^^^^
 

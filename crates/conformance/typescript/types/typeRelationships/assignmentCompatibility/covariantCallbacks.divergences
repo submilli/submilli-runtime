@@ -13,7 +13,7 @@ line 95: b1fu
   ours: { set: (arg0: (arg0: unknown) => void) => void }
 
 errors:
-line 46: tsc TS2322: Type 'AList2' is not assignable to type 'BList2'.   Types of property 'forEach' are incompatible.     Types of parameters 'cb' and 'cb' are incompatible.       Type 'void' is not assignable to type 'boolean'. (we accept)
+line 46: tsc TS2322: Type 'AList2' is not assignable to type 'BList2'.   Types of property 'forEach' are incompatible.     Type '(cb: (item: A) => boolean) => void' is not assignable to type '(cb: (item: A) => void) => void'.       Types of parameters 'cb' and 'cb' are incompatible.         Type 'void' is not assignable to type 'boolean'. (we accept)
 line 81: ours: expected `Bivar<unknown>`, got `Bivar<string>` (tsc accepts)
 line 87: ours: expected `Bivar<(arg0: string) => void>`, got `{ set: (arg0: (arg0: unknown) => void) => void }` (tsc accepts)
 line 95: ours: expected `Bivar2<(arg0: string) => void>`, got `{ set: (arg0: (arg0: unknown) => void) => void }` (tsc accepts)

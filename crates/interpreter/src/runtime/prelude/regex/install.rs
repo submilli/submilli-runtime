@@ -786,7 +786,7 @@ pub(crate) fn replacement_type() -> Type {
     ])
 }
 
-fn groups_type() -> Type {
+pub(crate) fn groups_type() -> Type {
     Type::union(vec![
         Type::Object {
             more_indexes: Vec::new(),

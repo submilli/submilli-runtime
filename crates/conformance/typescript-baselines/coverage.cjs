@@ -27,7 +27,7 @@
 // feature's syntax (a `catch` variable, a loop variable, a parameter); when it is
 // inside a feature whose every line it shapes (`try`); or, for a type feature,
 // when the type `tsc` gave the checked expression has it.
-const ts = require("typescript");
+const ts = require("./ts-api.cjs");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -128,11 +128,11 @@ const FEATURES = [
     { name: "`unknown`", spec: "2.11", type: typeWord("unknown"), node: is(K.UnknownKeyword) },
     { name: "`object`", spec: "2.11", type: typeWord("object"), node: is(K.ObjectKeyword) },
     { name: "Object types (`{ x: T }`)", spec: "1.2", type: /^\{ /, node: is(K.TypeLiteral, K.ObjectLiteralExpression) },
-    { name: "Optional properties (`a?: T`)", spec: "1.2", node: (n) => ts.isPropertySignature(n) && !!n.questionToken },
+    { name: "Optional properties (`a?: T`)", spec: "1.2", node: (n) => ts.isPropertySignature(n) && !!ts.questionTokenOf(n) },
     { name: "Object literal shorthand (`{ x }`)", spec: "1.2", node: is(K.ShorthandPropertyAssignment) },
     { name: "Arrays (`T[]`)", spec: "1.2", type: /\[\]/, node: is(K.ArrayType, K.ArrayLiteralExpression), test262: ["Array"] },
     { name: "Optional tuple elements", spec: "1.2", node: (n) => ts.isOptionalTypeNode(n) || (ts.isNamedTupleMember(n) && !!n.questionToken) },
-    { name: "Optional methods", spec: "1.2", node: (n) => (ts.isMethodDeclaration(n) || ts.isMethodSignature(n)) && !!n.questionToken },
+    { name: "Optional methods", spec: "1.2", node: (n) => (ts.isMethodDeclaration(n) || ts.isMethodSignature(n)) && !!ts.questionTokenOf(n) },
     { name: "Tuples (`[T, U]`)", spec: "1.2", type: /^\[|[(:,|] \[/, node: is(K.TupleType) },
     { name: "`readonly` arrays and tuples", spec: "1.2", type: /\breadonly /, node: (n) => ts.isTypeOperatorNode(n) && n.operator === K.ReadonlyKeyword },
     { name: "Union types (`A | B`)", spec: "1.2", type: / \| /, node: is(K.UnionType) },

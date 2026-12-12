@@ -5,11 +5,6 @@ slug: tutorials/connect-vercel-ai-sdk
 docType: how-to
 sidebar:
   order: 7
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "3ef0b4d0da5e743b373f09e98fbad23496a9c8801dd2e9fe4088e3bd7658e39f"
-  confirmedAt: "2026-10-20T09:28:54Z"
 ---
 
 ## Use your coding agent

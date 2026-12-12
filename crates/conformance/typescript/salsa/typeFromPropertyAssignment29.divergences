@@ -1,75 +1,75 @@
 types: 62 of 188 tsc entries compared, 18 differ
 
 line 7: ExpandoDecl
-  tsc:  typeof ExpandoDecl
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 8: ExpandoDecl
-  tsc:  typeof ExpandoDecl
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 11: ExpandoDecl
-  tsc:  typeof ExpandoDecl
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 11: ExpandoDecl
-  tsc:  typeof ExpandoDecl
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 11: ExpandoDecl
-  tsc:  typeof ExpandoDecl
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 13: ExpandoExpr
-  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
+  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 13: function (n: number) { return n.toString(); }
-  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
+  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 16: ExpandoExpr
-  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
+  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 17: ExpandoExpr
-  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
+  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 18: ExpandoExpr
-  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
+  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 21: ExpandoExpr
-  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
+  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 21: ExpandoExpr
-  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
+  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 21: ExpandoExpr
-  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { y: string; x?: undefined; }; m(n: number): number; }
+  tsc:  { (n: number): string; prop: { x: number; y?: undefined; } | { x?: undefined; y: string; }; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 23: ExpandoArrow
-  tsc:  { (n: number): string; prop: number; m(n: number): number; }
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 23: (n: number) => n.toString()
-  tsc:  { (n: number): string; prop: number; m(n: number): number; }
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 24: ExpandoArrow
-  tsc:  { (n: number): string; prop: number; m(n: number): number; }
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 25: ExpandoArrow
-  tsc:  { (n: number): string; prop: number; m(n: number): number; }
+  tsc:  { (n: number): string; prop: number; m: (n: number) => number; }
   ours: (arg0: number) => string
 
 line 42: ExpandoMerge
-  tsc:  typeof ExpandoMerge
+  tsc:  { (n: number): number; p1: number; }
   ours: (arg0: number) => number
 
 errors:

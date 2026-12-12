@@ -24,9 +24,16 @@ function main(): void {
   const diff: Temporal.Duration = base.subtract({ minutes: 15 });
   assert(diff.toString() === "PT45M", "Duration.subtract { minutes: 15 }");
 
-  // Missing fields default to 0, just like the constructor.
-  const noon: Temporal.Instant = a.add({});
-  assert(noon.equals(a), "empty bag is a zero Duration");
+  // Explicit zero fields produce a zero Duration; an empty bag throws TypeError.
+  const noon: Temporal.Instant = a.add({ seconds: 0 });
+  assert(noon.equals(a), "explicit zero bag is a zero Duration");
+  let emptyBagThrew = false;
+  try {
+    a.add({});
+  } catch (e: Error) {
+    emptyBagThrew = e instanceof TypeError;
+  }
+  assert(emptyBagThrew, "empty bag throws TypeError");
 
   // ZonedDateTime#add / #subtract accept the bag too (calendar-aware).
   const z: Temporal.ZonedDateTime =

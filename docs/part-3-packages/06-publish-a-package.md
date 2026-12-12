@@ -4,11 +4,6 @@ description: "How to publish a Package: install it into your local store, see wh
 slug: packages/publish-a-package
 sidebar:
   order: 6
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "f8779b40361cd49f9e0e8e4f6ffda48073c6d21053b435bcac7560589e43c380"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 The Package compiles and its tests pass, but nothing can import it yet.

@@ -4,11 +4,6 @@ description: "How to give the programs in one session a filesystem and a key-val
 slug: blueprints/keep-files-and-state
 sidebar:
   order: 3
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "8dc1328edf93747667a1f1e274b68eab0c868a2af3c09d76ea1cd00eb3a525d6"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 An agent often needs more than one program to finish a job. It downloads a

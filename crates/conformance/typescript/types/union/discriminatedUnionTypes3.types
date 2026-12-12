@@ -13,8 +13,6 @@ type Correct = {
 	property: true
 >property : true
 >         : ^^^^
->true : true
->     : ^^^^
 
 	err: undefined
 >err : undefined

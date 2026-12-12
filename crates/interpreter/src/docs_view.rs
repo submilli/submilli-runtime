@@ -1166,7 +1166,10 @@ mod tests {
                 private_name: false,
                 abstract_member: false,
             },
-            function: crate::mangle::extend(&store_mangled, "static#current#<get>"),
+            function: crate::mangle::extend(
+                &crate::mangle::static_member(&store_mangled, "current"),
+                "<get>",
+            ),
             visibility: crate::Visibility::Public,
             doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
         });
@@ -1177,7 +1180,10 @@ mod tests {
                 private_name: false,
                 abstract_member: false,
             },
-            function: crate::mangle::extend(&store_mangled, "static#secret#<set>"),
+            function: crate::mangle::extend(
+                &crate::mangle::static_member(&store_mangled, "secret"),
+                "<set>",
+            ),
             visibility: crate::Visibility::Public,
             doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/write */"),
         });
@@ -1228,7 +1234,10 @@ mod tests {
                 private_name: false,
                 abstract_member: false,
             },
-            function: crate::mangle::extend(&store_mangled, "static#_internal#<get>"),
+            function: crate::mangle::extend(
+                &crate::mangle::static_member(&store_mangled, "_internal"),
+                "<get>",
+            ),
             visibility: crate::Visibility::Private,
             doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/internal */"),
         });
@@ -1239,7 +1248,10 @@ mod tests {
                 private_name: true,
                 abstract_member: false,
             },
-            function: crate::mangle::extend(&store_mangled, "static##brand#<get>"),
+            function: crate::mangle::extend(
+                &crate::mangle::static_member(&store_mangled, "#brand"),
+                "<get>",
+            ),
             visibility: crate::Visibility::Private,
             doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/brand */"),
         });
@@ -1290,7 +1302,10 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                 },
-                function: crate::mangle::extend(&client_mangled, "static#current#<get>"),
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&client_mangled, "current"),
+                    "<get>",
+                ),
                 visibility: crate::Visibility::Public,
                 doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
             });
@@ -1350,7 +1365,10 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                 },
-                function: crate::mangle::extend(&handle_mangled, "static#secret#<get>"),
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&handle_mangled, "secret"),
+                    "<get>",
+                ),
                 visibility: crate::Visibility::Public,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
@@ -1364,7 +1382,10 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                 },
-                function: crate::mangle::extend(&handle_mangled, "static#secretKey#<set>"),
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&handle_mangled, "secretKey"),
+                    "<set>",
+                ),
                 visibility: crate::Visibility::Public,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
@@ -1378,7 +1399,10 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                 },
-                function: crate::mangle::extend(&handle_mangled, "static#auditLog#<get>"),
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&handle_mangled, "auditLog"),
+                    "<get>",
+                ),
                 visibility: crate::Visibility::Public,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
@@ -1392,7 +1416,10 @@ mod tests {
                     private_name: true,
                     abstract_member: false,
                 },
-                function: crate::mangle::extend(&handle_mangled, "static##brand#<get>"),
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&handle_mangled, "#brand"),
+                    "<get>",
+                ),
                 visibility: crate::Visibility::Private,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
@@ -1480,7 +1507,10 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                 },
-                function: crate::mangle::extend(&base_mangled, "static#current#<get>"),
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&base_mangled, "current"),
+                    "<get>",
+                ),
                 visibility: crate::Visibility::Public,
                 doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
             });
@@ -1530,7 +1560,10 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                 },
-                function: crate::mangle::extend(&override_base_mangled, "static#target#<set>"),
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&override_base_mangled, "target"),
+                    "<set>",
+                ),
                 visibility: crate::Visibility::Public,
                 doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
             });
@@ -1547,7 +1580,10 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                 },
-                function: crate::mangle::extend(&override_sub_mangled, "static#target#<get>"),
+                function: crate::mangle::extend(
+                    &crate::mangle::static_member(&override_sub_mangled, "target"),
+                    "<get>",
+                ),
                 visibility: crate::Visibility::Public,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),

@@ -4,6 +4,8 @@ function isFoo(value: string) : value is "foo" { return null as unknown as (bool
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >value : string
 >      : ^^^^^^
+>value : any
+>      : ^^^
 >null as unknown as (boolean) : boolean
 >                             : ^^^^^^^
 >null as unknown : unknown

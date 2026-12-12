@@ -62,9 +62,9 @@ let o4: { a: boolean } | { b: string , a: boolean} = null as unknown as ({ a: bo
 >  : ^^^^^^^
 
 let o4_2 =  { ...union, a: false };
->o4_2 : { a: boolean; } | { a: boolean; b: string; }
+>o4_2 : { a: boolean; } | { b: string; a: boolean; }
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->{ ...union, a: false } : { a: boolean; } | { a: boolean; b: string; }
+>{ ...union, a: false } : { a: boolean; } | { b: string; a: boolean; }
 >                       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >union : { a: number; } | { b: string; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -99,9 +99,9 @@ let o5: { a: number } | { b: string } | { a: number, b: string } = null as unkno
 >  : ^^^^^^
 
 let o5_2 =  { ...union, ...union };
->o5_2 : { a: number; } | { b: string; a: number; } | { a: number; b: string; } | { b: string; }
+>o5_2 : { a: number; } | { a: number; b: string; } | { a: number; b: string; } | { b: string; }
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->{ ...union, ...union } : { a: number; } | { b: string; a: number; } | { a: number; b: string; } | { b: string; }
+>{ ...union, ...union } : { a: number; } | { a: number; b: string; } | { a: number; b: string; } | { b: string; }
 >                       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >union : { a: number; } | { b: string; }
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

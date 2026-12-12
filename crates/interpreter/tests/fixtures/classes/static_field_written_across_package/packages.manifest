@@ -1,0 +1,7 @@
+# A package class whose exported static method writes its static fields widens
+# those static field globals to `unknown` in `runtime_globals`. A consumer
+# reading or writing those static fields must lower `static_fields` from
+# `runtime_globals` so its Wasm global imports match the producer's exports.
+# name       dir  deps       root
+@test/lib    lib  -
+main         app  @test/lib  root

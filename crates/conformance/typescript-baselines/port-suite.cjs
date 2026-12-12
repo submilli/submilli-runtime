@@ -14,7 +14,7 @@ const path = require("path");
 const os = require("os");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
-const ts = require("typescript");
+const ts = require("./ts-api.cjs");
 const { fileNames, splitCase, duplicateModules } = require("./case-files.cjs");
 const { caseProgram, OPTION_LINE } = require("./tsc-case.cjs");
 
@@ -262,27 +262,31 @@ function isJavaScript(source) {
  * another, or two script files declare the same name. */
 function sharesGlobalScope(text) {
   // The name is only what `caseProgram` calls a single file: this case has several.
-  const { program, sourceFiles } = caseProgram("case.ts", text);
-  const checker = program.getTypeChecker();
-  const scripts = new Set(sourceFiles.filter((f) => !ts.isExternalModule(f)));
-  const declared = new Map(); // name → script file declaring it
-  for (const script of scripts) {
-    for (const name of topLevelNames(script)) {
-      if (declared.has(name) && declared.get(name) !== script) return true;
-      declared.set(name, script);
+  const { sourceFiles, checker, dispose } = caseProgram("case.ts", text);
+  try {
+    const scripts = new Set(sourceFiles.filter((f) => !ts.isExternalModule(f)));
+    const scriptPaths = new Set([...scripts].map((f) => f.path));
+    const declared = new Map(); // name → script file declaring it
+    for (const script of scripts) {
+      for (const name of topLevelNames(script)) {
+        if (declared.has(name) && declared.get(name) !== script) return true;
+        declared.set(name, script);
+      }
     }
+    return sourceFiles.some((sourceFile) => usesAnotherScript(sourceFile, scriptPaths, checker));
+  } finally {
+    dispose();
   }
-  return sourceFiles.some((sourceFile) => usesAnotherScript(sourceFile, scripts, checker));
 }
 
 /** Whether a name in `sourceFile` resolves to a declaration in another of `scripts`. */
-function usesAnotherScript(sourceFile, scripts, checker) {
+function usesAnotherScript(sourceFile, scriptPaths, checker) {
   let found = false;
   const visit = (node) => {
     if (found) return;
     if (ts.isIdentifier(node)) {
       const declarations = checker.getSymbolAtLocation(node)?.declarations ?? [];
-      found = declarations.some((d) => d.getSourceFile() !== sourceFile && scripts.has(d.getSourceFile()));
+      found = declarations.some((d) => d.path !== sourceFile.path && scriptPaths.has(d.path));
     }
     ts.forEachChild(node, visit);
   };

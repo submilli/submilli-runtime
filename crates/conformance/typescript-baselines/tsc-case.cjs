@@ -1,8 +1,9 @@
 // How `tsc` sees a ported case: the options it is checked with, how its lines are
 // counted, and the errors it gets. Shared by the baseline writer, the pruner and
 // the suite porter, so all three judge a case by the same `tsc`.
-const ts = require("typescript");
+const ts = require("./ts-api.cjs");
 const fs = require("fs");
+const path = require("path");
 const { splitCase } = require("./case-files.cjs");
 
 // A `// @name: value` compiler-option line. `option_line` in
@@ -10,29 +11,19 @@ const { splitCase } = require("./case-files.cjs");
 // back to the case by skipping the same lines.
 const OPTION_LINE = /^\s*\/\/\s*@(\w+)\s*:\s*([^\r\n]*)/;
 
-// The case options that change what `tsc` infers. Submilli is always strict, so
-// every case is checked strictly; the port rewrites any `@strict: false`.
-const BOOLEAN_OPTIONS = {
-  strict: "strict",
-  strictnullchecks: "strictNullChecks",
-  noimplicitany: "noImplicitAny",
-  exactoptionalpropertytypes: "exactOptionalPropertyTypes",
-  nouncheckedindexedaccess: "noUncheckedIndexedAccess",
-};
-
+// Fixed Submilli compiler options: strict mode at the newest ECMAScript target
+// (where `useDefineForClassFields` is true). Per-case boolean flags such as
+// `@noUncheckedIndexedAccess`, `@exactOptionalPropertyTypes`, `@noImplicitAny`,
+// and `@strict` are ignored so baselines match Submilli's fixed mode.
 function compilerOptions(file, text = fs.readFileSync(file, "utf8")) {
   const options = {
     strict: true,
-    target: ts.ScriptTarget.ES2020,
-    lib: ["lib.es2020.d.ts", "lib.dom.d.ts"],
-    module: ts.ModuleKind.ES2020,
+    target: ts.ScriptTarget.ESNext,
+    lib: ["lib.esnext.d.ts", "lib.dom.d.ts"],
+    module: ts.ModuleKind.ESNext,
     noEmit: true,
   };
   Object.assign(options, moduleOptions(text));
-  for (const [name, key] of Object.entries(BOOLEAN_OPTIONS)) {
-    const value = optionValue(text, name);
-    if (value !== undefined) options[key] = value === "true";
-  }
   return options;
 }
 
@@ -51,7 +42,7 @@ function moduleOptions(text) {
   if (!splitCase(text)) return {};
   const name = optionValue(text, "module");
   const kind = Object.entries(ts.ModuleKind).find(([key, value]) => typeof value === "number" && key.toLowerCase() === name)?.[1];
-  const module = kind ?? ts.ModuleKind.ES2020;
+  const module = kind ?? ts.ModuleKind.ESNext;
   return { module, moduleResolution: moduleResolutionFor(module) };
 }
 
@@ -69,55 +60,63 @@ function lineIndex(sourceFile, pos) {
 
 /** The program `tsc` checks the case `file` as, given its `text`, and the case's
  * source files in it: one, or one per file of a multi-file case
- * (`case-files.cjs`). */
+ * (`case-files.cjs`). Call `dispose()` when done to release the snapshot. */
 function caseProgram(file, text = fs.readFileSync(file, "utf8"), options = compilerOptions(file, text)) {
-  const files = splitCase(text) ?? [{ fileName: file, text }];
-  const program = ts.createProgram(files.map((f) => f.fileName), options, caseHost(files));
-  return { program, sourceFiles: files.map((f) => program.getSourceFile(f.fileName)) };
+  const resolved = path.resolve(file);
+  const files = splitCase(text) ?? [{ fileName: resolved, text }];
+  const api = ts.getApi();
+  const snapshot = api.createSnapshot({
+    fileSystem: ts.createFileSystemWithLib(files.map((f) => [f.fileName, f.text])),
+    createPrograms: [{ rootFiles: files.map((f) => f.fileName), compilerOptions: options }],
+  });
+  const program = snapshot.operation.createdPrograms[0];
+  const checker = program.getProject().checker;
+  const sourceFiles = files.map((f) => program.getSourceFile(f.fileName));
+  return {
+    program,
+    sourceFiles,
+    checker,
+    dispose: () => snapshot.dispose(),
+  };
 }
 
-/** A compiler host that serves `files` and the default libraries from disk. */
-function caseHost(files) {
-  const base = ts.createCompilerHost({});
-  const texts = new Map(files.map((f) => [f.fileName, f.text]));
-  return {
-    ...base,
-    getSourceFile(name, languageVersion) {
-      if (texts.has(name)) return ts.createSourceFile(name, texts.get(name), languageVersion, true);
-      return base.getSourceFile(name, languageVersion);
-    },
-    fileExists: (name) => texts.has(name) || base.fileExists(name),
-    readFile: (name) => texts.get(name) ?? base.readFile(name),
-    // Module resolution looks in a file's directory before it looks for the file.
-    directoryExists: (name) => {
-      const directory = `${name.replace(/\/+$/, "")}/`;
-      return [...texts.keys()].some((f) => f.startsWith(directory)) || base.directoryExists(name);
-    },
-    realpath: (name) => (texts.has(name) ? name : base.realpath?.(name) ?? name),
-  };
+/** `tsc`'s errors on a program's source files: where each starts, its 1-based
+ * line and column, the index of the case's file it is in, code and message. */
+function errorsOfProgram(program, sourceFiles) {
+  return sourceFiles.flatMap((sourceFile, index) =>
+    [
+      ...program.getSyntacticDiagnostics(sourceFile.fileName),
+      ...program.getSemanticDiagnostics(sourceFile.fileName),
+    ]
+      .filter((d) => d.category === ts.DiagnosticCategory.Error && d.fileName === sourceFile.fileName)
+      .map((d) => ({
+        start: d.pos,
+        line: lineIndex(sourceFile, d.pos) + 1,
+        column: d.startPosition.character + 1,
+        file: index,
+        code: d.code,
+        message: ts.flattenDiagnosticMessageText(d, " "),
+      })),
+  );
 }
 
 /** `tsc`'s errors on the case: where each starts, its 1-based line and column, the
  * index of the case's file it is in, code and message. In a multi-file case,
  * positions in any file are positions in the case. */
 function tscErrors(file) {
-  const { program, sourceFiles } = caseProgram(file);
-  return sourceFiles.flatMap((sourceFile, index) =>
-    [...program.getSyntacticDiagnostics(sourceFile), ...program.getSemanticDiagnostics(sourceFile)]
-      .filter((d) => d.category === ts.DiagnosticCategory.Error && d.file === sourceFile)
-      .map((d) => ({
-        start: d.start,
-        line: lineIndex(sourceFile, d.start) + 1,
-        column: sourceFile.getLineAndCharacterOfPosition(d.start).character + 1,
-        file: index,
-        code: d.code,
-        message: ts.flattenDiagnosticMessageText(d.messageText, " "),
-      })),
-  );
+  const { program, sourceFiles, dispose } = caseProgram(file);
+  try {
+    return errorsOfProgram(program, sourceFiles);
+  } finally {
+    dispose();
+  }
 }
 
-module.exports = { OPTION_LINE, compilerOptions, moduleOptions, caseProgram, lineIndex, tscErrors };
+module.exports = { OPTION_LINE, compilerOptions, caseProgram, errorsOfProgram, lineIndex, tscErrors };
 
 // `node tsc-case.cjs <case.ts>` prints its errors as JSON, for callers that check
 // many cases at once in child processes.
-if (require.main === module) console.log(JSON.stringify(tscErrors(process.argv[2])));
+if (require.main === module) {
+  console.log(JSON.stringify(tscErrors(process.argv[2])));
+  ts.closeApi();
+}

@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Quickstart"
   order: 2
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "d64b066f0df89114bff1140bb90f716deda5fad599760b4b2f01dffbc0a646e5"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 In this tutorial you will sign in to a hosted Submilli Agents workspace, create a Pied Piper billing-check agent with **Submilli assistant**, run an invoice calculation inside the WebAssembly sandbox, attempt an outbound HTTP call that the agent's rules block, and confirm both outcomes in the session view.

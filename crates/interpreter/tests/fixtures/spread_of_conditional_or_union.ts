@@ -35,10 +35,11 @@ function main(): void {
   assert(overwritten.m === null, "a present null is copied");
 
   // Width subtyping lets an object carry a field its static type doesn't
-  // declare, of another type. A field whose value isn't of the declared type
-  // reads as absent, rather than as a value of the wrong type.
+  // declare, of another type. Spread copies all own enumerable properties of
+  // the runtime value, matching JavaScript, rather than filtering by the
+  // static union view.
   const wide = { a: 1, b: 5 };
   const narrow: { a: number } | { a: number; b: string } = wide as { a: number } | { a: number; b: string };
   const spreadWide = { ...narrow };
-  assert((spreadWide.b ?? "absent") === "absent", "a field of another type is absent");
+  assert((spreadWide.b as unknown) === 5, "spread copies own runtime property even when its type differs from the union view");
 }

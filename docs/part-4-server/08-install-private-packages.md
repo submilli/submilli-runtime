@@ -4,11 +4,6 @@ description: "How to let a server install Packages from private GitHub repositor
 slug: server/install-private-packages
 sidebar:
   order: 8
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "701498d9c504c718dde2efb281af9dbc292b4d6439d3f5b9a88217f7a395c9fe"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A server fetches Packages from GitHub with its own token, never
@@ -20,7 +15,7 @@ can read it. On your own machine the CLI uses your token instead, as
 This guide shows you how to let a server install private Packages.
 The commands and outputs below use placeholders: replace `OWNER/REPOSITORY`
 with your private GitHub repository and `@OWNER/billing` with its Package
-name. The Package scope must match the repository owner; `<resolved-commit>`
+name. The Package scope must match the repository owner. The placeholder `<resolved-commit>`
 stands for the commit the server actually fetched.
 
 ## Create the token

@@ -4,11 +4,6 @@ description: "Install the Submilli CLI and server, and the skill for your coding
 slug: install
 sidebar:
   order: 2
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "fb7b8523f929710f5bf74cfe6a0830b5c7d2e6608769c3375a8d74d783741200"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 Use the [skill setup box above](#agent-setup) to get started with Codex or

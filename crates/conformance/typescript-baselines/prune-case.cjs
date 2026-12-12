@@ -10,7 +10,7 @@
 // Build the first with `cargo build --release -p conformance --example
 // typescript_case_errors`; it lands in target/release/examples/. The case is
 // rewritten in place, and a JSON summary printed.
-const ts = require("typescript");
+const ts = require("./ts-api.cjs");
 const fs = require("fs");
 const { spawnSync } = require("child_process");
 const { tscErrors, OPTION_LINE } = require("./tsc-case.cjs");

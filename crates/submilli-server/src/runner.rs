@@ -689,11 +689,13 @@ fn diagnostic_position(
 }
 
 fn classify_runtime_error(err: &wasmtime::Error, sources: &Sources, file: FileId) -> ExecuteError {
-    let denial = err
-        .downcast_ref::<interpreter::backtrace::ThrownError>()
-        .and_then(|thrown| thrown.denial.as_ref());
+    let thrown = err.downcast_ref::<interpreter::backtrace::ThrownError>();
+    let denial = thrown.and_then(|thrown| thrown.denial.as_ref());
+    let stack_exhausted = thrown.is_some_and(|thrown| thrown.stack_exhausted);
     let kind = if denial.is_some() {
         ErrorKind::PermissionDenied
+    } else if stack_exhausted {
+        ErrorKind::StackExhausted
     } else {
         match err.downcast_ref::<Trap>() {
             Some(Trap::Interrupt) => ErrorKind::Timeout,

@@ -91,7 +91,7 @@ with two or more such lines the same way: each file is the whole case with every
 line of the other files blanked to spaces, and lines before the first `@filename`
 belong to the first file. A position in any file is then the same position in the
 case, for `tsc` and for us. `tsc` checks the files as one program, with the case's
-`@module` (its first value, or ES2020), since some module kinds reject `export =`
+`@module` (its first value, or ESNext), since some module kinds reject `export =`
 and `import x = require()` where others take them. We check them as the modules of one
 package, the last file being its root, so each is checked whether or not another
 imports it. A package can't declare `main`, so the port appends none.
@@ -118,13 +118,16 @@ The runner typechecks each case, pairs each `tsc` entry with our expression or b
 of the same source text on the same line, and compares the two types. It then compares
 error lines: a line where `tsc` reports an error none of ours agrees with, and a line
 where we report an error `tsc` doesn't share. Ours agrees with an error `tsc` reports
-on the same line unless ours lacks support: a lexer or parser error, or one naming a
-feature we lack. Then the two reject the line for different reasons.
-`tests/support/case_errors.rs` has the lists, including errors that name a feature we
-may lack, such as `unknown type`: those agree like type errors. A type that is error
-recovery isn't compared: ours holding `<error>` on a line where we report an error,
-which is recorded already, and `tsc`'s `any` on a line where the two errors agree.
-The result is written as the case's `.divergences`.
+on the same line unless ours lacks support (a lexer/parser error or one naming a
+feature we lack, judged from the diagnostic itself), or unless ours reports
+`tsc`'s exact message. When `tsc` reports a syntax error in a case, semantic
+`tsc` errors are not expected, since a script with a syntax error produces no
+typed tree. `tests/support/case_errors.rs` has the lists, including errors that
+name a feature we may lack, such as `unknown type`: those agree like type errors.
+A type that is error recovery isn't compared: ours holding `<error>` on a line
+where we report an error, which is recorded already, or matching `tsc`'s `any`
+recovery in a program with `tsc` errors, and `tsc`'s `any` on a line where the
+two errors agree. The result is written as the case's `.divergences`.
 
 Parameter probes use the authored declaration type and the semantic type of body
 reads. Synthetic incoming-argument loads and identity copies that establish runtime
@@ -196,10 +199,13 @@ divergences it lists, through `TYPESCRIPT_PORTED_CASES=<file of case paths>`.
 
 ### How types are compared
 
-`tsc` and we print some types differently, so both sides are read into a canonical form
-before comparing:
+`tsc` and we print some types differently, so `tsc`'s `.types` text and our
+contract `Type` are both lowered into a canonical `ComparableType` and compared
+as types rather than as formatted text:
 
-- Union members and object fields are sorted.
+- Union and intersection members and object fields are sorted; object property
+  keys compare by unquoted name (`{ 0: number }` matches `{ "0": number }`),
+  and bound type parameters are alpha-renamed by position.
 - Parameter names are dropped: `tsc` prints `(value: number) => string`, we print
   `(arg0: number) => string`.
 - Tuple element labels are dropped: `tsc` prints `[x: number, y: number]`, we print
@@ -208,13 +214,13 @@ before comparing:
 - `tsc`'s `Uint8Array<ArrayBuffer>` and `Uint8Array<ArrayBufferLike>` read as
   `Uint8Array`: the argument names the buffer behind the array, which ours has no
   choice of.
-- `Record<string, V>` reads as `{ [key: string]: V }`, the index signature it is
-  defined as. Other key types are left alone.
+- `Record<string, V>` and `Record<number, V>` read as `{ [key: string]: V }`
+  and `{ [key: number]: V }`; other `Record<K, V>` read as `{ [P in K]: V }`.
 - `tsc`'s `ArrayIterator<T>` reads as our `Iterator<T>`.
-- Optional properties discard a redundant undefined union member under ordinary
-  TypeScript semantics: `a?: T | undefined` is `a?: T`. Cases declaring
-  `@exactOptionalPropertyTypes: true` retain that distinction. An undefined-only
-  optional field remains present in the type; `{ a?: undefined }` is not `{}`.
+- Optional properties discard a redundant undefined union member under Submilli's
+  fixed strict options (`exactOptionalPropertyTypes` and `noUncheckedIndexedAccess`
+  are off): `a?: T | undefined` is `a?: T`. An undefined-only optional field
+  remains present in the type; `{ a?: undefined }` is not `{}`.
 - Optional parameters discard redundant undefined union members, but remain
   distinct from required parameters whose type includes undefined.
 - Null and undefined are always distinct, including inside unions and containers.
@@ -482,8 +488,10 @@ The generic dictionary local uses `{}` instead of the usual placeholder cast,
 because casting to an erased generic parameter is unsupported. Both compilers
 retain its declared index value type `T`.
 
-Open reads are `V` in Submilli, as in TypeScript's `--strict`, so the cases that
-enable `noUncheckedIndexedAccess` diverge by design. Numeric/symbol keys, class index signatures, generic key
+Open reads are `V` in Submilli, as in TypeScript's `--strict` (baselines are
+generated with Submilli's fixed `strict: true` options at `ESNext`, ignoring
+per-case boolean flags such as `@noUncheckedIndexedAccess` and
+`@exactOptionalPropertyTypes`). Numeric/symbol keys, class index signatures, generic key
 parameters, and general mapped types remain outside these ports.
 
 The spread port records two substantive inference differences: Submilli retains

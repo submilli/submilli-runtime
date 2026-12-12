@@ -1850,7 +1850,7 @@ impl Walker<'_, '_> {
             if self.body.mangled.as_ref() == Some(mangled) {
                 self.events.push(Event::Recursion { span });
             }
-            return self.call_with(None, &args, source_name(mangled), span);
+            return self.call_with(None, &args, &source_name(mangled), span);
         }
         self.checks_met = self.checks_met.saturating_add(1);
         for arg in args.iter() {
@@ -2538,15 +2538,16 @@ impl Walker<'_, '_> {
             ValueRoot::Parameter(parameter) => self
                 .parameters
                 .get(parameter)
-                .map_or("a parameter", String::as_str),
-            ValueRoot::This => "this",
-            ValueRoot::Global(mangled) => self.package.global_shown(mangled),
-            ValueRoot::Unresolved(name) => name,
+                .map_or("a parameter", String::as_str)
+                .to_string(),
+            ValueRoot::This => "this".to_string(),
+            ValueRoot::Global(mangled) => self.package.global_shown(mangled).into_owned(),
+            ValueRoot::Unresolved(name) => name.clone(),
         };
         origin
             .steps
             .iter()
-            .fold(root.to_string(), |shown, key| key.shown_on(&shown))
+            .fold(root, |shown, key| key.shown_on(&shown))
     }
 }
 

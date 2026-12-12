@@ -52,6 +52,8 @@ function hasKind(entity: Entity, kind: Kind): entity is (A | B) {
 >       : ^^^^^^
 >kind : Kind
 >     : ^^^^
+>entity : any
+>       : ^^^
 
     return entity.kind === kind;
 >entity.kind === kind : boolean

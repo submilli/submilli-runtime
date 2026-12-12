@@ -49,9 +49,9 @@ function f(): void { }
 >  : ^
 
     let b: 0 | 1 | 8 | 9 = null as unknown as (0 | 1 | 8 | 9);
->b : 0 | 1 | 9 | 8
+>b : 0 | 1 | 8 | 9
 >  : ^^^^^^^^^^^^^
->null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 9 | 8
+>null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 8 | 9
 >                                   : ^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -67,9 +67,9 @@ function f(): void { }
 >  : ^
 
     let b: 0 | 1 | 8 | 9 = null as unknown as (0 | 1 | 8 | 9);
->b : 0 | 1 | 9 | 8
+>b : 0 | 1 | 8 | 9
 >  : ^^^^^^^^^^^^^
->null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 9 | 8
+>null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 8 | 9
 >                                   : ^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -122,9 +122,9 @@ function f(): void { }
 >  : ^
 
     let b: 0 | 1 | 8 | 9 = null as unknown as (0 | 1 | 8 | 9);
->b : 0 | 1 | 9 | 8
+>b : 0 | 1 | 8 | 9
 >  : ^^^^^^^^^^^^^
->null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 9 | 8
+>null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 8 | 9
 >                                   : ^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -140,9 +140,9 @@ function f(): void { }
 >  : ^
 
     let b: 0 | 1 | 8 | 9 = null as unknown as (0 | 1 | 8 | 9);
->b : 0 | 1 | 9 | 8
+>b : 0 | 1 | 8 | 9
 >  : ^^^^^^^^^^^^^
->null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 9 | 8
+>null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 8 | 9
 >                                   : ^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -195,9 +195,9 @@ function f(): void { }
 >  : ^
 
     let b: 0 | 1 | 8 | 9 = null as unknown as (0 | 1 | 8 | 9);
->b : 0 | 1 | 9 | 8
+>b : 0 | 1 | 8 | 9
 >  : ^^^^^^^^^^^^^
->null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 9 | 8
+>null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 8 | 9
 >                                   : ^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -213,9 +213,9 @@ function f(): void { }
 >  : ^
 
     let b: 0 | 1 | 8 | 9 = null as unknown as (0 | 1 | 8 | 9);
->b : 0 | 1 | 9 | 8
+>b : 0 | 1 | 8 | 9
 >  : ^^^^^^^^^^^^^
->null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 9 | 8
+>null as unknown as (0 | 1 | 8 | 9) : 0 | 1 | 8 | 9
 >                                   : ^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^

@@ -5,11 +5,6 @@ slug: tutorials/connect-deepagents
 docType: how-to
 sidebar:
   order: 4
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "3dc9c0498837b0ff38aa44cea710435ae968524be3b57faf69988c3a5ed97144"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 ## Use your coding agent

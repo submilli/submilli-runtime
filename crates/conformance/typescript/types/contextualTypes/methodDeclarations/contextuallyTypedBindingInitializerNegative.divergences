@@ -17,5 +17,5 @@ line 23: [101, 1234]
   ours: [string, number]
 
 line 28: prop
-  tsc:  "foo" | "bar"
+  tsc:  "bar" | "foo"
   ours: "bar" | "baz" | "foo"

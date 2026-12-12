@@ -768,14 +768,12 @@ fn emit_path(
                 emitter.instruction(Instruction::LocalGet(*index));
                 emitter.instruction(Instruction::F64ConvertI32U);
                 emitter.instruction(Instruction::F64Const(10.0_f64.into()));
-                let number_to_string =
-                    ctx.symbols
-                        .prelude_func_idx("Number#toString")
-                        .ok_or_else(|| {
-                            super::internal_failure(
-                                "Number#toString is not imported from the prelude",
-                            )
-                        })?;
+                let number_to_string = ctx
+                    .symbols
+                    .prelude_member_idx("Number", "toString")
+                    .ok_or_else(|| {
+                        super::internal_failure("Number#toString is not imported from the prelude")
+                    })?;
                 emitter.instruction(Instruction::Call(number_to_string));
                 concat(emitter, ctx);
                 super::cast_check::emit_inline_string(emitter, ctx, "]");
@@ -812,7 +810,7 @@ fn emit_record_key(
         .ok_or_else(|| super::internal_failure("intrinsic types are not declared"))?
         .raw_array;
     let quoted_keys = symbols
-        .prelude_func_idx("ObjectConstructor##quotedRecordKeys")
+        .prelude_member_idx("ObjectConstructor", "#quotedRecordKeys")
         .ok_or_else(|| super::internal_failure("the record keys helper is not imported"))?;
     emitter.instruction(Instruction::LocalGet(keys.cache));
     emitter.instruction(Instruction::RefIsNull);

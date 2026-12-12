@@ -88,9 +88,11 @@ pub(super) fn class_value(
         return Ok(global.get(&mut *caller));
     }
     crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::SCAN, units.len() as u64)?;
-    let local = class
-        .rsplit_once('#')
-        .map_or(class.as_str(), |(_, local)| local);
+    let local = crate::mangle::unescape_segment(
+        class
+            .rsplit_once('#')
+            .map_or(class.as_str(), |(_, local)| local),
+    );
     let text = format!("function {local}() {{ [native code] }}");
     let message = format!("Class constructor {local} cannot be invoked without 'new'");
     let intr = intrinsic_types(&mut *caller)?;

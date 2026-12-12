@@ -4,11 +4,6 @@ description: "The language of a permission rule's filter: comparisons, operators
 slug: reference/filter-language
 sidebar:
   order: 2
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "b48aa29693521bbf1662f69e7466d6c0966a5ec6d3021e6fa148f56702a6fb4a"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 This page describes the language of the `filter` in a permission rule.

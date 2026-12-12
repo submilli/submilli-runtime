@@ -123,10 +123,6 @@ fn call_value() -> Param {
     )
 }
 
-fn constant_key(name: &str) -> MangledName {
-    crate::mangle::prelude(&format!("NumberConstructor#{name}"))
-}
-
 /// The mangled name of a `globalThis` symbol (`isNaN`, `NaN`, …).
 fn global_key(name: &str) -> MangledName {
     crate::mangle::prelude(name)
@@ -354,7 +350,7 @@ pub fn declare(defs: &mut PackageDeclaration) {
     // prelude-host (see `install_constants`) rather than the prelude. Covers both
     // the `NumberConstructor#` statics and the bare `globalThis` `NaN`/`Infinity`.
     for (name, _) in NUMBER_CONSTANTS {
-        declare_const(defs, name, constant_key(name));
+        declare_const(defs, name, ctor_key(name));
     }
     for (name, _) in GLOBAL_CONSTANTS {
         declare_const(defs, name, global_key(name));
@@ -386,7 +382,7 @@ pub(crate) fn install_constants(
     linker: &mut Linker<StoreData>,
     store: &mut Store<StoreData>,
 ) -> wasmtime::Result<()> {
-    let statics = NUMBER_CONSTANTS.iter().map(|&(n, v)| (constant_key(n), v));
+    let statics = NUMBER_CONSTANTS.iter().map(|&(n, v)| (ctor_key(n), v));
     let globals = GLOBAL_CONSTANTS.iter().map(|&(n, v)| (global_key(n), v));
     for (mangled, value) in statics.chain(globals) {
         // Mutable to match the `mutable: true` global import codegen emits for a

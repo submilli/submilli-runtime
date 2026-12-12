@@ -44,9 +44,9 @@ let indexed3: { [n: string]: number } = null as unknown as ({ [n: string]: numbe
 >  : ^^^^^^
 
 let i = { ...indexed1, b: 11 };
->i : { b: number; a: number; }
+>i : { a: number; b: number; }
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^
->{ ...indexed1, b: 11 } : { b: number; a: number; }
+>{ ...indexed1, b: 11 } : { a: number; b: number; }
 >                       : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >indexed1 : { [n: string]: number; a: number; }
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -58,9 +58,9 @@ let i = { ...indexed1, b: 11 };
 // only indexed has indexer, so i[101]: any
 /*pruned*/
 let ii = { ...indexed1, ...indexed2 };
->ii : { [x: string]: number | boolean; c: boolean; a: number; }
+>ii : { [x: string]: number | boolean; a: number; c: boolean; }
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->{ ...indexed1, ...indexed2 } : { [x: string]: number | boolean; c: boolean; a: number; }
+>{ ...indexed1, ...indexed2 } : { [x: string]: number | boolean; a: number; c: boolean; }
 >                             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >indexed1 : { [n: string]: number; a: number; }
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

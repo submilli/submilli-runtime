@@ -4,11 +4,6 @@ description: "How to export a function a Blueprint can allow, filter, or deny: d
 slug: packages/export-a-function
 sidebar:
   order: 2
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "5bf5c420240584b349e5d4e841fb2910056cf96b6e844cc4185cafff55aa4502"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 The agent's program is going to call a function of yours, and the program

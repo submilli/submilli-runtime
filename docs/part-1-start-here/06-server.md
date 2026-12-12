@@ -4,11 +4,6 @@ description: "What submilli-server is and why it is built the way it is: an isol
 slug: server
 sidebar:
   order: 6
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "f653790fb5fa1bb9fff9135d9d89b2b09a633b647fbd1902d9d748171cda9e97"
-  confirmedAt: "2026-10-06T09:57:24.184Z"
 ---
 
 `submilli-server` is the process that runs the agent's programs. It is one

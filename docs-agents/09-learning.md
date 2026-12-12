@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "How agents learn"
   order: 9
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "540b19a82b420cf87215ef76fa18be58abe9650d3fd1b71ff0fbd62939942a87"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 Most production agents start each task from scratch. Even when a morning billing check for Pied Piper follows the same five API calls day after day, a typical agent pays a model to plan the steps, inspect tool schemas, and decide each call again. Paths drift between runs, and bills scale with token volume.

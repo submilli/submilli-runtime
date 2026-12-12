@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Workspace MCP"
   order: 3
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "615247267932a12d10130fce33011308e970ece4a31d4d000cc83e3543971785"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 Connect Codex, Claude Code, or Cursor to your Submilli Agents workspace when you want to inspect resource schemas, dry-run and apply YAML, review learner Proposals, run `useChat` test sessions, start API triggers, or read transcripts from your editor or terminal.

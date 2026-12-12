@@ -4,11 +4,6 @@ description: "Why a program an agent writes needs rules about what it may do, an
 slug: why
 sidebar:
   order: 1
-authorship:
-  label: "human-written"
-  confirmed: true
-  contentHash: "52623be12c29bf6d1ae4316e41d53b36c04e71e07a57909544990213693a6093"
-  confirmedAt: "2026-10-05T20:18:00.685778+00:00"
 ---
 
 Agents use tools to perform tasks. Most of them call one tool at a time, wait for the service to respond, process its response using inference tokens, and make the decision on next steps. This typically means slow (model turns, waiting for tool call completion), expensive (context bloat, inference) and potentially brittle - inference is not meant for highly deterministic tasks (like mathematical functions).

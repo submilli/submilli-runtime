@@ -1,4 +1,4 @@
-import { get, post, put, patch, delete, Response } from "submilli:http";
+import { get, post, put, patch, delete as del, Response } from "submilli:http";
 import { encodeComponent, encodeQuery } from "submilli:url";
 import secrets from "submilli:secrets";
 import { check } from "submilli:security";
@@ -2726,7 +2726,7 @@ function githubPatchRaw(path: string, body: string | {}): Response {
 }
 
 function githubDelete(path: string): Response {
-    return requireOk(delete(GITHUB_API + path.slice(1), authHeaders()));
+    return requireOk(del(GITHUB_API + path.slice(1), authHeaders()));
 }
 
 function authHeaders(accept: string = "application/vnd.github+json"): Map<string, string> {

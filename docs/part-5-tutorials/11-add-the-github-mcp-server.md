@@ -4,11 +4,6 @@ description: "Give an agent GitHub through GitHub's hosted MCP server: declare i
 slug: tutorials/add-the-github-mcp-server
 sidebar:
   order: 11
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "6ef64400e75539e1d36f23551d2a3220d2bc676cba65bd20f1b13d1e3f21ddcb"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 The curated `@submilli/github` Package covers what most agents need from

@@ -35,11 +35,11 @@ fn seed_dependencies(dependencies: &[&crate::PackageDeclaration], flow: &mut Flo
         }
         for (name, signature) in &dependency.runtime_functions {
             if signature.ret == Type::Unknown {
-                let name = name.as_str().rsplit('#').next().unwrap_or_default();
+                let name = crate::mangle::last_segment(name);
                 if let Some(field) = name.strip_prefix("get ") {
                     flow.widened.insert(Place::Field(field.to_owned()));
                 } else {
-                    flow.widened.insert(Place::Method(name.to_owned()));
+                    flow.widened.insert(Place::Method(name.into_owned()));
                 }
             }
         }
@@ -108,6 +108,12 @@ fn connect_classes(
     ast: &TypedAst,
     flow: &mut Flow,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    for item in crate::codegen::local_inherited_mutable_statics(ast) {
+        flow.edge(
+            Place::Global(item.parent_global),
+            Place::Global(item.sub_global),
+        );
+    }
     for declaration in &ast.types {
         let crate::TypedTypeDecl::Class(class) = declaration else {
             continue;
@@ -203,7 +209,15 @@ fn connect_statements(
                 }
             }
             TypedStmtKind::AssignGlobal { mangled, value, .. } => {
-                flow.value(*value, Place::Global(mangled.clone()));
+                // Only widen globals defined by this module; imported globals
+                // keep the physical Wasm type exported by their producer.
+                if ast
+                    .globals
+                    .iter()
+                    .any(|global| &global.mangled_name == mangled)
+                {
+                    flow.value(*value, Place::Global(mangled.clone()));
+                }
             }
             TypedStmtKind::AssignIndex { value, .. } => flow.value(*value, Place::Element),
             TypedStmtKind::AssignField { name, value, .. }
@@ -570,7 +584,13 @@ fn connect_expression(
                 mangled, target_ty, ..
             } => {
                 flow.edge(Place::Global(mangled.clone()), target.clone());
-                flow.value(id, Place::Global(mangled.clone()));
+                if ast
+                    .globals
+                    .iter()
+                    .any(|global| &global.mangled_name == mangled)
+                {
+                    flow.value(id, Place::Global(mangled.clone()));
+                }
                 if target_ty != &ast.try_expr(id).map_err(crate::codegen::arena_failure)?.ty {
                     flow.widened.insert(target);
                 }

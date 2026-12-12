@@ -5,11 +5,6 @@ slug: tutorials/connect-mastra
 docType: how-to
 sidebar:
   order: 3
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "b6ea199a117aeaaeef1de5706868fb3677219b8196aef4215e0cbf9edeb7e621"
-  confirmedAt: "2026-10-20T09:28:54Z"
 ---
 
 ## Use your coding agent

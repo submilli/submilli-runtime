@@ -63,9 +63,9 @@ let f = [[], [1]]; // number[][]
 >  : ^
 
 let g = [[1], ['']]; // {}[]
->g : (number[] | string[])[]
+>g : (string[] | number[])[]
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
->[[1], ['']] : (number[] | string[])[]
+>[[1], ['']] : (string[] | number[])[]
 >            : ^^^^^^^^^^^^^^^^^^^^^^^
 >[1] : number[]
 >    : ^^^^^^^^
@@ -78,7 +78,7 @@ let g = [[1], ['']]; // {}[]
 
 
 let h = [{ foo: 1, bar: '' }, { foo: 2 }]; // {foo: number}[]
->h : ({ foo: number; bar: string; } | { foo: number; bar?: undefined; })[]
+>h : ({ foo: number; bar: string; } | { bar?: undefined; foo: number; })[]
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >[{ foo: 1, bar: '' }, { foo: 2 }] : ({ foo: number; bar: string; } | { foo: number; })[]
 >                                  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -100,7 +100,7 @@ let h = [{ foo: 1, bar: '' }, { foo: 2 }]; // {foo: number}[]
 >  : ^
 
 let i = [{ foo: 1, bar: '' }, { foo: '' }]; // {}[]
->i : ({ foo: number; bar: string; } | { foo: string; bar?: undefined; })[]
+>i : ({ foo: number; bar: string; } | { bar?: undefined; foo: string; })[]
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >[{ foo: 1, bar: '' }, { foo: '' }] : ({ foo: number; bar: string; } | { foo: string; })[]
 >                                   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

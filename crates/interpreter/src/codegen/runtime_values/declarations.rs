@@ -27,7 +27,7 @@ pub(crate) fn signatures(ast: &TypedAst) -> BTreeMap<MangledName, RuntimeFunctio
         };
         for method in &class.methods {
             signatures.insert(
-                crate::mangle::extend(&class.mangled_name, &method.name.name),
+                crate::codegen::classes::method_export_name(&class.mangled_name, &method.name.name),
                 RuntimeFunction {
                     params: method.params.iter().map(|param| param.ty.clone()).collect(),
                     ret: method.return_type.clone(),
@@ -87,6 +87,14 @@ pub(crate) fn global_types(ast: &TypedAst) -> BTreeMap<MangledName, Type> {
         .iter()
         .map(|global| (global.mangled_name.clone(), global.ty.clone()))
         .collect();
+    for item in crate::codegen::local_inherited_mutable_statics(ast) {
+        if item.public {
+            globals.insert(
+                crate::codegen::inherited_static_own_flag(&item.sub_global),
+                Type::Boolean,
+            );
+        }
+    }
     for export in &ast.exports {
         if let Some(ty) = globals.get(&export.target).cloned() {
             globals.insert(export.public_name.clone(), ty);
@@ -110,6 +118,7 @@ pub(crate) fn lower_declaration(
             constructor,
             accessors,
             statics,
+            static_fields,
             static_accessors,
             ..
         } = &mut symbol.kind
@@ -117,9 +126,13 @@ pub(crate) fn lower_declaration(
             continue;
         };
         for (name, method) in methods {
-            if let Some(signature) = source
-                .runtime_functions
-                .get(&crate::mangle::extend(&symbol.mangled_name, name))
+            if let Some(signature) =
+                source
+                    .runtime_functions
+                    .get(&crate::codegen::classes::method_export_name(
+                        &symbol.mangled_name,
+                        name,
+                    ))
             {
                 set_params(&mut method.params, &signature.params)?;
                 method.ret = signature.ret.clone();
@@ -132,6 +145,14 @@ pub(crate) fn lower_declaration(
             {
                 set_params(&mut method.params, &signature.params)?;
                 method.ret = signature.ret.clone();
+            }
+        }
+        for (name, field) in static_fields {
+            if let Some(runtime) = source
+                .runtime_globals
+                .get(&crate::mangle::static_member(&symbol.mangled_name, name))
+            {
+                field.ty = runtime.clone();
             }
         }
         if let Some(signature) = source

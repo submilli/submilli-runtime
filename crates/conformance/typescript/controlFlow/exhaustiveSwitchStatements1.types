@@ -482,11 +482,11 @@ function withDefault(s1: Shape2, s2: Shape2): string {
 >   : ^^^^^^
 
     switch (s1.kind) {
->s1.kind : "square" | "circle"
+>s1.kind : "circle" | "square"
 >        : ^^^^^^^^^^^^^^^^^^^
 >s1 : Shape2
 >   : ^^^^^^
->kind : "square" | "circle"
+>kind : "circle" | "square"
 >     : ^^^^^^^^^^^^^^^^^^^
 
         case "square":
@@ -502,11 +502,11 @@ function withDefault(s1: Shape2, s2: Shape2): string {
 >         : ^^^^^^^^
 
             switch (s2.kind) {
->s2.kind : "square" | "circle"
+>s2.kind : "circle" | "square"
 >        : ^^^^^^^^^^^^^^^^^^^
 >s2 : Shape2
 >   : ^^^^^^
->kind : "square" | "circle"
+>kind : "circle" | "square"
 >     : ^^^^^^^^^^^^^^^^^^^
 
                 case "square":
@@ -543,11 +543,11 @@ function withoutDefault(s1: Shape2, s2: Shape2): string {
 >   : ^^^^^^
 
     switch (s1.kind) {
->s1.kind : "square" | "circle"
+>s1.kind : "circle" | "square"
 >        : ^^^^^^^^^^^^^^^^^^^
 >s1 : Shape2
 >   : ^^^^^^
->kind : "square" | "circle"
+>kind : "circle" | "square"
 >     : ^^^^^^^^^^^^^^^^^^^
 
         case "square":
@@ -563,11 +563,11 @@ function withoutDefault(s1: Shape2, s2: Shape2): string {
 >         : ^^^^^^^^
 
             switch (s2.kind) {
->s2.kind : "square" | "circle"
+>s2.kind : "circle" | "square"
 >        : ^^^^^^^^^^^^^^^^^^^
 >s2 : Shape2
 >   : ^^^^^^
->kind : "square" | "circle"
+>kind : "circle" | "square"
 >     : ^^^^^^^^^^^^^^^^^^^
 
                 case "square":

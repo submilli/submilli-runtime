@@ -11,7 +11,7 @@ let stringOrNumber: string | number = null as unknown as (string | number);
 if (typeof stringOrNumber === "number") {
 >typeof stringOrNumber === "number" : boolean
 >                                   : ^^^^^^^
->typeof stringOrNumber : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof stringOrNumber : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >                      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >stringOrNumber : string | number
 >               : ^^^^^^^^^^^^^^^
@@ -21,7 +21,7 @@ if (typeof stringOrNumber === "number") {
     if (typeof stringOrNumber !== "number") {
 >typeof stringOrNumber !== "number" : boolean
 >                                   : ^^^^^^^
->typeof stringOrNumber : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof stringOrNumber : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >                      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >stringOrNumber : number
 >               : ^^^^^^
@@ -40,7 +40,7 @@ if (typeof stringOrNumber === "number" && typeof stringOrNumber !== "number") {
 >                                                                         : ^^^^^^^
 >typeof stringOrNumber === "number" : boolean
 >                                   : ^^^^^^^
->typeof stringOrNumber : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof stringOrNumber : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >                      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >stringOrNumber : string | number
 >               : ^^^^^^^^^^^^^^^
@@ -48,7 +48,7 @@ if (typeof stringOrNumber === "number" && typeof stringOrNumber !== "number") {
 >         : ^^^^^^^^
 >typeof stringOrNumber !== "number" : boolean
 >                                   : ^^^^^^^
->typeof stringOrNumber : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof stringOrNumber : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >                      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >stringOrNumber : number
 >               : ^^^^^^

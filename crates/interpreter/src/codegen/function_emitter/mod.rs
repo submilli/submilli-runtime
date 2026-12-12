@@ -822,6 +822,15 @@ impl<'a> FunctionEmitter<'a> {
         self.ctx.check_failure()?;
         self.validate_state()?;
         let mut func = Function::new(self.locals.iter().copied());
+        let max_operands =
+            super::stack_guard::estimate_max_operands(&self.instructions, self.ctx.arities);
+        let guard = super::stack_guard::FrameGuard::emit_if_guarded(
+            &mut func,
+            self.ctx.symbols,
+            self.parameter_types.len(),
+            self.locals.len(),
+            max_operands,
+        );
         let mut byte_offsets: Vec<(u64, Span)> = Vec::with_capacity(self.source_mappings.len());
         let mut next_mapping = 0usize;
         let mut body_limit_instruction = None;
@@ -833,6 +842,11 @@ impl<'a> FunctionEmitter<'a> {
                 let offset = func.byte_len() as u64;
                 byte_offsets.push((offset, self.source_mappings[next_mapping].1));
                 next_mapping += 1;
+            }
+            if matches!(inst, Instruction::Return)
+                && let Some(guard) = guard
+            {
+                guard.emit_epilogue(&mut func);
             }
             func.instruction(inst);
             // The closing `end` is one byte.
@@ -847,6 +861,9 @@ impl<'a> FunctionEmitter<'a> {
         while next_mapping < self.source_mappings.len() {
             byte_offsets.push((end_offset, self.source_mappings[next_mapping].1));
             next_mapping += 1;
+        }
+        if let Some(guard) = guard {
+            guard.emit_epilogue(&mut func);
         }
         func.instruction(&Instruction::End);
         self.ctx.check_finished_function(super::FinishedFunction {
@@ -1448,6 +1465,7 @@ mod tests {
             validator_bodies: &f.validator_bodies,
             type_info: &f.type_info,
             package_string_global_idx: None,
+            arities: None,
             failure: std::cell::Cell::new(None),
             validator_steps_left: std::cell::Cell::new(
                 crate::compiler_limits::MAX_INLINE_VALIDATOR_STEPS,

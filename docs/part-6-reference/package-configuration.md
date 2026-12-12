@@ -4,11 +4,6 @@ description: "The src/config.ts build configuration contract, accepted declarati
 slug: reference/package-configuration
 sidebar:
   order: 11.5
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "afa4039139e284e69f66bcdcab51bed79c9ecc8a592f7ccc9af1efc1a7b76427"
-  confirmedAt: "2026-10-17T11:43:08.504042+00:00"
 ---
 
 ## File and imports

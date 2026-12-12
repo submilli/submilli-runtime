@@ -2684,7 +2684,7 @@ fn deep_reentry_under_a_raised_stack_ends_the_run_cleanly() {
 
     assert_eq!(out.status.code(), Some(1), "stderr: {}", stderr(&out));
     assert!(
-        stderr(&out).contains("call stack exhausted"),
+        stderr(&out).contains("Maximum call stack size exceeded"),
         "stderr: {}",
         stderr(&out)
     );

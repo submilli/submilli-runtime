@@ -333,14 +333,10 @@ pub fn emit_coerce_to_wasm_slot_with_rest(
     Ok(())
 }
 
-/// The type a value kept as a bare alias reference stands for where an operator
-/// or a member call reads it: the alias body, through aliases of aliases, when
-/// that is a primitive or an array. A declaration may type a value by a
-/// reference to one of its aliases (`Type::AliasRef`, no inline body), which
-/// lowers to the reference's `(ref null $Object)` slot, while the primitive or
-/// array it names has a representation of its own. `None` for any other type,
-/// and for a body codegen has no declaration of.
-pub fn alias_reference_body(
+/// Expand a bare [`Type::AliasRef`] through aliases of aliases to its declared
+/// body. Returns `None` for any non-`AliasRef` type, a cycle, or an alias with
+/// no declaration recorded in codegen.
+pub fn expand_alias_ref(
     ctx: &CodegenCtx<'_>,
     ty: &Type,
 ) -> Result<Option<Type>, crate::compiler_error::CompilerFailure> {
@@ -362,6 +358,24 @@ pub fn alias_reference_body(
         }
         body = expanded;
     }
+    Ok(Some(body))
+}
+
+/// The type a value kept as a bare alias reference stands for where an operator
+/// or a member call reads it: the alias body, through aliases of aliases, when
+/// that is a primitive, `Uint8Array`, array, or tuple. A declaration may type a
+/// value by a reference to one of its aliases (`Type::AliasRef`, no inline
+/// body), which lowers to the reference's `(ref null $Object)` slot, while the
+/// primitive, `Uint8Array`, array, or tuple it names has a representation of
+/// its own. `None` for any other type, and for a body codegen has no
+/// declaration of.
+pub fn alias_reference_body(
+    ctx: &CodegenCtx<'_>,
+    ty: &Type,
+) -> Result<Option<Type>, crate::compiler_error::CompilerFailure> {
+    let Some(body) = expand_alias_ref(ctx, ty)? else {
+        return Ok(None);
+    };
     let has_own_representation = matches!(
         body.primitive_behavior(),
         Type::Number
@@ -370,7 +384,9 @@ pub fn alias_reference_body(
             | Type::StringLiteral(_)
             | Type::Boolean
             | Type::BigInt
+            | Type::Uint8Array
             | Type::Array(_)
+            | Type::Tuple(_)
     );
     Ok(has_own_representation.then_some(body))
 }

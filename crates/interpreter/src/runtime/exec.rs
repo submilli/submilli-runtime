@@ -23,7 +23,7 @@ pub async fn instantiate_program_async(
     store: &mut Store<StoreData>,
     module: &Module,
 ) -> wasmtime::Result<Instance> {
-    let outcome = linker.instantiate_async(&mut *store, module).await;
+    let outcome = super::stack::instantiate_top_level_async(linker, &mut *store, module).await;
     outcome.map_err(|err| uncaught_error(store, err))
 }
 
@@ -44,14 +44,14 @@ pub async fn dispatch_main_async(
     // a null reference in this private ABI. Language null encodes as "null".
     if let Some(to_output) = instance.get_func(&mut *store, "__main_output") {
         let mut out = [Val::null_any_ref()];
-        let r = to_output.call_async(&mut *store, &[], &mut out).await;
+        let r = super::stack::call_top_level_async(&mut *store, to_output, &[], &mut out).await;
         r.map_err(|err| uncaught_error(store, err))?;
         if matches!(super::host::abi_arg(&out, 0)?, Val::AnyRef(None)) {
             return Ok(None);
         }
         Ok(Some(read_output_string(&mut *store, &out, "main")?))
     } else {
-        let r = main.call_async(&mut *store, &[], &mut []).await;
+        let r = super::stack::call_top_level_async(&mut *store, main, &[], &mut []).await;
         r.map_err(|err| uncaught_error(store, err))?;
         Ok(None)
     }
@@ -79,6 +79,7 @@ pub(crate) fn uncaught_error(
         return err;
     };
     let denial = thrown_denial(store, exn);
+    let stack_exhausted = thrown_stack_overflow(store, exn);
     // An already-thrown error may follow a completed effect. Diagnostic
     // decoding must preserve its message even after settlement takes fuel to zero.
     let text = super::fuel::settle_result(store, |store| Ok(read_thrown_error_text(store, exn)))
@@ -95,6 +96,7 @@ pub(crate) fn uncaught_error(
         message: text,
         backtrace,
         denial,
+        stack_exhausted,
     })
 }
 
@@ -104,6 +106,14 @@ fn thrown_denial(store: &mut Store<StoreData>, exn: Rooted<ExnRef>) -> Option<su
         return None;
     };
     super::host::with_thrown_denials(store, |table, store| table.find(store, &thrown))
+}
+
+/// Whether `exn` carries a `RangeError` the runtime itself threw for call-stack exhaustion.
+fn thrown_stack_overflow(store: &mut Store<StoreData>, exn: Rooted<ExnRef>) -> bool {
+    let Ok(Val::AnyRef(Some(thrown))) = exn.field(&mut *store, 0) else {
+        return false;
+    };
+    super::host::with_thrown_stack_overflows(store, |table, store| table.contains(store, &thrown))
 }
 
 /// Reads `"name: message"` from a thrown exception's `$Error` payload, plus a

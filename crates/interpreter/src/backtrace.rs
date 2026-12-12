@@ -27,6 +27,9 @@ pub struct ThrownError {
     /// Set when the escaped error is a denial the runtime itself threw, as
     /// opposed to a `PermissionDeniedError` the program constructed.
     pub denial: Option<crate::runtime::host::Denial>,
+    /// True when the escaped error is a `RangeError` the runtime itself threw
+    /// for call-stack exhaustion, as opposed to a program-constructed `RangeError`.
+    pub stack_exhausted: bool,
 }
 
 impl std::fmt::Display for ThrownError {

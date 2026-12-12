@@ -4,11 +4,6 @@ description: "Every top-level key and field of a Blueprint file: types, defaults
 slug: reference/blueprint-file
 sidebar:
   order: 1
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "01438ddeafd167a8b93955dff756c596209676b59306e0855b0589a30e10a0f3"
-  confirmedAt: "2026-10-05T17:36:35.000Z"
 ---
 
 A Blueprint file is one YAML document. This page describes each of its

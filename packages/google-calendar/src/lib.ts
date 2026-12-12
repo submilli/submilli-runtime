@@ -1,4 +1,4 @@
-import { get, post, patch, delete, Response } from "submilli:http";
+import { get, post, patch, delete as del, Response } from "submilli:http";
 import { encodeComponent, encodeQuery } from "submilli:url";
 import secrets from "submilli:secrets";
 import { check } from "submilli:security";
@@ -718,7 +718,7 @@ export function deleteEvent(eventId: string, options: EventDeleteOptions = {}): 
     const query = new Map<string, string>();
     query.set("sendUpdates", sendUpdates);
     const path = "/calendars/" + encodeComponent(calendarId) + "/events/" + encodeComponent(eventId);
-    const response = delete(API + calendarPath(path, query), authHeaders());
+    const response = del(API + calendarPath(path, query), authHeaders());
     if (response.status !== 404) requireOk(response);
 }
 

@@ -54,14 +54,10 @@ type D = { done: true, value: 1 } | { done: false, value: 2 };
 >  : ^
 >done : true
 >     : ^^^^
->true : true
->     : ^^^^
 >value : 1
 >      : ^
 >done : false
 >     : ^^^^^
->false : false
->      : ^^^^^
 >value : 2
 >      : ^
 

@@ -1530,10 +1530,29 @@ pub(super) fn read_duration_like(
     }
 
     let mut fields = [0; 10];
-    for (index, name) in DURATION_FIELD_NAMES.iter().enumerate() {
-        fields[index] = object_duration_field(caller, val, name, index, label)?.unwrap_or(0);
-    }
+    apply_duration_field_bag(caller, val, &mut fields, label)?;
     super::duration::from_fields(fields, label).map_err(crate::runtime::host::range_error)
+}
+
+pub(super) fn apply_duration_field_bag(
+    caller: &mut Caller<'_, StoreData>,
+    val: &Val,
+    fields: &mut [i64; 10],
+    label: &str,
+) -> wasmtime::Result<()> {
+    let mut any_present = false;
+    for (index, name) in DURATION_FIELD_NAMES.iter().enumerate() {
+        if let Some(value) = object_duration_field(caller, val, name, index, label)? {
+            fields[index] = value;
+            any_present = true;
+        }
+    }
+    if !any_present {
+        return Err(crate::runtime::host::type_error(format!(
+            "Temporal.{label}: duration field bag must specify at least one duration field (years, months, weeks, days, hours, minutes, seconds, milliseconds, microseconds, or nanoseconds)"
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn duration_field_from_val(
@@ -1637,7 +1656,7 @@ pub(super) fn object_i64_field(
     Ok(Some(f as i64))
 }
 
-pub(super) fn object_duration_field(
+fn object_duration_field(
     caller: &mut Caller<'_, StoreData>,
     obj: &Val,
     name: &str,

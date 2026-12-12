@@ -257,19 +257,27 @@ impl CodegenAnalysis {
             analysis.note_narrowing_test(test)?;
         }
         analysis.note_dependency_narrowing_checks(dependencies)?;
+        for item in super::local_inherited_mutable_statics(ta) {
+            analysis
+                .dependency_usage
+                .note_inherited_static_link(item.sub_global, item.parent_global);
+        }
 
         // Imported class members can add closure adapters after dependency
         // selection, even when the source mentions no function-valued types.
         for name in [
             "__value_defaults_fit",
             "__value_invoke_defaults",
-            "Number#toString",
             "string_concat",
         ] {
             analysis
                 .dependency_usage
                 .note_value(crate::mangle::prelude(name));
         }
+        analysis.dependency_usage.note_member(crate::mangle::extend(
+            &crate::mangle::prelude("Number"),
+            "toString",
+        ));
 
         Ok(analysis)
     }
@@ -332,11 +340,7 @@ impl CodegenAnalysis {
             if !visited.insert(parent) {
                 continue;
             }
-            let Some(symbol) = dependencies
-                .iter()
-                .flat_map(|package| package.runtime_types.values().chain(package.types.values()))
-                .find(|symbol| &symbol.mangled_name == parent)
-            else {
+            let Some(symbol) = super::find_dependency_type_symbol(dependencies, parent) else {
                 continue;
             };
             let crate::TypeKind::Class {
@@ -422,8 +426,18 @@ impl CodegenAnalysis {
                 self.visit_type(&shape)?;
                 self.note_shape_member_names(&shape);
                 for carrier in &test.non_shape_carriers {
-                    if let crate::InterfaceCarrier::Function(ty) = carrier {
-                        self.visit_type(ty)?;
+                    match carrier {
+                        crate::InterfaceCarrier::Function(ty) => {
+                            self.visit_type(ty)?;
+                        }
+                        // Match-array carrier validation checks the match's own
+                        // `groups` record via `emit_index_conformance`, even when
+                        // the target interface declares no index signature.
+                        crate::InterfaceCarrier::RegExpMatch
+                        | crate::InterfaceCarrier::RegExpMatchArray => {
+                            self.note_record_helpers();
+                        }
+                        _ => {}
                     }
                 }
                 // The test walks a value's class chain to the `Map` and `Set`
@@ -442,7 +456,7 @@ impl CodegenAnalysis {
                     .iter()
                     .filter_map(cast_check::carrier_class)
                 {
-                    self.visit_type(&Type::prelude_class(class, Vec::new()))?;
+                    self.visit_type(&class.class_ref())?;
                 }
             }
             crate::FieldNarrowingTest::NonNull
@@ -1403,7 +1417,7 @@ impl CodegenAnalysis {
                     self.dependency_usage.collect_json_host_values();
                 }
             }
-            TypedExprKind::IntrinsicCall { kind, .. } => match kind {
+            TypedExprKind::IntrinsicCall { kind, args } => match kind {
                 Intrinsic::JsonParse => {
                     self.dependency_usage.collect_json_host_values();
                 }
@@ -1416,6 +1430,15 @@ impl CodegenAnalysis {
                 Intrinsic::BigIntFromString => {
                     self.dependency_usage
                         .collect_bigint_host_value("fromString");
+                    if let Some(&arg) = args.first()
+                        && matches!(
+                            ta.try_expr(arg).map_err(crate::codegen::arena_failure)?.ty,
+                            Type::Unknown
+                        )
+                    {
+                        self.dependency_usage
+                            .note_value(crate::mangle::prelude("__value_to_string"));
+                    }
                 }
                 Intrinsic::ToString => {
                     self.dependency_usage
@@ -1503,8 +1526,8 @@ impl CodegenAnalysis {
                     }) = source
                     {
                         self.visit_type(source_ty)?;
-                        // A spread read by name looks its field up by name and tests
-                        // the value against the field's type, which reads names too.
+                        // A spread read by name looks its field up by name and
+                        // also needs member names from the source shape.
                         self.extra_field_names.push(field_name.clone());
                         self.note_shape_member_names(source_ty);
                         source = fallback.as_deref();
@@ -1610,6 +1633,9 @@ impl CodegenAnalysis {
                         .map_err(crate::codegen::arena_failure)?;
                     self.note_shaped_property_access(receiver_ty, &name.name, AccessorKind::Get);
                     self.note_shaped_property_access(receiver_ty, &name.name, AccessorKind::Set);
+                    if crate::codegen::may_hold_builtin_value(receiver_ty) {
+                        self.note_record_helpers();
+                    }
                     if let Some(iface) = crate::codegen::host_property_iface(receiver_ty) {
                         self.dependency_usage
                             .note_member(crate::mangle::extend(&iface, &name.name));
@@ -2220,14 +2246,20 @@ fn find_dependency_function_signature(
         }
         Ok(None)
     }
-    for defs in dependencies {
-        let min_generic_count = defs
-            .runtime_functions
-            .get(mangled)
-            .map_or(0, |runtime| runtime.generic_count);
-        if let Some(signature) = search(&defs.values, &defs.namespaces, mangled, min_generic_count)?
-        {
-            return Ok(Some(signature));
+    for owning_pass in [true, false] {
+        for defs in dependencies {
+            if super::is_owning_declaration(defs, mangled) != owning_pass {
+                continue;
+            }
+            let min_generic_count = defs
+                .runtime_functions
+                .get(mangled)
+                .map_or(0, |runtime| runtime.generic_count);
+            if let Some(signature) =
+                search(&defs.values, &defs.namespaces, mangled, min_generic_count)?
+            {
+                return Ok(Some(signature));
+            }
         }
     }
     Ok(None)
@@ -2317,39 +2349,34 @@ fn collect_class_constructors(
     }
     // A package's classes include those it doesn't export, which an exported
     // class may extend.
-    for dependency in dependencies {
-        for symbol in dependency
-            .runtime_types
-            .values()
-            .chain(dependency.types.values())
-        {
-            let crate::TypeKind::Class {
-                constructor,
-                extends,
-                generics,
-                ..
-            } = &symbol.kind
-            else {
-                continue;
-            };
-            if out.contains_key(&symbol.mangled_name) {
-                continue;
-            }
-            out.insert(
-                symbol.mangled_name.clone(),
-                ClassConstructor {
-                    name: symbol.name.clone(),
-                    params: constructor.iter().map(|param| param.ty.clone()).collect(),
-                    argument_metadata: crate::codegen::call_arguments::param_metadata(
-                        constructor,
-                        None,
-                        None,
-                    )?,
-                    extends: extends.clone(),
-                    type_parameters: generics.names.clone(),
-                },
-            );
+    for (mangled, selected) in super::select_dependency_type_symbols(dependencies) {
+        let symbol = selected.symbol;
+        let crate::TypeKind::Class {
+            constructor,
+            extends,
+            generics,
+            ..
+        } = &symbol.kind
+        else {
+            continue;
+        };
+        if out.contains_key(mangled) {
+            continue;
         }
+        out.insert(
+            mangled.clone(),
+            ClassConstructor {
+                name: symbol.name.clone(),
+                params: constructor.iter().map(|param| param.ty.clone()).collect(),
+                argument_metadata: crate::codegen::call_arguments::param_metadata(
+                    constructor,
+                    None,
+                    None,
+                )?,
+                extends: extends.clone(),
+                type_parameters: generics.names.clone(),
+            },
+        );
     }
     Ok(out)
 }
@@ -2360,16 +2387,15 @@ fn class_value_constructor_type(
     class: &crate::MangledName,
     constructor: &ClassConstructor,
 ) -> Type {
-    let package = class
-        .as_str()
-        .rsplit_once('#')
-        .map_or("", |(package, _)| package);
+    let package = crate::mangle::package_of(class)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_default();
     Type::Function {
         generics: Default::default(),
         params: constructor.params.clone(),
         optional: 0,
         ret: Box::new(Type::class_ref(
-            crate::Package(package.to_string()),
+            crate::Package(package),
             &constructor.name,
             class.clone(),
             Vec::new(),

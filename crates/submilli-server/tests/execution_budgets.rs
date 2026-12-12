@@ -91,11 +91,34 @@ async fn a_small_stack_stops_deep_recursion() {
         ..RuntimeConfig::default()
     });
     let response = execute(&limited, RECURSION).await;
-    let message = response["error"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("stack"),
-        "expected a stack overflow, got: {response}"
+    assert_failed_with(
+        &response,
+        "stack_exhausted",
+        "Maximum call stack size exceeded",
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn user_range_error_is_runtime_error_not_stack_exhausted() {
+    const USER_THROW: &str = r#"export function main(): number { throw new RangeError("Maximum call stack size exceeded"); }"#;
+    let router = router(RuntimeConfig::default());
+    let response = execute(&router, USER_THROW).await;
+    assert_failed_with(
+        &response,
+        "runtime_error",
+        "RangeError: Maximum call stack size exceeded",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn minimum_stack_budget_runs_trivial_program() {
+    let limited = router(RuntimeConfig {
+        max_wasm_stack: 1024,
+        ..RuntimeConfig::default()
+    });
+    let response = execute(&limited, "export function main(): number { return 1; }").await;
+    assert_eq!(response["error"], Value::Null, "{response}");
+    assert_eq!(response["result"], "1", "{response}");
 }
 
 /// A callback re-enters Wasm on the runtime thread's native stack, which only the
@@ -114,10 +137,10 @@ fn deep_reentry_ends_the_run_on_the_servers_runtime() {
     };
     let runtime = submilli_server::runtime(&server_config).expect("server runtime");
     let response = runtime.block_on(async { execute(&router(runtime_config), REENTRY).await });
-    let message = response["error"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("call stack exhausted"),
-        "expected the run to end at the stack limit, got: {response}"
+    assert_failed_with(
+        &response,
+        "stack_exhausted",
+        "Maximum call stack size exceeded",
     );
 }
 
@@ -261,7 +284,7 @@ async fn fuel_spent_under_a_callback_is_not_catchable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stack_exhaustion_under_a_callback_is_not_catchable() {
+async fn stack_exhaustion_under_a_callback_is_catchable() {
     const CAUGHT_RECURSION_IN_CALLBACK: &str = r#"function recurse(n: number): number {
     return recurse(n + 1) + 1;
 }
@@ -269,13 +292,17 @@ export function main(): string {
     try {
         [1].forEach((x: number) => { recurse(x); });
     } catch (e) {
-        return "caught";
+        if (e instanceof RangeError && e.message === "Maximum call stack size exceeded") {
+            return "caught";
+        }
+        return "other";
     }
     return "done";
 }"#;
     let router = router(RuntimeConfig::default());
     let response = execute(&router, CAUGHT_RECURSION_IN_CALLBACK).await;
-    assert_failed_with(&response, "stack_exhausted", "call stack exhausted");
+    assert_eq!(response["error"], Value::Null, "{response}");
+    assert_eq!(response["result"], "caught", "{response}");
     assert_still_serves(&router).await;
 }
 

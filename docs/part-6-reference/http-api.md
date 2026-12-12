@@ -4,11 +4,6 @@ description: "The endpoints a harness calls to run programs over HTTP: sessions 
 slug: reference/http-api
 sidebar:
   order: 14
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "f6ee5bceafe6e4d434b545ff951fbeeff9c9b2c81ef48184c27952735bd7707c"
-  confirmedAt: "2026-10-15T18:31:05.000Z"
 ---
 
 This page describes the endpoints of `submilli-server` a harness calls to run

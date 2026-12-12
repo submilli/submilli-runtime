@@ -97,10 +97,10 @@ let c1 = { a: 123, ...c };  // string | undefined (Error)
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 let d1 = { a: 123, ...d };  // string | number | undefined
->d1 : { a: string | number | undefined; }
->   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->{ a: 123, ...d } : { a: string | number | undefined; }
->                 : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>d1 : { a: string | number; }
+>   : ^^^^^^^^^^^^^^^^^^^^^^^
+>{ a: 123, ...d } : { a: string | number; }
+>                 : ^^^^^^^^^^^^^^^^^^^^^^^
 >a : number
 >  : ^^^^^^
 >123 : 123
@@ -150,10 +150,10 @@ let b2 = { a: 123, ...(t ? b : {}) };  // string | number
 >   : ^^
 
 let c2 = { a: 123, ...(t ? c : {}) };  // string | number | undefined
->c2 : { a: string | number | undefined; }
->   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->{ a: 123, ...(t ? c : {}) } : { a: string | number | undefined; }
->                            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>c2 : { a: string | number; }
+>   : ^^^^^^^^^^^^^^^^^^^^^^^
+>{ a: 123, ...(t ? c : {}) } : { a: string | number; }
+>                            : ^^^^^^^^^^^^^^^^^^^^^^^
 >a : number
 >  : ^^^^^^
 >123 : 123
@@ -170,10 +170,10 @@ let c2 = { a: 123, ...(t ? c : {}) };  // string | number | undefined
 >   : ^^
 
 let d2 = { a: 123, ...(t ? d : {}) };  // string | number | undefined
->d2 : { a: string | number | undefined; }
->   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->{ a: 123, ...(t ? d : {}) } : { a: string | number | undefined; }
->                            : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+>d2 : { a: string | number; }
+>   : ^^^^^^^^^^^^^^^^^^^^^^^
+>{ a: 123, ...(t ? d : {}) } : { a: string | number; }
+>                            : ^^^^^^^^^^^^^^^^^^^^^^^
 >a : number
 >  : ^^^^^^
 >123 : 123

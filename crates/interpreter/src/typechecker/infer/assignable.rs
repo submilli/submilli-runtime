@@ -78,14 +78,29 @@ impl<'a> TypeResolver<'a> {
 
     /// Full structural member form of an interface — methods (as `Function`
     /// types, method-level generics skipped) plus data properties, generic
-    /// args substituted. Backs structural interface assignability.
+    /// args substituted, including inherited members from `extends`. Backs
+    /// structural interface assignability.
     pub(super) fn interface_full_form(
         &self,
         mangled: &MangledName,
         name: &str,
         args: &[Type],
     ) -> Option<BTreeMap<String, ObjectField>> {
+        self.interface_full_form_rec(mangled, name, args, &mut std::collections::BTreeSet::new())
+    }
+
+    fn interface_full_form_rec(
+        &self,
+        mangled: &MangledName,
+        name: &str,
+        args: &[Type],
+        seen: &mut std::collections::BTreeSet<(MangledName, Vec<Type>)>,
+    ) -> Option<BTreeMap<String, ObjectField>> {
+        if !seen.insert((mangled.clone(), args.to_vec())) {
+            return Some(BTreeMap::new());
+        }
         let TypeKind::Interface {
+            extends,
             generics,
             methods,
             properties,
@@ -127,6 +142,25 @@ impl<'a> TypeResolver<'a> {
                     method: false,
                 },
             );
+        }
+        for base in extends {
+            let substituted = substitute_or_record(base, &bindings, self.limits);
+            // Only walk named interface bases; structural object/class bases
+            // were already flattened into `properties` and must not route to
+            // prelude `Object` via `interface_routing()`.
+            if let Type::InterfaceRef {
+                mangled: base_mangled,
+                name: base_name,
+                args: base_args,
+                ..
+            } = substituted.peel()
+                && let Some(inherited) =
+                    self.interface_full_form_rec(base_mangled, base_name, base_args, seen)
+            {
+                for (member, field) in inherited {
+                    out.entry(member).or_insert(field);
+                }
+            }
         }
         Some(out)
     }
@@ -705,8 +739,22 @@ impl<'a> TypeResolver<'a> {
         name: &str,
         args: &[Type],
     ) -> Option<BTreeMap<String, ObjectField>> {
+        self.interface_data_shape_rec(mangled, name, args, &mut std::collections::BTreeSet::new())
+    }
+
+    fn interface_data_shape_rec(
+        &self,
+        mangled: &MangledName,
+        name: &str,
+        args: &[Type],
+        seen: &mut std::collections::BTreeSet<(MangledName, Vec<Type>)>,
+    ) -> Option<BTreeMap<String, ObjectField>> {
+        if !seen.insert((mangled.clone(), args.to_vec())) {
+            return Some(BTreeMap::new());
+        }
         let kind = &self.lookup(mangled, name)?.kind;
         let TypeKind::Interface {
+            extends,
             generics,
             properties,
             methods,
@@ -720,22 +768,40 @@ impl<'a> TypeResolver<'a> {
         }
         let bindings: BTreeMap<String, Type> =
             generics.iter().cloned().zip(args.iter().cloned()).collect();
-        Some(
-            properties
-                .iter()
-                .map(|(field, sig)| {
-                    (
-                        field.clone(),
-                        ObjectField {
-                            ty: substitute_or_record(&sig.ty, &bindings, self.limits),
-                            optional: sig.optional,
-                            readonly: sig.readonly,
-                            method: false,
-                        },
-                    )
-                })
-                .collect(),
-        )
+        let mut fields: BTreeMap<String, ObjectField> = properties
+            .iter()
+            .map(|(field, sig)| {
+                (
+                    field.clone(),
+                    ObjectField {
+                        ty: substitute_or_record(&sig.ty, &bindings, self.limits),
+                        optional: sig.optional,
+                        readonly: sig.readonly,
+                        method: false,
+                    },
+                )
+            })
+            .collect();
+        for base in extends {
+            let substituted = substitute_or_record(base, &bindings, self.limits);
+            // Only walk named interface bases; structural object/class bases
+            // were already flattened into `properties` and must not route to
+            // prelude `Object` via `interface_routing()`.
+            if let Type::InterfaceRef {
+                mangled: base_mangled,
+                name: base_name,
+                args: base_args,
+                ..
+            } = substituted.peel()
+            {
+                let inherited =
+                    self.interface_data_shape_rec(base_mangled, base_name, base_args, seen)?;
+                for (member, field) in inherited {
+                    fields.entry(member).or_insert(field);
+                }
+            }
+        }
+        Some(fields)
     }
 
     /// The names of an interface's methods.

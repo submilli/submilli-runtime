@@ -1,1 +1,9 @@
-types: 37 of 43 tsc entries compared, 0 differ
+types: 37 of 43 tsc entries compared, 2 differ
+
+line 6: x1
+  tsc:  any
+  ours: null
+
+line 7: y1
+  tsc:  any
+  ours: undefined

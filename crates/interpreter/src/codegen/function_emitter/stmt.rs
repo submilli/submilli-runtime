@@ -1,7 +1,7 @@
 use crate::codegen::CodegenCtx;
 use crate::codegen::bounds::receiver_name;
 use crate::codegen::bounds::{
-    emit_checked_index, emit_checked_index_with_length, stash_array_length, stash_index_operand,
+    emit_checked_index_with_length, stash_array_length, stash_index_operand,
 };
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::init_guard;
@@ -440,6 +440,10 @@ fn emit_assign_global(
         init_guard::emit_check(emitter, ctx, mangled);
     }
     emitter.instruction(Instruction::GlobalSet(idx));
+    if let Some((own_flag, _)) = ctx.symbols.inherited_static(mangled) {
+        emitter.instruction(Instruction::I32Const(1));
+        emitter.instruction(Instruction::GlobalSet(own_flag));
+    }
     if declares {
         init_guard::emit_mark_initialized(emitter, ctx, mangled);
     }
@@ -715,7 +719,7 @@ fn emit_builtin_field_store(
         .ok_or_else(|| crate::codegen::internal_failure("written field name interned"))?;
     let set_field = ctx
         .symbols
-        .prelude_func_idx("ObjectConstructor##setField")
+        .prelude_member_idx("ObjectConstructor", "#setField")
         .ok_or_else(|| crate::codegen::internal_failure("dynamic write imported"))?;
     emitter.instruction(Instruction::LocalGet(recv));
     emitter.instruction(Instruction::GlobalGet(key));
@@ -779,7 +783,8 @@ fn emit_assign_index(
                 .ty,
         )?;
         let Some(symbol) = ctx.require(
-            ctx.symbols.prelude_func_idx("ObjectConstructor##setField"),
+            ctx.symbols
+                .prelude_member_idx("ObjectConstructor", "#setField"),
             "dynamic write imported",
         ) else {
             return Ok(());
@@ -865,18 +870,21 @@ fn emit_uint8_index_store(
         field_index: 1,
     });
     emitter.instruction(Instruction::LocalSet(raw_local));
-    let idx_local = emit_checked_index(
-        emitter,
-        ctx,
-        raw_local,
-        idx_f64_local,
-        &receiver_name(ctx.ta, receiver)?,
-        IndexAccess::FixedWrite,
-    )?;
+    // Typed arrays have a fixed length: writes outside `0..length` or at a
+    // non-integer index do nothing (JS IntegerIndexedElementSet), after
+    // evaluating receiver, index, and value.
+    let len_local = emitter.add_anonymous_local(ValType::I32)?;
     emitter.instruction(Instruction::LocalGet(raw_local));
-    emitter.instruction(Instruction::LocalGet(idx_local));
+    emitter.instruction(Instruction::ArrayLen);
+    emitter.instruction(Instruction::LocalSet(len_local));
+    crate::codegen::bounds::emit_index_in_range(emitter, len_local, idx_f64_local);
+    emitter.emit_if(BlockType::Empty);
+    emitter.instruction(Instruction::LocalGet(raw_local));
+    emitter.instruction(Instruction::LocalGet(idx_f64_local));
+    emitter.instruction(Instruction::I32TruncSatF64U);
     emitter.instruction(Instruction::LocalGet(value_local));
     emitter.instruction(Instruction::ArraySet(raw_uint8_idx));
+    emitter.emit_end();
     Ok(())
 }
 
@@ -1039,6 +1047,7 @@ pub(super) fn emit_try(
         .symbols
         .error_tag_idx()
         .ok_or_else(|| crate::codegen::internal_failure("error tag registered"))?;
+    let saved_stack = crate::codegen::stack_guard::emit_save(emitter, ctx)?;
     emitter.emit_block(BlockType::Empty);
     emitter.emit_block(BlockType::Result(ValType::Ref(RefType {
         nullable: false,
@@ -1061,6 +1070,7 @@ pub(super) fn emit_try(
         heap_type: HeapType::Concrete(error_idx),
     }))?;
     emitter.instruction(Instruction::LocalSet(err_stash));
+    crate::codegen::stack_guard::emit_restore(emitter, ctx, saved_stack);
     emit_catch_dispatch(emitter, ctx, catches, err_stash)?;
     emitter.emit_end();
     Ok(())

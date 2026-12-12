@@ -95,7 +95,15 @@ function main(): void {
   const hours48 = Temporal.Duration.from("PT48H");
   assert(hours48.total({ unit: "days" }) === 2);
 
-  const blankDuration = Temporal.Duration.from({});
+  let emptyBagRejected = false;
+  try {
+    Temporal.Duration.from({});
+  } catch (error: Error) {
+    emptyBagRejected = error instanceof TypeError;
+  }
+  assert(emptyBagRejected, "empty duration field bag throws TypeError");
+
+  const blankDuration = Temporal.Duration.from({ seconds: 0 });
   assert(blankDuration.total({ unit: "days" }) === 0);
   assert(blankDuration.total("days") === 0);
   assert(blankDuration.total({ unit: "hours" }) === 0);

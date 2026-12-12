@@ -56,7 +56,7 @@ pub(crate) fn emit_type_error_throw(
     ctx: &CodegenCtx,
     message: &str,
 ) {
-    emit_builtin_error_throw(emitter, ctx, "TypeError#constructor", message);
+    emit_builtin_error_throw(emitter, ctx, "TypeError", message);
 }
 
 /// Raise a `ReferenceError` carrying `message`, under the same interning
@@ -66,7 +66,7 @@ pub(crate) fn emit_reference_error_throw(
     ctx: &CodegenCtx,
     message: &str,
 ) {
-    emit_builtin_error_throw(emitter, ctx, "ReferenceError#constructor", message);
+    emit_builtin_error_throw(emitter, ctx, "ReferenceError", message);
 }
 
 /// Raise a `MissingValueError` carrying `message`, under the same interning
@@ -76,13 +76,13 @@ pub(crate) fn emit_missing_value_error_throw(
     ctx: &CodegenCtx,
     message: &str,
 ) {
-    emit_builtin_error_throw(emitter, ctx, "MissingValueError#constructor", message);
+    emit_builtin_error_throw(emitter, ctx, "MissingValueError", message);
 }
 
 fn emit_builtin_error_throw(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
-    constructor: &str,
+    error_class: &str,
     message: &str,
 ) {
     if ctx
@@ -92,7 +92,7 @@ fn emit_builtin_error_throw(
         return;
     }
     let Some(new_idx) = ctx.require(
-        ctx.symbols.prelude_func_idx(constructor),
+        ctx.symbols.prelude_member_idx(error_class, "constructor"),
         "built-in error constructor imported from prelude",
     ) else {
         return;

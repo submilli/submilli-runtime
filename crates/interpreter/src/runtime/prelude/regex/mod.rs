@@ -16,7 +16,7 @@ mod output;
 mod replace_callback;
 
 pub use install::{declare, install};
-pub(crate) use install::{declare_types, install_class, replacement_type};
+pub(crate) use install::{declare_types, groups_type, install_class, replacement_type};
 
 use wasmtime::{Caller, ExternRef, Rooted, StructRef, StructRefPre, Val};
 

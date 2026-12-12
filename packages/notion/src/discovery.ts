@@ -199,7 +199,7 @@ function titleFrom(item: ApiSearchItem): string {
     if (item.properties === null || item.properties === undefined) return "";
     for (const entry of Object.entries(item.properties)) {
         const value = entry[1];
-        if ("type" in value) {
+        if (typeof value === "object" && value !== null && "type" in value) {
             if (value.type === "title" && "title" in value) return richText(value.title as unknown[]);
         }
     }
@@ -209,7 +209,9 @@ function titleFrom(item: ApiSearchItem): string {
 function richText(items: unknown[]): string {
     const parts: string[] = [];
     for (const item of items) {
-        if ("plain_text" in item && typeof item.plain_text === "string") parts.push(item.plain_text);
+        if (typeof item === "object" && item !== null && "plain_text" in item && typeof item.plain_text === "string") {
+            parts.push(item.plain_text);
+        }
     }
     return parts.join("");
 }

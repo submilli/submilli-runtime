@@ -25,11 +25,6 @@ nextSteps:
   - agents/workspace-mcp
   - agents/learning
   - agents/security
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "a24e54de78deffeebdba04652d93c56dba03a96b0bfdfe866323948bf998cec5"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 Submilli Agents runs your agents inside a managed workspace using your model keys, your APIs, and your permission rules. For a task, the agent writes TypeScript and runs it in a WebAssembly sandbox. The runtime checks gated calls outside the model, stops for a person's answer when a rule asks for consent, and saves the transcript.

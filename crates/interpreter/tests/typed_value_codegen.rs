@@ -1957,7 +1957,7 @@ fn accessor_half_redeclared_alone_clears_inherited_half() {
     let source = include_str!("typed_value_sources/accessor-half-redeclared.ts");
     assert_eq!(
         run(source, |_| {}),
-        r#"123|10|true|true|true|true|false|{"held":10,"last":123}|99|99|99|TypeError|TypeError|TypeError|10|true|false|{"held":10,"x":99}"#
+        r#"123|10|true|true|true|true|false|{"held":10,"last":123}|99|99|99|TypeError|TypeError|TypeError|10|true|false|{"held":10}"#
     );
 }
 
@@ -9339,18 +9339,25 @@ fn remap_static_accessor_mangled(
     mangled: &submilli_engine::MangledName,
 ) -> Option<submilli_engine::MangledName> {
     let raw = mangled.as_str();
-    let (pkg, rest) = raw.split_once('#')?;
-    let (class, member) = rest.rsplit_once("#static#")?;
+    let (prefix, member) = raw.rsplit_once("#static#")?;
+    let class_mangled = if let Some(rest) = prefix.strip_prefix("mod:") {
+        let (pkg, rest) = rest.split_once('#')?;
+        let (module, class) = rest.split_once('#')?;
+        submilli_engine::mangle::package_module_symbol(pkg, module, class)
+    } else {
+        let (pkg, class) = prefix.split_once('#')?;
+        submilli_engine::mangle::package_symbol(pkg, class)
+    };
     if let Some(prop) = member.strip_prefix("sa_get_") {
-        return Some(submilli_engine::mangle::package_symbol(
-            pkg,
-            &format!("{class}#static#{prop}#<get>"),
+        return Some(submilli_engine::mangle::extend(
+            &submilli_engine::mangle::static_member(&class_mangled, prop),
+            "<get>",
         ));
     }
     if let Some(prop) = member.strip_prefix("sa_set_") {
-        return Some(submilli_engine::mangle::package_symbol(
-            pkg,
-            &format!("{class}#static#{prop}#<set>"),
+        return Some(submilli_engine::mangle::extend(
+            &submilli_engine::mangle::static_member(&class_mangled, prop),
+            "<set>",
         ));
     }
     None
@@ -9816,8 +9823,14 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
     // 2. `compile_capabilities` derives capability requirements from static getter + setter calls.
     let mut cap_dep = submilli_engine::PackageDeclaration::with_package("@test/cap-sa");
     let store_mangled = submilli_engine::mangle::package_symbol("@test/cap-sa", "Store");
-    let get_fn = submilli_engine::mangle::extend(&store_mangled, "static#current#<get>");
-    let set_fn = submilli_engine::mangle::extend(&store_mangled, "static#target#<set>");
+    let get_fn = submilli_engine::mangle::extend(
+        &submilli_engine::mangle::static_member(&store_mangled, "current"),
+        "<get>",
+    );
+    let set_fn = submilli_engine::mangle::extend(
+        &submilli_engine::mangle::static_member(&store_mangled, "target"),
+        "<set>",
+    );
     cap_dep.types.insert(
         "Store".into(),
         submilli_engine::TypeSymbol {
@@ -13434,4 +13447,2174 @@ fn rewrite_call_signature(
             private_name: None,
         };
     }
+}
+
+/// SUB-2639: string export names containing `#` or `%23` (such as
+/// `export { f as "C#static#s" }` alongside `export class C { static s() {} }`,
+/// or `export { cl as "a#<closure>" }` alongside `export function a() {}`)
+/// must stay disjoint from class statics, closure caches, and each other across
+/// a package boundary.
+#[test]
+fn string_export_names_with_hash_do_not_collide_with_statics_or_closure_caches() {
+    const PKG: &str = "@t/hash-exports";
+    const RENAMES: [(&str, &str); 3] = [
+        ("placeholder_static", "C#static#s"),
+        ("placeholder_closure", "a#<closure>"),
+        ("placeholder_pct", "C%23static%23s"),
+    ];
+
+    struct HashExportFrontEnd;
+
+    impl submilli_engine::FrontEnd for HashExportFrontEnd {
+        fn parse_script(
+            &self,
+            source: String,
+            file: FileId,
+        ) -> Box<dyn submilli_engine::ParsedScript> {
+            submilli_engine::EngineFrontEnd.parse_script(source, file)
+        }
+
+        fn check_package(
+            &self,
+            request: &submilli_engine::PackageRequest<'_>,
+        ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+            let mut checked = submilli_engine::EngineFrontEnd.check_package(request)?;
+            for (placeholder, public_name) in RENAMES {
+                let old_mangled = submilli_engine::mangle::package_symbol(PKG, placeholder);
+                let new_mangled = submilli_engine::mangle::package_symbol(PKG, public_name);
+                for entry in &mut checked.typed_ast.exports {
+                    if entry.public_name == old_mangled {
+                        entry.public_name = new_mangled.clone();
+                    }
+                }
+                if let Some(mut sym) = checked.declaration.values.remove(placeholder) {
+                    sym.name = public_name.to_string();
+                    sym.mangled_name = new_mangled;
+                    checked
+                        .declaration
+                        .values
+                        .insert(public_name.to_string(), sym);
+                }
+            }
+            Ok(checked)
+        }
+    }
+
+    let package_source = r#"
+        export class C {
+            static s(): string {
+                return "1";
+            }
+        }
+
+        export function a(): string {
+            return "a";
+        }
+
+        export function placeholder_static(): string {
+            return "x";
+        }
+
+        export function placeholder_closure(): string {
+            return "cl";
+        }
+
+        export function placeholder_pct(): string {
+            return "pct";
+        }
+    "#;
+
+    let compile_pkg = |front_end: &dyn submilli_engine::FrontEnd| {
+        let modules = [submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source: package_source,
+        }];
+        let stdlib = submilli_engine::Stdlib::core().package_declarations();
+        let stdlib: Vec<_> = stdlib.iter().collect();
+        let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+        let package_modules = submilli_engine::compile::package_modules(&sources);
+        let runtime = submilli_engine::runtime_declarations();
+        let config = std::collections::BTreeMap::new();
+        submilli_engine::compile::compile_package_request(
+            front_end,
+            &submilli_engine::PackageRequest {
+                name: PKG,
+                root_module: &submilli_engine::ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib,
+                dependencies: &[],
+                transitive: &[],
+                config: Some(&config),
+                surface: submilli_engine::PackageSurface::Public,
+            },
+        )
+        .expect("compile hash-exports package")
+    };
+
+    let package = compile_pkg(&HashExportFrontEnd);
+    let placeholder_declaration = compile_pkg(&submilli_engine::EngineFrontEnd).declaration;
+
+    let consumer_source = r#"
+        import {
+            C,
+            a,
+            placeholder_static as g,
+            placeholder_closure as h,
+            placeholder_pct as p,
+        } from "@t/hash-exports";
+
+        function main(): string {
+            const fnA: () => string = a;
+            const fnH: () => string = h;
+            const distinct = (fnA as unknown) !== (fnH as unknown) && fnA === a && fnH === h;
+            return [C.s(), g(), fnA(), h(), fnH(), p(), String(distinct)].join(" ");
+        }
+    "#;
+
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib: Vec<_> = stdlib.iter().collect();
+            let dependencies = [&placeholder_declaration];
+            let mut request = submilli_engine::script_request(&stdlib);
+            request.dependencies = &dependencies;
+            let checked = submilli_engine::FrontEnd::parse_script(
+                &submilli_engine::EngineFrontEnd,
+                consumer_source.to_string(),
+                FileId(0),
+            )
+            .check(&request)
+            .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+
+            let mut ast = checked.typed_ast;
+            for id in ast.expr_ids().unwrap() {
+                match &mut ast.try_expr_mut(id).unwrap().kind {
+                    TypedExprKind::Call { mangled, .. }
+                    | TypedExprKind::FunctionRef { mangled, .. } => {
+                        for (placeholder, public_name) in RENAMES {
+                            if *mangled == submilli_engine::mangle::package_symbol(PKG, placeholder)
+                            {
+                                *mangled =
+                                    submilli_engine::mangle::package_symbol(PKG, public_name);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let all_deps: Vec<_> = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(std::iter::once(&package.declaration))
+                .collect();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                consumer_source,
+                "hash-exports.ts",
+                FileId(0),
+                &ast,
+                &all_deps,
+            )
+            .unwrap();
+
+            let cfg = RuntimeConfig::default();
+            let engine = cfg.engine().unwrap();
+            let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+            data.install_type_info(generated.type_info);
+            let mut store = cfg.store_async(&engine, data).unwrap();
+            let mut linker = wasmtime::Linker::new(&engine);
+            let package_module = wasmtime::Module::new(&engine, &package.wasm).unwrap();
+            pollster::block_on(async {
+                submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                submilli_engine::runtime::install_package_modules_async(
+                    &mut linker,
+                    &mut store,
+                    &[submilli_engine::runtime::LinkedPackageModule {
+                        module: &package_module,
+                        declaration: &package.declaration,
+                        type_info: &package.type_info,
+                    }],
+                )
+                .await
+                .unwrap();
+                let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let inst = submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                    .await
+                    .unwrap();
+                submilli_engine::dispatch_main_async(&mut store, &inst)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    assert_eq!(output, "1 x a cl cl pct true");
+}
+
+/// SUB-2639: dynamic member dispatch must escape `#`/`%` in member names and
+/// must not expose compiler-only `#`-prefixed `ObjectConstructor` helpers.
+#[test]
+fn dynamic_member_dispatch_cannot_forge_vtable_or_internal_prelude_helpers() {
+    let source = r##"
+        interface Forged {
+            "foo#toString"(): string;
+            "%23toJson"(value: unknown): string;
+            "#toJson"(value: unknown): string;
+        }
+
+        function forge(_v: unknown): Forged {
+            return {
+                "foo#toString": (): string => "dummy",
+                "%23toJson": (_value: unknown): string => "dummy",
+                "#toJson": (_value: unknown): string => "dummy",
+            };
+        }
+
+        function probe(name: string, run: () => string): string {
+            try {
+                return "ok:" + run();
+            } catch (error) {
+                return error instanceof TypeError ? name + ":TypeError" : name + ":other";
+            }
+        }
+
+        function main(): string {
+            const forgedObj = forge({});
+            const forgedCtor = forge(Object);
+            return [
+                probe("vtable", () => forgedObj["foo#toString"]()),
+                probe("pct", () => forgedCtor["%23toJson"]({ a: 1 })),
+                probe("hash", () => forgedCtor["#toJson"]({ a: 1 })),
+            ].join("|");
+        }
+    "##;
+
+    let output = run(source, |ast| {
+        let forge_mangled = submilli_engine::mangle::package_symbol("main", "forge");
+        let mut rewritten = 0usize;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr(id).unwrap();
+            let target_ty = expr.ty.clone();
+            if let TypedExprKind::Call { mangled, args, .. } = &expr.kind
+                && *mangled == forge_mangled
+            {
+                let value = args[0];
+                rewrite_unchecked_cast(ast, id, value, target_ty);
+                rewritten += 1;
+            }
+        }
+        assert_eq!(rewritten, 2);
+    });
+    assert_eq!(output, "vtable:TypeError|pct:TypeError|hash:TypeError");
+}
+
+#[test]
+fn field_read_off_bare_alias_reference_host_call_loads_and_runs() {
+    // SUB-2634: a host function's result typed by a bare `Type::AliasRef`
+    // (such as `submilli:human#Answer`, an alias of `ChoiceAnswer | TextAnswer`)
+    // lowers to `(ref null $Object)`. Field reads, optional chains, writes,
+    // postfix updates, and interface properties directly off that call must
+    // cast/dispatch cleanly without Wasm validation errors.
+    let source = r#"
+import { ask } from "submilli:human";
+import { URL, parse } from "submilli:url";
+
+interface ChoiceLike { kind: "choice"; answer: string; answeredBy: string }
+interface TextLike { kind: "text"; answer: string; answeredBy: string }
+type LocalAnswer = ChoiceLike | TextLike;
+type BoxAlias = { n: number };
+type TextAlias = string;
+interface Greeter {
+    greet(name: string): string;
+}
+type BytesAlias = Uint8Array;
+type PairAlias = [number, string];
+type GreeterAlias = Greeter;
+type UrlAlias = URL;
+type MatchAlias = RegExpExecArray;
+
+function makeAnswer(a: string): LocalAnswer {
+    return { kind: "text", answer: a, answeredBy: "bob" };
+}
+function makeMaybeAnswer(a: string): LocalAnswer | null {
+    return makeAnswer(a);
+}
+function makeBox(n: number): BoxAlias {
+    return { n };
+}
+function makeText(): TextAlias {
+    return "  hi  ";
+}
+function makeMaybeText(): TextAlias | null {
+    return makeText();
+}
+function makeBytes(): BytesAlias {
+    return new Uint8Array(3);
+}
+function makePair(): PairAlias {
+    return [7, "pair"];
+}
+function makeGreeter(): GreeterAlias {
+    return { greet: (name: string) => `hi ${name}` };
+}
+function makeMaybeGreeter(): GreeterAlias | null {
+    return makeGreeter();
+}
+function makeUrl(): UrlAlias {
+    return parse("https://example.com/path");
+}
+function makeMaybeUrl(): UrlAlias | null {
+    return makeUrl();
+}
+function makeMatch(): MatchAlias {
+    return /b/.exec("abc")!;
+}
+
+function main(): string {
+    let askResult = "";
+    try {
+        askResult = ask({ text: "q?", answer: "text" }).answer;
+    } catch (e) {
+        askResult = "c";
+    }
+    let askBy = "";
+    try {
+        askBy = ask({ text: "q?", answer: "text" }).answeredBy;
+    } catch (e) {
+        askBy = "b";
+    }
+    const localAns = makeAnswer("ok").answer;
+    const localOpt = makeMaybeAnswer("opt")?.answer ?? "bad";
+    const box = makeBox(10);
+    box.n = 20;
+    const prev = box.n++;
+    const textLen = makeText().length;
+    const optTextLen = makeMaybeText()?.length ?? -1;
+    const optTrim = makeMaybeText()?.trim() ?? "";
+    const bytesLen = makeBytes().length;
+    const pairLen = makePair().length;
+    const pairSliceLen = makePair().slice(0).length;
+    const greetVal = makeGreeter().greet("a");
+    const optGreetVal = makeMaybeGreeter()?.greet("b") ?? "";
+    const host = makeUrl().host;
+    const optHost = makeMaybeUrl()?.host ?? "";
+    const matchSliceLen = makeMatch().slice(0).length;
+    const matchIdx = makeMatch().index;
+    return `${askResult}|${askBy}|${localAns}|${localOpt}|${prev}|${box.n}|${textLen}|${optTextLen}|${optTrim}|${bytesLen}|${pairLen}|${pairSliceLen}|${greetVal}|${optGreetVal}|${host}|${optHost}|${matchSliceLen}|${matchIdx}`;
+}
+"#;
+    let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (mut ast, diagnostics) =
+                submilli_engine::compile::typecheck_to_typed_ast(source, FileId(0));
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            let answer_ref = Type::AliasRef {
+                package: submilli_engine::Package("submilli:human".into()),
+                name: "Answer".into(),
+                mangled: submilli_engine::mangle::package_symbol("submilli:human", "Answer"),
+                args: Vec::new(),
+            };
+            let local_answer_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "LocalAnswer".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "LocalAnswer"),
+                args: Vec::new(),
+            };
+            let box_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "BoxAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "BoxAlias"),
+                args: Vec::new(),
+            };
+            let text_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "TextAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "TextAlias"),
+                args: Vec::new(),
+            };
+            let bytes_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "BytesAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "BytesAlias"),
+                args: Vec::new(),
+            };
+            let pair_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "PairAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "PairAlias"),
+                args: Vec::new(),
+            };
+            let greeter_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "GreeterAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "GreeterAlias"),
+                args: Vec::new(),
+            };
+            let url_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "UrlAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "UrlAlias"),
+                args: Vec::new(),
+            };
+            let match_ref = Type::AliasRef {
+                package: submilli_engine::Package("main".into()),
+                name: "MatchAlias".into(),
+                mangled: submilli_engine::mangle::package_symbol("main", "MatchAlias"),
+                args: Vec::new(),
+            };
+            let mut rewritten = 0usize;
+            let ids: Vec<_> = ast.expr_ids().unwrap().collect();
+            for id in ids {
+                let expr = ast.try_expr_mut(id).unwrap();
+                match &expr.kind {
+                    TypedExprKind::Call { mangled, .. } => {
+                        let bare = match mangled.as_str() {
+                            "submilli:human#ask" => answer_ref.clone(),
+                            "main#makeAnswer" => local_answer_ref.clone(),
+                            "main#makeMaybeAnswer" => {
+                                Type::Union(vec![local_answer_ref.clone(), Type::Null])
+                            }
+                            "main#makeBox" => box_ref.clone(),
+                            "main#makeText" => text_ref.clone(),
+                            "main#makeMaybeText" => Type::Union(vec![text_ref.clone(), Type::Null]),
+                            "main#makeBytes" => bytes_ref.clone(),
+                            "main#makePair" => pair_ref.clone(),
+                            "main#makeGreeter" => greeter_ref.clone(),
+                            "main#makeMaybeGreeter" => {
+                                Type::Union(vec![greeter_ref.clone(), Type::Null])
+                            }
+                            "main#makeUrl" => url_ref.clone(),
+                            "main#makeMaybeUrl" => Type::Union(vec![url_ref.clone(), Type::Null]),
+                            "main#makeMatch" => match_ref.clone(),
+                            _ => continue,
+                        };
+                        expr.ty = bare;
+                        rewritten += 1;
+                    }
+                    TypedExprKind::LocalRef { ident, .. } if ident.name == "box" => {
+                        expr.ty = box_ref.clone();
+                        rewritten += 1;
+                    }
+                    _ => {}
+                }
+            }
+            let stmt_ids: Vec<_> = ast.stmt_ids().unwrap().collect();
+            for id in stmt_ids {
+                if let TypedStmtKind::Const { name, ty, .. } =
+                    &mut ast.try_stmt_mut(id).unwrap().kind
+                    && name.name == "box"
+                {
+                    *ty = box_ref.clone();
+                }
+            }
+            assert!(
+                rewritten >= 8,
+                "expected expressions to rewrite, got {rewritten}"
+            );
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let dependencies = prelude
+                .iter()
+                .chain(host)
+                .chain(internal)
+                .chain(stdlib.iter())
+                .collect::<Vec<_>>();
+            let generated = submilli_engine::codegen::codegen_with_type_info(
+                source,
+                "typed-values.ts",
+                FileId(0),
+                &ast,
+                &dependencies,
+            )
+            .unwrap();
+            let compiled = submilli_engine::CompiledScript {
+                wasm: generated.wasm,
+                type_info: generated.type_info,
+                warnings: vec![],
+                timings: Default::default(),
+            };
+            pollster::block_on(RuntimeConfig::default().run_compiled(&compiled))
+                .expect("valid typed program loads and runs")
+                .value
+                .expect("main returns a value")
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        output,
+        "c|b|ok|opt|20|21|6|6|hi|3|2|2|hi a|hi b|example.com|example.com|1|1"
+    );
+}
+
+#[test]
+fn checked_cast_of_regex_match_to_interface_without_groups_loads_and_runs() {
+    // SUB-2466: an interface narrowing test carrying `RegExpMatch` without a
+    // `groups` member (and with no index signature anywhere in the program)
+    // must validate the match's own fields and import record helpers.
+    let source = r#"
+interface Hit { index: number; input: string }
+interface HasIndex { index: number; length: number }
+
+function main(): string {
+    const u: unknown = /b/.exec("abc");
+    const h = u as Hit;
+    const hi = u as HasIndex;
+    return `${h.index + h.input.length}|${hi.index + hi.length}`;
+}
+"#;
+    let output = run(source, |ast| {
+        let mut saw_regexp_match = 0usize;
+        for test in ast.runtime_type_tests.values_mut() {
+            if let submilli_engine::FieldNarrowingTest::Interface(iface) = test
+                && !iface.members.contains_key("groups")
+                && iface.members.contains_key("index")
+            {
+                assert!(
+                    iface
+                        .non_shape_carriers
+                        .contains(&submilli_engine::InterfaceCarrier::RegExpMatch),
+                    "expected RegExpMatch carrier for interface with index; members={:?}, carriers={:?}",
+                    iface.members.keys().collect::<Vec<_>>(),
+                    iface.non_shape_carriers,
+                );
+                saw_regexp_match += 1;
+            }
+        }
+        assert!(
+            saw_regexp_match >= 2,
+            "expected Hit and HasIndex to carry RegExpMatch"
+        );
+    });
+    assert_eq!(output, "4|2");
+}
+
+/// SUB-2675 / CD-041: a package's `PackageDeclaration` may hold another
+/// package's re-exported class, function, or variable under that declaring
+/// package's mangled name (`@t/base#C`, `mod:@t/base#internal#Inner`,
+/// `@t/base#double`, `@t/base#counter`) with no `ExportEntry` of its own.
+/// Codegen imports each symbol from its declaring package, deduplicates across
+/// re-exporting declarations in any dependency order, and shares one function,
+/// one closure cache, one live global, and one nominal class identity.
+#[test]
+fn reexported_package_class_function_and_variable_keep_declaring_package_identity() {
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(|| {
+            use submilli_engine::FrontEnd;
+            use submilli_engine::compile::{
+                PackageSourceModule, compile_package_checked, compile_package_with_transitive,
+            };
+
+            let base_modules = [
+                PackageSourceModule {
+                    path: submilli_engine::ModulePath::from("internal"),
+                    source: r#"
+                        export class Inner {
+                            static tag: string = "base";
+                            get(): number { return 5; }
+                        }
+                    "#,
+                },
+                PackageSourceModule {
+                    path: submilli_engine::ModulePath::from("lib"),
+                    source: r#"
+                        export { Inner } from "./internal";
+                        export class C {
+                            static n: number = 1;
+                            static plusTen(): number { return C.n + 10; }
+                            static id<T>(x: T): T { return x; }
+                            get(): number { return 2; }
+                        }
+                        export class StaticOnly {
+                            static factor: number = 3;
+                            static scale(n: number): number { return n * StaticOnly.factor; }
+                        }
+                        export function double(n: number): number { return n * 2; }
+                        export function id<T>(x: T): T { return x; }
+                        export let counter: number = 0;
+                        export function bump(): void { counter = counter + 1; }
+                        export function getBaseDouble(): (n: number) => number { return double; }
+                    "#,
+                },
+            ];
+            let base = compile_package_checked(
+                "@t/base",
+                submilli_engine::ModulePath::from("lib"),
+                &base_modules,
+                &[],
+            )
+            .unwrap();
+
+            // `@t/mid` uses `double` and `C` internally and re-exports `@t/base`'s
+            // symbols solely via `PackageDeclaration` (no `ExportEntry` for them).
+            let mid_modules = [PackageSourceModule {
+                path: submilli_engine::ModulePath::from("lib"),
+                source: r#"
+                    import { C, double } from "@t/base";
+                    export function quad(n: number): number { return double(double(n)); }
+                    export function getMidDouble(): (n: number) => number { return double; }
+                    export function makeC(): C { return new C(); }
+                "#,
+            }];
+            let mut mid = compile_package_checked(
+                "@t/mid",
+                submilli_engine::ModulePath::from("lib"),
+                &mid_modules,
+                &[&base.declaration],
+            )
+            .unwrap();
+            for name in ["double", "id", "counter", "bump"] {
+                mid.declaration
+                    .values
+                    .insert(name.to_string(), base.declaration.values[name].clone());
+            }
+            // Also re-export a host function (`submilli:number#parseInt`, which
+            // carries a host parameter default for `radix`) under `@t/mid` so
+            // codegen must still route it to `submilli:number` with host defaults.
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let number_decl = host
+                .iter()
+                .find(|d| d.package_name == "submilli:number")
+                .unwrap();
+            let mut mid_parse_int = number_decl.values["parseInt"].clone();
+            mid_parse_int.name = "midParseInt".to_string();
+            mid.declaration
+                .values
+                .insert("midParseInt".to_string(), mid_parse_int);
+            // Also re-export the same function under an alias to verify deduplication.
+            let mut mid_double = base.declaration.values["double"].clone();
+            mid_double.name = "midDouble".to_string();
+            mid.declaration
+                .values
+                .insert("midDouble".to_string(), mid_double);
+            for name in ["C", "Inner", "StaticOnly"] {
+                mid.declaration
+                    .types
+                    .insert(name.to_string(), base.declaration.types[name].clone());
+            }
+            let mut mid_c = base.declaration.types["C"].clone();
+            mid_c.name = "MidC".to_string();
+            mid.declaration.types.insert("MidC".to_string(), mid_c);
+            let mut mid_type_c = base.declaration.types["C"].clone();
+            mid_type_c.name = "MidTypeC".to_string();
+            mid_type_c.type_only = true;
+            mid.declaration
+                .types
+                .insert("MidTypeC".to_string(), mid_type_c);
+
+            // 3-hop re-exporting package `@t/top` holding `@t/base`'s symbols through `@t/mid`.
+            let top_modules = [PackageSourceModule {
+                path: submilli_engine::ModulePath::from("lib"),
+                source: r#"
+                    export function topOwn(): number { return 9; }
+                "#,
+            }];
+            let mut top = compile_package_with_transitive(
+                "@t/top",
+                submilli_engine::ModulePath::from("lib"),
+                &top_modules,
+                &[&mid.declaration],
+                &[&base.declaration],
+            )
+            .unwrap();
+            for name in ["double", "counter", "bump"] {
+                top.declaration
+                    .values
+                    .insert(name.to_string(), base.declaration.values[name].clone());
+            }
+            top.declaration
+                .types
+                .insert("C".to_string(), base.declaration.types["C"].clone());
+
+            // `EngineFrontEnd` builds the exact `TypedAst` that `ts-rust` emits
+            // for imports through `@t/mid` and `@t/top`: every reference to
+            // `@t/base`'s symbols carries `@t/base`'s mangled names. We then
+            // pass `mid.declaration` and `top.declaration` (holding `@t/base`'s
+            // symbols under `@t/base`'s mangled names) alongside `base.declaration`
+            // to codegen in every order.
+            let consumer_source = r#"
+                import {
+                    C,
+                    MidC,
+                    Inner,
+                    StaticOnly,
+                    double,
+                    midDouble,
+                    id,
+                    midParseInt,
+                    counter,
+                    bump,
+                    quad,
+                    getMidDouble,
+                    makeC,
+                } from "@t/mid";
+                import { double as dTop, C as CTop, topOwn } from "@t/top";
+                import {
+                    C as CBase,
+                    double as dBase,
+                    getBaseDouble,
+                } from "@t/base";
+
+                class Sub extends C {
+                    get(): number { return super.get() + 10; }
+                }
+
+                function applyId(f: (x: string) => string): string {
+                    return f("gen");
+                }
+
+                function main(): string {
+                    bump();
+                    const sub = new Sub();
+                    const inner = new Inner();
+                    return [
+                        `${double(4)}`,
+                        `${midDouble(4)}`,
+                        `${dTop(4)}`,
+                        `${quad(1)}`,
+                        `${counter}`,
+                        `${double === dBase}`,
+                        `${double === midDouble}`,
+                        `${double === dTop}`,
+                        `${getMidDouble() === getBaseDouble()}`,
+                        `${new C() instanceof CBase}`,
+                        `${new MidC() instanceof CTop}`,
+                        `${makeC() instanceof CBase}`,
+                        `${C.n}`,
+                        `${C.plusTen()}`,
+                        `${C.id("ok")}`,
+                        `${new C().get()}`,
+                        `${sub.get()}`,
+                        `${sub instanceof CBase}`,
+                        `${Inner.tag}`,
+                        `${inner.get()}`,
+                        `${topOwn()}`,
+                        `${id<string>("top")}`,
+                        `${applyId(id)}`,
+                        `${StaticOnly.scale(4)}`,
+                        `${midParseInt("42")}`,
+                    ].join(" ");
+                }
+            "#;
+
+            let prelude_refs: Vec<_> = prelude.iter().collect();
+            let host_refs: Vec<_> = host.iter().collect();
+            let direct_deps = [&base.declaration, &mid.declaration, &top.declaration];
+            let parsed =
+                submilli_engine::EngineFrontEnd.parse_script(consumer_source.to_owned(), FileId(0));
+            let request = submilli_engine::ScriptRequest {
+                dependencies: &direct_deps,
+                ..submilli_engine::ScriptRequest::new(&prelude_refs, &host_refs)
+            };
+            let checked = parsed.check(&request).unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let ast = submilli_engine::desugar(
+                submilli_engine::capture(checked.typed_ast).unwrap(),
+                FileId(0),
+            )
+            .unwrap();
+
+            // Verify every dependency order (including `@t/mid` placed before
+            // `host` so `submilli:number#parseInt` sees `@t/mid` first) produces
+            // identical, single-owner imports and runs.
+            let orders: Vec<Vec<&submilli_engine::PackageDeclaration>> = vec![
+                prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain([&base.declaration, &mid.declaration, &top.declaration])
+                    .collect(),
+                prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain([&top.declaration, &mid.declaration, &base.declaration])
+                    .collect(),
+                std::iter::once(&mid.declaration)
+                    .chain(prelude)
+                    .chain(host)
+                    .chain(internal)
+                    .chain([&base.declaration, &top.declaration])
+                    .collect(),
+            ];
+            let mut results = Vec::new();
+            for all_deps in orders {
+                let generated = submilli_engine::codegen::codegen_with_type_info(
+                    consumer_source,
+                    "reexport-consumer.ts",
+                    FileId(0),
+                    &ast,
+                    &all_deps,
+                )
+                .unwrap();
+
+                let cfg = RuntimeConfig::default();
+                let engine = cfg.engine().unwrap();
+                let base_module = wasmtime::Module::new(&engine, &base.wasm).unwrap();
+                let mid_module = wasmtime::Module::new(&engine, &mid.wasm).unwrap();
+                let top_module = wasmtime::Module::new(&engine, &top.wasm).unwrap();
+                let consumer_module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+
+                // Every `@t/base` symbol must be imported exclusively from `@t/base`,
+                // and re-exported `submilli:number#parseInt` from `submilli:number`.
+                let mut seen_imports = std::collections::BTreeSet::new();
+                for import in consumer_module.imports() {
+                    let key = (import.module().to_string(), import.name().to_string());
+                    assert!(
+                        seen_imports.insert(key.clone()),
+                        "duplicate Wasm import: {key:?}"
+                    );
+                    if import.name().starts_with("@t/base#")
+                        || import.name().starts_with("mod:@t/base#")
+                    {
+                        assert_eq!(
+                            import.module(),
+                            "@t/base",
+                            "re-exported base symbol `{}` imported from `{}` instead of `@t/base`",
+                            import.name(),
+                            import.module()
+                        );
+                    }
+                    if import.name() == "submilli:number#parseInt" {
+                        assert_eq!(import.module(), "submilli:number");
+                    }
+                }
+
+                let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+                data.install_type_info(generated.type_info);
+                let mut store = cfg.store_async(&engine, data).unwrap();
+                let mut linker = wasmtime::Linker::new(&engine);
+                let run_out = pollster::block_on(async {
+                    submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                        .await
+                        .unwrap();
+                    submilli_engine::runtime::install_package_modules_async(
+                        &mut linker,
+                        &mut store,
+                        &[
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &base_module,
+                                declaration: &base.declaration,
+                                type_info: &base.type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &mid_module,
+                                declaration: &mid.declaration,
+                                type_info: &mid.type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &top_module,
+                                declaration: &top.declaration,
+                                type_info: &top.type_info,
+                            },
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                    let inst = submilli_engine::instantiate_program_async(
+                        &linker,
+                        &mut store,
+                        &consumer_module,
+                    )
+                    .await
+                    .unwrap();
+                    submilli_engine::dispatch_main_async(&mut store, &inst)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                results.push(run_out);
+            }
+            results
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    for result in &output {
+        assert_eq!(
+            result,
+            "8 8 8 4 1 true true true true true true true 1 11 ok 2 12 true base 5 9 top gen 12 42"
+        );
+    }
+}
+
+/// SUB-2675 / CD-041: when `@t/base` lowers a function, global, or class
+/// constructor via `runtime_functions`/`runtime_globals` and `@t/mid`
+/// re-exports it without copying `@t/base`'s runtime tables, codegen must
+/// consult `@t/base`'s declaration even when `@t/mid` precedes `@t/base` in
+/// `dependencies` (as happens when `@t/base` is a transitive dependency).
+#[test]
+fn reexported_runtime_widened_symbols_use_declaring_package_runtime_signatures() {
+    let results = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(|| {
+            use submilli_engine::FrontEnd;
+            use submilli_engine::compile::{PackageSourceModule, compile_package_checked};
+
+            // A function whose runtime ABI differs from its authored signature
+            // (a runtime_values-widened return type + an overloaded declaration
+            // whose compiled implementation has a distinct runtime signature),
+            // a mutable global, and a class read as a constructor value.
+            let base_modules = [PackageSourceModule {
+                path: submilli_engine::ModulePath::from("lib"),
+                source: r#"
+                    export function fmt(x: number | string, y?: number): string {
+                        if (typeof x === "number") {
+                            return `n:${x}`;
+                        }
+                        return `s:${x}:${y ?? 0}`;
+                    }
+
+                    export function widened(flag: boolean): number {
+                        const obj: { v: number | string } = { v: 7 };
+                        const alias = obj;
+                        if (typeof obj.v === "number") {
+                            if (flag) {
+                                alias.v = "changed";
+                            }
+                            return obj.v;
+                        }
+                        return 0;
+                    }
+
+                    export let slot: string | number = 1;
+                    export function flip(): void {
+                        slot = "two";
+                    }
+
+                    export class Box {
+                        readonly value: number;
+                        constructor(v: number) {
+                            this.value = v;
+                        }
+                    }
+                "#,
+            }];
+            let mut base = compile_package_checked(
+                "@t/base",
+                submilli_engine::ModulePath::from("lib"),
+                &base_modules,
+                &[],
+            )
+            .unwrap();
+            let fmt_mangled = submilli_engine::mangle::package_symbol("@t/base", "fmt");
+            let widened_mangled = submilli_engine::mangle::package_symbol("@t/base", "widened");
+            assert!(
+                base.declaration
+                    .runtime_functions
+                    .contains_key(&fmt_mangled),
+                "base declaration must record runtime_functions for fmt"
+            );
+            assert_eq!(
+                base.declaration
+                    .runtime_functions
+                    .get(&widened_mangled)
+                    .map(|sig| &sig.ret),
+                Some(&Type::Unknown),
+                "base declaration must record runtime-widened return for widened()"
+            );
+
+            // Give `fmt` an overloaded authored view whose merged ABI differs
+            // from its compiled implementation (`runtime_functions`), matching
+            // what `ts-rust` emits for overloaded functions.
+            if let submilli_engine::ValueKind::Function {
+                overloads,
+                params,
+                ret,
+                ..
+            } = &mut base.declaration.values.get_mut("fmt").unwrap().kind
+            {
+                *params = vec![submilli_engine::Param::new("x", Type::Number)];
+                *overloads = vec![submilli_engine::MethodOverload {
+                    generics: Default::default(),
+                    params: vec![
+                        submilli_engine::Param::new("x", Type::String),
+                        submilli_engine::Param::new("y", Type::Number),
+                    ],
+                    ret: Type::String,
+                    predicate: None,
+                }];
+                *ret = Type::String;
+            }
+
+            let mid_modules = [PackageSourceModule {
+                path: submilli_engine::ModulePath::from("lib"),
+                source: r#"export const midTag: string = "mid";"#,
+            }];
+            let mut mid = compile_package_checked(
+                "@t/mid",
+                submilli_engine::ModulePath::from("lib"),
+                &mid_modules,
+                &[&base.declaration],
+            )
+            .unwrap();
+            // Copy ONLY the public symbols (not runtime_functions/runtime_globals/
+            // runtime_types/closure_caches), matching CD-041.
+            for name in ["fmt", "widened", "slot", "flip"] {
+                mid.declaration
+                    .values
+                    .insert(name.to_string(), base.declaration.values[name].clone());
+            }
+            mid.declaration
+                .types
+                .insert("Box".to_string(), base.declaration.types["Box"].clone());
+
+            let consumer_source = r#"
+                import { fmt, widened, slot, flip, midTag } from "@t/mid";
+                import { Box } from "@t/base";
+
+                function fmtMarker(_x: number): string {
+                    return "";
+                }
+
+                function boxMarker(): unknown {
+                    return 0;
+                }
+
+                function constructMarker(_ctor: unknown, v: number): Box {
+                    return new Box(v);
+                }
+
+                function callFn(f: (x: number) => string): string {
+                    return f(7);
+                }
+
+                function callWidened(f: (flag: boolean) => number): number {
+                    return f(false);
+                }
+
+                function makeWith(ctor: unknown): Box {
+                    return constructMarker(ctor, 42);
+                }
+
+                function main(): string {
+                    const before = `${slot}`;
+                    flip();
+                    const after = `${slot}`;
+                    const direct = fmt("hi", 3);
+                    const viaVal = callFn(fmtMarker);
+                    const w1 = widened(false);
+                    const w2 = callWidened(widened);
+                    const b1 = new Box(5);
+                    const b2 = makeWith(boxMarker());
+                    return `${midTag} ${before} ${after} ${direct} ${viaVal} ${w1} ${w2} ${b1.value} ${b2.value} ${b2 instanceof Box}`;
+                }
+            "#;
+
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let prelude_refs: Vec<_> = prelude.iter().collect();
+            let host_refs: Vec<_> = host.iter().collect();
+            let parsed = submilli_engine::EngineFrontEnd
+                .parse_script(consumer_source.to_owned(), FileId(0));
+            let direct_deps = [&mid.declaration, &base.declaration];
+            let request = submilli_engine::ScriptRequest {
+                dependencies: &direct_deps,
+                ..submilli_engine::ScriptRequest::new(&prelude_refs, &host_refs)
+            };
+            let checked = parsed.check(&request).unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let mut ast = checked.typed_ast;
+            // Lower `fmtMarker` -> `FunctionRef(@t/base#fmt)` and `boxMarker()`
+            // -> `ClassValue(@t/base#Box)`, matching what `ts-rust` emits for an
+            // overloaded function value and a class read as a constructor value.
+            let fmt_marker = submilli_engine::mangle::package_symbol("main", "fmtMarker");
+            let box_mangled = submilli_engine::mangle::package_symbol("@t/base", "Box");
+            let mut rewrote_fmt = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr_mut(id).unwrap();
+                if let TypedExprKind::FunctionRef { mangled, .. } = &mut expr.kind
+                    && *mangled == fmt_marker
+                {
+                    *mangled = fmt_mangled.clone();
+                    rewrote_fmt += 1;
+                }
+            }
+            assert_eq!(rewrote_fmt, 1);
+            assert_eq!(
+                class_value_markers(&mut ast, &[("boxMarker", box_mangled)]),
+                2
+            );
+            let ast = submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                .unwrap();
+
+            let mut out = Vec::new();
+            for order in [
+                [&mid.declaration, &base.declaration],
+                [&base.declaration, &mid.declaration],
+            ] {
+                let all_deps: Vec<_> = prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain(order)
+                    .collect();
+                let generated = submilli_engine::codegen::codegen_with_type_info(
+                    consumer_source,
+                    "reexport-runtime-sig.ts",
+                    FileId(0),
+                    &ast,
+                    &all_deps,
+                )
+                .unwrap();
+
+                let cfg = RuntimeConfig::default();
+                let engine = cfg.engine().unwrap();
+                let base_module = wasmtime::Module::new(&engine, &base.wasm).unwrap();
+                let mid_module = wasmtime::Module::new(&engine, &mid.wasm).unwrap();
+                let consumer_module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+                data.install_type_info(generated.type_info);
+                let mut store = cfg.store_async(&engine, data).unwrap();
+                let mut linker = wasmtime::Linker::new(&engine);
+                let run_out = pollster::block_on(async {
+                    submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                        .await
+                        .unwrap();
+                    submilli_engine::runtime::install_package_modules_async(
+                        &mut linker,
+                        &mut store,
+                        &[
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &base_module,
+                                declaration: &base.declaration,
+                                type_info: &base.type_info,
+                            },
+                            submilli_engine::runtime::LinkedPackageModule {
+                                module: &mid_module,
+                                declaration: &mid.declaration,
+                                type_info: &mid.type_info,
+                            },
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                    let inst = submilli_engine::instantiate_program_async(
+                        &linker,
+                        &mut store,
+                        &consumer_module,
+                    )
+                    .await
+                    .unwrap();
+                    submilli_engine::dispatch_main_async(&mut store, &inst)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                out.push(run_out);
+            }
+            out
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    for result in &results {
+        assert_eq!(result, "mid 1 two s:hi:3 n:7 7 7 5 42 true");
+    }
+}
+
+fn rewrite_nn_return_cast(ast: &mut TypedAst, use_refined: bool, narrow_call_to_number: bool) {
+    let t_param = ast
+        .functions
+        .iter()
+        .find(|f| f.name.name == "nn")
+        .unwrap()
+        .params[0]
+        .ty
+        .clone();
+    let target = if use_refined {
+        Type::Refined {
+            original: Box::new(t_param),
+            ty: Box::new(Type::empty_object()),
+        }
+    } else {
+        Type::Intersection(vec![t_param, Type::empty_object()])
+    };
+    ast.functions
+        .iter_mut()
+        .find(|f| f.name.name == "nn")
+        .unwrap()
+        .return_type = target.clone();
+    if narrow_call_to_number {
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if let TypedExprKind::GenericCall { return_cast, .. } = &mut expr.kind {
+                *return_cast = Some(Type::Number);
+                expr.ty = Type::Number;
+            }
+        }
+    }
+    for id in ast.stmt_ids().unwrap() {
+        let stmt = ast.try_stmt(id).unwrap();
+        if let TypedStmtKind::Return(Some(val)) = stmt.kind {
+            let val_expr = ast.try_expr(val).unwrap().clone();
+            if matches!(val_expr.kind, TypedExprKind::LocalRef { .. }) {
+                let cast_id = ast
+                    .try_push_expr(TypedExpr {
+                        kind: TypedExprKind::Cast {
+                            value: val,
+                            target_ty: target.clone(),
+                            check: Some(Box::new(target.clone())),
+                        },
+                        span: val_expr.span,
+                        ty: target.clone(),
+                    })
+                    .unwrap();
+                ast.try_stmt_mut(id).unwrap().kind = TypedStmtKind::Return(Some(cast_id));
+            }
+        }
+    }
+}
+
+fn rename_ctor_placeholder_method(ast: &mut TypedAst) {
+    for decl in &mut ast.types {
+        if let submilli_engine::TypedTypeDecl::Class(class) = decl {
+            for m in &mut class.methods {
+                if m.name.name == "ctor_placeholder" {
+                    m.name.name = "constructor".into();
+                }
+            }
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr_mut(id).unwrap();
+        if let TypedExprKind::MethodCall {
+            member: submilli_engine::Member::Named(ident),
+            ..
+        } = &mut expr.kind
+            && ident.name == "ctor_placeholder"
+        {
+            ident.name = "constructor".into();
+        }
+    }
+}
+
+#[test]
+fn cast_null_to_generic_non_nullable_throws_type_error() {
+    // SUB-2465: Checked casts to `T & {}` (both `Type::Refined` and
+    // `Type::Intersection`) reject `null`, `undefined`, and values outside `T`
+    // with a catchable `TypeError` instead of trapping on `null reference`.
+    let make_source = |arg: &str| {
+        format!(
+            r#"
+            function nn<T>(x: T): T {{
+                return x;
+            }}
+            function main(): number {{
+                try {{
+                    const v = nn<number | null>({arg});
+                    return v === null ? 1 : v;
+                }} catch (e) {{
+                    return e instanceof TypeError ? 2 : 3;
+                }}
+            }}
+            "#
+        )
+    };
+
+    for use_refined in [true, false] {
+        for (arg, expected) in [
+            ("null", "2"),
+            ("5", "5"),
+            ("\"hi\" as unknown as number | null", "2"),
+        ] {
+            let source = make_source(arg);
+            let actual = run(&source, move |ast| {
+                rewrite_nn_return_cast(ast, use_refined, true);
+            });
+            assert_eq!(actual, expected, "use_refined={use_refined}, arg={arg}");
+        }
+    }
+
+    // Undefined is also rejected with TypeError.
+    let undef_source = r#"
+        function nn<T>(x: T): T {
+            return x;
+        }
+        function main(): number {
+            try {
+                nn<number | undefined>(undefined);
+                return 1;
+            } catch (e) {
+                return e instanceof TypeError ? 2 : 3;
+            }
+        }
+    "#;
+    assert_eq!(
+        run(undef_source, |ast| {
+            rewrite_nn_return_cast(ast, true, true);
+        }),
+        "2"
+    );
+}
+
+#[test]
+fn class_method_named_constructor_or_constructor_init_loads_and_dispatches() {
+    // SUB-2490: Computed prototype methods named `constructor` or
+    // `constructor_init` must neither duplicate the constructor's Wasm export
+    // nor be hijacked by the constructor's `top_level_fns` entry at call sites.
+    let source = r#"
+        class C {
+            v: number = 2;
+            ctor_placeholder(): number {
+                return 1;
+            }
+            constructor_init(): number {
+                return 3;
+            }
+        }
+        function main(): string {
+            const c = new C();
+            return String(c.ctor_placeholder()) + " " + String(c.v) + " " + String(c.constructor_init());
+        }
+    "#;
+    assert_eq!(run(source, rename_ctor_placeholder_method), "1 2 3");
+}
+
+#[test]
+fn checked_cast_empty_object_and_non_primitive_with_unknown_in_runtime_type_tests() {
+    // SUB-2465: When `unknown` is registered in `runtime_type_tests` (e.g. via
+    // `unknown[]`), checked casts to `{}`, `object`, and `T & {}` must not be
+    // shadowed by `Shape(Type::Unknown)`.
+    let source = r#"
+        function nn<T>(x: T): T {
+            return x;
+        }
+        function main(): string {
+            const keepUnknown: unknown[] = [1, "a", null];
+            const out: string[] = [String(keepUnknown.length)];
+            const uNull: unknown = null;
+            const uUndef: unknown = undefined;
+            const uNum: unknown = 5;
+            const uObj: unknown = { a: 1 };
+            try {
+                const _a: {} = uNull as {};
+                out.push("empty-null-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "empty-null-te" : "empty-null-other");
+            }
+            try {
+                const _b: {} = uUndef as {};
+                out.push("empty-undef-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "empty-undef-te" : "empty-undef-other");
+            }
+            const okEmpty: {} = uNum as {};
+            out.push(String(okEmpty));
+            try {
+                const _c: object = uNum as object;
+                out.push("obj-num-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "obj-num-te" : "obj-num-other");
+            }
+            try {
+                const _d: object = uNull as object;
+                out.push("obj-null-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "obj-null-te" : "obj-null-other");
+            }
+            const okObj: object = uObj as object;
+            out.push(JSON.stringify(okObj));
+            try {
+                nn<number | null>(null);
+                out.push("refined-null-ok");
+            } catch (e) {
+                out.push(e instanceof TypeError ? "refined-null-te" : "refined-null-other");
+            }
+            out.push(String(nn<number | null>(7)));
+            return out.join("|");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            rewrite_nn_return_cast(ast, true, false);
+        }),
+        "3|empty-null-te|empty-undef-te|5|obj-num-te|obj-null-te|{\"a\":1}|refined-null-te|7"
+    );
+}
+
+#[test]
+fn cross_package_class_method_named_constructor_and_constructor_init() {
+    // SUB-2490: Exporting a class with a `constructor(x: number)` plus methods
+    // named `constructor` and `constructor_init` must not collide in
+    // `runtime_functions`, Wasm exports, or consumer imports/subclasses.
+    use submilli_engine::FrontEnd;
+    use submilli_engine::front_end::EngineFrontEnd;
+    use submilli_engine::runtime::{
+        LinkedPackageModule, RuntimeConfig, StoreData, Vfs, install_package_modules_async,
+        install_runtime_async, install_tenant_limits,
+    };
+    use submilli_engine::{
+        ModulePath, PackageSourceModule, Sources, compile_package, dispatch_main_async,
+    };
+    use wasmtime::{Linker, Module};
+
+    let lib_name = "@test/ctor-method-base";
+    let base_source = r#"
+        /** Base class with computed `constructor` and `constructor_init` methods. */
+        export class Base {
+            v: number;
+            constructor(x: number) {
+                this.v = x;
+            }
+            ctor_placeholder(): number {
+                return this.v + 1;
+            }
+            constructor_init(): number {
+                return this.v + 2;
+            }
+        }
+    "#;
+    let consumer_source = r#"
+        import { Base } from "@test/ctor-method-base";
+
+        class Sub extends Base {
+            constructor(x: number) {
+                super(x * 2);
+            }
+        }
+
+        function main(): string {
+            const b = new Base(10);
+            const s = new Sub(10);
+            return [
+                String(b.v),
+                String(b.ctor_placeholder()),
+                String(b.constructor_init()),
+                String(s.v),
+                String(s.ctor_placeholder()),
+                String(s.constructor_init()),
+            ].join("|");
+        }
+    "#;
+    let output = std::thread::Builder::new()
+        .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+        .spawn(move || {
+            let (prelude, host, internal) =
+                submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+            let runtime_deps: Vec<_> = prelude.iter().chain(host).chain(internal).collect();
+            let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+            let stdlib_refs: Vec<_> = stdlib.iter().collect();
+
+            let lib_modules = [PackageSourceModule {
+                path: ModulePath::from("lib"),
+                source: base_source,
+            }];
+            let mut lib_decl =
+                compile_package(lib_name, ModulePath::from("lib"), &lib_modules, &[])
+                    .expect("placeholder lib package compiles")
+                    .declaration;
+            let (mut lib_ast, lib_diags) = submilli_engine::compile::typecheck_package_to_typed_ast(
+                lib_name,
+                ModulePath::from("lib"),
+                &lib_modules,
+            );
+            assert!(lib_diags.is_empty(), "{lib_diags:?}");
+            rename_ctor_placeholder_method(&mut lib_ast);
+            let lib_ast =
+                submilli_engine::desugar(submilli_engine::capture(lib_ast).unwrap(), FileId(0))
+                    .unwrap();
+            let (lib_sources, _) = Sources::single("lib.ts", base_source).unwrap();
+            let lib_gen = submilli_engine::codegen::codegen_package_with_type_info(
+                &lib_sources,
+                FileId(0),
+                &lib_ast,
+                &runtime_deps,
+            )
+            .unwrap();
+            lib_decl.runtime_functions = lib_gen.runtime_functions;
+
+            // Typecheck consumer against `ctor_placeholder`, then rename both
+            // the declaration and the consumer AST to `constructor` before codegen.
+            let deps_slice = [&lib_decl];
+            let mut request = submilli_engine::front_end::script_request(&stdlib_refs);
+            request.dependencies = &deps_slice;
+            let checked = EngineFrontEnd
+                .parse_script(consumer_source.to_string(), FileId(0))
+                .check(&request)
+                .unwrap();
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let mut app_ast = checked.typed_ast;
+            rename_ctor_placeholder_method(&mut app_ast);
+            for sym in lib_decl
+                .types
+                .values_mut()
+                .chain(lib_decl.runtime_types.values_mut())
+            {
+                if let submilli_engine::TypeKind::Class { methods, .. } = &mut sym.kind
+                    && let Some(sig) = methods.remove("ctor_placeholder")
+                {
+                    methods.insert("constructor".into(), sig);
+                }
+            }
+
+            let app_ast =
+                submilli_engine::desugar(submilli_engine::capture(app_ast).unwrap(), FileId(0))
+                    .unwrap();
+            let mut app_deps = runtime_deps;
+            app_deps.push(&lib_decl);
+            let app_gen = submilli_engine::codegen::codegen_with_type_info(
+                consumer_source,
+                "app.ts",
+                FileId(0),
+                &app_ast,
+                &app_deps,
+            )
+            .unwrap();
+
+            let config = RuntimeConfig::default();
+            let engine = config.engine_async().unwrap();
+            let data = StoreData::with_vfs("cross-pkg".into(), Vfs::none());
+            let mut store = config.store_async(&engine, data).unwrap();
+            install_tenant_limits(&mut store);
+            let mut linker = Linker::new(&engine);
+            let lib_mod = Module::new(&engine, &lib_gen.wasm).unwrap();
+            let app_mod = Module::new(&engine, &app_gen.wasm).unwrap();
+            let linked = [LinkedPackageModule {
+                module: &lib_mod,
+                declaration: &lib_decl,
+                type_info: &lib_gen.type_info,
+            }];
+            pollster::block_on(async {
+                install_runtime_async(&mut linker, &mut store)
+                    .await
+                    .unwrap();
+                install_package_modules_async(&mut linker, &mut store, &linked)
+                    .await
+                    .unwrap();
+                store
+                    .data_mut()
+                    .install_type_info(app_gen.type_info.clone());
+                let instance = linker
+                    .instantiate_async(&mut store, &app_mod)
+                    .await
+                    .unwrap();
+                dispatch_main_async(&mut store, &instance)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(output, "10|11|12|20|21|22");
+}
+
+/// SUB-2676: a package class whose static setter writes its own static field
+/// widens that static field global in `runtime_globals`. A consumer reading
+/// the static field must lower `TypeKind::Class::static_fields` from
+/// `runtime_globals` so its global import and function return types match the
+/// producer for both primitive (`number`) and reference (`string`) fields.
+#[test]
+fn static_setter_writes_static_field_across_package_boundary() {
+    let package_source = r#"
+        export class Settings {
+            static level: number = 1;
+
+            static sa_set_named(v: string): void {
+                Settings.level = v.length;
+            }
+        }
+
+        export class Base {
+            static t: string = "bt";
+
+            static sa_set_shown(v: string): void {
+                Base.t = v;
+            }
+        }
+    "#;
+
+    let compile_pkg = |front_end: &dyn submilli_engine::FrontEnd| {
+        let modules = [submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source: package_source,
+        }];
+        let stdlib = submilli_engine::Stdlib::core().package_declarations();
+        let stdlib: Vec<_> = stdlib.iter().collect();
+        let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+        let package_modules = submilli_engine::compile::package_modules(&sources);
+        let runtime = submilli_engine::runtime_declarations();
+        let config = std::collections::BTreeMap::new();
+        submilli_engine::compile::compile_package_request(
+            front_end,
+            &submilli_engine::PackageRequest {
+                name: "@test/lib",
+                root_module: &submilli_engine::ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib,
+                dependencies: &[],
+                transitive: &[],
+                config: Some(&config),
+                surface: submilli_engine::PackageSurface::Public,
+            },
+        )
+        .expect("compile static-setter-writes-field package")
+    };
+
+    let package = compile_pkg(&StaticAccessorsFrontEnd);
+    let placeholder_declaration = compile_pkg(&submilli_engine::EngineFrontEnd).declaration;
+
+    let run_consumer = |consumer_source: &'static str, expected_rewrites: usize| {
+        let package_decl = package.declaration.clone();
+        let package_wasm = package.wasm.clone();
+        let package_type_info = package.type_info.clone();
+        let placeholder_decl = placeholder_declaration.clone();
+        std::thread::Builder::new()
+            .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+            .spawn(move || {
+                let (prelude, host, internal) =
+                    submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+                let stdlib = submilli_engine::runtime::stdlib_package_declarations();
+                let stdlib: Vec<_> = stdlib.iter().collect();
+                let dependencies = [&placeholder_decl];
+                let mut request = submilli_engine::script_request(&stdlib);
+                request.dependencies = &dependencies;
+                let checked = submilli_engine::FrontEnd::parse_script(
+                    &submilli_engine::EngineFrontEnd,
+                    consumer_source.to_string(),
+                    FileId(0),
+                )
+                .check(&request)
+                .unwrap();
+                assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+
+                let mut ast = checked.typed_ast;
+                let mut rewritten = 0usize;
+                for id in ast.expr_ids().unwrap() {
+                    if let TypedExprKind::Call { mangled, .. } =
+                        &mut ast.try_expr_mut(id).unwrap().kind
+                        && let Some(renamed) = remap_static_accessor_mangled(mangled)
+                    {
+                        *mangled = renamed;
+                        rewritten += 1;
+                    }
+                }
+                assert_eq!(rewritten, expected_rewrites);
+
+                let ast =
+                    submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                        .unwrap();
+                let all_deps: Vec<_> = prelude
+                    .iter()
+                    .chain(host)
+                    .chain(internal)
+                    .chain(std::iter::once(&package_decl))
+                    .collect();
+                let generated = submilli_engine::codegen::codegen_with_type_info(
+                    consumer_source,
+                    "static-setter-writes-field.ts",
+                    FileId(0),
+                    &ast,
+                    &all_deps,
+                )
+                .unwrap();
+
+                let cfg = RuntimeConfig::default();
+                let engine = cfg.engine().unwrap();
+                let mut data = submilli_engine::runtime::StoreData::with_tempdir().unwrap();
+                data.install_type_info(generated.type_info);
+                let mut store = cfg.store_async(&engine, data).unwrap();
+                let mut linker = wasmtime::Linker::new(&engine);
+                let package_module = wasmtime::Module::new(&engine, &package_wasm).unwrap();
+                pollster::block_on(async {
+                    submilli_engine::runtime::install_runtime_async(&mut linker, &mut store)
+                        .await
+                        .unwrap();
+                    submilli_engine::runtime::install_package_modules_async(
+                        &mut linker,
+                        &mut store,
+                        &[submilli_engine::runtime::LinkedPackageModule {
+                            module: &package_module,
+                            declaration: &package_decl,
+                            type_info: &package_type_info,
+                        }],
+                    )
+                    .await
+                    .unwrap();
+                    let module = wasmtime::Module::new(&engine, &generated.wasm).unwrap();
+                    let inst =
+                        submilli_engine::instantiate_program_async(&linker, &mut store, &module)
+                            .await
+                            .unwrap();
+                    submilli_engine::dispatch_main_async(&mut store, &inst)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+
+    // Direct numeric field return (used to fail Wasm load: expected ref, found f64).
+    assert_eq!(
+        run_consumer(
+            r#"
+                import { Settings } from "@test/lib";
+                function main(): number { return Settings.level; }
+            "#,
+            0,
+        ),
+        "1"
+    );
+
+    // Full SUB-2676 script: read before, write via static setter, read after.
+    assert_eq!(
+        run_consumer(
+            r#"
+                import { Settings } from "@test/lib";
+                function main(): string {
+                    const before = Settings.level;
+                    Settings.sa_set_named("abc");
+                    return `${before} ${Settings.level}`;
+                }
+            "#,
+            1,
+        ),
+        "1 3"
+    );
+
+    // String static field symptom from SUB-2676 comment (used to fail linking
+    // with "imported global type mismatch").
+    assert_eq!(
+        run_consumer(
+            r#"
+                import { Base } from "@test/lib";
+                function main(): string { return Base.t; }
+            "#,
+            0,
+        ),
+        "bt"
+    );
+
+    assert_eq!(
+        run_consumer(
+            r#"
+                import { Base } from "@test/lib";
+                function main(): string {
+                    const before = Base.t;
+                    Base.sa_set_shown("updated");
+                    return `${before} ${Base.t}`;
+                }
+            "#,
+            1,
+        ),
+        "bt updated"
+    );
+}
+
+/// SUB-2357: writing a named property onto an intersection containing a built-in
+/// array (`number[] & { tag?: string }`, `string[] & { tag?: string }`, tuples,
+/// array-intersection unions, and aliased array intersections) via `AssignField`,
+/// `AssignIndex` (string literal, literal union, or string enum), or
+/// `PostfixUnary` is rejected at type check, while `length` and canonical index
+/// writes keep working.
+#[test]
+fn array_intersection_named_property_write_reports_a_typecheck_error() {
+    let tag_object = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "tag".to_string(),
+            submilli_engine::ObjectField {
+                ty: Type::String,
+                optional: true,
+                readonly: false,
+                method: false,
+            },
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let number_array_intersection = Type::intersection(vec![
+        Type::Array(Box::new(Type::Number)),
+        tag_object.clone(),
+    ]);
+    let string_array_intersection = Type::intersection(vec![
+        Type::Array(Box::new(Type::String)),
+        tag_object.clone(),
+    ]);
+    let tuple_intersection = Type::intersection(vec![
+        Type::Tuple(submilli_engine::TupleType {
+            elements: vec![Type::Number, Type::String],
+            optional: 0,
+            variadic: None,
+        }),
+        tag_object.clone(),
+    ]);
+    let union_of_array_intersections = Type::union(vec![
+        number_array_intersection.clone(),
+        string_array_intersection.clone(),
+    ]);
+    let alias_mangled = submilli_engine::mangle::package_symbol("main", "TaggedNumbers");
+    let aliased_array_intersection = Type::AliasRef {
+        package: submilli_engine::Package("main".to_string()),
+        name: "TaggedNumbers".to_string(),
+        mangled: alias_mangled,
+        args: Vec::new(),
+    };
+
+    for (label, receiver_ty) in [
+        (
+            "number[] & { tag?: string }",
+            number_array_intersection.clone(),
+        ),
+        ("string[] & { tag?: string }", string_array_intersection),
+        ("[number, string] & { tag?: string }", tuple_intersection),
+        ("union of array intersections", union_of_array_intersections),
+        ("aliased array intersection", aliased_array_intersection),
+    ] {
+        let source = r#"
+            type TaggedNumbers = number[];
+            function write(a: unknown, v: string): void {}
+            function f(x: unknown): number {
+                write(x, "t");
+                return 0;
+            }
+            function main(): number {
+                return f([1, 2, 3]);
+            }
+        "#;
+        submilli_engine::compiler_thread::run(|| {
+            let (mut ast, diagnostics) =
+                submilli_engine::compile::typecheck_to_typed_ast(source, FileId(0));
+            assert!(diagnostics.is_empty(), "{label}: {diagnostics:?}");
+            for decl in &mut ast.types {
+                if let submilli_engine::TypedTypeDecl::Alias(alias) = decl
+                    && alias.name.name == "TaggedNumbers"
+                {
+                    alias.ty = number_array_intersection.clone();
+                }
+            }
+            for id in ast.expr_ids().unwrap() {
+                if matches!(
+                    &ast.try_expr(id).unwrap().kind,
+                    TypedExprKind::LocalRef { ident, .. } if ident.name == "x"
+                ) {
+                    ast.try_expr_mut(id).unwrap().ty = receiver_ty.clone();
+                }
+            }
+            assert_eq!(replace_field_write_markers(&mut ast, "tag"), 1);
+            let diagnostics = submilli_engine::typechecker::rules::check_script_submilli(&ast, &[])
+                .expect("check array intersection write");
+            assert!(
+                diagnostics.iter().any(|diagnostic| {
+                    diagnostic.severity == submilli_engine::Severity::Error
+                        && diagnostic
+                            .message
+                            .contains("cannot assign to named property `tag` on an array")
+                }),
+                "{label}: expected array named-property error, got {diagnostics:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Writing `"0"`, `"length"`, or a narrowed string-enum member (`Keys.Len`)
+    // via `AssignIndex` stays allowed; writing `"tag"`, a literal union
+    // `"tag" | "extra"`, or a full string enum `Keys` onto
+    // `number[] & { tag?: string }` is rejected.
+    let index_source = r#"
+        enum Keys { Len = "length", Tag = "tag" }
+        function f(
+            x: Record<string, unknown>,
+            u: "tag" | "extra",
+            k: Keys,
+            lenKey: Keys.Len,
+        ): void {
+            x["0"] = 1;
+            x["length"] = 1;
+            x[lenKey] = 1;
+            x["tag"] = "t";
+            x[u] = "t";
+            x[k] = "t";
+            x[Keys.Tag] = "t";
+        }
+        function main(): void {
+            f({}, "tag", Keys.Tag, Keys.Len);
+        }
+    "#;
+    submilli_engine::compiler_thread::run(|| {
+        let (mut ast, diagnostics) =
+            submilli_engine::compile::typecheck_to_typed_ast(index_source, FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        for id in ast.expr_ids().unwrap() {
+            if matches!(
+                &ast.try_expr(id).unwrap().kind,
+                TypedExprKind::LocalRef { ident, .. } if ident.name == "x"
+            ) {
+                ast.try_expr_mut(id).unwrap().ty = number_array_intersection.clone();
+            }
+        }
+        let diagnostics = submilli_engine::typechecker::rules::check_script_submilli(&ast, &[])
+            .expect("check AssignIndex on array intersection");
+        assert_eq!(
+            diagnostics.len(),
+            4,
+            "expected exactly 4 named-index diagnostics (allowing \"0\" and \"length\"), got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().all(|diagnostic| {
+                diagnostic.severity == submilli_engine::Severity::Error
+                    && diagnostic
+                        .message
+                        .contains("cannot assign to named property `")
+                    && diagnostic.message.contains("on an array")
+            }),
+            "{diagnostics:?}"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // `AssignField` for `length` stays allowed, while `PostfixUnary(Field)` for
+    // a named property (`x.count++`) is rejected on an array intersection.
+    let field_and_postfix = r#"
+        function write(a: unknown, v: unknown): void {}
+        function f(x: { count: number }): number {
+            write(x, 1);
+            return x.count++;
+        }
+        function main(): number {
+            return f({ count: 0 });
+        }
+    "#;
+    submilli_engine::compiler_thread::run(|| {
+        let (mut ast, diagnostics) =
+            submilli_engine::compile::typecheck_to_typed_ast(field_and_postfix, FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        for id in ast.expr_ids().unwrap() {
+            if matches!(
+                &ast.try_expr(id).unwrap().kind,
+                TypedExprKind::LocalRef { ident, .. } if ident.name == "x"
+            ) {
+                ast.try_expr_mut(id).unwrap().ty = number_array_intersection.clone();
+            }
+        }
+        assert_eq!(replace_field_write_markers(&mut ast, "length"), 1);
+        let diagnostics = submilli_engine::typechecker::rules::check_script_submilli(&ast, &[])
+            .expect("check length write and postfix field write on array intersection");
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "expected only postfix `count` diagnostic (length allowed), got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("cannot assign to named property `count` on an array"),
+            "{diagnostics:?}"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// SUB-2391: `Object.assign` onto an array (including an array intersection)
+/// rejects sources with own enumerable named properties for both scripts and
+/// packages, while allowing package classes with only non-enumerable prototype
+/// accessors (`get`/`set`).
+#[test]
+fn object_assign_named_property_onto_array_reports_a_typecheck_error() {
+    let script_source = r#"
+        function f(a: unknown): void {
+            Object.assign(a, { extra: 3 });
+        }
+        function main(): void {
+            f([1, 2]);
+        }
+    "#;
+    let array_intersection = Type::intersection(vec![
+        Type::Array(Box::new(Type::Number)),
+        Type::Object {
+            fields: std::collections::BTreeMap::from([(
+                "tag".to_string(),
+                submilli_engine::ObjectField {
+                    ty: Type::String,
+                    optional: true,
+                    readonly: false,
+                    method: false,
+                },
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+    ]);
+    submilli_engine::compiler_thread::run(|| {
+        let (mut ast, diagnostics) =
+            submilli_engine::compile::typecheck_to_typed_ast(script_source, FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        for id in ast.expr_ids().unwrap() {
+            if matches!(
+                &ast.try_expr(id).unwrap().kind,
+                TypedExprKind::LocalRef { ident, .. } if ident.name == "a"
+            ) {
+                ast.try_expr_mut(id).unwrap().ty = array_intersection.clone();
+            }
+        }
+        let diagnostics = submilli_engine::typechecker::rules::check_script_submilli(&ast, &[])
+            .expect("check Object.assign onto array intersection");
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.severity == submilli_engine::Severity::Error
+                    && diagnostic.message.contains(
+                        "cannot assign named property `extra` onto an array with `Object.assign`",
+                    )
+            }),
+            "{diagnostics:?}"
+        );
+
+        // Also verify optional-chained `ObjectConstructor#assign` (which an
+        // alternate front end can emit as `TypedChainPart::MethodCall`).
+        let mut optional_chain_ast = ast.clone();
+        let mut wrapped = 0usize;
+        for id in optional_chain_ast.expr_ids().unwrap() {
+            let expr = optional_chain_ast.try_expr(id).unwrap().clone();
+            if let TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                member,
+                type_args,
+                args,
+                ..
+            } = expr.kind
+            {
+                optional_chain_ast.try_expr_mut(id).unwrap().kind = TypedExprKind::OptionalChain {
+                    base: receiver,
+                    parts: vec![submilli_engine::TypedChainPart::MethodCall {
+                        iface,
+                        member,
+                        type_args,
+                        args: args.into_iter().map(|arg| arg.expr).collect(),
+                        optional: true,
+                        result_ty: expr.ty,
+                        span: expr.span,
+                    }],
+                };
+                wrapped += 1;
+            }
+        }
+        assert_eq!(wrapped, 1);
+        let diagnostics =
+            submilli_engine::typechecker::rules::check_script_submilli(&optional_chain_ast, &[])
+                .expect("check optional-chained Object.assign onto array");
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.severity == submilli_engine::Severity::Error
+                    && diagnostic.message.contains(
+                        "cannot assign named property `extra` onto an array with `Object.assign`",
+                    )
+            }),
+            "{diagnostics:?}"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // Package path (`check_package_submilli` / `Declared::Symbol`): a package
+    // class with only prototype accessors (`OnlyGetter`) is allowed as a source
+    // for `Object.assign(array, ...)`, whereas a package class with an own data
+    // field (`WithField`) is rejected.
+    let compile_pkg = |source: &str| {
+        let modules = [submilli_engine::compile::PackageSourceModule {
+            path: submilli_engine::ModulePath::from("lib"),
+            source,
+        }];
+        let stdlib = submilli_engine::Stdlib::core().package_declarations();
+        let stdlib: Vec<_> = stdlib.iter().collect();
+        let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+        let package_modules = submilli_engine::compile::package_modules(&sources);
+        let runtime = submilli_engine::runtime_declarations();
+        let config = std::collections::BTreeMap::new();
+        submilli_engine::compile::compile_package_request(
+            &submilli_engine::EngineFrontEnd,
+            &submilli_engine::PackageRequest {
+                name: "@test/assign-arr",
+                root_module: &submilli_engine::ModulePath::from("lib"),
+                modules: &package_modules,
+                sources: &sources,
+                prelude: runtime.prelude,
+                host: runtime.host,
+                stdlib: &stdlib,
+                dependencies: &[],
+                transitive: &[],
+                config: Some(&config),
+                surface: submilli_engine::PackageSurface::Public,
+            },
+        )
+    };
+
+    let allowed_pkg = compile_pkg(
+        r#"
+            export class OnlyGetter {
+                get extra(): number {
+                    return 1;
+                }
+            }
+
+            export function copyGetter(): number {
+                const a: number[] = [1, 2];
+                Object.assign(a, new OnlyGetter());
+                return a.length;
+            }
+        "#,
+    );
+    assert!(
+        allowed_pkg.is_ok(),
+        "package class with only prototype getter should be allowed in Object.assign onto array: {:?}",
+        allowed_pkg.err()
+    );
+
+    let rejected_pkg = compile_pkg(
+        r#"
+            export class WithField {
+                extra: number = 1;
+            }
+
+            export function copyField(): number {
+                const a: number[] = [1, 2];
+                Object.assign(a, new WithField());
+                return a.length;
+            }
+        "#,
+    );
+    let err = rejected_pkg.expect_err("package class with enumerable field must be rejected");
+    assert!(
+        err.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity == submilli_engine::Severity::Error
+                && diagnostic.message.contains(
+                    "cannot assign named property `extra` onto an array with `Object.assign`",
+                )
+        }),
+        "{:?}",
+        err.diagnostics
+    );
 }

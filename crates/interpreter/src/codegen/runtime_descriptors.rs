@@ -43,6 +43,15 @@ pub fn parameters(ty: &Type) -> Vec<String> {
 }
 
 fn collect_parameters(ty: &Type, names: &mut BTreeSet<String>) {
+    if let Type::Refined {
+        original,
+        ty: inner,
+    } = ty.without_aliases()
+    {
+        collect_parameters(original, names);
+        collect_parameters(inner, names);
+        return;
+    }
     match ty.lowered() {
         Type::TypeVar(name) | Type::GenericParam { name, .. } => {
             names.insert(name.clone());
@@ -53,7 +62,7 @@ fn collect_parameters(ty: &Type, names: &mut BTreeSet<String>) {
                 collect_parameters(ty, names);
             }
         }
-        Type::Union(types) => {
+        Type::Union(types) | Type::Intersection(types) => {
             for ty in types {
                 collect_parameters(ty, names);
             }

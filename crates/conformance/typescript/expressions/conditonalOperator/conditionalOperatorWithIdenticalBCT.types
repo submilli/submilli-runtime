@@ -15,7 +15,7 @@
 
 //Expr1 and Expr2 are literals
 true ? {} : 1;
->true ? {} : 1 : {} | 1
+>true ? {} : 1 : 1 | {}
 >              : ^^^^^^
 >true : true
 >     : ^^^^
@@ -138,7 +138,7 @@ let result6 = true ? 1 : {};
 >   : ^^
 
 let result7 = true ? { a: 2, b: 'string' } : { a: 1 };
->result7 : { a: number; b: string; } | { a: number; b?: undefined; }
+>result7 : { a: number; b: string; } | { b?: undefined; a: number; }
 >        : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >true ? { a: 2, b: 'string' } : { a: 1 } : { a: number; b: string; } | { a: number; }
 >                                        : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

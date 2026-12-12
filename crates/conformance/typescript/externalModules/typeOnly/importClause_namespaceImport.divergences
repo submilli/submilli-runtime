@@ -1,5 +1,1 @@
-types: 4 of 20 tsc entries compared, 1 differ
-
-line 16: c
-  tsc:  string
-  ours: C<string>
+types: 4 of 17 tsc entries compared, 0 differ

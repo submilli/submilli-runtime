@@ -35,10 +35,11 @@ function main(): void {
   a[-0] = 7;
   assert(a[0] === 7, "-0 writes slot 0");
 
-  // The same check backs `Uint8Array`.
+  // The same range check backs `Uint8Array`: reads throw, and out-of-range
+  // writes are ignored without aliasing slot 0 (SUB-2343).
   const u = Uint8Array.alloc(2);
   assert(message(() => { const x: number = u[-1]; }) === "index -1 is out of range for `u` (length 2)", "Uint8Array negative read");
-  assert(message(() => { u[-1] = 5; }) === "index -1 is out of range for `u` (length 2)", "Uint8Array negative write");
+  assert(message(() => { u[-1] = 5; }) === "no throw", "Uint8Array negative write is ignored");
   assert(message(() => { const x: number = u[0.5]; }) === "index 0.5 is out of range for `u` (length 2)", "Uint8Array fractional read");
   assert(message(() => { const x: number = u[0 / 0]; }) === "index NaN is out of range for `u` (length 2)", "Uint8Array NaN read");
   u[1] = 9;

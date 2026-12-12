@@ -4,11 +4,6 @@ description: "How to put a Blueprint on a server: install its Packages and store
 slug: server/register-a-blueprint
 sidebar:
   order: 3
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "c9768bd75aa0e9b5f7b6d29027d58967fc9549011ea579904e515b049f5025e5"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A Blueprint reaches a server as a file you register. The server keeps a

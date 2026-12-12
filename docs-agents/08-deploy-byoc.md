@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Deploy in your cloud"
   order: 8
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "170d36302a2b55cc6ed160dfd4583dea4b51103a1db37d0a5f6811f4b7a52a82"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 Submilli Agents Enterprise supports bring-your-own-cloud (BYOC) deployment so credentials, session transcripts, and volumes stay inside infrastructure you operate. Enterprise usage is metered by WebAssembly fuel with a $5,000/month minimum.

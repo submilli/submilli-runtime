@@ -136,7 +136,7 @@ pub(super) fn check_initialized(
     emit_const_string_by_text(emitter, ctx, UNINITIALIZED_BINDING_MESSAGE)?;
     let constructor = ctx
         .symbols
-        .prelude_func_idx("ReferenceError#constructor")
+        .prelude_member_idx("ReferenceError", "constructor")
         .ok_or_else(|| internal_failure("ReferenceError constructor was not imported"))?;
     crate::codegen::throw::emit_no_error_options(emitter);
     emitter.instruction(Instruction::Call(constructor));

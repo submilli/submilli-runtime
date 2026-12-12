@@ -49,15 +49,15 @@
 function test5(a: boolean | void): void {
 >test5 : (a: boolean | void) => void
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : boolean | void
+>a : void | boolean
 >  : ^^^^^^^^^^^^^^
 
     if (typeof a !== "undefined") {
 >typeof a !== "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : boolean | void
+>a : void | boolean
 >  : ^^^^^^^^^^^^^^
 >"undefined" : "undefined"
 >            : ^^^^^^^^^^^
@@ -65,7 +65,7 @@ function test5(a: boolean | void): void {
         if (typeof a === "boolean") {
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : boolean
 >  : ^^^^^^^
@@ -95,15 +95,15 @@ function test5(a: boolean | void): void {
 function test6(a: boolean | void): void {
 >test6 : (a: boolean | void) => void
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : boolean | void
+>a : void | boolean
 >  : ^^^^^^^^^^^^^^
 
     if (typeof a === "undefined") {
 >typeof a === "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : boolean | void
+>a : void | boolean
 >  : ^^^^^^^^^^^^^^
 >"undefined" : "undefined"
 >            : ^^^^^^^^^^^
@@ -111,7 +111,7 @@ function test6(a: boolean | void): void {
         if (typeof a === "boolean") {
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : undefined
 >  : ^^^^^^^^^
@@ -141,7 +141,7 @@ function test6(a: boolean | void): void {
 function test7(a: boolean | void): void {
 >test7 : (a: boolean | void) => void
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : boolean | void
+>a : void | boolean
 >  : ^^^^^^^^^^^^^^
 
     if (typeof a === "undefined" || typeof a === "boolean") {
@@ -149,15 +149,15 @@ function test7(a: boolean | void): void {
 >                                                   : ^^^^^^^
 >typeof a === "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : boolean | void
+>a : void | boolean
 >  : ^^^^^^^^^^^^^^
 >"undefined" : "undefined"
 >            : ^^^^^^^^^^^
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : boolean
 >  : ^^^^^^^
@@ -180,7 +180,7 @@ function test7(a: boolean | void): void {
 function test8(a: boolean | void): void {
 >test8 : (a: boolean | void) => void
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : boolean | void
+>a : void | boolean
 >  : ^^^^^^^^^^^^^^
 
     if (typeof a !== "undefined" && typeof a === "boolean") {
@@ -188,15 +188,15 @@ function test8(a: boolean | void): void {
 >                                                   : ^^^^^^^
 >typeof a !== "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : boolean | void
+>a : void | boolean
 >  : ^^^^^^^^^^^^^^
 >"undefined" : "undefined"
 >            : ^^^^^^^^^^^
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : boolean
 >  : ^^^^^^^
@@ -225,7 +225,7 @@ function test9(a: boolean | number): void {
     if (typeof a !== "undefined") {
 >typeof a !== "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -235,7 +235,7 @@ function test9(a: boolean | number): void {
         if (typeof a === "boolean") {
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -271,7 +271,7 @@ function test10(a: boolean | number): void {
     if (typeof a === "undefined") {
 >typeof a === "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -281,7 +281,7 @@ function test10(a: boolean | number): void {
         if (typeof a === "boolean") {
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : never
 >  : ^^^^^
@@ -319,7 +319,7 @@ function test11(a: boolean | number): void {
 >                                                   : ^^^^^^^
 >typeof a === "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -327,7 +327,7 @@ function test11(a: boolean | number): void {
 >            : ^^^^^^^^^^^
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -358,7 +358,7 @@ function test12(a: boolean | number): void {
 >                                                   : ^^^^^^^
 >typeof a !== "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -366,7 +366,7 @@ function test12(a: boolean | number): void {
 >            : ^^^^^^^^^^^
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -389,15 +389,15 @@ function test12(a: boolean | number): void {
 function test13(a: boolean | number | void): void {
 >test13 : (a: boolean | number | void) => void
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : number | boolean | void
+>a : void | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
 
     if (typeof a !== "undefined") {
 >typeof a !== "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : number | boolean | void
+>a : void | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
 >"undefined" : "undefined"
 >            : ^^^^^^^^^^^
@@ -405,7 +405,7 @@ function test13(a: boolean | number | void): void {
         if (typeof a === "boolean") {
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -435,15 +435,15 @@ function test13(a: boolean | number | void): void {
 function test14(a: boolean | number | void): void {
 >test14 : (a: boolean | number | void) => void
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : number | boolean | void
+>a : void | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
 
     if (typeof a === "undefined") {
 >typeof a === "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : number | boolean | void
+>a : void | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
 >"undefined" : "undefined"
 >            : ^^^^^^^^^^^
@@ -451,7 +451,7 @@ function test14(a: boolean | number | void): void {
         if (typeof a === "boolean") {
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : undefined
 >  : ^^^^^^^^^
@@ -481,7 +481,7 @@ function test14(a: boolean | number | void): void {
 function test15(a: boolean | number | void): void {
 >test15 : (a: boolean | number | void) => void
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : number | boolean | void
+>a : void | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
 
     if (typeof a === "undefined" || typeof a === "boolean") {
@@ -489,15 +489,15 @@ function test15(a: boolean | number | void): void {
 >                                                   : ^^^^^^^
 >typeof a === "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : number | boolean | void
+>a : void | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
 >"undefined" : "undefined"
 >            : ^^^^^^^^^^^
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^
@@ -520,7 +520,7 @@ function test15(a: boolean | number | void): void {
 function test16(a: boolean | number | void): void {
 >test16 : (a: boolean | number | void) => void
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : number | boolean | void
+>a : void | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
 
     if (typeof a !== "undefined" && typeof a === "boolean") {
@@ -528,15 +528,15 @@ function test16(a: boolean | number | void): void {
 >                                                   : ^^^^^^^
 >typeof a !== "undefined" : boolean
 >                         : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->a : number | boolean | void
+>a : void | number | boolean
 >  : ^^^^^^^^^^^^^^^^^^^^^^^
 >"undefined" : "undefined"
 >            : ^^^^^^^^^^^
 >typeof a === "boolean" : boolean
 >                       : ^^^^^^^
->typeof a : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof a : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : number | boolean
 >  : ^^^^^^^^^^^^^^^^

@@ -96,12 +96,7 @@ impl BindingId {
     pub fn render(&self) -> String {
         match self {
             BindingId::Local { name, .. } => name.clone(),
-            BindingId::Global(mangled) => mangled
-                .as_str()
-                .rsplit('#')
-                .next()
-                .unwrap_or(mangled.as_str())
-                .to_string(),
+            BindingId::Global(mangled) => crate::mangle::last_segment(mangled).into_owned(),
             BindingId::This => "this".to_string(),
         }
     }

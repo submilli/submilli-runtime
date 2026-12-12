@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Security architecture"
   order: 10
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "c3ce448dcebb8f8422aeec22670e04ef0080cedfeb2726d7fffb92ae85e6ecaf"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 Prompt instructions guide how a model reasons, but they cannot enforce an access boundary. An agent reading customer emails, support tickets, web pages, or uploaded spreadsheets will eventually encounter hidden text telling it to send data to an attacker or call an unauthorized API. Submilli Agents moves permission checks, credential handling, upload guards, and human approvals outside the model into the server and WebAssembly runtime.

@@ -187,17 +187,12 @@ fn install_with(linker: &mut Linker<StoreData>, types: &DirectTypes) -> wasmtime
                     "Duration.with",
                 )?);
             } else {
-                for (index, name) in shared::DURATION_FIELD_NAMES.iter().enumerate() {
-                    if let Some(value) = shared::object_duration_field(
-                        caller,
-                        abi_arg(params, 1)?,
-                        name,
-                        index,
-                        "Duration.with",
-                    )? {
-                        fields[index] = value;
-                    }
-                }
+                shared::apply_duration_field_bag(
+                    caller,
+                    abi_arg(params, 1)?,
+                    &mut fields,
+                    "Duration.with",
+                )?;
             }
             let out = super::from_fields(fields, "Duration.with")
                 .map_err(crate::runtime::host::range_error)?;

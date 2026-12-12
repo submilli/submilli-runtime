@@ -96,6 +96,25 @@ needs `stagehand.start`. A non-default region uses its own Stagehand host
 host. `session.liveView` needs `browserbase.com/liveView` and returns the watch
 link. The CDP URL is dropped because it embeds a signing key.
 
+## Session lifecycle across `run` calls
+
+`StagehandSession.current()` persists and reuses the same live browser across
+multiple `run` tool calls in one agent session, so open tabs, login state, and
+in-progress verification modals survive between calls.
+
+Do **not** call `session.end()` in a `finally` block at the end of intermediate
+exploratory `run` calls (for example mid-login, mid-2FA, or mid-checkout):
+ending the browser destroys active tabs and modals and forces a cold browser
+restart on the next `run` call.
+
+1. **Multi-step exploratory turns:** Leave the browser open between intermediate
+   `run` calls, reconnect via `StagehandSession.current()`, and call
+   `session.end()` once in the final `run` call when the whole task finishes or
+   stops permanently.
+2. **Single-program runs and compiled Functions:** When the entire end-to-end
+   flow executes inside one `run` call, wrap that whole program in one outer
+   `try { ... } finally { session.end(); }`.
+
 ## Retries
 
 Read-only and idempotent HTTP calls (`extract`, `observe`, `goto`, `end`

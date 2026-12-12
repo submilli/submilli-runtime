@@ -264,9 +264,9 @@ function f3(): void {
 >  : ^
 
     const c2 = cond ? 1 : "two";
->c2 : 1 | "two"
+>c2 : "two" | 1
 >   : ^^^^^^^^^
->cond ? 1 : "two" : 1 | "two"
+>cond ? 1 : "two" : "two" | 1
 >                 : ^^^^^^^^^
 >cond : boolean
 >     : ^^^^^^^
@@ -276,9 +276,9 @@ function f3(): void {
 >      : ^^^^^
 
     const c3 = cond ? E.A : cond ? true : 123;
->c3 : true | E.A | 123
+>c3 : 123 | true | E.A
 >   : ^^^^^^^^^^^^^^^^
->cond ? E.A : cond ? true : 123 : true | E.A | 123
+>cond ? E.A : cond ? true : 123 : 123 | true | E.A
 >                               : ^^^^^^^^^^^^^^^^
 >cond : boolean
 >     : ^^^^^^^
@@ -288,7 +288,7 @@ function f3(): void {
 >  : ^^^^^^^^
 >A : E.A
 >  : ^^^
->cond ? true : 123 : true | 123
+>cond ? true : 123 : 123 | true
 >                  : ^^^^^^^^^^
 >cond : false
 >     : ^^^^^
@@ -332,7 +332,7 @@ function f3(): void {
 >    : ^^^
 
     const c7: [1 | 2, "foo" | "bar"] = [1, "bar"];
->c7 : [1 | 2, "foo" | "bar"]
+>c7 : [1 | 2, "bar" | "foo"]
 >   : ^^^^^^^^^^^^^^^^^^^^^^
 >[1, "bar"] : [1, "bar"]
 >           : ^^^^^^^^^^
@@ -342,19 +342,19 @@ function f3(): void {
 >      : ^^^^^
 
     const c8 = cond ? c6 : cond ? c7 : "hello";
->c8 : { kind: 123; } | [1 | 2, "foo" | "bar"] | "hello"
+>c8 : "hello" | { kind: 123; } | [1 | 2, "bar" | "foo"]
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->cond ? c6 : cond ? c7 : "hello" : { kind: 123; } | [1 | 2, "foo" | "bar"] | "hello"
+>cond ? c6 : cond ? c7 : "hello" : "hello" | { kind: 123; } | [1 | 2, "bar" | "foo"]
 >                                : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >cond : boolean
 >     : ^^^^^^^
 >c6 : { kind: 123; }
 >   : ^^^^^^^^^^^^^^
->cond ? c7 : "hello" : [1 | 2, "foo" | "bar"] | "hello"
+>cond ? c7 : "hello" : "hello" | [1 | 2, "bar" | "foo"]
 >                    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >cond : false
 >     : ^^^^^
->c7 : [1 | 2, "foo" | "bar"]
+>c7 : [1 | 2, "bar" | "foo"]
 >   : ^^^^^^^^^^^^^^^^^^^^^^
 >"hello" : "hello"
 >        : ^^^^^^^
@@ -368,13 +368,13 @@ function f3(): void {
     let x2 = c2;
 >x2 : string | number
 >   : ^^^^^^^^^^^^^^^
->c2 : 1 | "two"
+>c2 : "two" | 1
 >   : ^^^^^^^^^
 
     let x3 = c3;
 >x3 : number | boolean
 >   : ^^^^^^^^^^^^^^^^
->c3 : true | E.A | 123
+>c3 : 123 | true | E.A
 >   : ^^^^^^^^^^^^^^^^
 
     let x4 = c4;
@@ -396,15 +396,15 @@ function f3(): void {
 >   : ^^^^^^^^^^^^^^
 
     let x7 = c7;
->x7 : [1 | 2, "foo" | "bar"]
+>x7 : [1 | 2, "bar" | "foo"]
 >   : ^^^^^^^^^^^^^^^^^^^^^^
->c7 : [1 | 2, "foo" | "bar"]
+>c7 : [1 | 2, "bar" | "foo"]
 >   : ^^^^^^^^^^^^^^^^^^^^^^
 
     let x8 = c8;
->x8 : string | { kind: 123; } | [1 | 2, "foo" | "bar"]
+>x8 : string | { kind: 123; } | [1 | 2, "bar" | "foo"]
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->c8 : { kind: 123; } | [1 | 2, "foo" | "bar"] | "hello"
+>c8 : "hello" | { kind: 123; } | [1 | 2, "bar" | "foo"]
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 }
@@ -451,7 +451,7 @@ function f4(): void {
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : 0 | 1
 >  : ^^^^^
->b : "foo" | "bar"
+>b : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 >{ a: 1, b: "foo" } : { a: 1; b: "foo"; }
 >                   : ^^^^^^^^^^^^^^^^^^^
@@ -483,7 +483,7 @@ function f4(): void {
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >a : 0 | 1
 >  : ^^^^^
->b : "foo" | "bar"
+>b : "bar" | "foo"
 >  : ^^^^^^^^^^^^^
 >{ a: 1, b: "foo" } : { a: 1; b: "foo"; }
 >                   : ^^^^^^^^^^^^^^^^^^^
@@ -513,9 +513,9 @@ function f5(): void {
 >      : ^^^^^
 
     const c2: (1 | "foo")[] = [1, "foo"];
->c2 : (1 | "foo")[]
+>c2 : ("foo" | 1)[]
 >   : ^^^^^^^^^^^^^
->[1, "foo"] : (1 | "foo")[]
+>[1, "foo"] : ("foo" | 1)[]
 >           : ^^^^^^^^^^^^^
 >1 : 1
 >  : ^
@@ -543,9 +543,9 @@ function f5(): void {
 >      : ^^^^^
 
     let x2: (1 | "foo")[] = [1, "foo"];
->x2 : (1 | "foo")[]
+>x2 : ("foo" | 1)[]
 >   : ^^^^^^^^^^^^^
->[1, "foo"] : (1 | "foo")[]
+>[1, "foo"] : ("foo" | 1)[]
 >           : ^^^^^^^^^^^^^
 >1 : 1
 >  : ^
@@ -573,11 +573,11 @@ function f6(): void {
 >   : ^^^^^^^
 >true : true
 >     : ^^^^
->c2 : 1 | 0
+>c2 : 0 | 1
 >   : ^^^^^
 >0 : 0
 >  : ^
->c3 : "foo" | "bar"
+>c3 : "bar" | "foo"
 >   : ^^^^^^^^^^^^^
 >"foo" : "foo"
 >      : ^^^^^
@@ -641,7 +641,7 @@ function f11(): 1 | "two" {
 >    : ^^^^^^^^^^^^^^^
 
     return cond ? 1 : "two";
->cond ? 1 : "two" : 1 | "two"
+>cond ? 1 : "two" : "two" | 1
 >                 : ^^^^^^^^^
 >cond : boolean
 >     : ^^^^^^^

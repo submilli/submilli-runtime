@@ -4,11 +4,6 @@ description: "How to run the server on a Linux machine of its own under systemd:
 slug: server/deploy-on-linux
 sidebar:
   order: 5
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "6a4c93fdc90b79ff2be1db5aaec558b2a949f820be97c9fad32acc7a3ba1885a"
-  confirmedAt: "2026-10-05T16:46:31.966Z"
 ---
 
 In production, `submilli-server` runs on a dedicated machine, and your

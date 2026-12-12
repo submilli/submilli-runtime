@@ -1,0 +1,1 @@
+redefinedPararameterProperty.ts(10,22): error TS2729: Property 'a' is used before its initialization.

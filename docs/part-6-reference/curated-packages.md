@@ -4,11 +4,6 @@ description: "The Packages Submilli maintains for common services: each Package,
 slug: reference/curated-packages
 sidebar:
   order: 7
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "3519f48194e9fe82acbbd1cc3abd440501700fe092153cef081f0667ccb07691"
-  confirmedAt: "2026-10-05T13:07:41.890Z"
 ---
 
 This page lists the curated Packages, the `@submilli/*` Packages maintained

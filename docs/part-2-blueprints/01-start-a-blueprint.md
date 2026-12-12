@@ -4,11 +4,6 @@ description: "How to create a Blueprint with the CLI: start from nothing allowed
 slug: blueprints/start-a-blueprint
 sidebar:
   order: 1
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "5c400466667717c911030517bd04dc671f0e6213e55cdf351f0001581b015a00"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 This guide shows you how to build a Blueprint block by block with the
@@ -28,7 +23,7 @@ Package is your own, `submilli build publish-local` from its project puts
 it there. For the locally authored `@pied-piper/billing` example, use that
 local publication path. If someone else published a Package, install it from
 its repository. In this template, replace `OWNER/REPOSITORY` with its GitHub
-repository and `@OWNER/billing` with its declared Package name; the scope must
+repository and `@OWNER/billing` with its declared Package name. The scope must
 match the repository owner:
 
 ```sh
@@ -79,7 +74,7 @@ give.
 A server has its own Package store, so a Blueprint that will run there
 needs the Package installed there too. The `submilli server` commands talk
 to a running server, and [Connect the CLI](/docs/server/connect-the-cli)
-shows how they reach it. The following command and output are templates;
+shows how they reach it. The following command and output are templates, so
 use your published repository and Package name, and replace the local example
 Package name throughout the Blueprint:
 

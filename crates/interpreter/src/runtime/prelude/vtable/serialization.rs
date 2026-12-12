@@ -259,15 +259,10 @@ async fn append_object(
     let kept = KeptValue::new(caller)?;
     output.append(caller, &[123])?;
     let mut first = true;
-    for (name, slot, getter) in entries {
+    for (name, slot) in entries {
         let object = as_struct(caller, value, "structural serializer object")?;
         let fields = super::super::object::field_array(caller, &object, 2)?;
-        let mut child = fields.get(&mut *caller, slot)?;
-        if getter {
-            child = super::super::closure::read(caller, &child, "JSON getter")?
-                .call_with_receiver(caller, *value, &[])
-                .await?;
-        }
+        let child = fields.get(&mut *caller, slot)?;
         kept.set(caller, child)?;
         if super::super::undefined::is_undefined(caller, &child)? || is_function(caller, &child)? {
             continue;

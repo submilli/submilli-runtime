@@ -12,11 +12,11 @@ let validate: (x: unknown) => SomeResponse = x => (x === 'yes' || x === 'no') ? 
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : unknown
 >  : ^^^^^^^
->x => (x === 'yes' || x === 'no') ? x : 'idk' : (x: unknown) => "yes" | "no" | "idk"
+>x => (x === 'yes' || x === 'no') ? x : 'idk' : (x: unknown) => "idk" | "no" | "yes"
 >                                             : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : unknown
 >  : ^^^^^^^
->(x === 'yes' || x === 'no') ? x : 'idk' : "yes" | "no" | "idk"
+>(x === 'yes' || x === 'no') ? x : 'idk' : "idk" | "no" | "yes"
 >                                        : ^^^^^^^^^^^^^^^^^^^^
 >(x === 'yes' || x === 'no') : boolean
 >                            : ^^^^^^^
@@ -34,7 +34,7 @@ let validate: (x: unknown) => SomeResponse = x => (x === 'yes' || x === 'no') ? 
 >  : ^^^^^^^
 >'no' : "no"
 >     : ^^^^
->x : "yes" | "no"
+>x : "no" | "yes"
 >  : ^^^^^^^^^^^^
 >'idk' : "idk"
 >      : ^^^^^
@@ -404,8 +404,6 @@ if (u === NumberEnum.A) {
     let a: NumberEnum.A = u
 >a : NumberEnum.A
 >  : ^^^^^^^^^^^^
->NumberEnum : any
->           : ^^^
 >u : NumberEnum.A
 >  : ^^^^^^^^^^^^
 
@@ -426,8 +424,6 @@ if (u === StringEnum.B) {
     let b: StringEnum.B = u
 >b : StringEnum.B
 >  : ^^^^^^^^^^^^
->StringEnum : any
->           : ^^^
 >u : StringEnum.B
 >  : ^^^^^^^^^^^^
 
@@ -454,8 +450,6 @@ function switchTestEnum(x: unknown): void {
             const a: StringEnum.A = x;
 >a : StringEnum.A
 >  : ^^^^^^^^^^^^
->StringEnum : any
->           : ^^^
 >x : StringEnum.A
 >  : ^^^^^^^^^^^^
 
@@ -471,8 +465,6 @@ function switchTestEnum(x: unknown): void {
             const b: StringEnum.B = x;
 >b : StringEnum.B
 >  : ^^^^^^^^^^^^
->StringEnum : any
->           : ^^^
 >x : StringEnum.B
 >  : ^^^^^^^^^^^^
 
@@ -488,8 +480,6 @@ function switchTestEnum(x: unknown): void {
             const c: StringEnum.C = x;
 >c : StringEnum.C
 >  : ^^^^^^^^^^^^
->StringEnum : any
->           : ^^^
 >x : StringEnum.C
 >  : ^^^^^^^^^^^^
 
@@ -519,8 +509,6 @@ function switchTestCollectEnum(x: unknown): void {
             const a: StringEnum.A = x;
 >a : StringEnum.A
 >  : ^^^^^^^^^^^^
->StringEnum : any
->           : ^^^
 >x : StringEnum.A
 >  : ^^^^^^^^^^^^
 
@@ -535,10 +523,6 @@ function switchTestCollectEnum(x: unknown): void {
             const b: StringEnum.A | StringEnum.B = x;
 >b : StringEnum.A | StringEnum.B
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
->StringEnum : any
->           : ^^^
->StringEnum : any
->           : ^^^
 >x : StringEnum.A | StringEnum.B
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -553,12 +537,6 @@ function switchTestCollectEnum(x: unknown): void {
             const c: StringEnum.A | StringEnum.B | StringEnum.C = x;
 >c : StringEnum
 >  : ^^^^^^^^^^
->StringEnum : any
->           : ^^^
->StringEnum : any
->           : ^^^
->StringEnum : any
->           : ^^^
 >x : StringEnum
 >  : ^^^^^^^^^^
 
@@ -684,7 +662,7 @@ function switchResponse(x: unknown): SomeResponse {
 >      : ^^^^^
 
             return x;
->x : "yes" | "no" | "idk"
+>x : "idk" | "no" | "yes"
 >  : ^^^^^^^^^^^^^^^^^^^^
 
         default:
@@ -724,7 +702,7 @@ function switchResponseWrong(x: unknown): SomeResponse {
 >        : ^^^^^^^
 
             return x; // error
->x : "yes" | "no" | "maybe"
+>x : "maybe" | "no" | "yes"
 >  : ^^^^^^^^^^^^^^^^^^^^^^
 
         default:
@@ -760,7 +738,7 @@ function f2(x: unknown): string | undefined {
 >          : ^^^^^^^^^
 >typeof x !== 'string' : boolean
 >                      : ^^^^^^^
->typeof x : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof x : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >         : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >x : {} | null
 >  : ^^^^^^^^^
@@ -807,8 +785,6 @@ function notNotEquals(u: unknown): void {
         const a: NumberEnum.A = u;
 >a : NumberEnum.A
 >  : ^^^^^^^^^^^^
->NumberEnum : any
->           : ^^^
 >u : NumberEnum.A
 >  : ^^^^^^^^^^^^
 
@@ -855,12 +831,6 @@ function notNotEquals(u: unknown): void {
         const aOrB: NumberEnum.A | NumberEnum.B | StringEnum.A  = u;
 >aOrB : NumberEnum.A | NumberEnum.B | StringEnum.A
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->NumberEnum : any
->           : ^^^
->NumberEnum : any
->           : ^^^
->StringEnum : any
->           : ^^^
 >u : NumberEnum.A | NumberEnum.B | StringEnum.A
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -911,12 +881,6 @@ function notNotEquals(u: unknown): void {
         const aOrB: NumberEnum.A | NumberEnum.B | StringEnum.A  = u;
 >aOrB : NumberEnum.A | NumberEnum.B | StringEnum.A
 >     : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->NumberEnum : any
->           : ^^^
->NumberEnum : any
->           : ^^^
->StringEnum : any
->           : ^^^
 >u : NumberEnum.A | NumberEnum.B | StringEnum.A
 >  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

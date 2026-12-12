@@ -9,11 +9,6 @@ docType: reference
 # `the_server_event_carries_only_the_listed_properties` checks.
 sidebar:
   order: 16
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "978beda1fab9233d4630ecc62a4d4254a0fcf144e68525d4dfb0337f0c134e0f"
-  confirmedAt: "2026-12-01T19:27:21.398Z"
 ---
 
 Release builds of `submilli` and `submilli-server` send an anonymous usage

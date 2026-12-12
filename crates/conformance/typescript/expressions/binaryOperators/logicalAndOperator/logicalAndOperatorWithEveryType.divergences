@@ -1,11 +1,11 @@
 types: 242 of 263 tsc entries compared, 57 differ
 
 line 30: rb3
-  tsc:  boolean | 0
+  tsc:  0 | boolean
   ours: number | boolean
 
 line 30: a3 && a2
-  tsc:  boolean | 0
+  tsc:  0 | boolean
   ours: number | boolean
 
 line 34: rb7
@@ -125,11 +125,11 @@ line 70: undefined && a5
   ours: void
 
 line 85: rg3
-  tsc:  {} | 0
+  tsc:  0 | {}
   ours: number | {}
 
 line 85: a3 && a7
-  tsc:  {} | 0
+  tsc:  0 | {}
   ours: number | {}
 
 line 91: rg9

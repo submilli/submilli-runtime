@@ -50,7 +50,7 @@ function f1(obj: { a?: string }): void {
 function f2(obj: [number, string] | null[]): void {
 >f2 : (obj: [number, string] | null[]) => void
 >   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 
     let a0 = obj[0];  // number | null
@@ -58,7 +58,7 @@ function f2(obj: [number, string] | null[]): void {
 >   : ^^^^^^^^^^^^^
 >obj[0] : number | null
 >       : ^^^^^^^^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >0 : 0
 >  : ^
@@ -68,7 +68,7 @@ function f2(obj: [number, string] | null[]): void {
 >   : ^^^^^^^^^^^^^
 >obj[1] : string | null
 >       : ^^^^^^^^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >1 : 1
 >  : ^
@@ -78,7 +78,7 @@ function f2(obj: [number, string] | null[]): void {
 >   : ^^^^^^^^^^^^^
 >b1 : string | null
 >   : ^^^^^^^^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 
     /*pruned*/;
@@ -87,13 +87,13 @@ function f2(obj: [number, string] | null[]): void {
 >                 : ^^^^^^^^^^^^^^^^^
 >obj[0] : number | null
 >       : ^^^^^^^^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >0 : 0
 >  : ^
 >obj[1] : string | null
 >       : ^^^^^^^^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >1 : 1
 >  : ^
@@ -103,7 +103,7 @@ function f2(obj: [number, string] | null[]): void {
 >   : ^^^^^^
 >obj[0] : number
 >       : ^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >0 : 0
 >  : ^
@@ -113,7 +113,7 @@ function f2(obj: [number, string] | null[]): void {
 >   : ^^^^^^
 >obj[1] : string
 >       : ^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 >1 : 1
 >  : ^
@@ -123,7 +123,7 @@ function f2(obj: [number, string] | null[]): void {
 >   : ^^^^^^
 >d1 : string
 >   : ^^^^^^
->obj : [number, string] | null[]
+>obj : null[] | [number, string]
 >    : ^^^^^^^^^^^^^^^^^^^^^^^^^
 
         /*pruned*/;

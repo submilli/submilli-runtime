@@ -53,7 +53,9 @@ function main(): void {
   const p = new P();
   assert("secret" in p, "private field visible to `in`");
   assert("pub" in p, "public field visible to `in`");
-  assert(!("optAbsent" in p), "absent optional private field not in instance");
+  assert("optAbsent" in p, "declared optional private field is an own property");
+  assert(Object.hasOwn(p, "optAbsent"), "Object.hasOwn sees declared optional private field");
+  assert(Object.keys(p).includes("optAbsent"), "Object.keys sees declared optional private field");
   assert("optPresent" in p, "present optional private field visible to `in`");
   assert("helper" in p, "private method visible to `in`");
   assert("computed" in p, "private getter visible to `in`");

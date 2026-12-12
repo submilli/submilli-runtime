@@ -1289,9 +1289,9 @@ pub struct TypedAst {
     /// selection. Physical slot types live on the lowered expressions.
     pub runtime_source_types: std::collections::BTreeMap<ExprId, Type>,
     pub runtime_chain_types: std::collections::BTreeMap<ExprId, Vec<Type>>,
-    /// For each spread source read by name, the fields its value is checked
-    /// against: every field one of its object types names, with the union of
-    /// the types they give it, an index signature's value type included.
+    /// Retained for front-end contract compatibility; object spread copies all
+    /// own enumerable properties without filtering by static union view, and
+    /// codegen ignores this table.
     pub spread_mask_fields:
         std::collections::BTreeMap<ExprId, std::collections::BTreeMap<String, Type>>,
     /// For each spread source of an object rest, the names the rest leaves out
@@ -1416,7 +1416,10 @@ pub struct InternalModuleExports {
 }
 
 /// A public export: maps a package-public mangled name onto the internal symbol
-/// it refers to. In single-file packages `public_name == target`.
+/// of this package's own tree that it refers to. In single-file packages
+/// `public_name == target`. Re-exports of another package's class, function, or
+/// variable live only in `PackageDeclaration` under that declaring package's
+/// mangled name and produce no `ExportEntry` here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportEntry {
     pub public_name: MangledName,
@@ -1864,6 +1867,7 @@ fn runtime_type_is_testable_inner(ty: &Type, allow_recursive_ref: bool) -> bool 
         | Type::String
         | Type::StringLiteral(_)
         | Type::BigInt
+        | Type::BigIntLiteral(_)
         | Type::Uint8Array
         | Type::Unknown
         | Type::Function { .. }

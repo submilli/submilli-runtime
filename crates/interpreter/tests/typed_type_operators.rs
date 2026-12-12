@@ -39,8 +39,8 @@ function patch<T>(base: T, change: keyof T): T { return base; }
 function patchAlias<T>(base: T, change: Patch<T>): T { return base; }
 function test<T>(x: T, marker: Partial<T>): T { return x; }
 function testAlias<T>(x: T, marker: Test<T>): T { return x; }
-function both<T, K extends keyof T>(a: T, k: K): T[K] { return a[k]; }
-function bothAlias<T, K extends keyof T>(a: T, k: K): Both<T, K> { return a[k]; }
+function both<T, K extends keyof T>(a: T, k: K, value: T[K]): T { return a; }
+function bothAlias<T, K extends keyof T>(a: T, k: K, value: Both<T, K>): T { return a; }
 function brand(s: string): Branded { return s; }
 function size(b: Branded): number {
   const shout = `${b}!`;
@@ -66,9 +66,9 @@ function main(): number {
   const q = patchAlias({ x: 2 }, "x");
   const t = test({ x: 3 }, {});
   const u = testAlias({ x: 4 }, {});
-  const v = both({ x: 5 }, "x");
-  const w = bothAlias({ x: 6 }, "x");
-  return p.x + q.x + t.x + u.x + v + w + size(brand("abcdefg")) + arithmetic(score(3), big(5n));
+  const v = both({ x: 5 }, "x", 5);
+  const w = bothAlias({ x: 6 }, "x", 6);
+  return p.x + q.x + t.x + u.x + v.x + w.x + size(brand("abcdefg")) + arithmetic(score(3), big(5n));
 }
 "#;
 
@@ -76,7 +76,7 @@ const PACKAGE: &str = r#"
 export type Branded = string;
 export function patch<T>(base: T, change: keyof T): T { return base; }
 export function test<T>(x: T, marker: Partial<T>): T { return x; }
-export function both<T, K extends keyof T>(a: T, k: K): T[K] { return a[k]; }
+export function both<T, K extends keyof T>(a: T, k: K, value: T[K]): T { return a; }
 export function brand(s: string): Branded { return s; }
 export function size(b: Branded): number { return b.length; }
 "#;
@@ -87,8 +87,8 @@ import { patch, test, both, brand, size } from "ops";
 function main(): number {
   const p = patch({ x: 1 }, "x");
   const t = test({ x: 3 }, {});
-  const v = both({ x: 5 }, "x");
-  return p.x + t.x + v + size(brand("abcdefg"));
+  const v = both({ x: 5 }, "x", 5);
+  return p.x + t.x + v.x + size(brand("abcdefg"));
 }
 "#;
 

@@ -19,13 +19,13 @@ const x: { a: 1, b: string } = null as unknown as ({ a: 1, b: string });
 >  : ^^^^^^
 
 const y: { a: number, b: 'a' } = null as unknown as ({ a: number, b: 'a' });
->y : { a: number; b: "a"; }
+>y : { a: number; b: 'a'; }
 >  : ^^^^^^^^^^^^^^^^^^^^^^
 >a : number
 >  : ^^^^^^
 >b : "a"
 >  : ^^^
->null as unknown as ({ a: number, b: 'a' }) : { a: number; b: "a"; }
+>null as unknown as ({ a: number, b: 'a' }) : { a: number; b: 'a'; }
 >                                           : ^^^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -40,7 +40,7 @@ x === y;
 >        : ^^^^^^^
 >x : { a: 1; b: string; }
 >  : ^^^^^^^^^^^^^^^^^^^^
->y : { a: number; b: "a"; }
+>y : { a: number; b: 'a'; }
 >  : ^^^^^^^^^^^^^^^^^^^^^^
 
 

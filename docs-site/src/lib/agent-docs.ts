@@ -1,4 +1,3 @@
-import { confirmedAuthorshipFor } from './authorship.ts';
 import { readdir, readFile } from 'node:fs/promises';
 import { parseFrontmatter } from 'astro/markdown';
 import { parse, postprocess, preprocess } from 'micromark';
@@ -24,7 +23,6 @@ export interface Chapter {
 	order: number;
 	body: string;
 	product?: DocsProduct;
-	authorshipLabel?: string;
 }
 
 export function markdownPath(slug: string): string {
@@ -54,7 +52,6 @@ async function readDirectoryChapters(
 			file: options.filePrefix ? `${options.filePrefix}${file}` : file,
 			slug,
 			product: options.product ?? productForSlug(slug),
-			authorshipLabel: confirmedAuthorshipFor(data.authorship, content)?.label,
 			title: requiredText(data.title, file, 'title'),
 			description: requiredText(data.description, file, 'description'),
 			order: data.sidebar?.order ?? Number.POSITIVE_INFINITY,
@@ -96,8 +93,7 @@ export function createAgentDocs(chapters: Chapter[]): Map<string, string> {
 	for (const chapter of chapters) {
 		const url = DOCS_ORIGIN + markdownPath(chapter.slug);
 		const body = rewriteLinks(chapter.body, chapter.slug, visiblePaths);
-		const disclosure = chapter.authorshipLabel ? `Authorship: ${chapter.authorshipLabel}.\n\n` : '';
-		const markdown = `# ${chapter.title}\n\nSource: ${url}\n\n${disclosure}${body}\n`;
+		const markdown = `# ${chapter.title}\n\nSource: ${url}\n\n${body}\n`;
 		outputs.set(markdownPath(chapter.slug), markdown);
 		sections.push(markdown);
 	}

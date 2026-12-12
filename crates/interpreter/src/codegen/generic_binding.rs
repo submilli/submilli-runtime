@@ -271,6 +271,7 @@ pub(super) fn rebind_body(
     let generic = generic_type(symbols)?;
     let result = BlockType::Result(any());
     let mut body = Function::new([]);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut body, symbols, 2, 0, 8);
     let mut ins = |instruction: Instruction<'_>| {
         body.instruction(&instruction);
     };
@@ -351,7 +352,10 @@ pub(super) fn rebind_body(
     ins(Instruction::End);
     ins(Instruction::End);
     ins(Instruction::End);
-    ins(Instruction::End);
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut body);
+    }
+    body.instruction(&Instruction::End);
     Ok(body)
 }
 

@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Workspace MCP tools"
   order: 12
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "ba7beb53e94a15ec795eb5fe4888f8fcf2686d27b33f79f4b4cd692413462576"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 Workspace MCP exposes 31 tools over stateless Streamable HTTP JSON at `/mcp` (`https://agents.submilli.ai/w/<workspace>/mcp` on hosted cloud). Tool schemas reject unknown arguments (`additionalProperties: false`). Non-object tool outputs (arrays) are returned wrapped in `{"items": [...]}`. Tool errors return `isError: true` with `{"code": string, "message": string, "path"?: string}`.

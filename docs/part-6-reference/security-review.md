@@ -6,11 +6,6 @@ slug: reference/security-review
 # 2.1.288, Copilot CLI 1.0.91.
 sidebar:
   order: 12
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "74bb4048eeaa76a9666c3adf09b21c72d7fb3c54049877938bc09bc2097a866a"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 `submilli build security-review` runs an installed coding agent against a source

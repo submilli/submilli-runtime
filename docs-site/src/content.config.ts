@@ -4,13 +4,6 @@ import { i18nLoader } from "@astrojs/starlight/loaders";
 import { docsSchema, i18nSchema } from "@astrojs/starlight/schema";
 import { runtimeSlugFromSource } from "./lib/product-routing.ts";
 
-const authorshipSchema = z.object({
-  label: z.enum(["human-written", "ai-assisted", "ai-generated", "generated-from-source"]),
-  confirmed: z.boolean(),
-  contentHash: z.string().regex(/^[a-f0-9]{64}$/),
-  confirmedAt: z.string().datetime({ offset: true }),
-});
-
 export const collections = {
   docs: defineCollection({
     loader: glob({
@@ -30,7 +23,6 @@ export const collections = {
         nextSteps: z.array(z.string()).optional(),
         docType: z.enum(["tutorial", "how-to", "explanation", "reference"]).optional(),
         product: z.enum(["agents", "runtime"]).optional(),
-        authorship: authorshipSchema.optional(),
       }),
     }),
   }),

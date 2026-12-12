@@ -379,11 +379,7 @@ fn inherited_dependency_sigs(
         if !seen.insert(mangled.clone()) {
             return Ok(()); // malformed cyclic chain; the typechecker reports it
         }
-        let Some(sym) = dependencies
-            .iter()
-            .flat_map(|d| d.runtime_types.values().chain(d.types.values()))
-            .find(|t| t.mangled_name == mangled)
-        else {
+        let Some(sym) = super::find_dependency_type_symbol(dependencies, &mangled) else {
             return Ok(());
         };
         let crate::TypeKind::Class {

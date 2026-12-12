@@ -130,8 +130,6 @@ let [c2] = [];
 /*pruned*/;
 /*pruned*/;
 let [, c7] = [1, 2, 3];
-> : undefined
-> : ^^^^^^^^^
 >c7 : number
 >   : ^^^^^^
 >[1, 2, 3] : [number, number, number]
@@ -144,12 +142,6 @@ let [, c7] = [1, 2, 3];
 >  : ^
 
 let [,,, c8] = [1, 2, 3, 4];
-> : undefined
-> : ^^^^^^^^^
-> : undefined
-> : ^^^^^^^^^
-> : undefined
-> : ^^^^^^^^^
 >c8 : number
 >   : ^^^^^^
 >[1, 2, 3, 4] : [number, number, number, number]
@@ -164,12 +156,6 @@ let [,,, c8] = [1, 2, 3, 4];
 >  : ^
 
 let [,,, c9] = [1, 2, 3, 4];
-> : undefined
-> : ^^^^^^^^^
-> : undefined
-> : ^^^^^^^^^
-> : undefined
-> : ^^^^^^^^^
 >c9 : number
 >   : ^^^^^^
 >[1, 2, 3, 4] : [number, number, number, number]
@@ -184,12 +170,6 @@ let [,,, c9] = [1, 2, 3, 4];
 >  : ^
 
 let [,,,...c10] = [1, 2, 3, 4, "hello"];
-> : undefined
-> : ^^^^^^^^^
-> : undefined
-> : ^^^^^^^^^
-> : undefined
-> : ^^^^^^^^^
 >c10 : [number, string]
 >    : ^^^^^^^^^^^^^^^^
 >[1, 2, 3, 4, "hello"] : [number, number, number, number, string]

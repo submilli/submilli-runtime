@@ -4,11 +4,6 @@ description: "Every limit on a program's run with its default, scope, and what a
 slug: reference/errors-and-limits
 sidebar:
   order: 8
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "26d66dac6e70b5fa66c34f8010014ff32fb370e2db5a16d469c44877aa11e76a"
-  confirmedAt: "2026-11-29T16:56:00.000Z"
 ---
 
 This page lists the limits on a program's run, the fixed limits inside the

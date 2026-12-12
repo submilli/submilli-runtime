@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Resources"
   order: 11
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "d43f145ddc1f40d0545031022633231c3423925e044a5dafd021cee06448a895"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 Workspace configuration in Submilli Agents lives in YAML documents under `apiVersion: agents.submilli.ai/v1`. Each apply writes an immutable revision. The parser rejects unknown keys in `metadata` and `spec`, except under `Agent.spec.permissions` where attached Package names act as caller keys.

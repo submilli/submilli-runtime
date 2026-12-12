@@ -6,11 +6,6 @@ slug: tutorials/manage-blueprints-in-git
 # SUB-1309 runs them. Every command inside them was run locally.
 sidebar:
   order: 10
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "47711512524b7a7e217761125118349dd2be143b75dc48fcd970d34dacb329d4"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A Blueprint is policy, and `apply` from a laptop leaves no record of who

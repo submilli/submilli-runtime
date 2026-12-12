@@ -4,11 +4,6 @@ description: "The Blueprint's mcp block, discovery, how tools become functions, 
 slug: reference/mcp-servers
 sidebar:
   order: 13
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "ff0c4489605dc688f562f99c89ce1317251b4362768ec21d0ff5f8a85afa552b"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 An entry in a Blueprint's `mcp` block declares an outbound MCP server, which

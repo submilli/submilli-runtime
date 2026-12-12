@@ -22,11 +22,11 @@
 //   `main` is appended: the files are the modules of a package, which has none.
 //
 // Usage: node port-case.cjs <upstream case.ts> <ported case.ts>
-const ts = require("typescript");
+const ts = require("./ts-api.cjs");
 const fs = require("fs");
 const path = require("path");
 const { splitCase, eachFile, moduleOfFileName, relativeSpecifier } = require("./case-files.cjs");
-const { caseProgram, moduleOptions } = require("./tsc-case.cjs");
+const { caseProgram } = require("./tsc-case.cjs");
 
 const PLACEHOLDER = (ty) => `null as unknown as (${ty})`;
 
@@ -204,11 +204,14 @@ function removeModifier(node, kind, sourceFile, edits) {
  * return type of a function declaration, class method or getter, and the type of a class
  * field or of a parameter with a default value. */
 function annotateInferredTypes(text, fileName) {
-  const options = { strict: true, target: ts.ScriptTarget.ES2020, ...moduleOptions(text) };
-  const { program, sourceFiles } = caseProgram(fileName, text, options);
-  const checker = program.getTypeChecker();
-  const annotated = new Map(sourceFiles.map((sourceFile) => [sourceFile.fileName, annotateFile(sourceFile, checker)]));
-  return eachFile(text, fileName, (_, name) => annotated.get(name));
+  const { sourceFiles, checker, dispose } = caseProgram(fileName, text);
+  try {
+    if (!splitCase(text)) return annotateFile(sourceFiles[0], checker);
+    const annotated = new Map(sourceFiles.map((sourceFile) => [sourceFile.fileName, annotateFile(sourceFile, checker)]));
+    return eachFile(text, fileName, (_, name) => annotated.get(name));
+  } finally {
+    dispose();
+  }
 }
 
 function annotateFile(sourceFile, checker) {
@@ -226,10 +229,10 @@ function annotateFile(sourceFile, checker) {
     if (binding && !node.type && ts.isIdentifier(node.name)) {
       const type = checker.getTypeAtLocation(node);
       // An optional binding's type includes the `undefined` its `?` already allows.
-      const members = node.questionToken && type.isUnion() ? type.types.filter((t) => !(t.flags & ts.TypeFlags.Undefined)) : [type];
+      const members = ts.questionTokenOf(node) && type.isUnionType() ? type.getTypes().filter((t) => !(t.flags & ts.TypeFlags.Undefined)) : [type];
       const written = members.map((t) => spell(t, node)).join(" | ");
       // After the name and any `?` or `!`.
-      const at = (node.questionToken ?? node.exclamationToken ?? node.name).end;
+      const at = (ts.postfixTokenOf(node) ?? node.name).end;
       if (!unwritable.test(written) && !imported.test(written)) edits.push({ start: at, end: at, text: `: ${written}` });
     }
     const annotatable =

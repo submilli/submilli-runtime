@@ -1,9 +1,9 @@
 types: 32 of 52 tsc entries compared, 2 differ
 
 line 9: ii
-  tsc:  { [x: string]: number | boolean; c: boolean; a: number; }
+  tsc:  { [x: string]: number | boolean; a: number; c: boolean; }
   ours: { a: number | boolean; c: boolean; [key: string]: number | boolean }
 
 line 9: { ...indexed1, ...indexed2 }
-  tsc:  { [x: string]: number | boolean; c: boolean; a: number; }
+  tsc:  { [x: string]: number | boolean; a: number; c: boolean; }
   ours: { a: number | boolean; c: boolean; [key: string]: number | boolean }

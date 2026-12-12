@@ -1,20 +1,4 @@
-types: 69 of 187 tsc entries compared, 8 differ
-
-line 69: carrier
-  tsc:  WithoutError<Data>
-  ours: DataCarrier<Data> & WithoutError<Data>
-
-line 70: carrier
-  tsc:  WithoutError<Data>
-  ours: DataCarrier<Data> & WithoutError<Data>
-
-line 72: carrier
-  tsc:  WithError
-  ours: DataCarrier<Data> & WithError
-
-line 73: carrier
-  tsc:  WithError
-  ours: DataCarrier<Data> & WithError
+types: 69 of 181 tsc entries compared, 4 differ
 
 line 83: foo
   tsc:  { tag: true; x: number; } | { [x: string]: string; }

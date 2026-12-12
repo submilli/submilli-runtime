@@ -38,6 +38,7 @@ pub mod security;
 pub mod session_finalizers;
 pub mod session_kv;
 pub mod skills;
+pub mod stack;
 pub mod token_ledger;
 pub mod tools;
 pub mod vfs;
@@ -317,6 +318,12 @@ pub struct StoreData {
     pub(crate) settling_host_result: bool,
     /// Denials the runtime threw, by thrown object; see [`host::ThrownDenials`].
     pub(crate) thrown_denials: host::ThrownDenials,
+    /// Runtime-thrown call-stack overflow `RangeError`s, by thrown object.
+    pub(crate) thrown_stack_overflows: host::ThrownStackOverflows,
+    /// Configured engine Wasm stack budget (bytes), used to initialize the
+    /// soft `__stack_remaining` budget so guest code throws a catchable
+    /// `RangeError` before the engine traps with `Trap::StackOverflow`.
+    pub(crate) max_wasm_stack: usize,
 }
 
 /// The nesting the universal-vtable walk allows before it reports a runaway.
@@ -359,6 +366,7 @@ impl StoreData {
         data.http_max_download_size = config.http_max_download_size;
         data.ws_max_response_size = config.ws_max_response_size;
         data.ws_max_timeout_ms = config.ws_max_timeout_ms;
+        data.max_wasm_stack = config.max_wasm_stack;
         data
     }
 
@@ -440,6 +448,8 @@ impl StoreData {
             vtable_walk_nodes: 0,
             settling_host_result: false,
             thrown_denials: host::ThrownDenials::default(),
+            thrown_stack_overflows: host::ThrownStackOverflows::default(),
+            max_wasm_stack: DEFAULT_MAX_WASM_STACK,
         }
     }
 
@@ -531,7 +541,8 @@ pub async fn install_package_modules_async(
         // package's own code, executing in the package's own module, so identity read
         // off the running frame names them without any bracketing here.
         let instance = {
-            let outcome = linker.instantiate_async(&mut *store, package.module).await;
+            let outcome =
+                stack::instantiate_top_level_async(linker, &mut *store, package.module).await;
             name_failing_initializer(&mut *store, "package", name, outcome)?
         };
         linker.instance(&mut *store, name, instance)?;
@@ -565,13 +576,20 @@ pub(crate) fn name_failing_initializer(
         message: format!("{kind} `{name}` failed to initialize: {}", thrown.message),
         backtrace: thrown.backtrace.clone(),
         denial: thrown.denial.clone(),
+        stack_exhausted: thrown.stack_exhausted,
     }))
 }
 
-/// Native stack bytes per byte of `max_wasm_stack`; see
+/// Default Wasm execution stack budget (8 MiB): gives ~10,000+ frames for
+/// simple script functions and closures and 1,000+ frames for host-method
+/// re-entry in optimized builds, while keeping worker thread stacks at 16 MiB
+/// via [`RuntimeConfig::native_stack_size`].
+pub const DEFAULT_MAX_WASM_STACK: usize = 8 * 1024 * 1024;
+
+/// Native stack headroom reserved on top of `max_wasm_stack` for runtime
+/// setup, bounded host walks, and the innermost crossing; see
 /// [`RuntimeConfig::native_stack_size`].
-const NATIVE_STACK_PER_WASM_BYTE: usize = 32;
-const MIN_NATIVE_STACK: usize = 8 * 1024 * 1024;
+const NATIVE_STACK_HEADROOM: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct RuntimeConfig {
@@ -598,7 +616,7 @@ impl Default for RuntimeConfig {
             // The real CPU cap belongs in a wall-clock timeout; revisit once the
             // hot encoding paths are off the meter.
             fuel: 1_000_000_000_000,
-            max_wasm_stack: 512 * 1024,
+            max_wasm_stack: DEFAULT_MAX_WASM_STACK,
             memory_reservation: 3 * 1024 * 1024,
             memory_guard_size: 64 * 1024,
             memory_reservation_for_growth: 16 * 1024 * 1024,
@@ -620,11 +638,13 @@ impl Default for RuntimeConfig {
 impl RuntimeConfig {
     /// The native stack a thread running programs under this config needs.
     ///
-    /// The engine charges its heap stacks and measured native re-entry against
-    /// `max_wasm_stack`. Built-in host walks also use the native stack, bounded
-    /// separately by their depth limits. Keep a conservative reservation for
-    /// those walks and for host work between engine entries, including debug
-    /// builds, with an 8 MiB minimum for setup and shallow calls.
+    /// The soft stack guard charges Wasm frames and measured native re-entry
+    /// against `max_wasm_stack`, while the engine receives `max_wasm_stack`
+    /// plus [`stack::ENGINE_FRAME_HEADROOM`] as a hard backstop. Built-in host
+    /// walks also use the native stack, bounded separately by their depth
+    /// limits. Adding [`NATIVE_STACK_HEADROOM`] (8 MiB) on top of
+    /// `max_wasm_stack` leaves room for setup, those walks, and host work
+    /// between engine entries, including debug builds.
     ///
     /// Embedders must provide this stack on every thread that polls execution,
     /// including after an async task migrates between workers. The runners do not
@@ -639,9 +659,7 @@ impl RuntimeConfig {
     /// separately requires [`crate::compiler_limits::COMPILER_STACK_BYTES`]; use
     /// the larger requirement when a thread performs both operations.
     pub fn native_stack_size(&self) -> usize {
-        self.max_wasm_stack
-            .saturating_mul(NATIVE_STACK_PER_WASM_BYTE)
-            .max(MIN_NATIVE_STACK)
+        self.max_wasm_stack.saturating_add(NATIVE_STACK_HEADROOM)
     }
 
     pub fn engine(&self) -> wasmtime::Result<Engine> {
@@ -669,7 +687,10 @@ impl RuntimeConfig {
         // user script pays the unoptimized-codegen tax.
         config.cranelift_opt_level(OptLevel::None);
         config.consume_fuel(true);
-        config.max_wasm_stack(self.max_wasm_stack);
+        config.max_wasm_stack(
+            self.max_wasm_stack
+                .saturating_add(stack::ENGINE_FRAME_HEADROOM),
+        );
 
         config.epoch_interruption(true);
 
@@ -696,8 +717,13 @@ impl RuntimeConfig {
         config
     }
 
-    pub fn store<T>(&self, engine: &Engine, data: T) -> wasmtime::Result<Store<T>> {
+    pub fn store<T: 'static>(&self, engine: &Engine, data: T) -> wasmtime::Result<Store<T>> {
         let mut store = Store::new(engine, data);
+        if let Some(store_data) =
+            (&mut *store.data_mut() as &mut dyn std::any::Any).downcast_mut::<StoreData>()
+        {
+            store_data.max_wasm_stack = self.max_wasm_stack;
+        }
         store.set_fuel(self.fuel)?;
         // With epoch_interruption(true), an unset deadline traps immediately.
         // Use 1 for watchdog-tripped timeouts, MAX to effectively disable.
@@ -707,7 +733,7 @@ impl RuntimeConfig {
         Ok(store)
     }
 
-    pub fn store_async<T>(&self, engine: &Engine, data: T) -> wasmtime::Result<Store<T>> {
+    pub fn store_async<T: 'static>(&self, engine: &Engine, data: T) -> wasmtime::Result<Store<T>> {
         let mut store = self.store(engine, data)?;
         store.fuel_async_yield_interval(self.async_yield_fuel)?;
         Ok(store)

@@ -4,11 +4,6 @@ description: "The Blueprint in full: default deny, rules per caller, the variabl
 slug: blueprints
 sidebar:
   order: 4
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "5e7fc2899d390a482e6cc086d79d719eb1f45b2e0f4a9d71a000009c2be1a28b"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 Your agent's program has to run somewhere. That somewhere is an environment

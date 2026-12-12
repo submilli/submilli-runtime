@@ -8,11 +8,6 @@ slug: server/deploy-on-kubernetes
 # was available when it was written.
 sidebar:
   order: 7
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "d51449a936762859fe53a5f1c491922c1bd4610ed6fa2c07f346bbf2ac7037e0"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 If your application runs on Kubernetes, the server runs in the same

@@ -4,11 +4,6 @@ description: "What a Package is in Submilli: a library built for agents, where e
 slug: packages
 sidebar:
   order: 5
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "14230eb9c542594f2cc505916bc2697b475d156fbbf25ebb961ec7af344e796d"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 A Package in Submilli is like a package in npm or pip, a library you

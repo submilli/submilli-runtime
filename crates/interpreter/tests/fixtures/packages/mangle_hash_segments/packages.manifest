@@ -1,0 +1,5 @@
+# Module paths and class member names containing `#` or `%23` stay disjoint
+# from static members and from each other (SUB-2639).
+# name          dir    deps          root
+@test/mangle    lib    -
+main            app    @test/mangle  root

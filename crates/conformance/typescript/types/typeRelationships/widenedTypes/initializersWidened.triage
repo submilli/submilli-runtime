@@ -1,0 +1,1 @@
+line 6, 7 type: by-design spec §Excluded-Features excludes `any`; `tsc` widens `let x1 = null` and `let y1 = undefined` to evolving `any` under `strict`, whereas Submilli keeps their concrete `null` and `undefined` types

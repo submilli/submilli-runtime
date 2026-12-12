@@ -232,9 +232,11 @@ fn run_fixtures_parallel(paths: Vec<PathBuf>, runtime: Arc<PreparedRuntime>) -> 
     let mut handles = Vec::new();
     for chunk in chunks {
         let runtime = Arc::clone(&runtime);
+        let stack_size = submilli_engine::compiler_limits::COMPILER_STACK_BYTES
+            .max(runtime.config.native_stack_size());
         handles.push(
             std::thread::Builder::new()
-                .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+                .stack_size(stack_size)
                 .spawn(move || {
                     let tokio = tokio::runtime::Builder::new_current_thread()
                         .enable_all()

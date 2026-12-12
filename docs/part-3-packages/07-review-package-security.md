@@ -9,11 +9,6 @@ slug: packages/review-package-security
 # source-built CLI. The CLI also accepts `-a copilot`; this page leaves it out.
 sidebar:
   order: 7
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "6e89f0b44c5e48060ba1da57599003b382eda647293942516c03206e2db418c8"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A Blueprint's rules see only what a Package passes to `check()`. A Package

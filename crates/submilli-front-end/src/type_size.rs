@@ -501,7 +501,7 @@ pub fn rename_capturing_binders(ty: &Type, avoid: &std::collections::BTreeSet<St
     let mut used = std::collections::BTreeSet::new();
     let mut pending = vec![ty];
     while let Some(node) = pending.pop() {
-        if let Type::TypeVar(name) = node {
+        if let Type::TypeVar(name) | Type::GenericParam { name, .. } = node {
             used.insert(name.clone());
         }
         for_each_child(node, |child| pending.push(child));

@@ -1,4 +1,4 @@
-types: 101 of 220 tsc entries compared, 16 differ
+types: 101 of 218 tsc entries compared, 16 differ
 
 line 6: [{ a: 0 }, { a: 1, b: "x" }, { a: 2, b: "y", c: true }][0]
   tsc:  { a: number; } | { a: number; b: string; } | { a: number; b: string; c: boolean; }
@@ -21,23 +21,23 @@ line 15: [{ a: 1, b: 2 }, { a: "abc" }, {}]
   ours: ({ a: number; b: number } | { a: string; b?: undefined } | { a?: undefined; b?: undefined })[]
 
 line 26: b2
-  tsc:  { z: number; a: string; b: string; } | { z: number; b: string; c: string; }
+  tsc:  { a: string; b: string; z: number; } | { b: string; c: string; z: number; }
   ours: { a?: string; b: string; c?: string; z: number }
 
 line 26: { ...b1, z: 55 }
-  tsc:  { z: number; a: string; b: string; } | { z: number; b: string; c: string; }
+  tsc:  { a: string; b: string; z: number; } | { b: string; c: string; z: number; }
   ours: { a?: string; b: string; c?: string; z: number }
 
 line 27: b3
-  tsc:  { z: number; a: string; b: string; } | { z: number; b: string; c: string; }
+  tsc:  { a: string; b: string; z: number; } | { b: string; c: string; z: number; }
   ours: { a?: string; b: string; c?: string; z: number }
 
 line 27: { ...b2 }
-  tsc:  { z: number; a: string; b: string; } | { z: number; b: string; c: string; }
+  tsc:  { a: string; b: string; z: number; } | { b: string; c: string; z: number; }
   ours: { a?: string; b: string; c?: string; z: number }
 
 line 27: b2
-  tsc:  { z: number; a: string; b: string; } | { z: number; b: string; c: string; }
+  tsc:  { a: string; b: string; z: number; } | { b: string; c: string; z: number; }
   ours: { a?: string; b: string; c?: string; z: number }
 
 line 34: !true ? { a: 0, b: 0 } : {}

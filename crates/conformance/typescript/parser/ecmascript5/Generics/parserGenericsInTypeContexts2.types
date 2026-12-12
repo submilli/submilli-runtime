@@ -22,30 +22,18 @@ let v2: D<X<T>, Y<Z<T>>> = null;
 let v3: E.F<X<T>, Y<Z<T>>> = null as unknown as (E.F<X<T>, Y<Z<T>>>);
 >v3 : E.F<X<T>, Y<Z<T>>>
 >   : ^^^^^^^^^^^^^^^^^^
->E : any
->  : ^^^
 >null as unknown as (E.F<X<T>, Y<Z<T>>>) : E.F<X<T>, Y<Z<T>>>
 >                                        : ^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
->E : any
->  : ^^^
 
 let v4: G.H.I<X<T>, Y<Z<T>>> = null as unknown as (G.H.I<X<T>, Y<Z<T>>>);
 >v4 : G.H.I<X<T>, Y<Z<T>>>
 >   : ^^^^^^^^^^^^^^^^^^^^
->G : any
->  : ^^^
->H : any
->  : ^^^
 >null as unknown as (G.H.I<X<T>, Y<Z<T>>>) : G.H.I<X<T>, Y<Z<T>>>
 >                                          : ^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
->G : any
->  : ^^^
->H : any
->  : ^^^
 
 let v6: K<X<T>, Y<Z<T>>>[] = null as unknown as (K<X<T>, Y<Z<T>>>[]);
 >v6 : K<X<T>, Y<Z<T>>>[]

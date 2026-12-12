@@ -8,11 +8,6 @@ slug: tutorials/build-a-package
 # without the key" step change then.
 sidebar:
   order: 2
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "33d6d93ce5444a58a6cc8328d60e400b14676f929997dd2e9290637fb77647a0"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 The Package pages showed how a Package is written by hand. With the

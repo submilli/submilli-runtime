@@ -10,7 +10,7 @@ const envVar: string | undefined = null as unknown as (string | undefined);
 if (typeof envVar === `string`) {
 >typeof envVar === `string` : boolean
 >                           : ^^^^^^^
->typeof envVar : "string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"
+>typeof envVar : "bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"
 >              : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >envVar : string | undefined
 >       : ^^^^^^^^^^^^^^^^^^
@@ -32,11 +32,11 @@ if (typeof envVar === `string`) {
 }
 
 const obj: {test: string} | {} = null as unknown as ({test: string} | {});
->obj : {} | { test: string; }
+>obj : { test: string; } | {}
 >    : ^^^^^^^^^^^^^^^^^^^^^^
 >test : string
 >     : ^^^^^^
->null as unknown as ({test: string} | {}) : {} | { test: string; }
+>null as unknown as ({test: string} | {}) : { test: string; } | {}
 >                                         : ^^^^^^^^^^^^^^^^^^^^^^
 >null as unknown : unknown
 >                : ^^^^^^^
@@ -48,7 +48,7 @@ if (`test` in obj) {
 >              : ^^^^^^^
 >`test` : "test"
 >       : ^^^^^^
->obj : {} | { test: string; }
+>obj : { test: string; } | {}
 >    : ^^^^^^^^^^^^^^^^^^^^^^
 
   obj.test.slice(0)

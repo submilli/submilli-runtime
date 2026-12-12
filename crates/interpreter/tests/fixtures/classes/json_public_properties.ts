@@ -17,16 +17,14 @@ class Throws {
 }
 function main(): void {
   const bag: Bag = new Acc();
-  assert(JSON.stringify(bag) === '{"held":"i","note":"i","tag":"a"}', "public getter and private data field, private getter omitted");
+  assert(JSON.stringify(bag) === '{"held":"i","tag":"a"}', "own data fields serialized, class getters omitted");
   bag.note = "changed";
-  assert(JSON.stringify(bag) === '{"held":"changed","note":"changed","tag":"a"}', "live getter");
-  assert(JSON.stringify(new Child()) === '{"extra":2,"held":"i","note":"i","tag":"a"}', "inherited properties");
+  assert(JSON.stringify(bag) === '{"held":"changed","tag":"a"}', "setter updates backing own field");
+  assert(JSON.stringify(new Child()) === '{"extra":2,"held":"i","tag":"a"}', "inherited own fields");
   const ordered = new Ordered();
-  assert(JSON.stringify(ordered) === '{"a":1,"z":1}', "canonical getter evaluation order");
+  assert(JSON.stringify(ordered) === '{"z":0}', "getter is not invoked by JSON.stringify");
   const widened = (new Acc() as unknown) as { tag: string; added?: string };
   widened.added = "value";
-  assert(JSON.stringify(widened) === '{"added":"value","held":"i","note":"i","tag":"a"}', "dynamic fields retain property policy");
-  let caught = false;
-  try { JSON.stringify(new Throws()); } catch (e) { caught = e.message === "getter failed"; }
-  assert(caught, "getter errors propagate");
+  assert(JSON.stringify(widened) === '{"added":"value","held":"i","tag":"a"}', "dynamic fields retain property policy");
+  assert(JSON.stringify(new Throws()) === '{}', "throwing prototype getter is not invoked by JSON.stringify");
 }

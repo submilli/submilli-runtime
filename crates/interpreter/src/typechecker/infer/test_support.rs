@@ -151,6 +151,7 @@ pub(super) fn with_source_inferer(source: &str, test: impl FnOnce(&mut super::In
         soft_context_function_spans: None,
         invoked_return_hint: None,
         invoked_parameter_types: None,
+        pre_inferred_default_params: None,
         invoked_argument_memo: None,
         type_queries_see_narrowing: false,
         parameters_typed_by_arguments: Default::default(),

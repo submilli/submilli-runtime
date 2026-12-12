@@ -32,12 +32,12 @@ Submilli keeps its typefaces, blue accent, theme preference, content, and routes
 
 | Source | Observed pattern | Application in Submilli |
 | --- | --- | --- |
-| [Stripe: API keys](https://docs.stripe.com/keys) | A short lead and page utilities precede the article. Navigation, article, and local contents have distinct visual weights. | Surface each page's existing description; use a small copy icon beside authorship and keep Markdown in the footer; bound the contents panel to its own column. |
+| [Stripe: API keys](https://docs.stripe.com/keys) | A short lead and page utilities precede the article. Navigation, article, and local contents have distinct visual weights. | Surface each page's existing description; use a small copy icon beside the title and keep Markdown in the footer; bound the contents panel to its own column. |
 | [Stripe: checkout quickstart](https://docs.stripe.com/payments/quickstart) | Instructions and a complete, downloadable example sit together. Language choices affect the example, rather than sending the reader to a different guide. | Keep commands/results visually related and keep code controls secondary. A runnable, downloadable walkthrough is a separate follow-up; this pass does not simulate one. |
 | [Stripe: authentication](https://docs.stripe.com/api/authentication) | Small code controls and predictable text/example alignment make dense reference material scannable. | Keep copy icons small, preserve authored file titles, and use alignment and row rules for reference tables. |
 | [Increase: documentation](https://increase.com/documentation) | A neutral canvas and collapsed navigation groups leave most of the screen for reading. | White light-mode canvas; quieter containers; collapse inactive technical branches by default while opening the current branch. |
 | [Increase: idempotency keys](https://increase.com/documentation/idempotency-keys) | Requests and their results are understood through sequence and proximity, without prominent Input/Output banners. | Retain the shared command box and plain result with a left rule from the preceding code-block refinement. |
-| [Increase: Accounts](https://increase.com/documentation/api/accounts) | Resource description, attributes, examples, and page-copy tools occupy stable places. On a phone the columns become a single sequence and navigation becomes a compact menu. | Show purpose before detail, use a small copy icon beside authorship, and verify narrow-screen navigation, search, code, and table overflow. |
+| [Increase: Accounts](https://increase.com/documentation/api/accounts) | Resource description, attributes, examples, and page-copy tools occupy stable places. On a phone the columns become a single sequence and navigation becomes a compact menu. | Show purpose before detail, use a small copy icon beside the title, and verify narrow-screen navigation, search, code, and table overflow. |
 
 ### Rules for the shared renderer
 
@@ -54,14 +54,14 @@ Submilli keeps its typefaces, blue accent, theme preference, content, and routes
   uses the same destination as the public website.
 - Every visible page can expose its already-published Markdown. Copy feedback is
   explicit; a failed fetch or clipboard operation must not look successful.
-  Copy is a small icon beside the authorship icon, revealed by title hover or
+  Copy is a small icon beside the title, revealed by title hover or
   keyboard focus and always visible on touch screens. View Markdown is a footer
   link after chapter navigation and remains usable without JavaScript.
 - Section headings expose a small link-copy icon on hover or keyboard focus;
   touch screens keep it visible. Copy the current page URL with the heading's
   fragment, preserving preview links. Keep ordinary permalinks without JavaScript
   and offer a selectable link if clipboard access fails.
-- Keep authorship tooltips and page-action labels out of the search index. They
+- Keep page-action labels out of the search index. They
   remain accessible on the page without replacing useful article excerpts.
 - Controls hidden at rest must remain discoverable through keyboard focus, with
   visible touch targets on devices without hover. Preserve reduced-motion styles.
@@ -70,7 +70,7 @@ Submilli keeps its typefaces, blue accent, theme preference, content, and routes
 - Put the next chapter before maintenance links in the footer. Editing, source
   formats, community links, and timestamps remain available with lower emphasis.
 - Implement shared behavior in the renderer and theme, not in every Markdown file.
-  Preserve wording, examples, authorship, and existing bookmarked headings.
+  Preserve wording, examples, and existing bookmarked headings.
 
 ### Follow-up work with a separate content/product scope
 
@@ -81,10 +81,9 @@ Submilli keeps its typefaces, blue accent, theme preference, content, and routes
 2. **Structured API reference.** Increase places attributes and request/response
    examples side by side. Derive endpoint/type metadata from the existing source
    pipeline before introducing that layout; do not guess structure from Markdown
-   headings or rewrite human-authored explanations automatically.
+   headings or rewrite existing explanations automatically.
 3. **Task-based search quality.** The built index returns Permissions and Diagnose
    a denial for `permission denied`, and Connect a harness for `connect a harness`.
-   This pass removes authorship-tooltip boilerplate observed in those excerpts.
    Expand the query set from real support questions; improve titles, synonyms, or
    indexing only from observed misses. These spot checks do not establish broad
    search quality.

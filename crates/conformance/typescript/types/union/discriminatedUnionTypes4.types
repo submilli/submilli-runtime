@@ -28,8 +28,6 @@ type Animal =
       type: `${AnimalType.cat}`;
 >type : "cat"
 >     : ^^^^^
->AnimalType : any
->           : ^^^
 
       meow: string;
 >meow : string
@@ -40,8 +38,6 @@ type Animal =
       type: `${AnimalType.dog}`;
 >type : "dog"
 >     : ^^^^^
->AnimalType : any
->           : ^^^
 
       bark: string;
 >bark : string

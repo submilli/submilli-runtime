@@ -33,8 +33,8 @@
 /*pruned*/;
 
 function d(): void {
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 }
 d.e = 12
@@ -42,8 +42,8 @@ d.e = 12
 >         : ^^
 >d.e : number
 >    : ^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >e : number
 >  : ^^^^^^
 >12 : 12
@@ -52,8 +52,8 @@ d.e = 12
 d.e
 >d.e : number
 >    : ^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >e : number
 >  : ^^^^^^
 
@@ -71,8 +71,8 @@ if (!!false) {
 >            : ^^^^^
 >d.q : boolean
 >    : ^^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >q : boolean
 >  : ^^^^^^^
 >false : false
@@ -82,8 +82,8 @@ if (!!false) {
 d.q
 >d.q : boolean
 >    : ^^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >q : boolean
 >  : ^^^^^^^
 
@@ -100,8 +100,8 @@ if (!!false) {
 >            : ^^^^^
 >d.q : boolean
 >    : ^^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >q : boolean
 >  : ^^^^^^^
 >false : false
@@ -114,8 +114,8 @@ else {
 >           : ^^^^
 >d.q : boolean
 >    : ^^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >q : boolean
 >  : ^^^^^^^
 >true : true
@@ -125,8 +125,8 @@ else {
 d.q
 >d.q : boolean
 >    : ^^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >q : boolean
 >  : ^^^^^^^
 
@@ -143,8 +143,8 @@ if (!!false) {
 >        : ^
 >d.r : number
 >    : ^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >r : number
 >  : ^^^^^^
 >1 : 1
@@ -157,8 +157,8 @@ else {
 >        : ^
 >d.r : number
 >    : ^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >r : number
 >  : ^^^^^^
 >2 : 2
@@ -168,8 +168,8 @@ else {
 d.r
 >d.r : number
 >    : ^^^^^^
->d : typeof d
->  : ^^^^^^^^
+>d : { (): void; e: number; q: boolean; r: number; }
+>  : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >r : number
 >  : ^^^^^^
 

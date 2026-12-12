@@ -4,11 +4,6 @@ description: "How to create a Package project with submilli build: scaffold it, 
 slug: packages/start-a-project
 sidebar:
   order: 1
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "428d11f0fdd7bd8b7b084ab4776984369f7da69989f863fa8f77da9026833fec"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 The agent needs to reach a system of yours, such as a billing API, a CRM,

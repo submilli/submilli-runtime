@@ -23,7 +23,9 @@ function main(): void {
   Counter.total++;
   assert(Counter.total === 1n);
 
-  // Through a subclass name: the definer's slot.
-  B.x++;
-  assert(A.x === 2);
+  // Through a subclass name: creates B's own property and leaves A.x alone.
+  const prev: number = B.x++;
+  assert(prev === 1);
+  assert(B.x === 2);
+  assert(A.x === 1);
 }

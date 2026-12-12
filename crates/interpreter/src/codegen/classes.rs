@@ -120,6 +120,8 @@ struct ClassLayout {
     /// reads through this abstract class enforce its narrowing check and so
     /// `has_instance_guards` agrees with cross-package reconstruction.
     abstract_narrowing_checks: BTreeMap<String, crate::FieldNarrowingCheck>,
+    /// Declared read types for unimplemented abstract properties.
+    abstract_declared_types: BTreeMap<String, crate::Type>,
     /// Active methods/accessors (inherited prefix then own/new), one per
     /// `(name, accessor)`.
     methods: Vec<MethodSlot>,
@@ -247,6 +249,10 @@ struct FieldLayout {
     /// Inherited along the layout prefix, so a subclass that does not redeclare
     /// still reads at the narrowed type. See [`crate::FieldNarrowingCheck`].
     narrowing_check: Option<Box<crate::FieldNarrowingCheck>>,
+    /// Declared read type of this field on this class (expressed in terms of
+    /// this class's own type parameters), populated only when a
+    /// [`FieldNarrowingCheck`] guards the slot.
+    declared_ty: Option<crate::Type>,
 }
 
 /// What an own method's Wasm body runs. The `Absent*` bodies back slots with
@@ -349,14 +355,38 @@ impl ClassPlan {
             // Parent prefix: a local parent (resolved earlier this pass) or an
             // imported parent (its full layout reconstructed in `imported_classes`).
             let ParentPrefix {
-                fields: parent_fields,
+                fields: mut parent_fields,
                 methods: parent_methods,
                 abstract_fields: parent_abstract_fields,
                 abstract_narrowing_checks: parent_abstract_narrowing_checks,
+                abstract_declared_types: mut parent_abstract_declared_types,
             } = match decl.parent() {
                 Some(parent) => parent_prefix(parent, &layouts, imported)?,
                 None => ParentPrefix::default(),
             };
+            if let Some(extends) = &decl.extends
+                && !extends.args.is_empty()
+            {
+                let parent_params: &[String] = by_mangled
+                    .get(&extends.parent)
+                    .map(|p| p.generics.names.as_slice())
+                    .or_else(|| imported.get(&extends.parent).map(|l| l.generics.as_slice()))
+                    .unwrap_or(&[]);
+                if !parent_params.is_empty() {
+                    for field in &mut parent_fields {
+                        if let Some(ty) = &field.declared_ty {
+                            field.declared_ty = Some(super::substitute_type_params(
+                                ty,
+                                parent_params,
+                                &extends.args,
+                            )?);
+                        }
+                    }
+                    for ty in parent_abstract_declared_types.values_mut() {
+                        *ty = super::substitute_type_params(ty, parent_params, &extends.args)?;
+                    }
+                }
+            }
             check_no_member_claims_a_hidden_slot(decl, &parent_fields, &class_privacy)?;
             privacy.insert(mangled.clone(), class_privacy);
 
@@ -391,23 +421,34 @@ impl ClassPlan {
             sorted_methods
                 .sort_by(|(a, _, ka), (b, _, kb)| (&a.name.name, *ka).cmp(&(&b.name.name, *kb)));
 
-            let inherited: BTreeSet<String> =
-                parent_fields.iter().map(|f| f.name.clone()).collect();
-            let inherited_abstract = parent_abstract_fields.clone();
             let mut fields: Vec<FieldLayout> = parent_fields;
             let mut abstract_fields = parent_abstract_fields;
             let mut abstract_narrowing_checks = parent_abstract_narrowing_checks;
+            let mut abstract_declared_types = parent_abstract_declared_types;
             for f in &own_fields {
+                let declared_ty = || {
+                    if f.optional {
+                        crate::Type::union(vec![f.ty.clone(), crate::Type::Undefined])
+                    } else {
+                        f.ty.clone()
+                    }
+                };
                 if f.abstract_property {
                     if let Some(slot) = fields.iter_mut().find(|e| e.name == f.name.name) {
                         if let Some(check) = f.narrowing_check.clone() {
                             slot.narrowing_check = Some(check);
+                        }
+                        if slot.narrowing_check.is_some() {
+                            slot.declared_ty = Some(declared_ty());
                         }
                     } else {
                         abstract_fields.insert(f.name.name.clone());
                         if let Some(check) = &f.narrowing_check {
                             abstract_narrowing_checks
                                 .insert(f.name.name.clone(), (**check).clone());
+                        }
+                        if abstract_narrowing_checks.contains_key(&f.name.name) {
+                            abstract_declared_types.insert(f.name.name.clone(), declared_ty());
                         }
                     }
                     continue;
@@ -429,31 +470,39 @@ impl ClassPlan {
                     if let Some(check) = f.narrowing_check.clone() {
                         slot.narrowing_check = Some(check);
                     }
+                    if slot.narrowing_check.is_some() {
+                        slot.declared_ty = Some(declared_ty());
+                    }
                     continue;
                 }
                 let implements_abstract = abstract_fields.remove(&f.name.name);
                 let inherited_abstract_check = abstract_narrowing_checks.remove(&f.name.name);
+                abstract_declared_types.remove(&f.name.name);
+                let narrowing_check = f
+                    .narrowing_check
+                    .clone()
+                    .or_else(|| inherited_abstract_check.map(Box::new));
                 fields.push(FieldLayout {
                     name: f.name.name.clone(),
                     optional: f.optional,
                     over_prototype: f.over_prototype || shadows_parent,
                     starts_absent: implements_abstract,
                     internal: false,
-                    narrowing_check: f
-                        .narrowing_check
-                        .clone()
-                        .or_else(|| inherited_abstract_check.map(Box::new)),
+                    declared_ty: narrowing_check.is_some().then(declared_ty),
+                    narrowing_check,
                 });
             }
-            let field_setup = field_setup_steps(decl, &inherited, &inherited_abstract, &fields)?;
+            let field_setup = field_setup_steps(decl);
             // An abstract method or accessor implements nothing.
             for accessor in decl.accessors.iter().filter(|a| !a.abstract_member()) {
                 abstract_fields.remove(&accessor.name().name);
                 abstract_narrowing_checks.remove(&accessor.name().name);
+                abstract_declared_types.remove(&accessor.name().name);
             }
             for method in decl.methods.iter().filter(|m| !m.abstract_member) {
                 abstract_fields.remove(&method.name.name);
                 abstract_narrowing_checks.remove(&method.name.name);
+                abstract_declared_types.remove(&method.name.name);
             }
 
             // An abstract member defines nothing on the prototype. Over an
@@ -485,7 +534,7 @@ impl ClassPlan {
             for (m, _, accessor) in &sorted_methods {
                 let param_tys: Vec<crate::Type> = m.params.iter().map(|p| p.ty.clone()).collect();
                 let argument_metadata = if accessor.is_none() {
-                    let key = crate::mangle::extend(&decl.mangled_name, &m.name.name);
+                    let key = method_export_name(&decl.mangled_name, &m.name.name);
                     super::call_arguments::typed_metadata(
                         &m.params,
                         symbols.authored_fn_param_types(&key),
@@ -613,6 +662,7 @@ impl ClassPlan {
                     field_setup,
                     abstract_fields,
                     abstract_narrowing_checks,
+                    abstract_declared_types,
                 },
             );
             ordered.push(mangled.clone());
@@ -638,6 +688,7 @@ impl ClassPlan {
                 field_setup,
                 abstract_fields,
                 abstract_narrowing_checks,
+                abstract_declared_types,
             } = layouts
                 .remove(&mangled)
                 .ok_or_else(|| internal_failure("a class layout was resolved out of order"))?;
@@ -670,6 +721,7 @@ impl ClassPlan {
                 fields,
                 abstract_fields,
                 abstract_narrowing_checks,
+                abstract_declared_types,
                 field_setup,
                 accessor_names,
                 methods: method_drafts
@@ -870,6 +922,13 @@ impl ClassPlan {
                     f.name.clone(),
                     wasm_u32(i)?,
                 );
+                if let Some(declared_ty) = &f.declared_ty {
+                    symbols.record_class_field_declared_type(
+                        class.mangled.clone(),
+                        f.name.clone(),
+                        declared_ty.clone(),
+                    );
+                }
                 if let Some(check) = &f.narrowing_check {
                     symbols.record_class_field_narrowing_check(
                         class.mangled.clone(),
@@ -877,6 +936,13 @@ impl ClassPlan {
                         (**check).clone(),
                     );
                 }
+            }
+            for (name, ty) in &class.abstract_declared_types {
+                symbols.record_class_field_declared_type(
+                    class.mangled.clone(),
+                    name.clone(),
+                    ty.clone(),
+                );
             }
             let mut own_abstract_guards = Vec::new();
             for (name, check) in &class.abstract_narrowing_checks {
@@ -1356,7 +1422,11 @@ impl ClassPlan {
             // A subclass of a built-in class inherits the universal slots the
             // host implements: `Error`'s `toString` and `hash` (its `equals` is
             // identity), and all four of a host class's (`Map`, `RegExp`).
-            let error = prelude_ancestor(ctx.symbols, class.struct_type_idx, &["Error"]);
+            let error = prelude_ancestor(
+                ctx.symbols,
+                class.struct_type_idx,
+                &[PreludeClass::Root("Error")],
+            );
             let host = prelude_ancestor(ctx.symbols, class.struct_type_idx, &HOST_CLASSES);
             let inherited = error.as_ref().or(host.as_ref());
             let ancestor_slot = |ancestor: &MangledName, slot: u32, arity: u32, fn_type: u32| {
@@ -1405,7 +1475,7 @@ impl ClassPlan {
                 // present own data fields (skipping methods and accessors).
                 emit_object_vtable_slot_body(ctx.symbols, intrinsics, 2, 2, intrinsics.equals_fn)?
             } else {
-                let equals = emit_class_equals_body(field_count, intrinsics);
+                let equals = emit_class_equals_body(ctx.symbols, field_count, intrinsics);
                 super::check_generated_body(&equals, "equals", describe_class)?;
                 equals
             };
@@ -1421,7 +1491,7 @@ impl ClassPlan {
             } else if !class.abstract_fields.is_empty() {
                 emit_object_vtable_slot_body(ctx.symbols, intrinsics, 3, 1, intrinsics.hash_fn)?
             } else {
-                let hash = emit_class_hash_body(field_count, intrinsics);
+                let hash = emit_class_hash_body(ctx.symbols, field_count, intrinsics);
                 super::check_generated_body(&hash, "hash", describe_class)?;
                 hash
             };
@@ -2028,7 +2098,7 @@ impl ClassPlan {
                 let idx = symbols
                     .class_method_func_idx(&class.mangled, &method.name)
                     .ok_or_else(|| internal_failure("a class method body was not allocated"))?;
-                out.push((crate::mangle::extend(&class.mangled, &method.name), idx));
+                out.push((method_export_name(&class.mangled, &method.name), idx));
             }
         }
         Ok(out)
@@ -2099,18 +2169,11 @@ impl ClassPlan {
 /// order). Parameter-property fields are the auto-assigned own fields; their copy
 /// reads the matching constructor param (init-fn local `position + 1`; self is 0).
 ///
-/// A field that only redeclares an inherited one, or implements an inherited
-/// abstract property without an initializer, contributes a [`FieldSetup::Reset`]
-/// instead — see [`redeclares_uninitialized_slot`] and
-/// [`defines_uninitialized_abstract_slot`]. `inherited` names the concrete slots
-/// the parent prefix already owns, and `inherited_abstract` names the parent's
-/// unimplemented abstract properties.
-fn field_setup_steps(
-    decl: &TypedClassDecl,
-    inherited: &BTreeSet<String>,
-    inherited_abstract: &BTreeSet<String>,
-    fields: &[FieldLayout],
-) -> Result<Vec<FieldSetup>, CompilerFailure> {
+/// Every non-abstract declared field without an initializer (other than a
+/// parameter property or a bodyless optional method signature) contributes a
+/// [`FieldSetup::Reset`], defining an own property holding `undefined` at field
+/// setup time (`useDefineForClassFields: true`).
+fn field_setup_steps(decl: &TypedClassDecl) -> Vec<FieldSetup> {
     let mut steps = Vec::new();
     if let Some(ctor) = &decl.constructor {
         for field in decl
@@ -2130,25 +2193,18 @@ fn field_setup_steps(
         if field.abstract_property {
             continue;
         }
-        let over_prototype = fields
-            .iter()
-            .find(|layout| layout.name == field.name.name)
-            .is_some_and(|layout| layout.over_prototype);
         if let Some(value) = field.initializer {
             steps.push(FieldSetup::Init {
                 field: field.name.name.clone(),
                 value,
             });
-        } else if redeclares_uninitialized_slot(field, inherited)
-            || (over_prototype && !field.auto_assigned && !field.method_signature)
-            || defines_uninitialized_abstract_slot(field, inherited_abstract)
-        {
+        } else if !field.auto_assigned && !field.method_signature {
             steps.push(FieldSetup::Reset {
                 field: field.name.name.clone(),
             });
         }
     }
-    Ok(steps)
+    steps
 }
 
 /// Whether `slots` carries a prototype method or accessor half for property
@@ -2230,43 +2286,18 @@ fn class_decl<'a>(
         .ok_or_else(|| internal_failure("class order names an undeclared class"))
 }
 
-/// Whether this own field shares an inherited slot without writing it. Such a
-/// field would otherwise read back whatever the *parent's* initializer left
-/// there — a value the redeclaration's (possibly narrower) type need not admit.
-/// Only the optional case arises: a non-optional field with no initializer must
-/// be assigned in the constructor (`definite_assignment`), which runs after this
-/// setup. A bodyless optional method emits nothing, so it keeps what the slot
-/// holds, such as a subclass method's closure.
-fn redeclares_uninitialized_slot(
-    field: &crate::TypedClassField,
-    inherited: &BTreeSet<String>,
-) -> bool {
-    field.optional
-        && !field.auto_assigned
-        && !field.method_signature
-        && !field.abstract_property
-        && inherited.contains(&field.name.name)
-}
-
-/// Whether this concrete field implements an inherited abstract property
-/// without an initializer. Its slot starts absent so base constructors do not
-/// see it, then becomes defined (holding `undefined`, discarding any write made
-/// by a base constructor) at this class's field initialization point.
-fn defines_uninitialized_abstract_slot(
-    field: &crate::TypedClassField,
-    inherited_abstract: &BTreeSet<String>,
-) -> bool {
-    !field.auto_assigned
-        && !field.method_signature
-        && !field.abstract_property
-        && inherited_abstract.contains(&field.name.name)
-}
-
 /// Export/linker field name of a class's vtable-singleton global. The space in
 /// the suffix keeps it out of the member namespace (same trick as
 /// `get foo`/`set foo`), so no user method can collide with it.
 pub(crate) fn vtable_global_export_name(mangled: &MangledName) -> MangledName {
     crate::mangle::extend(mangled, "vtable global")
+}
+
+/// Export/linker name of a user/package class method body, kept in its own
+/// `#method#` segment so methods named `constructor`, `constructor_init`,
+/// `static`, or `vtable global` never collide with other class exports.
+pub(crate) fn method_export_name(class: &MangledName, name: &str) -> MangledName {
+    crate::mangle::extend(&crate::mangle::extend(class, "method"), name)
 }
 
 /// Internal name of the vtable method an accessor property's getter lowers to.
@@ -2510,6 +2541,7 @@ struct ResolvedLayout {
     field_setup: Vec<FieldSetup>,
     abstract_fields: BTreeSet<String>,
     abstract_narrowing_checks: BTreeMap<String, crate::FieldNarrowingCheck>,
+    abstract_declared_types: BTreeMap<String, crate::Type>,
 }
 
 #[derive(Default)]
@@ -2518,6 +2550,7 @@ struct ParentPrefix {
     methods: Vec<SlotDraft>,
     abstract_fields: BTreeSet<String>,
     abstract_narrowing_checks: BTreeMap<String, crate::FieldNarrowingCheck>,
+    abstract_declared_types: BTreeMap<String, crate::Type>,
 }
 
 /// The inherited field, method-slot, and abstract-field prefix of a class whose
@@ -2534,6 +2567,7 @@ fn parent_prefix(
             methods: resolved.methods.clone(),
             abstract_fields: resolved.abstract_fields.clone(),
             abstract_narrowing_checks: resolved.abstract_narrowing_checks.clone(),
+            abstract_declared_types: resolved.abstract_declared_types.clone(),
         });
     }
     let layout = imported
@@ -2549,6 +2583,7 @@ fn parent_prefix(
             starts_absent: layout.starts_absent_fields.contains(name),
             internal: layout.internal_slots.contains(name),
             narrowing_check: layout.narrowing_checks.get(name).cloned().map(Box::new),
+            declared_ty: layout.field_types.get(name).cloned(),
         })
         .collect();
     let methods = layout
@@ -2575,11 +2610,22 @@ fn parent_prefix(
                 .map(|check| (name.clone(), check.clone()))
         })
         .collect();
+    let abstract_declared_types = layout
+        .abstract_fields
+        .iter()
+        .filter_map(|name| {
+            layout
+                .field_types
+                .get(name)
+                .map(|ty| (name.clone(), ty.clone()))
+        })
+        .collect();
     Ok(ParentPrefix {
         fields,
         methods,
         abstract_fields: layout.abstract_fields.clone(),
         abstract_narrowing_checks,
+        abstract_declared_types,
     })
 }
 
@@ -2813,7 +2859,22 @@ fn emit_vtable_slot_thunk(
     } else {
         Vec::new()
     };
+    let local_count: usize = locals.iter().map(|(n, _)| *n as usize).sum();
+    let param_count = slot_arity
+        .saturating_add(1)
+        .saturating_add(usize::from(vslot.abi.types));
+    let max_operands = own_fixed
+        .max(slot_fixed)
+        .saturating_add(usize::from(own_has_rest))
+        .saturating_add(6);
     let mut f = Function::new(locals);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(
+        &mut f,
+        ctx.symbols,
+        param_count,
+        local_count,
+        max_operands,
+    );
 
     if slot_has_rest {
         let slot_raw = first_local;
@@ -2963,6 +3024,9 @@ fn emit_vtable_slot_thunk(
         }
     }
     f.instruction(&Instruction::Call(target_func));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     super::check_generated_body(&f, &vslot.name, || format!("the class `{}`", class.name))?;
     Ok(f)
@@ -3093,25 +3157,53 @@ fn stub_body() -> Function {
 /// The built-in collection classes, whose checks validate their entries.
 pub(crate) const BUILTIN_COLLECTIONS: [&str; 2] = ["Map", "Set"];
 
+/// A prelude class identified structurally so namespaced entries (`Temporal.*`)
+/// compose with [`crate::mangle::extend`] instead of embedding `#` in one segment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PreludeClass {
+    Root(&'static str),
+    Member(&'static str, &'static str),
+}
+
+impl PreludeClass {
+    pub(crate) fn mangled(self) -> MangledName {
+        match self {
+            Self::Root(name) => crate::mangle::prelude(name),
+            Self::Member(parent, child) => {
+                crate::mangle::extend(&crate::mangle::prelude(parent), child)
+            }
+        }
+    }
+
+    pub(crate) fn class_ref(self) -> crate::Type {
+        match self {
+            Self::Root(name) => crate::Type::prelude_class(name, Vec::new()),
+            Self::Member(_, child) => {
+                crate::Type::class_ref(crate::Package::prelude(), child, self.mangled(), Vec::new())
+            }
+        }
+    }
+}
+
 /// The prelude classes the host implements (`runtime::host_class`). Their
 /// state is an internal slot, not data fields, so a script subclass inherits
 /// their universal slots rather than the structural ones, and their getters
 /// (`Map#size`, `RegExp#source`, `Temporal.PlainDate#year`), which nothing
 /// can shadow, are read through the vtable.
-pub(crate) const HOST_CLASSES: [&str; 13] = [
-    "Map",
-    "Set",
-    "RegExp",
-    "TextEncoder",
-    "TextDecoder",
-    "Temporal#Instant",
-    "Temporal#Duration",
-    "Temporal#ZonedDateTime",
-    "Temporal#PlainDate",
-    "Temporal#PlainTime",
-    "Temporal#PlainDateTime",
-    "Temporal#PlainYearMonth",
-    "Temporal#PlainMonthDay",
+pub(crate) const HOST_CLASSES: [PreludeClass; 13] = [
+    PreludeClass::Root("Map"),
+    PreludeClass::Root("Set"),
+    PreludeClass::Root("RegExp"),
+    PreludeClass::Root("TextEncoder"),
+    PreludeClass::Root("TextDecoder"),
+    PreludeClass::Member("Temporal", "Instant"),
+    PreludeClass::Member("Temporal", "Duration"),
+    PreludeClass::Member("Temporal", "ZonedDateTime"),
+    PreludeClass::Member("Temporal", "PlainDate"),
+    PreludeClass::Member("Temporal", "PlainTime"),
+    PreludeClass::Member("Temporal", "PlainDateTime"),
+    PreludeClass::Member("Temporal", "PlainYearMonth"),
+    PreludeClass::Member("Temporal", "PlainMonthDay"),
 ];
 
 /// The prelude class among `candidates` that the class with struct
@@ -3119,11 +3211,11 @@ pub(crate) const HOST_CLASSES: [&str; 13] = [
 pub(crate) fn prelude_ancestor(
     symbols: &SymbolTable,
     struct_idx: u32,
-    candidates: &[&str],
+    candidates: &[PreludeClass],
 ) -> Option<MangledName> {
     candidates
         .iter()
-        .map(|name| crate::mangle::prelude(name))
+        .map(|candidate| candidate.mangled())
         .find(|ancestor| {
             symbols
                 .class_struct_type_idx(ancestor)
@@ -3157,6 +3249,13 @@ fn emit_ancestor_slot_body(
         ))
     })?;
     let mut body = Function::new([]);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(
+        &mut body,
+        symbols,
+        arity as usize,
+        0,
+        (arity as usize).saturating_add(2),
+    );
     for param in 0..arity {
         body.instruction(&Instruction::LocalGet(param));
     }
@@ -3166,6 +3265,9 @@ fn emit_ancestor_slot_body(
         field_index: slot,
     });
     body.instruction(&Instruction::CallRef(slot_fn_type));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut body);
+    }
     body.instruction(&Instruction::End);
     Ok(body)
 }
@@ -3180,7 +3282,11 @@ fn emit_ancestor_slot_body(
 /// `0..n_fields` are compared: the payload's trailing slots hold per-instance
 /// method closures, whose reference-identity equals would break field-equal
 /// instances.
-fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Function {
+fn emit_class_equals_body(
+    symbols: &SymbolTable,
+    n_fields: u32,
+    intrinsics: IntrinsicTypeIndices,
+) -> Function {
     // Locals layout (after 2 params):
     //   2: $elem_a    (ref null $Object)
     //   3: $elem_b    (ref null $Object)
@@ -3205,6 +3311,11 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
         ]
     };
     let mut f = Function::new(locals);
+    let stack_guard = if n_fields == 0 {
+        None
+    } else {
+        super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 2, 6, 5)
+    };
     let (a, b) = (0u32, 1u32);
     let (a_fields, b_fields) = (6u32, 7u32);
 
@@ -3213,7 +3324,7 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
     f.instruction(&Instruction::RefEq);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(&mut f, stack_guard);
     f.instruction(&Instruction::End);
 
     for operand in [a, b] {
@@ -3227,7 +3338,7 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(&mut f, stack_guard);
     f.instruction(&Instruction::End);
 
     if n_fields > 0 {
@@ -3245,11 +3356,14 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
             f.instruction(&Instruction::LocalSet(dest));
         }
         for slot in 0..n_fields {
-            emit_payload_slot_equals(&mut f, slot, intrinsics);
+            emit_payload_slot_equals(&mut f, slot, intrinsics, stack_guard);
         }
     }
 
     f.instruction(&Instruction::I32Const(1));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     f
 }
@@ -3258,7 +3372,12 @@ fn emit_class_equals_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Fu
 /// (optional fields store `null`): both null → equal, one null → return 0,
 /// else dispatch the element's own `vtable.equals`. Uses the fixed locals
 /// documented there.
-fn emit_payload_slot_equals(f: &mut Function, slot: u32, intrinsics: IntrinsicTypeIndices) {
+fn emit_payload_slot_equals(
+    f: &mut Function,
+    slot: u32,
+    intrinsics: IntrinsicTypeIndices,
+    stack_guard: Option<super::stack_guard::FrameGuard>,
+) {
     let (elem_a, elem_b, elem_a_nn, eq_fn) = (2u32, 3u32, 4u32, 5u32);
     let (a_fields, b_fields) = (6u32, 7u32);
 
@@ -3277,14 +3396,14 @@ fn emit_payload_slot_equals(f: &mut Function, slot: u32, intrinsics: IntrinsicTy
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(f, stack_guard);
     f.instruction(&Instruction::End);
     f.instruction(&Instruction::Else);
     f.instruction(&Instruction::LocalGet(elem_b));
     f.instruction(&Instruction::RefIsNull);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(f, stack_guard);
     f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::LocalGet(elem_a));
@@ -3308,7 +3427,7 @@ fn emit_payload_slot_equals(f: &mut Function, slot: u32, intrinsics: IntrinsicTy
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
+    super::stack_guard::emit_return(f, stack_guard);
     f.instruction(&Instruction::End);
     f.instruction(&Instruction::End);
 }
@@ -3357,6 +3476,13 @@ fn emit_object_vtable_slot_body(
         .prelude_global_idx("object_vtable")
         .ok_or_else(|| internal_failure("object_vtable is not imported from the prelude"))?;
     let mut f = Function::new([]);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(
+        &mut f,
+        symbols,
+        arity as usize,
+        0,
+        (arity as usize).saturating_add(2),
+    );
     for param in 0..arity {
         f.instruction(&Instruction::LocalGet(param));
     }
@@ -3366,6 +3492,9 @@ fn emit_object_vtable_slot_body(
         field_index: slot,
     });
     f.instruction(&Instruction::CallRef(slot_fn_type));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -3374,11 +3503,15 @@ fn emit_object_vtable_slot_body(
 /// and getters, so structural views and dynamically added fields use the same rules.
 fn emit_class_to_json_body(symbols: &SymbolTable) -> Result<Function, CompilerFailure> {
     let serializer = symbols
-        .prelude_func_idx("ObjectConstructor##toJson")
+        .prelude_member_idx("ObjectConstructor", "#toJson")
         .ok_or_else(|| internal_failure("the object serializer is not imported"))?;
     let mut f = Function::new([]);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 1, 0, 2);
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::Call(serializer));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     Ok(f)
 }
@@ -3387,7 +3520,11 @@ fn emit_class_to_json_body(symbols: &SymbolTable) -> Result<Function, CompilerFa
 /// hashed through its own `vtable.hash` (null slot → 0) — the same recipe as
 /// the structural `emit_subtype_hash_body`, so the `equals`-implies-equal-hash
 /// contract holds: `equals` compares exactly these slots by vtable dispatch.
-fn emit_class_hash_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Function {
+fn emit_class_hash_body(
+    symbols: &SymbolTable,
+    n_fields: u32,
+    intrinsics: IntrinsicTypeIndices,
+) -> Function {
     const FNV_BASIS: i32 = 0x811c9dc5_u32.cast_signed();
     const FNV_PRIME: i32 = 0x01000193;
 
@@ -3418,6 +3555,7 @@ fn emit_class_hash_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Func
         (1, ref_to(intrinsics.hash_fn)),
     ];
     let mut f = Function::new(locals);
+    let stack_guard = super::stack_guard::FrameGuard::emit_if_guarded(&mut f, symbols, 1, 5, 4);
     let (fields_arr, hash, elem, elem_nn, hash_fn) = (1u32, 2u32, 3u32, 4u32, 5u32);
 
     f.instruction(&Instruction::LocalGet(0));
@@ -3470,6 +3608,9 @@ fn emit_class_hash_body(n_fields: u32, intrinsics: IntrinsicTypeIndices) -> Func
     }
 
     f.instruction(&Instruction::LocalGet(hash));
+    if let Some(guard) = stack_guard {
+        guard.emit_epilogue(&mut f);
+    }
     f.instruction(&Instruction::End);
     f
 }
@@ -3580,6 +3721,7 @@ mod tests {
                     starts_absent: false,
                     internal: false,
                     narrowing_check: None,
+                    declared_ty: None,
                 },
                 FieldLayout {
                     name: "name".to_string(),
@@ -3588,10 +3730,12 @@ mod tests {
                     starts_absent: false,
                     internal: false,
                     narrowing_check: None,
+                    declared_ty: None,
                 },
             ],
             abstract_fields: BTreeSet::new(),
             abstract_narrowing_checks: BTreeMap::new(),
+            abstract_declared_types: BTreeMap::new(),
             methods: Vec::new(),
             vtable_slots: Vec::new(),
             own_methods: Vec::new(),
@@ -3785,5 +3929,53 @@ mod layout_invariant_tests {
         assert!(guard_slot_count(u32::MAX, 0).is_err());
         assert!(guard_slot_count(1, u32::MAX).is_err());
         assert!(guard_slot_count(u32::MAX / 2, 3).is_err());
+    }
+
+    #[test]
+    fn deep_generic_inheritance_without_narrowing_checks_skips_declared_type_substitution() {
+        let mut source = String::from("class C0<T> { x?: T; }\n");
+        for i in 1..=12 {
+            source.push_str(&format!("class C{i}<T> extends C{}<[T, T]> {{}}\n", i - 1));
+        }
+        source.push_str("function main(): void {}\n");
+        let ta = typed(&source);
+        let plan = ClassPlan::collect(&ta, &BTreeMap::new(), &SymbolTable::default(), None)
+            .expect("unguarded generic chain should not expand declared field types");
+        let leaf = plan
+            .classes
+            .iter()
+            .find(|class| class.name == "C12")
+            .unwrap();
+        assert_eq!(leaf.fields.len(), 1);
+        assert!(leaf.fields[0].declared_ty.is_none());
+
+        // Guarded substitution is still bounded by TypeLimits rather than OOMing.
+        let pair = crate::Type::Tuple(
+            vec![
+                crate::Type::TypeVar("T".to_string()),
+                crate::Type::TypeVar("T".to_string()),
+            ]
+            .into(),
+        );
+        let mut ty = pair.clone();
+        let mut hit_limit = false;
+        for _ in 0..25 {
+            match super::super::substitute_type_params(
+                &ty,
+                &["T".to_string()],
+                std::slice::from_ref(&pair),
+            ) {
+                Ok(next) => ty = next,
+                Err(CompilerFailure::Limit { .. }) => {
+                    hit_limit = true;
+                    break;
+                }
+                Err(other) => panic!("unexpected failure: {other:?}"),
+            }
+        }
+        assert!(
+            hit_limit,
+            "bounded type substitution must stop with CompilerFailure::Limit"
+        );
     }
 }

@@ -540,7 +540,10 @@ mod tests {
                                 private_name: false,
                                 abstract_member: false,
                             },
-                            function: mangle::extend(&class_mangled, "static#current#<get>"),
+                            function: mangle::extend(
+                                &mangle::static_member(&class_mangled, "current"),
+                                "<get>",
+                            ),
                             visibility: Visibility::Public,
                             doc: doc(
                                 FileId(0),
@@ -554,7 +557,10 @@ mod tests {
                                 private_name: false,
                                 abstract_member: false,
                             },
-                            function: mangle::extend(&class_mangled, "static#target#<set>"),
+                            function: mangle::extend(
+                                &mangle::static_member(&class_mangled, "target"),
+                                "<set>",
+                            ),
                             visibility: Visibility::Protected,
                             doc: doc(
                                 FileId(0),
@@ -568,7 +574,10 @@ mod tests {
                                 private_name: false,
                                 abstract_member: false,
                             },
-                            function: mangle::extend(&class_mangled, "static#hidden#<get>"),
+                            function: mangle::extend(
+                                &mangle::static_member(&class_mangled, "hidden"),
+                                "<get>",
+                            ),
                             visibility: Visibility::Private,
                             doc: doc(FileId(0), "/** Private.\n * @capability store.secret\n */"),
                         },
@@ -649,7 +658,10 @@ mod tests {
                                 private_name: false,
                                 abstract_member: false,
                             },
-                            function: mangle::extend(&handle_mangled, "static#current#<get>"),
+                            function: mangle::extend(
+                                &mangle::static_member(&handle_mangled, "current"),
+                                "<get>",
+                            ),
                             visibility: Visibility::Public,
                             doc: doc(FileId(0), "/** @capability acme.test/static_accessor */"),
                         },
@@ -660,7 +672,10 @@ mod tests {
                                 private_name: false,
                                 abstract_member: false,
                             },
-                            function: mangle::extend(&handle_mangled, "static#target#<set>"),
+                            function: mangle::extend(
+                                &mangle::static_member(&handle_mangled, "target"),
+                                "<set>",
+                            ),
                             visibility: Visibility::Protected,
                             doc: doc(FileId(0), "/** @capability acme.test/static_protected */"),
                         },
@@ -671,7 +686,10 @@ mod tests {
                                 private_name: false,
                                 abstract_member: false,
                             },
-                            function: mangle::extend(&handle_mangled, "static#secret#<get>"),
+                            function: mangle::extend(
+                                &mangle::static_member(&handle_mangled, "secret"),
+                                "<get>",
+                            ),
                             visibility: Visibility::Private,
                             doc: doc(FileId(0), "/** @capability acme.test/static_private */"),
                         },
@@ -762,7 +780,13 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                 },
-                function: mangle::package_symbol("@acme/sdk", "SubHandle#static#target#<get>"),
+                function: mangle::extend(
+                    &mangle::static_member(
+                        &mangle::package_symbol("@acme/sdk", "SubHandle"),
+                        "target",
+                    ),
+                    "<get>",
+                ),
                 visibility: Visibility::Public,
                 doc: None,
             });

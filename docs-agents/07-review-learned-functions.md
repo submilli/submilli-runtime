@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Review learned Functions"
   order: 7
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "55363a014155600bca59ac3e0b15cc40403576bec134bc2526893ef9670d123c"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 In Submilli Agents, chat and autonomous agents you create ship with learning turned on by default (`spec.learning`). As an agent finishes real runs, its Learner inspects transcripts, failures, and feedback, then opens a `Proposal` when a repeating task can move into tested TypeScript code (`kind: Function`) or sharper instructions. Nothing in a Proposal changes your agent or trigger until a **Space admin** approves it.

@@ -4,6 +4,8 @@ function isFoo(value: string) : value is ("foo" | "bar") { return null as unknow
 >      : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 >value : string
 >      : ^^^^^^
+>value : any
+>      : ^^^
 >null as unknown as (boolean) : boolean
 >                             : ^^^^^^^
 >null as unknown : unknown
@@ -12,7 +14,7 @@ function isFoo(value: string) : value is ("foo" | "bar") { return null as unknow
 function doThis(value: "foo" | "bar"): void { }
 >doThis : (value: "foo" | "bar") => void
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->value : "foo" | "bar"
+>value : "bar" | "foo"
 >      : ^^^^^^^^^^^^^
 
 function doThat(value: string) : void { }
@@ -42,7 +44,7 @@ if (isFoo(value)) {
 >              : ^^^^
 >doThis : (value: "foo" | "bar") => void
 >       : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
->value : "foo" | "bar"
+>value : "bar" | "foo"
 >      : ^^^^^^^^^^^^^
 
 } else {

@@ -1,8 +1,6 @@
 types: 3 of 16 tsc entries compared, 0 differ
 
 errors:
-line 10: tsc TS2300: Duplicate identifier 'a b'. (we accept)
-line 15: tsc TS2300: Duplicate identifier 'a b'. (we accept)
-line 18: tsc TS2300: Duplicate identifier 'a b'. (we accept)
-line 3: ours: property `a b` has no initializer and is not assigned in the constructor (tsc accepts)
-line 5: ours: a static field must be initialized (tsc accepts)
+line 10: tsc TS2300: Duplicate identifier '"a b"'. (we accept)
+line 15: tsc TS2300: Duplicate identifier '"a b"'. (we accept)
+line 18: tsc TS2300: Duplicate identifier '"a b"'. (we accept)

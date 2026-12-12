@@ -1,4 +1,4 @@
-types: 128 of 222 tsc entries compared, 30 differ
+types: 127 of 221 tsc entries compared, 28 differ
 
 line 7: x
   tsc:  string
@@ -36,17 +36,9 @@ line 25: x
   tsc:  string
   ours: Extract<T, string | undefined> & {}
 
-line 45: isUndefined
-  tsc:  (x: unknown) => x is undefined
-  ours: (arg0: unknown) => boolean
-
 line 45: x
   tsc:  Box<T> | undefined
   ours: T
-
-line 57: isUndefined
-  tsc:  (x: unknown) => x is undefined
-  ours: (arg0: unknown) => boolean
 
 line 57: x
   tsc:  Box<T> | undefined

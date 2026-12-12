@@ -7,11 +7,6 @@ product: agents
 sidebar:
   label: "Permissions and approvals"
   order: 6
-authorship:
-  label: ai-generated
-  confirmed: true
-  contentHash: "4a232854108c8ecfecee360fa23cb415098995485d10e5c41558c4f8dbc1a562"
-  confirmedAt: "2026-12-07T22:37:04.923Z"
 ---
 
 A model can ignore prompt instructions when untrusted input arrives. Put hard limits in `spec.permissions` instead, so the runtime checks each operation outside the model and stops sensitive calls until a person approves.

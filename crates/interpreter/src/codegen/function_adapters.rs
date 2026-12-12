@@ -95,12 +95,15 @@ pub fn import_shared_closure_caches(
     for meta in metas {
         let Some(package) = dependencies
             .iter()
-            .find(|package| package.closure_caches.contains(&meta.mangled))
+            .copied()
+            .filter(|package| package.closure_caches.contains(&meta.mangled))
+            .max_by_key(|package| super::is_owning_declaration(package, &meta.mangled))
         else {
             continue;
         };
+        let import_module = super::import_module_for(package, &meta.mangled);
         imports.import(
-            &package.package_name,
+            import_module.as_ref(),
             crate::mangle::closure_cache(&meta.mangled).as_str(),
             EntityType::Global(shared_cache_type()),
         );

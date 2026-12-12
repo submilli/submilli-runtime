@@ -4,11 +4,6 @@ description: "How to make a Package import another, from the same project, your 
 slug: packages/add-a-dependency
 sidebar:
   order: 4
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "692132e3caca59bea9b7417c154710ab5cf20bceb7ff96e9add046d413d16bb2"
-  confirmedAt: "2026-10-05T13:01:53.009Z"
 ---
 
 A Package often builds on another. Pied Piper's support Package apologizes to

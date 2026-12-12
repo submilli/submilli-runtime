@@ -873,7 +873,10 @@ mod tests {
             "version".to_string(),
             ValueSymbol {
                 name: "version".to_string(),
-                mangled_name: mangle::package_symbol("@pied-piper/util", "Meta#version"),
+                mangled_name: mangle::extend(
+                    &mangle::package_symbol("@pied-piper/util", "Meta"),
+                    "version",
+                ),
                 declaration_span: Span::new(file, 45, 60).unwrap(),
                 kind: ValueKind::Const {
                     ty: Type::StringLiteral("1.0.0".to_string()),

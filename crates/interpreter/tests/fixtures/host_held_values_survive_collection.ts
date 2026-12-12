@@ -14,20 +14,14 @@ interface Source<T> {
   iterator(): Iterator<T>;
 }
 
-class Many {
-  get items(): Box[] {
-    return boxes(120);
+class ChurnJson {
+  private readonly payload: string;
+  constructor(payload: string) {
+    this.payload = payload;
   }
-}
-
-class Lazy {
-  get first(): Box[] {
+  toJson(): string {
     churn();
-    return [new Box(1), new Box(2)];
-  }
-  get second(): Box[] {
-    churn();
-    return [new Box(3), new Box(4)];
+    return this.payload;
   }
 }
 
@@ -283,16 +277,22 @@ function collections(): void {
   assert(emptiedSum === 109, "Set forEach follows a clear its callback makes");
 }
 
-function getters(): void {
-  const json = JSON.stringify(new Lazy());
+function serializerCallbacks(): void {
+  const json = JSON.stringify({
+    first: new ChurnJson('[{"v":1},{"v":2}]'),
+    second: new ChurnJson('[{"v":3},{"v":4}]'),
+  });
   assert(
     json === '{"first":[{"v":1},{"v":2}],"second":[{"v":3},{"v":4}]}',
-    "JSON.stringify keeps what a getter returns",
+    "JSON.stringify keeps values across churning toJson callbacks",
   );
-  const many = JSON.stringify(new Many());
+  const many = JSON.stringify({
+    trigger: new ChurnJson("1"),
+    items: boxes(120),
+  });
   assert(
-    many.startsWith('{"items":[{"v":1},{"v":2},') && many.endsWith(',{"v":119},{"v":120}]}'),
-    "JSON.stringify keeps a getter's array while it serializes the elements",
+    many.startsWith('{"items":[{"v":1},{"v":2},') && many.endsWith(',{"v":119},{"v":120}],"trigger":1}'),
+    "JSON.stringify keeps sibling arrays while churning callbacks run",
   );
 }
 
@@ -301,5 +301,5 @@ function main(): void {
   arrayFrom();
   droppedElements();
   collections();
-  getters();
+  serializerCallbacks();
 }

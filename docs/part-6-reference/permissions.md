@@ -4,11 +4,6 @@ description: "How a call is decided, callers, actions, the refusals no rule chan
 slug: reference/permissions
 sidebar:
   order: 15
-authorship:
-  label: ai-assisted
-  confirmed: true
-  contentHash: "1dc30a3322e65dd0b191d567dde65069c4d473d2e0a0cfd07d7142814d4f7087"
-  confirmedAt: "2026-10-09T15:40:52.000Z"
 ---
 
 This page describes how the `permissions` and `default` blocks of a

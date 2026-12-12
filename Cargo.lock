@@ -1006,6 +1006,7 @@ name = "conformance"
 version = "0.6.5"
 dependencies = [
  "submilli-engine",
+ "submilli-front-end",
  "submilli-wasm",
  "tokio",
 ]
