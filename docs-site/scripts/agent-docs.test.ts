@@ -61,8 +61,13 @@ test('the index and exports cover both Submilli Agents (first) and Submilli Runt
 
 	const videosMd = outputs.get('/docs/videos.md')!;
 	assert.ok(videosMd.includes('Submilli Runtime'), 'videos.md includes product name');
-	assert.ok(videosMd.includes('https://submilli-videos.onrender.com/watch/'), 'videos.md includes watch URLs');
-	assert.ok(!videosMd.includes('https://submilli-videos.onrender.com/embed/'), 'videos.md avoids embed URLs');
+	const watchUrls = [...videosMd.matchAll(/^- \*\*Watch:\*\* (https:\/\/\S+)$/gm)].map((m) => new URL(m[1]));
+	assert.ok(watchUrls.length >= 1, 'videos.md lists published watch URLs');
+	for (const url of watchUrls) {
+		assert.equal(url.origin, 'https://submilli-videos.onrender.com', 'videos.md watch URL uses video host');
+		assert.ok(url.pathname.startsWith('/watch/'), 'videos.md uses watch paths');
+		assert.ok(!url.pathname.startsWith('/embed/'), 'videos.md avoids embed paths');
+	}
 	assert.ok(!videosMd.includes('/docs/videos.md#video-support-demo-title'), 'videos.md avoids broken self-anchor');
 	assert.ok(!videosMd.includes('<!-- VideoLibrary renders'), 'videos.md replaces placeholder comment');
 
