@@ -73,7 +73,9 @@ Package operation, fails with a permission error. Each rule you add widens that.
 
 ## Rules
 
-A rule has three core concepts (`capability`, optional `filter`, and `action`) plus an optional `name`. `capability` is the name the Package or the standard library gave the operation. `filter` tests the fields the operation reports. `action` is one of four values: `allow` (proceed), `deny` (throw `PermissionDeniedError`), `ask-human` (pause and wait for approval from the person in the conversation via the harness), or `ask-admin` (pause and wait for an administrator approval using an `admin` token). When a run executes through an interface that cannot pause to obtain approval (including MCP and the synchronous `POST /v1/execute` endpoint), `ask-human` and `ask-admin` rules result in a denial (`PermissionDeniedError`). See [Permissions reference](/docs/runtime/reference/permissions/) for full rule and approval semantics.
+A rule has three fields. `capability` is the name the Package or the standard
+library gave the operation. `filter` is optional and tests the fields the
+operation reports. `action` is `allow` or `deny`.
 
 ```yaml
 permissions:

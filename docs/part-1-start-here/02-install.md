@@ -16,7 +16,7 @@ Two things to install: the `submilli` command, which comes with the
 The quickstart needs the first. The tutorials later in the book use the
 second.
 
-Submilli Runtime is open source under the [Apache License
+Submilli is open source under the [Apache License
 2.0](https://github.com/submilli/submilli-runtime/blob/main/LICENSE). The
 source, the curated Packages, and the releases are in the
 [`submilli/submilli-runtime`](https://github.com/submilli/submilli-runtime)

@@ -556,7 +556,7 @@ Role: `user`. Lists persisted runs as `{runs, next}`. Optional query parameters:
 | `session` | Filter by session ID |
 | `status` | `queued`, `running`, `stuck`, `completed`, `cancelled`, `aborted`, `indeterminate`, or `expired` |
 | `after` | The previous page's `next` cursor |
-| `limit` | Page size, clamped to 1 to 100; default 100 |
+| `limit` | Page size, clamped to 1–100; default 100 |
 
 `next` is null when no further page is indicated. Listing includes metadata,
 without loading result bodies or the retained program. Unknown status: `400`.
