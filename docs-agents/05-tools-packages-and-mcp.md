@@ -31,7 +31,7 @@ Before starting, confirm that you have:
 
 ## Use your coding agent
 
-If your editor or terminal is connected over [Workspace MCP](/docs/agents/workspace-mcp/) with `resources:apply`, open a prefilled prompt to wire a Package, outbound MCP server, Volume, or `auth_proxy` rule safely with a dry run first.
+If your coding agent or terminal is connected over [Workspace MCP](/docs/agents/workspace-mcp/) with `resources:apply`, open a prefilled prompt to wire a Package, outbound MCP server, Volume, or `auth_proxy` rule safely with a dry run first.
 
 ```text agent-prompt
 Read https://submilli.ai/docs/agents/tools-and-mcp/ and

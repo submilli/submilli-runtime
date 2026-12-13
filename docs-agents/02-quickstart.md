@@ -112,7 +112,7 @@ To check more run metadata, click **Session details** for the pinned `Agent revi
 
 You signed in to a hosted workspace, created `billing-helper` and its Console channel through **Submilli assistant**, verified a `$625.00` sandboxed TypeScript calculation, triggered a live `http.get` permission denial against a prohibited host under `permissions.default: deny`, and inspected both steps in the session view. On real workloads, rating sessions **Helpful** or **Not helpful** feeds into future learner passes (see [Review learned Functions](/docs/agents/review-learned-functions/)).
 
-- Connect Codex, Claude Code, or Cursor to edit agent YAML and inspect transcripts from your editor in [Workspace MCP](/docs/agents/workspace-mcp/).
+- Connect Codex, Claude Code, or Cursor to edit agent YAML and inspect transcripts from your coding agent in [Workspace MCP](/docs/agents/workspace-mcp/).
 - Connect Slack, webhooks, schedules, or your own backend in [Channels and triggers](/docs/agents/channels-and-triggers/).
 - Add Packages, outbound MCP servers, Volumes, and sealed secrets in [Tools and outbound MCP](/docs/agents/tools-and-mcp/).
 - Read [Security architecture](/docs/agents/security/) to see how permissions, credentials, and crash recovery work underneath.

@@ -31,12 +31,12 @@
 
   <!-- Header -->
   <text x="28" y="38" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="21" font-weight="700" fill="#ffffff">Submilli Agents workspace topology</text>
-  <text x="28" y="61" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Channels, triggers, and editors feed governed Spaces; calls pass policy and auth proxy.</text>
+  <text x="28" y="61" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Channels, triggers, and coding agents feed governed Spaces; calls pass policy and auth proxy.</text>
   <line x1="28" y1="76" x2="732" y2="76" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
 
   <!-- Tier 1: Control plane & Inbound entry points -->
   <rect x="28" y="94" width="340" height="122" rx="12" fill="#1b1c1e" stroke="rgba(196,228,249,0.45)" stroke-width="1.4"/>
-  <text x="44" y="120" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#c4e4f9">Control plane (operators and IDEs)</text>
+  <text x="44" y="120" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#c4e4f9">Control plane · coding agents</text>
   <text x="44" y="146" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Console, Assistant, and CLI</text>
   <text x="44" y="168" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Workspace MCP (OAuth 2.1, dry-run)</text>
   <text x="44" y="196" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#9a9a9a">Codex · Claude Code · Cursor</text>

@@ -9,7 +9,7 @@ sidebar:
   order: 3
 ---
 
-Connect Codex, Claude Code, or Cursor to your Submilli Agents workspace when you want to inspect resource schemas, dry-run and apply YAML, review learner Proposals, run `useChat` test sessions, start API triggers, or read transcripts from your editor or terminal.
+Connect Codex, Claude Code, or Cursor to your Submilli Agents workspace when you want to inspect resource schemas, dry-run and apply YAML, review learner Proposals, run `useChat` test sessions, start API triggers, or read transcripts from your coding agent or terminal.
 
 Submilli Agents uses MCP in two distinct directions. This guide configures inbound Workspace MCP at `https://agents.submilli.ai/w/<name>/mcp` so external coding agents can work against your workspace. Outbound MCP servers (`kind: McpServer`, imported by agent programs as `@mcp/<alias>`) are configured separately in [Tools and outbound MCP](/docs/agents/tools-and-mcp/).
 
