@@ -2,6 +2,7 @@
 // secret. Generated code never sees it, and this package never accepts or sends
 // a project id. Connection URLs and signing keys are not returned.
 
+import type { DismissCondition } from "submilli:human";
 import { get, post, Response } from "submilli:http";
 import secrets from "submilli:secrets";
 import { check } from "submilli:security";
@@ -23,6 +24,7 @@ import {
     ObservedAction,
     OpenTabOptions,
     OpenedTab,
+    PageClearedCondition,
     ReplayOptions,
     STAGEHAND_AP_SOUTHEAST,
     STAGEHAND_EU_CENTRAL,
@@ -36,6 +38,7 @@ import {
     buildExtractBody,
     buildGotoBody,
     buildObserveBody,
+    buildPageClearedCondition,
     buildReplayBody,
     buildStartBody,
     checkedWsTimeout,
@@ -97,6 +100,7 @@ export {
     StagehandOptions,
     OpenTabOptions,
     OpenedTab,
+    PageClearedCondition,
     GotoOptions,
     WaitUntil,
     ObservedAction,
@@ -468,6 +472,17 @@ export class StagehandSession {
         const sessionId = resourceId(this.sessionId, "sessionId");
         const query = expiresIn === undefined ? "" : liveQuery(expiresIn);
         return normalizeLiveViewJson(requireOk(browserbaseSessionGetIdempotent(encodeComponent(sessionId) + "/debug" + query)));
+    }
+
+    /**
+     * Build a validated `dismissWhen` condition for `submilli:human`'s `ask()` that auto-dismisses
+     * the question when the declared browser page blocker clears on its own, provided no human has
+     * taken interactive control.
+     * @param spec Sanitized URL, host, title, or browser-ended predicates.
+     * @returns Condition ready to pass as `ask(question, { dismissWhen })`.
+     */
+    pageClearedCondition(spec: PageClearedCondition): DismissCondition {
+        return buildPageClearedCondition(spec);
     }
 }
 

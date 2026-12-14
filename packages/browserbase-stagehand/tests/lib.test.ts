@@ -21,6 +21,7 @@ import {
     buildExtractBody,
     buildGotoBody,
     buildObserveBody,
+    buildPageClearedCondition,
     buildReplayBody,
     buildStartBody,
     checkedWsTimeout,
@@ -243,6 +244,35 @@ function main(): void {
         !(passthrough instanceof BrowserbaseError) && passthrough.message === "WebSocket exchange timed out",
         "non-HTTP WebSocket errors return unchanged",
     );
+
+    label("pageClearedCondition validates predicates and strips query/fragment from URL prefixes");
+    const cond = buildPageClearedCondition({
+        frameId: "TAB_1",
+        urlLeftPrefix: "https://PORTAL.example.com./login?next=/home#top",
+        titleLeftAny: ["Just a moment", "Verify you are human"],
+        settleSeconds: 3,
+    });
+    assert(cond.kind === "browser.page_cleared", "condition kind");
+    assert(cond.settleSeconds === 3, "settleSeconds preserved");
+    assert(cond.params["frame_id"] === "TAB_1", "frame_id preserved");
+    assert(cond.params["url_left_prefix"] === "https://portal.example.com/login", "URL prefix normalized without query/fragment");
+    const ported = buildPageClearedCondition({
+        urlLeftPrefix: "https://portal.example.com:8443/login?next=/app",
+        urlMatchesPrefix: "https://portal.example.com:443/home",
+        hostLeft: "AUTH.example.com..",
+        titleLeftAny: ["  Verify  "],
+    });
+    assert(ported.params["url_left_prefix"] === "https://portal.example.com:8443/login", "non-default port preserved");
+    assert(ported.params["url_matches_prefix"] === "https://portal.example.com/home", "default https port omitted");
+    assert(ported.params["host_left"] === "auth.example.com", "trailing dots stripped from host");
+    expectCode("invalid_argument", () => { buildPageClearedCondition({}); });
+    expectCode("invalid_argument", () => { buildPageClearedCondition({ urlLeftPrefix: "https://user:pass@example.com/login" }); });
+    expectCode("invalid_argument", () => { buildPageClearedCondition({ titleLeftAny: [] }); });
+    expectCode("invalid_argument", () => { buildPageClearedCondition({ titleLeftAny: ["bad\ntitle"] }); });
+    expectCode("invalid_argument", () => { buildPageClearedCondition({ hostLeft: ".example.com" }); });
+    expectCode("invalid_argument", () => { buildPageClearedCondition({ hostLeft: "a..b" }); });
+    expectCode("invalid_argument", () => { buildPageClearedCondition({ hostLeft: "-example.com" }); });
+    expectCode("invalid_argument", () => { buildPageClearedCondition({ hostLeft: "example.com", settleSeconds: 61 }); });
 
     label("transient HTTP retry policy classifies 502/503/504 and respects Retry-After");
     assert(MAX_TRANSIENT_RETRIES === 2, "bounded default max retries");

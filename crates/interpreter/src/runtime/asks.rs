@@ -42,6 +42,22 @@ pub const MAX_CHOICE_VALUE_BYTES: usize = 256;
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
 /// The largest `max_length` a text question may set, in UTF-16 code units.
 pub const MAX_ANSWER_LENGTH: u32 = 64 * 1024;
+/// The longest `dismissWhen.kind` identifier, in bytes.
+pub const MAX_DISMISS_KIND_BYTES: usize = 64;
+/// The largest JSON-encoded `dismissWhen.params` object, in bytes.
+pub const MAX_DISMISS_PARAMS_BYTES: usize = 2 * 1024;
+/// The longest settle window `dismissWhen.settleSeconds` may request, in seconds.
+pub const MAX_DISMISS_SETTLE_SECONDS: u32 = 60;
+
+/// Declarative, host-evaluated blocker-cleared condition that may automatically dismiss an
+/// unanswered question while no human has taken interactive control.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DismissConditionSpec {
+    pub kind: String,
+    pub params: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_seconds: Option<u32>,
+}
 
 /// What a program asks a person, as `ask` received it and checked it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +190,10 @@ pub struct QuestionRequest {
     /// `questions` otherwise. Deserialization accepts either form.
     pub questions: Vec<QuestionSpec>,
     pub timeout: Option<std::time::Duration>,
+    /// Optional host-evaluated condition that may auto-dismiss this question while unanswered
+    /// and not latched by human interactive control. Omitted on the wire when `None` to preserve
+    /// durable replay fingerprints across upgrades.
+    pub dismiss_when: Option<DismissConditionSpec>,
 }
 
 impl QuestionRequest {
@@ -215,6 +235,8 @@ impl Serialize for QuestionRequest {
             question: &'a QuestionSpec,
             #[serde(skip_serializing_if = "Option::is_none")]
             timeout: Option<std::time::Duration>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            dismiss_when: Option<&'a DismissConditionSpec>,
         }
         #[derive(Serialize)]
         #[serde(rename = "QuestionRequest")]
@@ -224,6 +246,8 @@ impl Serialize for QuestionRequest {
             questions: &'a [QuestionSpec],
             #[serde(skip_serializing_if = "Option::is_none")]
             timeout: Option<std::time::Duration>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            dismiss_when: Option<&'a DismissConditionSpec>,
         }
         if let [question] = self.questions.as_slice() {
             SingleQuestionRequest {
@@ -231,6 +255,7 @@ impl Serialize for QuestionRequest {
                 caller: &self.caller,
                 question,
                 timeout: self.timeout,
+                dismiss_when: self.dismiss_when.as_ref(),
             }
             .serialize(serializer)
         } else {
@@ -239,6 +264,7 @@ impl Serialize for QuestionRequest {
                 caller: &self.caller,
                 questions: &self.questions,
                 timeout: self.timeout,
+                dismiss_when: self.dismiss_when.as_ref(),
             }
             .serialize(serializer)
         }
@@ -257,6 +283,8 @@ impl<'de> Deserialize<'de> for QuestionRequest {
             question: Option<QuestionSpec>,
             #[serde(default)]
             timeout: Option<std::time::Duration>,
+            #[serde(default)]
+            dismiss_when: Option<DismissConditionSpec>,
         }
         let raw = RawQuestionRequest::deserialize(deserializer)?;
         let questions = match (raw.questions, raw.question) {
@@ -274,6 +302,7 @@ impl<'de> Deserialize<'de> for QuestionRequest {
             caller: raw.caller,
             questions,
             timeout: raw.timeout,
+            dismiss_when: raw.dismiss_when,
         })
     }
 }
@@ -387,6 +416,12 @@ pub enum QuestionOutcome {
     /// The question could not be put to anyone, as when the host cannot show it.
     Unanswerable {
         message: String,
+    },
+    /// The question was automatically dismissed because its declared blocker cleared while
+    /// unanswered and not latched by human interactive control.
+    Dismissed {
+        reason: String,
+        dismissed_at_unix_ms: u64,
     },
 }
 

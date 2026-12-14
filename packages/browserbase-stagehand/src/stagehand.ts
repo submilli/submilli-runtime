@@ -3,8 +3,9 @@
 // `submilli:ws`. Connection URLs and signing keys are never returned, and
 // projectId is never sent.
 
+import type { DismissCondition, DismissParamValue } from "submilli:human";
 import { ExchangeResult } from "submilli:ws";
-import { BrowserbaseError, NamedVariable, Viewport, browserbaseHttpError, copyVariables, frameIdValue, resourceId } from "./internal";
+import { BrowserbaseError, NamedVariable, Viewport, browserbaseHttpError, copyVariables, frameIdValue, pageUrlPrefix, resourceId } from "./internal";
 
 /**
  * Stagehand API prefixes. Each includes `/v1/` so a call to `prefix + suffix`
@@ -179,6 +180,132 @@ export interface ExtractResult {
     data: unknown;
     /** Provider action id, or null. */
     actionId: string | null;
+}
+
+/**
+ * Declarative, low-churn browser metadata condition for `submilli:human`'s `ask(..., { dismissWhen })`.
+ * Evaluates against sanitized page URLs (userinfo, query, and fragment stripped) and scrubbed titles
+ * rather than raw DOM snapshots.
+ */
+export interface PageClearedCondition {
+    /** Optional target tab id (from `openTab` or `liveView().pages[i].id`). */
+    frameId?: string;
+    /** Cleared once the page's sanitized URL no longer starts with this HTTP(S) prefix. */
+    urlLeftPrefix?: string;
+    /** Cleared once the page's sanitized URL starts with this HTTP(S) prefix. */
+    urlMatchesPrefix?: string;
+    /** Cleared once the page's hostname is no longer this host. */
+    hostLeft?: string;
+    /** Cleared once the page's hostname matches this host. */
+    hostMatches?: string;
+    /** Cleared once the page title contains none of these substrings (case-insensitive, 1–8 entries). */
+    titleLeftAny?: string[];
+    /** Cleared once the page title contains any of these substrings (case-insensitive, 1–8 entries). */
+    titleMatchesAny?: string[];
+    /** Also treat the cloud browser ending as cleared. Default `false`. */
+    dismissIfBrowserEnded?: boolean;
+    /** Whole seconds (0–60) the condition must stay cleared before dismissing. */
+    settleSeconds?: number;
+}
+
+/**
+ * Build a validated `DismissCondition` (`browser.page_cleared`) for `submilli:human`'s `ask()`.
+ * @param spec One or more sanitized URL/title/lifecycle predicates.
+ * @returns Condition object ready to pass as `options.dismissWhen`.
+ */
+export function buildPageClearedCondition(spec: PageClearedCondition): DismissCondition {
+    const params: { [key: string]: DismissParamValue } = {};
+    let predicateCount = 0;
+
+    if (spec.frameId !== undefined) {
+        params["frame_id"] = frameIdValue(spec.frameId);
+    }
+    if (spec.urlLeftPrefix !== undefined) {
+        params["url_left_prefix"] = pageUrlPrefix(spec.urlLeftPrefix);
+        predicateCount = predicateCount + 1;
+    }
+    if (spec.urlMatchesPrefix !== undefined) {
+        params["url_matches_prefix"] = pageUrlPrefix(spec.urlMatchesPrefix);
+        predicateCount = predicateCount + 1;
+    }
+    if (spec.hostLeft !== undefined) {
+        params["host_left"] = checkedHost(spec.hostLeft, "hostLeft");
+        predicateCount = predicateCount + 1;
+    }
+    if (spec.hostMatches !== undefined) {
+        params["host_matches"] = checkedHost(spec.hostMatches, "hostMatches");
+        predicateCount = predicateCount + 1;
+    }
+    if (spec.titleLeftAny !== undefined) {
+        params["title_left_any"] = copyTitlePatterns(spec.titleLeftAny, "titleLeftAny");
+        predicateCount = predicateCount + 1;
+    }
+    if (spec.titleMatchesAny !== undefined) {
+        params["title_matches_any"] = copyTitlePatterns(spec.titleMatchesAny, "titleMatchesAny");
+        predicateCount = predicateCount + 1;
+    }
+    if (spec.dismissIfBrowserEnded === true) {
+        params["dismiss_if_browser_ended"] = true;
+        predicateCount = predicateCount + 1;
+    }
+    if (predicateCount === 0) {
+        throw invalidArgument("pageClearedCondition requires at least one URL, host, title, or browser-ended predicate");
+    }
+    if (spec.settleSeconds !== undefined) {
+        integerRange(spec.settleSeconds, 0, 60, "settleSeconds");
+        return { kind: "browser.page_cleared", params: params, settleSeconds: spec.settleSeconds };
+    }
+    return { kind: "browser.page_cleared", params: params };
+}
+
+function checkedHost(raw: string, name: string): string {
+    const trimmed = raw.trim().toLowerCase().replace(/\.+$/, "");
+    if (trimmed.length === 0 || trimmed.length > 253) {
+        throw invalidArgument(name + " must be a valid hostname");
+    }
+    const labels = trimmed.split(".");
+    for (const label of labels) {
+        if (label.length === 0 || label.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) {
+            throw invalidArgument(name + " must be a valid hostname");
+        }
+    }
+    return trimmed;
+}
+
+function utf8ByteLength(value: string): number {
+    let bytes = 0;
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x7f) {
+            bytes += 1;
+        } else if (code <= 0x7ff) {
+            bytes += 2;
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+            const next = value.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                bytes += 4;
+                i++;
+                continue;
+            }
+            bytes += 3;
+        } else {
+            bytes += 3;
+        }
+    }
+    return bytes;
+}
+
+function copyTitlePatterns(values: string[], name: string): string[] {
+    integerRange(values.length, 1, 8, name + " count");
+    const out: string[] = [];
+    for (const item of values) {
+        const trimmed = item.trim();
+        if (trimmed.length === 0 || utf8ByteLength(trimmed) > 128 || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) {
+            throw invalidArgument(name + " entries must be 1–128 UTF-8 bytes of non-blank printable text");
+        }
+        out.push(trimmed);
+    }
+    return out;
 }
 
 /**

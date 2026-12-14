@@ -1350,6 +1350,7 @@ fn legacy_single_question_and_answer_match_wire_bytes_and_deserialize_for_replay
             caller: "@acme/shop".into(),
             questions: vec![question.clone()],
             timeout,
+            dismiss_when: None,
         };
         // Exact byte-for-byte MessagePack match guarantees identical `effects::fingerprint`
         // for suspended single-question runs replaying across the upgrade boundary.
@@ -1371,6 +1372,7 @@ fn legacy_single_question_and_answer_match_wire_bytes_and_deserialize_for_replay
         caller: "@acme/shop".into(),
         questions: vec![question.clone(), question],
         timeout: None,
+        dismiss_when: None,
     };
     let multi_json = serde_json::to_value(&multi_request).unwrap();
     assert!(multi_json.get("questions").is_some());
@@ -1514,4 +1516,172 @@ async fn multi_question_replay_returns_recorded_answers_without_asking_again() {
     assert_eq!(run1.result.unwrap(), run2.result.unwrap());
     assert!(second.asked().is_empty());
     assert!(second.recorded.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn dismiss_when_forwards_condition_and_dismissed_throws_no_answer_error() {
+    let source = r#"
+        import { ask } from "submilli:human";
+        function main(): string {
+            try {
+                ask(
+                    { text: "Finish the CAPTCHA in the live browser", answer: "choice", choices: [{ value: "done", label: "Done" }] },
+                    {
+                        timeout: "5m",
+                        dismissWhen: {
+                            kind: "browser.page_cleared",
+                            params: { url_left_prefix: "https://example.com/challenge", title_left_any: ["Just a moment"] },
+                            settleSeconds: 3,
+                        },
+                    },
+                );
+                return "unexpected";
+            } catch (e: NoAnswerError) {
+                return e.reason + "|" + e.message;
+            }
+        }
+    "#;
+    let person = Person::new(QuestionOutcome::Dismissed {
+        reason: "page moved away from https://example.com/challenge".into(),
+        dismissed_at_unix_ms: 1_795_512_605_000,
+    });
+    let outcome = run(None, source, Some(person.clone()), None).await;
+    assert_eq!(
+        outcome.result.unwrap().as_deref(),
+        Some("dismissed|page moved away from https://example.com/challenge")
+    );
+    let asked = person.asked();
+    assert_eq!(asked.len(), 1);
+    let dismiss_when = asked[0]
+        .dismiss_when
+        .as_ref()
+        .expect("dismiss_when forwarded");
+    assert_eq!(dismiss_when.kind, "browser.page_cleared");
+    assert_eq!(dismiss_when.settle_seconds, Some(3));
+    assert_eq!(
+        dismiss_when.params,
+        serde_json::json!({
+            "url_left_prefix": "https://example.com/challenge",
+            "title_left_any": ["Just a moment"],
+        })
+    );
+}
+
+#[tokio::test]
+async fn dismissed_outcome_replays_from_history_without_asking_again() {
+    let history = Arc::new(MemoryHistory::default());
+    let source = r#"
+        import { ask } from "submilli:human";
+        function main(): string {
+            try {
+                ask(
+                    { text: "Sign in", answer: "text" },
+                    { dismissWhen: { kind: "browser.page_cleared", params: { host_left: "login.example.com" } } },
+                );
+                return "answered";
+            } catch (e: NoAnswerError) {
+                return e.reason + ":" + e.message;
+            }
+        }
+    "#;
+    let first = Person::new(QuestionOutcome::Dismissed {
+        reason: "page left login.example.com".into(),
+        dismissed_at_unix_ms: 1_795_512_610_000,
+    });
+    let run1 = run(None, source, Some(first.clone()), Some(history.clone())).await;
+    assert_eq!(
+        run1.result.as_ref().unwrap().as_deref(),
+        Some("dismissed:page left login.example.com")
+    );
+    assert_eq!(first.asked().len(), 1);
+
+    history.replay();
+    let second = Person::new(QuestionOutcome::Expired);
+    let run2 = run(None, source, Some(second.clone()), Some(history)).await;
+    assert_eq!(run1.result.unwrap(), run2.result.unwrap());
+    assert!(second.asked().is_empty());
+}
+
+#[tokio::test]
+async fn malformed_dismiss_when_throws_type_error() {
+    let oversized_value = "a".repeat(2100);
+    let oversized_kind = "a".repeat(65);
+    let bad_cases = [
+        r#"{ kind: "", params: { host_left: "a.com" } }"#.to_owned(),
+        format!(r#"{{ kind: "{oversized_kind}", params: {{ host_left: "a.com" }} }}"#),
+        r#"{ kind: "UPPER_CASE", params: { host_left: "a.com" } }"#.to_owned(),
+        r#"{ kind: "browser.page_cleared", params: { "": "a.com" } }"#.to_owned(),
+        format!(
+            r#"{{ kind: "browser.page_cleared", params: {{ host_left: "{oversized_value}" }} }}"#
+        ),
+        r#"{ kind: "browser.page_cleared", params: { host_left: "a.com" }, settleSeconds: 61 }"#
+            .to_owned(),
+        r#"{ kind: "browser.page_cleared", params: { host_left: "a.com" }, settleSeconds: 1.5 }"#
+            .to_owned(),
+        r#"{ kind: "browser.page_cleared", params: { host_left: "a.com" }, settleSeconds: -1 }"#
+            .to_owned(),
+        r#"{ kind: "browser.page_cleared", params: { host_left: "a.com" }, settleSeconds: 0 / 0 }"#
+            .to_owned(),
+        r#"{ kind: "browser.page_cleared", params: { host_left: "a.com" }, settleSeconds: 1 / 0 }"#
+            .to_owned(),
+    ];
+    for case in bad_cases {
+        let source = format!(
+            r#"
+            import {{ ask }} from "submilli:human";
+            function main(): string {{
+                try {{
+                    ask({{ text: "Continue?", answer: "text" }}, {{ dismissWhen: {case} }});
+                    return "ok";
+                }} catch (e: TypeError) {{
+                    return "type_error";
+                }}
+            }}
+        "#
+        );
+        let person = Person::new(QuestionOutcome::Expired);
+        let outcome = run(None, &source, Some(person.clone()), None).await;
+        assert_eq!(
+            outcome.result.unwrap().as_deref(),
+            Some("type_error"),
+            "case should fail with TypeError: {case}"
+        );
+        assert!(
+            person.asked().is_empty(),
+            "invalid dismissWhen must not reach provider"
+        );
+    }
+
+    // Valid settleSeconds boundary values (0 and 60) are accepted and forwarded.
+    for boundary in [0u32, 60u32] {
+        let source = format!(
+            r#"
+            import {{ ask }} from "submilli:human";
+            function main(): string {{
+                try {{
+                    ask(
+                        {{ text: "Continue?", answer: "text" }},
+                        {{ dismissWhen: {{ kind: "browser.page_cleared", params: {{ host_left: "a.com" }}, settleSeconds: {boundary} }} }}
+                    );
+                    return "ok";
+                }} catch (e: NoAnswerError) {{
+                    return e.reason;
+                }}
+            }}
+        "#
+        );
+        let person = Person::new(QuestionOutcome::Dismissed {
+            reason: "cleared".into(),
+            dismissed_at_unix_ms: 1_795_512_610_000,
+        });
+        let outcome = run(None, &source, Some(person.clone()), None).await;
+        assert_eq!(outcome.result.unwrap().as_deref(), Some("dismissed"));
+        assert_eq!(
+            person.asked()[0]
+                .dismiss_when
+                .as_ref()
+                .and_then(|spec| spec.settle_seconds),
+            Some(boundary)
+        );
+    }
 }

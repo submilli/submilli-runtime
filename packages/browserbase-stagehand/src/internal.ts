@@ -118,7 +118,7 @@ export interface PageTarget {
  * @param url Absolute HTTP or HTTPS URL, at most 2048 characters, with no userinfo.
  * @returns The fields `browserbase.com/navigate` checks.
  */
-export function pageTarget(url: string): PageTarget {
+function parsePageTarget(url: string): { target: PageTarget; port: number | undefined } {
     if (url.length > 2048 || url.trim() !== url) {
         throw invalidArgument("url must be at most 2048 characters with no surrounding whitespace");
     }
@@ -131,11 +131,37 @@ export function pageTarget(url: string): PageTarget {
             throw invalidArgument("url must be an absolute HTTP or HTTPS URL");
         }
         const path = parsed.path.length === 0 ? "/" : parsed.path;
-        return { host: parsed.host, path: path, protocol: parsed.protocol };
+        return {
+            target: { host: parsed.host, path: path, protocol: parsed.protocol },
+            port: parsed.port,
+        };
     } catch (cause) {
         if (cause instanceof BrowserbaseError) throw cause;
         throw invalidArgument("url must be an absolute HTTP or HTTPS URL");
     }
+}
+
+export function pageTarget(url: string): PageTarget {
+    return parsePageTarget(url).target;
+}
+
+/**
+ * Normalize an HTTP(S) URL into a display-safe prefix (`scheme://host[:port]/path`) preserving
+ * non-default ports while stripping query strings and fragments and rejecting userinfo.
+ * @param url Absolute HTTP or HTTPS URL.
+ * @returns Normalized URL prefix matching the server's `DisplayPageUrl`.
+ */
+export function pageUrlPrefix(url: string): string {
+    const { target, port } = parsePageTarget(url);
+    const defaultPort = target.protocol === "https" ? 443 : 80;
+    const portSuffix = port !== undefined && port !== defaultPort
+        ? ":" + port.toString()
+        : "";
+    const prefix = target.protocol + "://" + target.host + portSuffix + target.path;
+    if (prefix.length > 512) {
+        throw invalidArgument("URL prefix must be at most 512 characters");
+    }
+    return prefix;
 }
 
 /**
