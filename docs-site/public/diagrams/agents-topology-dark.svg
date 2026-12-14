@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 684" width="760" height="684" role="img" aria-label="Submilli Agents workspace topology">
+  <defs>
+    <radialGradient id="spot-tp-dark" cx="72%" cy="8%" r="72%">
+      <stop offset="0%" stop-color="#31415c" stop-opacity="0.32"/>
+      <stop offset="75%" stop-color="#131313" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid-tp-dark" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(255,255,255,0.03)" stroke-width="1"/>
+    </pattern>
+    <marker id="arr-pos-tp-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#88e5ff"/>
+    </marker>
+    <marker id="arr-acc-tp-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#c4e4f9"/>
+    </marker>
+    <marker id="arr-warn-tp-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#f5d632"/>
+    </marker>
+    <marker id="arr-danger-tp-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#ff8181"/>
+    </marker>
+    <marker id="arr-mut-tp-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#8a8a8a"/>
+    </marker>
+  </defs>
+
+  <rect width="760" height="684" rx="14" fill="#131313"/>
+  <rect width="760" height="684" rx="14" fill="url(#spot-tp-dark)"/>
+  <rect width="760" height="684" rx="14" fill="url(#grid-tp-dark)"/>
+  <rect x="0.5" y="0.5" width="759" height="683" rx="13.5" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="38" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="21" font-weight="700" fill="#ffffff">Submilli Agents workspace topology</text>
+  <text x="28" y="61" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Channels, triggers, and coding agents feed governed Spaces; calls pass policy and auth proxy.</text>
+  <line x1="28" y1="76" x2="732" y2="76" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+
+  <!-- Tier 1: Control plane & Inbound entry points -->
+  <rect x="28" y="94" width="340" height="122" rx="12" fill="#1b1c1e" stroke="rgba(196,228,249,0.45)" stroke-width="1.4"/>
+  <text x="44" y="120" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#c4e4f9">Control plane · coding agents</text>
+  <text x="44" y="146" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Console, Assistant, and CLI</text>
+  <text x="44" y="168" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Workspace MCP (OAuth 2.1, dry-run)</text>
+  <text x="44" y="196" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#9a9a9a">Codex · Claude Code · Cursor</text>
+
+  <rect x="392" y="94" width="340" height="122" rx="12" fill="#1b1c1e" stroke="rgba(136,229,255,0.45)" stroke-width="1.4"/>
+  <text x="408" y="120" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#88e5ff">Inbound channels and triggers</text>
+  <text x="408" y="146" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Console chat, Slack, and useChat</text>
+  <text x="408" y="168" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Cron schedules, Linear, Pub/Sub, API</text>
+  <text x="408" y="196" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#9a9a9a">Socket Mode · sct_ tokens · REST</text>
+
+  <!-- Arrows Tier 1 -> Tier 2 -->
+  <line x1="198" y1="216" x2="198" y2="250" stroke="#c4e4f9" stroke-width="2" marker-end="url(#arr-acc-tp-dark)"/>
+  <line x1="562" y1="216" x2="562" y2="250" stroke="#88e5ff" stroke-width="2" marker-end="url(#arr-pos-tp-dark)"/>
+
+  <!-- Tier 2: Governed Space container -->
+  <rect x="28" y="258" width="704" height="214" rx="14" fill="#1b1c1e" stroke="rgba(136,229,255,0.45)" stroke-width="1.6"/>
+  <text x="46" y="286" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="600" fill="#88e5ff">Submilli Space (pied-piper)</text>
+  <text x="714" y="286" text-anchor="end" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" fill="#9a9a9a">agents.submilli.ai/v1</text>
+
+  <rect x="46" y="302" width="326" height="84" rx="10" fill="#161718" stroke="rgba(255,255,255,0.24)"/>
+  <text x="62" y="328" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">Agents and Functions</text>
+  <text x="62" y="350" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Your models, prompts, and Skills</text>
+  <text x="62" y="372" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#88e5ff">Wasm sandbox · approved code</text>
+
+  <rect x="388" y="302" width="326" height="84" rx="10" fill="#161718" stroke="rgba(196,228,249,0.45)"/>
+  <text x="404" y="328" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">Learners and approvals</text>
+  <text x="404" y="350" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Learners, Researchers, Proposals</text>
+  <text x="404" y="372" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#c4e4f9">Admin review · waiting queue</text>
+
+  <rect x="46" y="398" width="668" height="58" rx="10" fill="#090a0a" stroke="rgba(255,255,255,0.14)"/>
+  <text x="62" y="422" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">Space grants · policy engine · auth proxy</text>
+  <text x="62" y="444" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#c2c2c2">Workspace admins grant shared tools; Space admins build within grants</text>
+
+  <!-- Arrows Tier 2 -> Tier 3 -->
+  <line x1="198" y1="472" x2="198" y2="506" stroke="#88e5ff" stroke-width="2" marker-end="url(#arr-pos-tp-dark)"/>
+  <line x1="562" y1="472" x2="562" y2="506" stroke="#c4e4f9" stroke-width="2" marker-end="url(#arr-acc-tp-dark)"/>
+
+  <!-- Tier 3: Outbound tools and storage (2x2) -->
+  <rect x="28" y="514" width="340" height="62" rx="10" fill="#161718" stroke="rgba(136,229,255,0.45)"/>
+  <text x="44" y="539" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Packages and outbound MCP</text>
+  <text x="44" y="562" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#88e5ff">Pinned GitHub code · @mcp/&lt;alias&gt;</text>
+
+  <rect x="392" y="514" width="340" height="62" rx="10" fill="#161718" stroke="rgba(255,255,255,0.24)"/>
+  <text x="408" y="539" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#ffffff">Internal and SaaS APIs</text>
+  <text x="408" y="562" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#c2c2c2">HTTPS host rules · auth_proxy headers</text>
+
+  <rect x="28" y="588" width="340" height="56" rx="10" fill="#161718" stroke="rgba(255,255,255,0.14)"/>
+  <text x="44" y="612" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">Volumes and Git Memory</text>
+  <text x="44" y="633" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#9a9a9a">Mounted files · /memory/&lt;name&gt;</text>
+
+  <rect x="392" y="588" width="340" height="56" rx="10" fill="#161718" stroke="rgba(255,255,255,0.14)"/>
+  <text x="408" y="612" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="15" font-weight="700" fill="#ffffff">SQL transcripts and vault</text>
+  <text x="408" y="633" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#9a9a9a">XChaCha20-Poly1305 · SQLite or Postgres</text>
+
+  <text x="380" y="668" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" fill="#9a9a9a">Hosted at agents.submilli.ai or BYOC in your cloud account</text>
+</svg>

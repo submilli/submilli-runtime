@@ -162,6 +162,6 @@ Submilli is a dedicated runtime for a strict subset of TypeScript, compiled to W
 
 Running in-process means no microVM and no cold start delay. It works with the harness you choose, connected over MCP or an SDK. Your agent keeps its brain, and Submilli runs its code.
 
-Next: [install](/docs/install) the CLI and the server, then the
-[quickstart](/docs/quickstart), where you write a Blueprint and a
+Next: [install](/docs/runtime/install/) the CLI and the server, then the
+[quickstart](/docs/runtime/quickstart/), where you write a Blueprint and a
 Package of your own and watch a rule fire.

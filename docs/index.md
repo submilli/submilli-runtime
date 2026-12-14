@@ -1,6 +1,8 @@
 ---
-title: Submilli documentation
+title: Submilli Runtime
 slug: ""
+docType: explanation
+product: runtime
 description: The runtime for the code your agent writes — under rules you set.
 hero:
   title: The runtime for the code your agent writes — under rules you set.
@@ -9,10 +11,10 @@ hero:
     on every call and enforced by the runtime itself.
   actions:
     - text: Start the quickstart
-      link: /docs/quickstart
+      link: /docs/runtime/quickstart/
       variant: primary
     - text: Read the introduction
-      link: /docs/why
+      link: /docs/runtime/why/
       variant: secondary
 nextSteps:
   - why
@@ -21,6 +23,6 @@ nextSteps:
   - tutorials/connect-a-harness
 ---
 
-Start with the [introduction](/docs/why) for the argument and a first
+Start with the [introduction](/docs/runtime/why/) for the argument and a first
 look at a Blueprint, then the quickstart to install the CLI and run your first
 agent-generated program.

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "docs-agents/**"
       - "docs-site/**"
       - "examples/quickstart/**"
       - "scripts/docker-compose-e2e.sh"
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - "docs/**"
+      - "docs-agents/**"
       - "docs-site/**"
       - "examples/quickstart/**"
       - "scripts/docker-compose-e2e.sh"

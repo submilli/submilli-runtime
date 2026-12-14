@@ -24,7 +24,7 @@ repository.
 
 ## Install the CLI and server yourself
 
-The verification steps on this page and the [Quickstart](/docs/quickstart)
+The verification steps on this page and the [Quickstart](/docs/runtime/quickstart/)
 use Bash or Zsh. On Windows, follow them inside WSL and install the Linux
 binaries there. A native PowerShell installation is separate from WSL.
 

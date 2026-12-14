@@ -16,11 +16,24 @@
         button.setAttribute('aria-label', `Switch to ${current === 'light' ? 'dark' : 'light'} theme`);
       });
     }
+    let switchSeq = 0;
     function setTheme(theme) {
       if (!isTheme(theme)) return;
       current = theme;
+      const suppressTransitions = typeof requestAnimationFrame === 'function';
+      const seq = ++switchSeq;
+      if (suppressTransitions) {
+        document.documentElement.dataset.themeSwitching = '';
+      }
       try { localStorage.setItem(key, theme); } catch {}
       updatePickers();
+      if (suppressTransitions) {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (seq === switchSeq) delete document.documentElement.dataset.themeSwitching;
+          });
+        });
+      }
     }
     if (isTheme(requested)) {
       setTheme(requested);

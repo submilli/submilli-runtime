@@ -1,4 +1,5 @@
 import { agentPromptAst } from '../lib/agent-prompts.mjs';
+import { rewriteRuntimeUrlsInPrompt } from '../lib/product-routing.ts';
 
 /**
  * Shared code-block affordances for the docs site.
@@ -55,7 +56,7 @@ export function codeBlocks() {
 		hooks: {
 			postprocessRenderedBlock({ codeBlock, renderData }) {
 				if (codeBlock.metaOptions.getBoolean('agent-prompt') === true) {
-					renderData.blockAst = agentPromptAst(codeBlock.code);
+					renderData.blockAst = agentPromptAst(rewriteRuntimeUrlsInPrompt(codeBlock.code));
 					return;
 				}
 				const role = classifyCodeBlock(codeBlock.code, codeBlock.language, codeBlock.metaOptions);

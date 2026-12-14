@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 654" width="760" height="654" role="img" aria-label="How the Submilli Agents learning loop works">
+  <defs>
+    <radialGradient id="spot-ll-dark" cx="72%" cy="8%" r="72%">
+      <stop offset="0%" stop-color="#31415c" stop-opacity="0.32"/>
+      <stop offset="75%" stop-color="#131313" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid-ll-dark" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(255,255,255,0.03)" stroke-width="1"/>
+    </pattern>
+    <marker id="arr-pos-ll-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#88e5ff"/>
+    </marker>
+    <marker id="arr-acc-ll-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#c4e4f9"/>
+    </marker>
+    <marker id="arr-warn-ll-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#f5d632"/>
+    </marker>
+  </defs>
+
+  <rect width="760" height="654" rx="14" fill="#131313"/>
+  <rect width="760" height="654" rx="14" fill="url(#spot-ll-dark)"/>
+  <rect width="760" height="654" rx="14" fill="url(#grid-ll-dark)"/>
+  <rect x="0.5" y="0.5" width="759" height="653" rx="13.5" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="38" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="21" font-weight="700" fill="#ffffff">How the Submilli Agents learning loop works</text>
+  <text x="28" y="61" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Four governed stages move repeating trigger work from model runs into active TypeScript code.</text>
+  <line x1="28" y1="76" x2="732" y2="76" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+
+  <!-- Top lane: Fast path (Stage 4 in production) -->
+  <rect x="28" y="94" width="704" height="142" rx="14" fill="rgba(136,229,255,0.09)" stroke="rgba(136,229,255,0.45)" stroke-width="1.4"/>
+  <text x="46" y="122" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#88e5ff">Fast path · stage 4 active Function on trigger</text>
+  <text x="714" y="122" text-anchor="end" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#88e5ff">Skips agent's model</text>
+
+  <rect x="46" y="138" width="194" height="80" rx="10" fill="#161718" stroke="rgba(255,255,255,0.24)"/>
+  <text x="62" y="166" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">Trigger fires</text>
+  <text x="62" y="192" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#c2c2c2">Schedule, webhook, API</text>
+
+  <line x1="240" y1="178" x2="274" y2="178" stroke="#88e5ff" stroke-width="2" marker-end="url(#arr-pos-ll-dark)"/>
+
+  <rect x="282" y="138" width="212" height="80" rx="10" fill="#161718" stroke="rgba(136,229,255,0.45)" stroke-width="1.4"/>
+  <text x="298" y="166" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">Active Function</text>
+  <text x="298" y="192" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#88e5ff">Checked first on trigger</text>
+
+  <line x1="494" y1="178" x2="528" y2="178" stroke="#88e5ff" stroke-width="2" marker-end="url(#arr-pos-ll-dark)"/>
+
+  <rect x="536" y="138" width="178" height="80" rx="10" fill="#161718" stroke="rgba(136,229,255,0.45)" stroke-width="1.4"/>
+  <text x="552" y="166" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">Runs as code</text>
+  <text x="552" y="192" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#c2c2c2">Wasm sandbox</text>
+
+  <!-- Bridge arrows placed cleanly beside pills -->
+  <line x1="64" y1="236" x2="64" y2="296" stroke="#f5d632" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arr-warn-ll-dark)"/>
+  <rect x="82" y="252" width="276" height="32" rx="8" fill="#1b1c1e" stroke="rgba(245,214,50,0.45)"/>
+  <text x="220" y="273" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#f5d632">New case, error, or escalate()</text>
+
+  <rect x="402" y="252" width="276" height="32" rx="8" fill="#1b1c1e" stroke="rgba(136,229,255,0.45)"/>
+  <text x="540" y="273" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#88e5ff">Graduates after clean trial runs</text>
+  <line x1="696" y1="302" x2="696" y2="244" stroke="#88e5ff" stroke-width="2.2" marker-end="url(#arr-pos-ll-dark)"/>
+
+  <!-- Bottom lane: Unified 4-stage learning loop -->
+  <rect x="28" y="306" width="704" height="272" rx="14" fill="#1b1c1e" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/>
+  <text x="46" y="334" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#c4e4f9">Four stages · from model transcript evidence to active Function</text>
+
+  <!-- Stage 1 -->
+  <rect x="46" y="350" width="314" height="90" rx="10" fill="#161718" stroke="rgba(196,228,249,0.45)"/>
+  <text x="62" y="378" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">1. Proposal</text>
+  <text x="62" y="402" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Learner cites model runs in a Proposal</text>
+  <text x="62" y="424" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#c4e4f9">Direct Git Memory (autonomous)</text>
+
+  <line x1="360" y1="395" x2="392" y2="395" stroke="#c4e4f9" stroke-width="2" marker-end="url(#arr-acc-ll-dark)"/>
+
+  <!-- Stage 2 -->
+  <rect x="400" y="350" width="314" height="90" rx="10" fill="#161718" stroke="rgba(245,214,50,0.45)"/>
+  <text x="416" y="378" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">2. Admin review</text>
+  <text x="416" y="402" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Space admin checks diff, dry run, savings</text>
+  <text x="416" y="424" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#f5d632">Code and triggers need approval</text>
+
+  <!-- Stage 2 -> Stage 3 connector -->
+  <path d="M 557 440 L 557 456 L 203 456 L 203 466" fill="none" stroke="#c4e4f9" stroke-width="2" marker-end="url(#arr-acc-ll-dark)"/>
+
+  <!-- Stage 3 -->
+  <rect x="46" y="472" width="314" height="90" rx="10" fill="#161718" stroke="rgba(136,229,255,0.45)"/>
+  <text x="62" y="500" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">3. Trial runs</text>
+  <text x="62" y="524" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Function runs first; model checks output</text>
+  <text x="62" y="546" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#88e5ff">Default: 3 clean runs to active</text>
+
+  <line x1="360" y1="517" x2="392" y2="517" stroke="#88e5ff" stroke-width="2" marker-end="url(#arr-pos-ll-dark)"/>
+
+  <!-- Stage 4 -->
+  <rect x="400" y="472" width="314" height="90" rx="10" fill="#161718" stroke="rgba(136,229,255,0.45)"/>
+  <text x="416" y="500" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff">4. Active Function</text>
+  <text x="416" y="524" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#c2c2c2">Runs bound triggers without the model</text>
+  <text x="416" y="546" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#88e5ff">Falls back on error or escalate()</text>
+
+  <!-- Bottom shared governance strip -->
+  <rect x="28" y="596" width="704" height="38" rx="9" fill="#090a0a" stroke="rgba(255,255,255,0.14)"/>
+  <text x="380" y="620" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" fill="#c2c2c2">Same WebAssembly sandbox, permission rules, and transcripts govern every stage</text>
+</svg>
