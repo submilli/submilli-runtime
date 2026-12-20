@@ -25,24 +25,42 @@ env:
 jobs:
   prepare:
     name: Resolve published release
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.source.outputs.commit }}
     steps:
-      - name: Verify release exists and is published
+      - name: Verify runtime release tag and published state
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Invalid runtime release tag: $RELEASE_TAG (expected vX.Y.Z)"
+            exit 1
+          fi
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = "false"
 
-      - uses: actions/checkout@v4
+      # Historical release tags need not contain the workflow's verification tools.
+      - name: Check out verification tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Check out release source
+        uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
+          path: release-source
+          persist-credentials: false
+
+      - name: Require published submilli-front-end on crates.io
+        run: python3 scripts/check_front_end_published.py --source-root release-source
 
       - name: Resolve exact source commit
         id: source
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: echo "commit=$(git -C release-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.target }}

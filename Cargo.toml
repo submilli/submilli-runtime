@@ -21,10 +21,14 @@ repository = "https://github.com/submilli/submilli-runtime"
 publish = false
 
 [workspace.dependencies]
-# Published crates depend on each other at exactly the workspace version: the
-# package artifact format and the host ABI change together. Bump these with
-# `[workspace.package].version`.
-submilli-front-end = { path = "crates/submilli-front-end", version = "=0.6.5" }
+# Contract crate between front ends and the engine: versioned and released
+# independently (`front-end-release`). Caret requirement (not `=`) so a front
+# end built against `0.7.x` and the runtime resolve to one crate.
+submilli-front-end = { path = "crates/submilli-front-end", version = "0.7" }
+
+# Published runtime crates depend on each other at exactly the workspace
+# version: the package artifact format and the host ABI change together. Bump
+# these with `[workspace.package].version`.
 interpreter = { package = "submilli-engine", path = "crates/interpreter", version = "=0.6.5" }
 submilli-policy = { path = "crates/submilli-policy", version = "=0.6.5" }
 submilli-build = { path = "crates/submilli-build", version = "=0.6.5" }

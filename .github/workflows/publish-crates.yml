@@ -1,12 +1,14 @@
 name: Publish crates
 
-# Publishes the front-end contract, engine, policy, build, blueprint, shared
-# and durable crates to crates.io in dependency order at exactly the
-# workspace version.
-# The release workflow calls this with
-# its tagged commit; started by hand, it publishes from main. The `crates-io`
-# environment holds the token, takes only main and `v*` tags, and waits for a
-# reviewer before the job runs.
+# Publishes the runtime crates (engine, policy, build, blueprint, shared and
+# durable) to crates.io in dependency order at exactly the workspace version.
+# `submilli-front-end` is versioned and published independently by
+# `front-end-release.yml`; this workflow refuses candidates whose required
+# `submilli-front-end` version is not yet served by crates.io.
+# The release workflow calls this with its tagged commit; started by hand, it
+# publishes from main. The `crates-io` environment holds the token, takes only
+# main, `v*`, and `front-end-v*` tags, and waits for a reviewer before the job
+# runs.
 
 on:
   workflow_dispatch:
@@ -31,26 +33,42 @@ jobs:
       group: publish-crates
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      # Historical release tags need not contain the workflow's verification tools.
+      - name: Check out verification tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: verification-tools
+          persist-credentials: false
+
+      - name: Check out release source
+        uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || 'main' }}
+          path: release-source
           persist-credentials: false
+
       - uses: dtolnay/rust-toolchain@1.98.1
 
-      # The crates take the workspace version, so a rerun, or a release cut
+      - name: Require published submilli-front-end on crates.io
+        run: python3 verification-tools/scripts/check_front_end_published.py --source-root release-source
+
+      # The runtime crates take the workspace version, so a rerun, or a release cut
       # after the same version was published by hand, finds them already there.
-      # A rerun after a partial publish picks up where it stopped. The crates
-      # depend on each other at exactly this version, so the ones still to
+      # A rerun after a partial publish picks up where it stopped. The runtime
+      # crates depend on each other at exactly this version, so the ones still to
       # publish must come from the commit the published ones came from: a
       # sibling published from another commit means the version needs a bump.
+      # `submilli-front-end` is released independently and excluded here.
       - name: Check which crates this version still needs
         id: version
+        working-directory: release-source
         run: |
           agent='submilli-runtime-ci (https://github.com/submilli/submilli-runtime)'
           head=$(git rev-parse HEAD)
           crates=""
           published=""
-          for crate in submilli-front-end submilli-engine submilli-policy submilli-build submilli-blueprint submilli-shared submilli-durable; do
+          for crate in submilli-engine submilli-policy submilli-build submilli-blueprint submilli-shared submilli-durable; do
             version=$(cargo metadata --format-version 1 --no-deps --locked \
               | jq -r --arg crate "$crate" '.packages[] | select(.name == $crate) | .version')
             status=$(curl -s -o /dev/null -w '%{http_code}' -A "$agent" \
@@ -66,10 +84,10 @@ jobs:
             for entry in $published; do
               crate=${entry%@*}
               version=${entry#*@}
-              source=$(curl -sfL -A "$agent" \
+              if ! source=$(curl -sfL -A "$agent" \
                 "https://static.crates.io/crates/$crate/$crate-$version.crate" \
-                | tar -xzO "$crate-$version/.cargo_vcs_info.json" | jq -r .git.sha1)
-              if [ -z "$source" ]; then
+                | tar -xzO "$crate-$version/.cargo_vcs_info.json" \
+                | jq -r '.git.sha1 // empty') || [ -z "$source" ]; then
                 echo "::error::could not read the commit $crate $version was published from; retry once crates.io serves it"
                 exit 1
               fi
@@ -86,12 +104,14 @@ jobs:
       # verified against siblings that are not on crates.io yet.
       - name: Package
         if: steps.version.outputs.packages != ''
+        working-directory: release-source
         run: cargo publish --dry-run --locked ${{ steps.version.outputs.packages }}
 
       # Cargo publishes in dependency order and waits for each to be available
       # before publishing what depends on it.
       - name: Publish
         if: steps.version.outputs.packages != ''
+        working-directory: release-source
         run: cargo publish --locked ${{ steps.version.outputs.packages }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

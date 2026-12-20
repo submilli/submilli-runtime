@@ -1,6 +1,6 @@
 ---
 name: release
-description: Prepare and publish a Submilli runtime release with its independently versioned Helm chart, including verification, a direct push to main with its tag, and delivery checks. Use when asked to cut a runtime release; use chart-release for chart-only releases.
+description: Prepare and publish a Submilli runtime release with its independently versioned Helm chart, including verification, a direct push to main with its tag, and delivery checks. Use when asked to cut a runtime release; use chart-release for chart-only releases and front-end-release for submilli-front-end contract releases.
 ---
 
 # Release
@@ -22,6 +22,12 @@ For a chart-only release, use [chart-release](../chart-release/SKILL.md).
 Runtime releases already call that shared workflow; do not dispatch a second
 chart publication separately.
 
+For a `submilli-front-end` contract release, use
+[front-end-release](../front-end-release/SKILL.md). Runtime releases no longer
+version or publish `submilli-front-end` and refuse any candidate whose
+workspace requires a `submilli-front-end` version that crates.io does not yet
+serve. Release `submilli-front-end` first whenever the contract changes.
+
 ## 1. Establish the candidate
 
 - Inspect the working tree, index, branch, remotes, releases, and tags. Verify the
@@ -36,34 +42,44 @@ chart publication separately.
   `X.Y.Z`; tags use `vX.Y.Z`. Check local and remote tags/releases for collisions.
   An existing tag is a resume case, never permission to overwrite it.
 - Find the previous published runtime release on the candidate's ancestry,
-  excluding `skill-v*` releases. Inspect the entire change range for notes,
-  compatibility, documentation, and verification needs. For a first release,
-  inspect the candidate's contents instead.
+  excluding `skill-v*` and `front-end-v*` releases. Inspect the entire change
+  range for notes, compatibility, documentation, and verification needs. For a
+  first release, inspect the candidate's contents instead.
+- Verify that crates.io already serves the `submilli-front-end` version the
+  workspace requires (`python3 scripts/check_front_end_published.py`) and check
+  `git log <last-front-end-tag>..HEAD -- crates/submilli-front-end` for
+  unreleased contract changes. If the contract changed or its version is not
+  yet on crates.io, run [front-end-release](../front-end-release/SKILL.md)
+  before cutting the runtime release: both `release.yml` and
+  `publish-crates.yml` refuse candidates whose required `submilli-front-end`
+  version is unpublished.
 
 Default to stable releases. Prereleases and older maintenance lines require
 checking container aliases and GitHub prerelease/latest flags; do not move stable
-aliases back to an older release. This workflow does not publish crates,
+aliases back to an older release. This workflow does not publish `submilli-front-end`,
 TypeScript packages or `skill-v*` releases unless
-separately requested. The release workflow also publishes `submilli-front-end`,
-`submilli-engine`, `submilli-policy`, `submilli-build`, `submilli-blueprint`, `submilli-shared` and
-`submilli-durable` to crates.io, after a reviewer approves
+separately requested. The release workflow publishes the six runtime crates
+(`submilli-engine`, `submilli-policy`, `submilli-build`, `submilli-blueprint`,
+`submilli-shared` and `submilli-durable`) to crates.io, after a reviewer approves
 its job in the `crates-io` environment; the `Publish crates` workflow does the
-same by hand. The workflow refuses to publish a crate when a sibling at the same
-version came from another commit, so bump the version rather than publishing
-missing crates later. A crate's first publish needs a token allowed to publish
-new crates.
+same by hand. The workflow refuses to publish a runtime crate when a sibling at
+the same version came from another commit, so bump the version rather than
+publishing missing crates later. A crate's first publish needs a token allowed
+to publish new crates.
 
 ## 2. Prepare versions and documentation
 
 - Update root `Cargo.toml` `[workspace.package].version`. Member crates inherit
-  it; inspect their manifests for exceptions and internal version requirements.
-  The published crates pin each other at exactly that version in
-  `[workspace.dependencies]` (`submilli-front-end`, `interpreter`,
-  `submilli-policy`, `submilli-build`, `submilli-blueprint` and
-  `submilli-shared`); bump those
+  it except `submilli-front-end`, which carries its own version; inspect
+  manifests for exceptions and internal version requirements.
+  The published runtime crates pin each other at exactly that version in
+  `[workspace.dependencies]` (`interpreter`, `submilli-policy`,
+  `submilli-build`, `submilli-blueprint` and `submilli-shared`); bump those
   pins with it.
-  Do not bump independent dependencies such as `submilli-wasm` or package versions
-  just because the runtime changes.
+  Do not bump `submilli-front-end` or its `[workspace.dependencies]`
+  requirement with the workspace version (it is released independently by
+  `front-end-release`), and do not bump independent dependencies such as
+  `submilli-wasm` or package versions just because the runtime changes.
 - Increment `ARTIFACT_SCHEMA_VERSION` in `crates/submilli-build/src/artifact.rs`
   by one. Installed packages rebuild when this number changes, so a runtime
   release must move it even when the metadata and declaration shapes are

@@ -260,6 +260,31 @@ the problem and solution, with only material compatibility or rollout notes.
 Filing an issue does not clear an unresolved defect
 within the PR's scope.
 
+## Releases
+
+This repository uses separate release paths depending on what changed:
+
+- **Runtime release** ([release skill](.agents/skills/release/SKILL.md),
+  `.github/workflows/release.yml` + `.github/workflows/publish-crates.yml`, tag
+  `vX.Y.Z`): ships CLI/server binaries, the container image, the Helm chart,
+  and the six lockstep runtime crates (`submilli-engine`, `submilli-policy`,
+  `submilli-build`, `submilli-blueprint`, `submilli-shared`,
+  `submilli-durable`). Refuses any candidate whose workspace requires a
+  `submilli-front-end` version that crates.io does not yet serve.
+- **Front-end contract release**
+  ([front-end-release skill](.agents/skills/front-end-release/SKILL.md),
+  `.github/workflows/front-end-release.yml`, tag `front-end-vX.Y.Z`): versions
+  and publishes `submilli-front-end` independently to crates.io and creates a
+  GitHub release that is not marked latest. While `0.x`, any change to a public
+  shape bumps the minor version; a fix that changes no shape bumps the patch.
+- **Chart-only release**
+  ([chart-release skill](.agents/skills/chart-release/SKILL.md),
+  `.github/workflows/chart-release.yml`): publishes the Helm chart while
+  keeping its runtime `appVersion` unchanged.
+
+Any PR that changes the `submilli-front-end` contract must note in its
+description that a `front-end-release` must precede the next runtime release.
+
 ## Verification
 
 Choose checks from the entire proposed PR diff, including committed changes,
