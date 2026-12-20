@@ -197,11 +197,19 @@ jobs:
           fi
 
           err_file=$(mktemp)
-          if existing=$(gh release view "$RELEASE_TAG" --json isDraft,isLatest 2>"$err_file"); then
-            is_draft=$(jq -r '.isDraft' <<< "$existing")
-            is_latest=$(jq -r '.isLatest' <<< "$existing")
-            if [ "$is_draft" != "false" ] || [ "$is_latest" != "false" ]; then
-              echo "::error::Existing release $RELEASE_TAG has isDraft=$is_draft isLatest=$is_latest; expected published non-latest release"
+          if is_draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' 2>"$err_file"); then
+            # gh release view does not expose isLatest; check releases/latest separately.
+            latest_err=$(mktemp)
+            if latest_tag=$(gh release view --json tagName --jq '.tagName' 2>"$latest_err"); then
+              :
+            elif grep -qi 'release not found' "$latest_err"; then
+              latest_tag=""
+            else
+              cat "$latest_err" >&2
+              exit 1
+            fi
+            if [ "$is_draft" != "false" ] || [ "$latest_tag" = "$RELEASE_TAG" ]; then
+              echo "::error::Existing release $RELEASE_TAG has isDraft=$is_draft latestTag=${latest_tag:-none}; expected published non-latest release"
               exit 1
             fi
             echo "GitHub release $RELEASE_TAG already exists and is not marked latest; leaving it unchanged"
