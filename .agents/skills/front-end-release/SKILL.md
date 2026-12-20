@@ -188,15 +188,18 @@ Pushing `front-end-vX.Y.Z` starts `.github/workflows/front-end-release.yml`.
   Also confirm `python3 scripts/check_front_end_published.py` passes against the
   tagged candidate.
 - Confirm the GitHub release exists for `$release_tag`, is published
-  (`isDraft == false`), is **not** marked latest (`isLatest == false`), and
-  carries the curated release notes:
+  (`isDraft == false`), and carries the curated release notes:
 
   ```sh
-  gh release view "$release_tag" --repo "$release_repo" --json tagName,isDraft,isLatest,url
+  gh release view "$release_tag" --repo "$release_repo" --json tagName,isDraft,url,body
   ```
 
 - Confirm the repository's `releases/latest` still points to the latest runtime
-  `v*` release, not `front-end-v*`.
+  `v*` release (so `$release_tag` is not marked latest):
+
+  ```sh
+  gh release view --repo "$release_repo" --json tagName --jq .tagName
+  ```
 - Report the crates.io URL, GitHub release URL, commit, tag, workflow run URL,
   and verification results.
 
