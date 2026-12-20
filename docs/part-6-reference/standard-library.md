@@ -674,10 +674,11 @@ What multi-question `ask` returns: `answers` in question order, plus who answere
 
 ### `AskOptions`
 
-Whom `ask` asks, and how long it waits.
+Whom `ask` asks, how long it waits, and when a cleared blocker may auto-dismiss it.
 
 | Member | Description |
 | --- | --- |
+| `readonly dismissWhen?: DismissCondition` | Optional host-evaluated condition that auto-dismisses the question with `NoAnswerError` (`reason = "dismissed"`) if the blocker clears while unanswered and no human has taken control. |
 | `readonly timeout?: string` | How long to wait, such as `"90s"`, `"10m"` or `"2h"`, capped by the host's approval timeout, which is also the default. |
 | `readonly to?: "admin" \| "human"` | Whom to ask: the person the run acts for (`"human"`, the default) or an administrator (`"admin"`). |
 
@@ -724,6 +725,24 @@ A question answered by picking from choices.
 | `readonly multiple?: boolean` | Whether the person may pick several, rather than one (the default). |
 | `readonly other?: boolean` | The person may also write an answer of their own, in `other`. |
 | `readonly text: string` | The question, as the person reads it. |
+
+### `DismissCondition`
+
+Optional declarative condition allowing the host to auto-dismiss an unanswered question when its blocker clears on its own, provided no human has taken interactive control.
+
+| Member | Description |
+| --- | --- |
+| `readonly kind: string` | Host-supported blocker-cleared condition name (for example, `"browser.page_cleared"`). |
+| `readonly params: { [key: string]: DismissParamValue }` | Structured, non-secret predicate parameters validated by the host evaluator (at most 2 KiB as JSON). |
+| `readonly settleSeconds?: number` | Whole seconds (0 to 60) the condition must stay cleared before auto-dismissing; defaults to the host's settle window. |
+
+### `DismissParamValue`
+
+Scalar or string-array parameter value inside `DismissCondition.params`.
+
+```typescript
+type DismissParamValue = number | string | boolean | string[];
+```
 
 ### `Question`
 

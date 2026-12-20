@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "conformance"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "submilli-engine",
  "submilli-front-end",
@@ -5483,7 +5483,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "submilli"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -5533,7 +5533,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-blueprint"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5549,7 +5549,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-build"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "libc",
  "serde",
@@ -5564,7 +5564,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-durable"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5587,7 +5587,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-engine"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5763,7 +5763,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-policy"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "regex",
  "serde",
@@ -5774,7 +5774,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-server"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5827,7 +5827,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-shared"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "async-trait",

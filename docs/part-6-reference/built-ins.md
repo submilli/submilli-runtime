@@ -242,7 +242,7 @@ Constructor object for `Array`.
 | Member | Description |
 | --- | --- |
 | `from<T, U>(src: { readonly length: number } \| readonly T[] \| Iterable<T> \| Iterator<T>, mapFn?: (arg0: T, arg1: number) => U): U[]` | Materializes any iterable — an array, string (code points), `Iterator<T>`, or `Iterable<T>` — into a fresh array. |
-| `isArray<T>(value: T): boolean` | Returns `true` when `value` is an array. |
+| `isArray<T>(value: T): value is T & unknown[]` | Returns `true` when `value` is an array. |
 | `of<T>(...items: T[]): T[]` | Builds an array from its arguments — `Array.of(1, 2, 3)` is `[1, 2, 3]`. |
 
 ## `BigInt`
@@ -306,7 +306,7 @@ The built-in error class.
 
 | Member | Description |
 | --- | --- |
-| `static isError(value?: unknown): boolean` | Returns `true` when `value` is an `Error` instance (including subclasses). |
+| `static isError(value?: unknown): value is Error` | Returns `true` when `value` is an `Error` instance (including subclasses). |
 | `cause?: unknown` | The error that led to this one, passed as `new Error(message, { cause })`; `undefined` when none was. |
 | `message: string` | The human-readable message passed to `new Error(message)`. |
 | `name: string` | The error class name. |
@@ -394,8 +394,8 @@ A question `ask` (`submilli:human`) put to a person got no answer (`extends Erro
 
 | Member | Description |
 | --- | --- |
-| `reason: "declined" \| "expired" \| "unanswerable"` | Why there is no answer: `"declined"` (the person said no; `message` holds what they said, if anything), `"expired"` (nobody answered before the deadline), or `"unanswerable"` (this run cannot ask anyone). |
-| `constructor(message: string, reason: "declined" \| "expired" \| "unanswerable")` |  |
+| `reason: "declined" \| "dismissed" \| "expired" \| "unanswerable"` | Why there is no answer: `"declined"` (the person said no; `message` holds what they said, if anything), `"expired"` (nobody answered before the deadline), or `"unanswerable"` (this run cannot ask anyone). |
+| `constructor(message: string, reason: "declined" \| "dismissed" \| "expired" \| "unanswerable")` |  |
 
 ## `NoInfer`
 

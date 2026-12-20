@@ -562,9 +562,9 @@ Options:
           set. [default: 1000000000000] Env: `$SUBMILLI_MAX_EXECUTION_FUEL`, which outranks the
           config file. Accepts decimal K/M/B/T suffixes and digit separators, e.g. 1T or 10_000
       --max-execution-stack <KIBIBYTES>
-          Wasm stack one execution may use, in kibibytes; deeper recursion ends with `call stack
-          exhausted`. [default: 512] Env: `$SUBMILLI_MAX_EXECUTION_STACK`, which outranks the config
-          file
+          Wasm stack one execution may use, in kibibytes; deeper recursion throws a catchable
+          `RangeError: Maximum call stack size exceeded`. [default: 8192] Env:
+          `$SUBMILLI_MAX_EXECUTION_STACK`, which outranks the config file
       --http-max-response-size <MEGABYTES>
           Maximum buffered HTTP response body size for `submilli:http` requests (every verb except
           `download`), in megabytes. Note that response strings are UTF-16 (~2x ASCII bytes in the
