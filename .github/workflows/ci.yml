@@ -23,8 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check CI change detection
-        run: python3 -m unittest discover -s scripts/tests -p 'test_ci_changes.py'
+      - name: Check CI and release scripts
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_ci_changes.py'
+          python3 -m unittest discover -s scripts/tests -p 'test_check_front_end_published.py'
       - name: Detect Rust and build input changes
         id: changes
         shell: bash
@@ -59,10 +61,9 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: cargo clippy --locked -p submilli-front-end --lib -- -D warnings
 
-      # The front-end contract, engine, policy, build, blueprint, shared and durable
-      # crates go to crates.io.
-      # Packaging builds each from its packaged files alone, so a source file
-      # left out of a package fails here rather than at release.
+      # All seven published crates are dry-run packaged together here so PRs that
+      # change `submilli-front-end` before its independent release still verify
+      # packaging of every crate from its packaged files alone.
       - name: Package for crates.io
         if: steps.changes.outputs.run == 'true'
         run: cargo publish --dry-run --locked -p submilli-front-end -p submilli-engine -p submilli-policy -p submilli-build -p submilli-blueprint -p submilli-shared -p submilli-durable
