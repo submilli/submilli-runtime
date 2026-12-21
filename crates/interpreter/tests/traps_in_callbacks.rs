@@ -268,3 +268,73 @@ fn ordinary_errors_under_a_callback_are_still_catchable() {
             .unwrap_or_else(|err| panic!("`{raise}` should be caught, got: {err:#}"));
     }
 }
+
+/// Long host-side string operations (`split`, `replaceAll`) check the store's
+/// epoch deadline periodically so an expired timeout interrupts them promptly
+/// and cannot be caught by guest `try/catch`.
+#[test]
+fn string_split_and_replace_respect_an_expired_epoch_deadline() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use submilli_engine::runtime::{StoreData, Vfs, dispatch_main_async, install_runtime_async};
+    use wasmtime::{Linker, Module, UpdateDeadline};
+
+    let cases = [
+        r#"const s = "a,".repeat(20000); try { s.split(","); } catch (e) { }"#,
+        r#"const s = "a,".repeat(20000); try { s.split(/,/); } catch (e) { }"#,
+        r#"const s = "a,".repeat(20000); try { s.replaceAll(",", ";"); } catch (e) { }"#,
+        r#"const s = "a,".repeat(20000); try { s.replaceAll(/,/g, ";"); } catch (e) { }"#,
+    ];
+
+    for body in cases {
+        let source = format!("function main(): void {{ {body} }}\n");
+        let compiled = compile_script(&source, "test.ts", submilli_engine::FileId(0), &[], &[])
+            .unwrap_or_else(|diagnostics| panic!("compile failed: {diagnostics:#?}"));
+        let cfg = RuntimeConfig {
+            fuel: u64::MAX,
+            ..RuntimeConfig::default()
+        };
+        let engine = cfg.engine_async().unwrap();
+        let data = StoreData::with_vfs("test-run".into(), Vfs::none());
+        let mut store = cfg.store_async(&engine, data).unwrap();
+        // Let startup and `repeat` finish (~few dozen Wasm gates), then fire Interrupt
+        // mid-way through the 20,000-part host loop (~78 periodic checks).
+        let checks = Arc::new(AtomicUsize::new(0));
+        let checks_cb = Arc::clone(&checks);
+        let baseline = Arc::new(AtomicUsize::new(0));
+        let baseline_cb = Arc::clone(&baseline);
+        store.epoch_deadline_callback(move |_| {
+            let n = checks_cb.fetch_add(1, Ordering::Relaxed) + 1;
+            let limit = baseline_cb.load(Ordering::Relaxed);
+            if limit > 0 && n >= limit {
+                Ok(UpdateDeadline::Interrupt)
+            } else {
+                Ok(UpdateDeadline::Continue(0))
+            }
+        });
+        store.set_epoch_deadline(u64::MAX);
+
+        let module = Module::new(&engine, &compiled.wasm).unwrap();
+        let mut linker = Linker::<StoreData>::new(&engine);
+        let err = pollster::block_on(async {
+            install_runtime_async(&mut linker, &mut store).await?;
+            let instance = linker.instantiate_async(&mut store, &module).await?;
+            // Arm the epoch right before `main`; `main` has ~10 gates before the host
+            // call, so interrupting on check #25 always fires inside `split`/`replaceAll`.
+            baseline.store(25, Ordering::Relaxed);
+            store.set_epoch_deadline(0);
+            dispatch_main_async(&mut store, &instance).await
+        })
+        .expect_err("expired epoch must interrupt long string split/replace");
+        assert_eq!(
+            err.downcast_ref::<Trap>(),
+            Some(&Trap::Interrupt),
+            "case `{body}` should trap with Interrupt, got: {err:#}"
+        );
+        assert_eq!(
+            checks.load(Ordering::Relaxed),
+            25,
+            "case `{body}` should stop right on the interrupting epoch check"
+        );
+    }
+}

@@ -321,7 +321,7 @@ impl ClosureSlot {
         };
         let metadata = crate::runtime::prelude::arguments::metadata_type(ctx)?;
         let text = parameters.get(&mut *ctx);
-        let pre = StructRefPre::new(&mut *ctx, metadata);
+        let pre = StructRefPre::new(&mut *ctx, (*metadata).clone());
         StructRef::new(&mut *ctx, &pre, &[this, text, Val::I64(id)]).map(Some)
     }
 }

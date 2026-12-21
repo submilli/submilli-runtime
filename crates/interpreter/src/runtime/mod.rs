@@ -292,10 +292,10 @@ pub struct StoreData {
     pub(crate) undefined_value: Option<wasmtime::Global>,
     /// The bound-receiver closure environment type, built on first use for the
     /// same reason as [`Self::intrinsic_types`].
-    pub(crate) closure_receiver_type: Option<wasmtime::StructType>,
+    pub(crate) closure_receiver_type: Option<Arc<wasmtime::StructType>>,
     /// The call-metadata closure environment type, built on first use for the
     /// same reason as [`Self::intrinsic_types`].
-    pub(crate) call_metadata_type: Option<wasmtime::StructType>,
+    pub(crate) call_metadata_type: Option<Arc<wasmtime::StructType>>,
     pub(crate) iterator_functions: [Option<wasmtime::Func>; 14],
     pub(crate) iterator_constants: [Option<wasmtime::Global>; 6],
     /// One rooted function per declared native member; preserves method identity.

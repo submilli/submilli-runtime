@@ -2,7 +2,7 @@
 
 use wasmtime::{
     Caller, Global, GlobalType, HeapType, Linker, Mutability, RefType, StructRef, StructRefPre,
-    StructType, Val, ValType,
+    Val, ValType,
 };
 
 use crate::runtime::StoreData;
@@ -63,7 +63,7 @@ pub(crate) fn is_undefined(
         return Ok(false);
     };
     let intr = intrinsic_types(&mut *caller)?;
-    Ok(StructType::eq(&value.ty(&*caller)?, &intr.undefined))
+    value.matches_ty(&*caller, &intr.undefined)
 }
 
 pub(crate) fn is_nullish(

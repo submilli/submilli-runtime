@@ -143,3 +143,8 @@ semicolon_if_nothing_returned = "deny"
 #   needless_pass_by_value — 38/56 are owned args threaded through the &mut self
 #     inference chain (cloned once at the head regardless); the rest are fn-pointer
 #     map_err mappers and idiomatic by-value CLI handlers.
+
+# Unreleased submilli-wasm, past 0.2.0: geometric GC growth, lock-free type metadata,
+# host epoch checks, and RootScope::caller (submilli-wasm#14, SUB-2796).
+[patch.crates-io]
+submilli-wasm = { git = "https://github.com/submilli/submilli-wasm", rev = "ab04e0b642266b88e7097a21824a3f91865a3121" }

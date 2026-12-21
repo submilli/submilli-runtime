@@ -46,13 +46,13 @@ impl Drop for ParameterBytes {
 
 pub(crate) fn metadata_type(
     ctx: &mut impl wasmtime::AsContextMut<Data = StoreData>,
-) -> wasmtime::Result<StructType> {
+) -> wasmtime::Result<Arc<StructType>> {
     if let Some(ty) = &ctx.as_context().data().call_metadata_type {
-        return Ok(ty.clone());
+        return Ok(Arc::clone(ty));
     }
     let string = intrinsic_types(&mut *ctx)?.string.clone();
-    let ty = build_metadata_type(ctx.as_context().engine(), string)?;
-    ctx.as_context_mut().data_mut().call_metadata_type = Some(ty.clone());
+    let ty = Arc::new(build_metadata_type(ctx.as_context().engine(), string)?);
+    ctx.as_context_mut().data_mut().call_metadata_type = Some(Arc::clone(&ty));
     Ok(ty)
 }
 
@@ -98,7 +98,7 @@ pub(super) fn with_metadata(
     };
     let text = host::write_submilli_string_struct(caller, &text)?;
     let ty = metadata_type(caller)?;
-    let pre = wasmtime::StructRefPre::new(&mut *caller, ty);
+    let pre = wasmtime::StructRefPre::new(&mut *caller, (*ty).clone());
     let wrapped = wasmtime::StructRef::new(
         &mut *caller,
         &pre,
@@ -380,7 +380,7 @@ mod tests {
                     .unwrap();
                 let string = host::write_submilli_string_struct(&mut caller, &encoded)?;
                 let ty = metadata_type(&mut caller)?;
-                let pre = StructRefPre::new(&mut caller, ty);
+                let pre = StructRefPre::new(&mut caller, (*ty).clone());
                 let wrapper = StructRef::new(
                     &mut caller,
                     &pre,

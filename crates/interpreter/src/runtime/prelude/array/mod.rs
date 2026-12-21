@@ -678,8 +678,10 @@ impl<'a> ElementCallback<'a> {
         value: Val,
         index: usize,
     ) -> wasmtime::Result<bool> {
-        let result = self.call(caller, None, value, index).await?;
-        super::value::truthy(caller, &result)
+        let mut scope = wasmtime::RootScope::new(caller);
+        let mut caller = scope.caller();
+        let result = self.call(&mut caller, None, value, index).await?;
+        super::value::truthy(&mut caller, &result)
     }
 }
 
