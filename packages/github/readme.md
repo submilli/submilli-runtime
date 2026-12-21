@@ -1,8 +1,8 @@
 # @submilli/github
 
 Native synchronous GitHub.com client for Submilli agents. The package exposes curated
-repository, content, commit, issue, pull-request, team, release, search, and public
-profile operations without leaking GitHub wire payloads.
+repository, content, commit, issue, pull-request, team, release, search, traffic, and
+public profile operations without leaking GitHub wire payloads.
 
 ## Setup
 
@@ -20,7 +20,8 @@ Populate the key with `submilli secret put GITHUB_TOKEN` for local runs or
 Grant only the package capabilities and HTTP requirements needed by the program. Fine-
 grained token permissions still apply independently; read-only operations generally need
 repository metadata/content access, while mutations need the matching Issues, Pull
-requests, or Contents permission.
+requests, or Contents permission. Repository traffic reads need Administration: read (or push
+access for an OAuth or classic token).
 
 ```ts
 import { getRepository, listIssues, readTextFile } from "@submilli/github";
@@ -78,7 +79,7 @@ restricted blueprints. Each script has a blueprint of the same name:
 - `repository-search-query.ts` shows that a rule can pin `searchRepositories` to one
   exact query, and `repository-search-open.ts` that a grant with no filter still
   allows any query.
-- `people-scope.ts` shows that events, stargazers and forks are held to a rule on
+- `people-scope.ts` shows that events, stargazers, forks and traffic are held to a rule on
   `owner` and `repo`, and the profile reads to a rule on `login`, and that a crafted
   login is rejected with `invalid_input` even under a prefix rule it would match.
 - `people-requests.ts` shows the same operations request the exact lowercased path
@@ -156,6 +157,27 @@ calls throw `GitHubError`: code `not_found` for a missing repository or login, a
 when GitHub refuses. GitHub restricts `/stargazers` to a repository's admins and collaborators,
 so read stars from `listRepositoryEvents` when `listStargazers` is refused. The events feed
 covers recent activity only. `listUserOrganizations` returns public memberships only.
+
+## Repository traffic
+
+`getTrafficViews(owner, repo, { per })` and `getTrafficClones(owner, repo, { per })` read
+GitHub's last 14 days of page views and git clones: totals (`count`, `uniques`) and a series
+of periods (`timestamp`, `count`, `uniques`) in `views` or `clones`. `per` is `"day"` (GitHub's
+default when omitted) or `"week"`; any other value is refused with `invalid_input` before the
+check.
+
+| Function | Capability | Filter fields |
+| --- | --- | --- |
+| `getTrafficViews` | `github.com/traffic.views` | `owner`, `repo` |
+| `getTrafficClones` | `github.com/traffic.clones` | `owner`, `repo` |
+
+Both capabilities declare the same fields as `github.com/repositories.get`; the fields they do
+not use are null.
+
+GitHub requires push access to the repository (OAuth app or classic token) or the
+**Administration: read** repository permission (fine-grained token or GitHub App). Without it
+the call throws `GitHubError` with code `forbidden`, or `not_found` when the token cannot see the
+repository; both messages name that permission. A rate limit still throws `rate_limited`.
 
 ## Research search
 
