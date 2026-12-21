@@ -54,10 +54,8 @@ const SEARCH_SCOPE = /repo:|org:|user:|owner:/;
 const SEARCH_KIND_PREFIX = /(^|[^a-z0-9_])(is|type):$/;
 const SEARCH_KIND = /(^|[^a-z0-9_])(is|type):(issue|pr|pull-request)($|[^a-z0-9_-])/;
 const SEARCH_OR = /(^|[^a-z0-9_-])or($|[^a-z0-9_-])/;
-// GitHub answers a traffic read with 403 when the token lacks the permission, and with 404 when it
-// cannot see the repository at all; both errors name the permission traffic needs.
 const TRAFFIC_PERMISSION =
-    "Repository traffic needs push access to the repository (OAuth app or classic token) or the Administration: read repository permission (fine-grained token or GitHub App).";
+    "If the repository exists, reading its traffic needs push access to it (OAuth app or classic token) or the Administration: read repository permission (fine-grained token or GitHub App).";
 
 /** Identifies a repository by owner and name. */
 export interface RepositoryRef {
@@ -2747,27 +2745,6 @@ function githubGet(
     return requireOk(get(GITHUB_API + path.slice(1) + suffix, authHeaders(accept)));
 }
 
-// A GET whose 403 (other than a rate limit) and 404 say which permission traffic reads need.
-function githubTrafficGet(path: string, query: Map<string, string>): Response {
-    const response = get(GITHUB_API + path.slice(1) + querySuffix(query), authHeaders());
-    if (response.ok) return response;
-    const error = githubError(response);
-    if (error.code === "forbidden" || error.code === "not_found") {
-        throw githubError(response, error.code, error.message + " " + TRAFFIC_PERMISSION);
-    }
-    throw error;
-}
-
-// An omitted `per` is not sent, so GitHub's default (day) applies.
-function trafficQuery(options: TrafficOptions): Map<string, string> {
-    const query = new Map<string, string>();
-    const per = options.per;
-    if (per === undefined) return query;
-    if (per !== "day" && per !== "week") throw validationError("invalid_input", "per must be \"day\" or \"week\"");
-    query.set("per", per);
-    return query;
-}
-
 function githubGetNullable(path: string, query?: Map<string, string>): Response | null {
     const suffix = query === undefined ? "" : querySuffix(query);
     const response = get(GITHUB_API + path.slice(1) + suffix, authHeaders());
@@ -2797,6 +2774,19 @@ function githubPatchRaw(path: string, body: string | {}): Response {
 
 function githubDelete(path: string): Response {
     return requireOk(del(GITHUB_API + path.slice(1), authHeaders()));
+}
+
+// GitHub refuses a traffic read with 403 when the token lacks the permission and with 404 when it
+// cannot see the repository; both errors name the permission. A 403 with `retry-after` is GitHub's
+// secondary rate limit, not a permission refusal, so it is thrown unchanged.
+function githubTrafficGet(path: string, query: Map<string, string>): Response {
+    const response = get(GITHUB_API + path.slice(1) + querySuffix(query), authHeaders());
+    if (response.ok) return response;
+    const error = githubError(response);
+    if ((error.code === "forbidden" || error.code === "not_found") && error.retryAfterSeconds === null) {
+        error.message = error.message + " " + TRAFFIC_PERMISSION;
+    }
+    throw error;
 }
 
 function authHeaders(accept: string = "application/vnd.github+json"): Map<string, string> {
@@ -2885,6 +2875,16 @@ function pageQuery(options: PageOptions): Map<string, string> {
     query.set("per_page", pageLimit(options.limit).toString());
     const page = pageToken(options.pageToken, true);
     if (page !== undefined) query.set("page", page);
+    return query;
+}
+
+// An omitted `per` is not sent, so GitHub's default (day) applies.
+function trafficQuery(options: TrafficOptions): Map<string, string> {
+    const query = new Map<string, string>();
+    const per = options.per;
+    if (per === undefined) return query;
+    if (per !== "day" && per !== "week") throw validationError("invalid_input", "per must be \"day\" or \"week\"");
+    query.set("per", per);
     return query;
 }
 

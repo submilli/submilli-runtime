@@ -177,7 +177,9 @@ not use are null.
 GitHub requires push access to the repository (OAuth app or classic token) or the
 **Administration: read** repository permission (fine-grained token or GitHub App). Without it
 the call throws `GitHubError` with code `forbidden`, or `not_found` when the token cannot see the
-repository; both messages name that permission. A rate limit still throws `rate_limited`.
+repository; both messages name that permission. A rate limit is not reported as a permission
+problem: a primary limit throws `rate_limited`, and GitHub's secondary limit keeps its message and
+`retryAfterSeconds`.
 
 ## Research search
 
