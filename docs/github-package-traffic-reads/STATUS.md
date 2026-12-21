@@ -29,7 +29,7 @@ Doron must review it before merge.
 ## Notes
 
 - Live board: not updated, because `LIVE_BOARD_TOKEN` is not set in this cloud session.
-- Mailbox PR: not created. There are no outgoing messages, and the live board in Big Brain
+- Mailbox PR: not created. There are no outgoing messages, and Big Brain
   `context/L1/agent-working-rules.md` says to skip mailbox-only PRs for new work.
 - Big Brain visitor log: signed.
 
