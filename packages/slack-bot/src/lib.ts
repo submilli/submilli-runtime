@@ -11,6 +11,8 @@ export { SlackError } from "./error";
 const API = "https://slack.com/api/";
 // One Slack user ID: a `U` or `W` followed by capital letters and digits.
 const USER_ID = /^[UW][A-Z0-9]+$/;
+// One Slack timestamp: Unix seconds, optionally with a fraction, as Slack writes message IDs.
+const SLACK_TS = /^[0-9]+(\.[0-9]+)?$/;
 
 /** Identity represented by `SLACK_BOT_TOKEN`. */
 export interface SlackIdentity {
@@ -347,11 +349,15 @@ function postMessage(body: MessageWriteRequest, metadata: MessageMetadata | unde
  * When reading a thread reply, set `ref.threadTs` to the root message timestamp.
  * @param ref Stable Slack coordinates for the root message or reply.
   * @returns The message, or `null` when no message with that timestamp is found.
- * @capability slack.com/bot/getMessage { channelId: string }
+ * @capability slack.com/bot/getMessage { channelId: string, ts: number, threadTs: number } - `threadTs` is null for a root message.
  */
 export function getMessage(ref: MessageRef): SlackMessage | null {
     const { channelId, ts, threadTs } = ref;
-    check("slack.com/bot/getMessage", { channelId: channelId });
+    check("slack.com/bot/getMessage", {
+        channelId: channelId,
+        ts: timestamp("ts", ts),
+        threadTs: optionalTimestamp("threadTs", threadTs),
+    });
     let rootTs = ts;
     if (threadTs !== undefined) rootTs = threadTs;
     const data = messages("conversations.replies", { channel: channelId, ts: rootTs, limit: 100 });
@@ -365,15 +371,22 @@ export function getMessage(ref: MessageRef): SlackMessage | null {
  * @param channelId Conversation whose history should be read.
  * @param options Optional page size, cursor, and timestamp bounds; omit it for Slack's defaults.
   * @returns One page of messages and a `nextCursor` that is empty on the last page.
- * @capability slack.com/bot/listMessages { channelId: string }
+ * @capability slack.com/bot/listMessages { channelId: string, limit: number, cursor: string, oldest: number, latest: number } - Each option is null when omitted, and Slack applies its default.
  */
 export function listMessages(channelId: string, options: MessageListOptions = {}): MessagePage {
     const { limit, cursor, oldest, latest, inclusive } = options;
-    check("slack.com/bot/listMessages", { channelId: channelId });
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/bot/listMessages", {
+        channelId: channelId,
+        limit: pageLimit(limit),
+        cursor: pageCursor,
+        oldest: optionalTimestamp("oldest", oldest),
+        latest: optionalTimestamp("latest", latest),
+    });
     const body: HistoryRequest = {
         channel: channelId,
         limit: limit,
-        cursor: cursor,
+        cursor: pageCursor ?? undefined,
         oldest: oldest,
         latest: latest,
         inclusive: inclusive,
@@ -387,12 +400,18 @@ export function listMessages(channelId: string, options: MessageListOptions = {}
  * @param threadTs Timestamp of the thread's root message.
  * @param page Optional page size and continuation cursor; omit it for Slack's defaults.
   * @returns The thread root and replies on this page, with a `nextCursor` that is empty on the last page.
- * @capability slack.com/bot/getThread { channelId: string }
+ * @capability slack.com/bot/getThread { channelId: string, threadTs: number, limit: number, cursor: string } - Each page option is null when omitted, and Slack applies its default.
  */
 export function getThread(channelId: string, threadTs: string, page: PageOptions = {}): MessagePage {
     const { limit, cursor } = page;
-    check("slack.com/bot/getThread", { channelId: channelId });
-    const body: HistoryRequest = { channel: channelId, ts: threadTs, limit: limit, cursor: cursor };
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/bot/getThread", {
+        channelId: channelId,
+        threadTs: timestamp("threadTs", threadTs),
+        limit: pageLimit(limit),
+        cursor: pageCursor,
+    });
+    const body: HistoryRequest = { channel: channelId, ts: threadTs, limit: limit, cursor: pageCursor ?? undefined };
     return messagePage(messages("conversations.replies", body));
 }
 
@@ -417,12 +436,13 @@ export function getConversation(channelId: string): SlackConversation {
  * A returned public channel is not necessarily one the bot has joined.
  * @param page Optional page size and continuation cursor; omit it for Slack's defaults.
   * @returns One page of conversations and a `nextCursor` that is empty on the last page.
- * @capability slack.com/bot/listConversations {}
+ * @capability slack.com/bot/listConversations { limit: number, cursor: string } - Each page option is null when omitted, and Slack applies its default.
  */
 export function listConversations(page: PageOptions = {}): ConversationPage {
     const { limit, cursor } = page;
-    check("slack.com/bot/listConversations", {});
-    const body: PageRequest = { types: "public_channel,private_channel,mpim,im", limit: limit, cursor: cursor };
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/bot/listConversations", { limit: pageLimit(limit), cursor: pageCursor });
+    const body: PageRequest = { types: "public_channel,private_channel,mpim,im", limit: limit, cursor: pageCursor ?? undefined };
     const data = slackGet("conversations.list", pageQuery(body)).json<ConversationsResponse>();
     requireOk(data, 200);
     const conversations: SlackConversation[] = [];
@@ -435,12 +455,13 @@ export function listConversations(page: PageOptions = {}): ConversationPage {
  * @param channelId Conversation whose membership should be read.
  * @param page Optional page size and continuation cursor; omit it for Slack's defaults.
   * @returns One page of member user IDs and a `nextCursor` that is empty on the last page.
- * @capability slack.com/bot/listMembers { channelId: string }
+ * @capability slack.com/bot/listMembers { channelId: string, limit: number, cursor: string } - Each page option is null when omitted, and Slack applies its default.
  */
 export function listMembers(channelId: string, page: PageOptions = {}): MemberPage {
     const { limit, cursor } = page;
-    check("slack.com/bot/listMembers", { channelId: channelId });
-    const query = pageQuery({ limit: limit, cursor: cursor });
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/bot/listMembers", { channelId: channelId, limit: pageLimit(limit), cursor: pageCursor });
+    const query = pageQuery({ limit: limit, cursor: pageCursor ?? undefined });
     query.set("channel", channelId);
     const data = slackGet("conversations.members", query).json<MembersResponse>();
     requireOk(data, 200);
@@ -498,12 +519,13 @@ export function getUser(userId: string): SlackUser {
  * List workspace users visible to the bot token, including deactivated users and bots.
  * @param page Optional page size and continuation cursor; omit it for Slack's defaults.
   * @returns One page of users and a `nextCursor` that is empty on the last page.
- * @capability slack.com/bot/listUsers {}
+ * @capability slack.com/bot/listUsers { limit: number, cursor: string } - Each page option is null when omitted, and Slack applies its default.
  */
 export function listUsers(page: PageOptions = {}): UserPage {
     const { limit, cursor } = page;
-    check("slack.com/bot/listUsers", {});
-    const data = slackGet("users.list", pageQuery({ limit: limit, cursor: cursor })).json<UsersResponse>();
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/bot/listUsers", { limit: pageLimit(limit), cursor: pageCursor });
+    const data = slackGet("users.list", pageQuery({ limit: limit, cursor: pageCursor ?? undefined })).json<UsersResponse>();
     requireOk(data, 200);
     const users: SlackUser[] = [];
     for (const item of data.members) users.push(userFrom(item));
@@ -610,6 +632,36 @@ function singleUserId(value: string): string {
         throw new SlackError("invalid_user_id", "user ID must be one Slack user ID, such as U012ABCDEF", 0);
     }
     return value;
+}
+
+// Policy compares page sizes as numbers. Slack reads 0 on some methods as "no limit", so a value
+// that is not a whole number of at least 1 could pass a cap such as `limit <= 20` and read more.
+function pageLimit(value: number | undefined): number | null {
+    if (value === undefined) return null;
+    if (!Number.isInteger(value) || value < 1) {
+        throw new SlackError("invalid_limit", "limit must be a whole number of at least 1", 0);
+    }
+    return value;
+}
+
+// Slack reads an empty cursor as the first page, so the check and the request both treat it as no cursor.
+function cursorParam(value: string | undefined): string | null {
+    if (value === undefined || value === "") return null;
+    return value;
+}
+
+// Policy compares Slack timestamps as numbers of seconds. Only Slack's own spelling is accepted, so
+// the number the check sees is the time Slack reads from the same text.
+function timestamp(name: string, value: string): number {
+    if (!SLACK_TS.test(value)) {
+        throw new SlackError("invalid_ts", name + " must be a Slack timestamp, such as 1712345678.123456", 0);
+    }
+    return Number(value);
+}
+
+function optionalTimestamp(name: string, value: string | undefined): number | null {
+    if (value === undefined) return null;
+    return timestamp(name, value);
 }
 
 function requireOk(envelope: SlackEnvelope, status: number): void {

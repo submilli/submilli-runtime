@@ -1,0 +1,45 @@
+kind: blueprint
+name: slack-user-read-limits-test
+packages:
+  - '@submilli/slack-user'
+default: deny
+permissions:
+  main:
+    # Page size and time window: at most 20 messages from 2023-11-14 to 2027-01-15.
+    - capability: slack.com/user/listMessages
+      filter: limit <= 20 and oldest >= 1700000000 and latest <= 1800000000
+      action: allow
+    # Cursor gate: the first page of a thread only, at most 50 messages.
+    - capability: slack.com/user/getThread
+      filter: cursor == null and limit <= 50
+      action: allow
+    # A single message only if it was posted after 2023-11-14.
+    - capability: slack.com/user/getMessage
+      filter: ts >= 1700000000
+      action: allow
+    # Directory reads: channels on the first page only, users in pages of at most 200.
+    - capability: slack.com/user/listChannels
+      filter: cursor == null and limit <= 100
+      action: allow
+    - capability: slack.com/user/listUsers
+      filter: limit <= 200
+      action: allow
+    # Search: one topic, message results only, at most 10 per page, no older than 2023-11-14.
+    - capability: slack.com/user/search
+      filter: >-
+        query glob "atlas *" and limit <= 10 and after >= 1700000000
+        and contentTypes contains "messages" and not (contentTypes contains "files")
+      action: allow
+    # Files: one file ID, for both metadata and downloads.
+    - capability: slack.com/user/getFile
+      filter: fileId == "F0ALLOWED"
+      action: allow
+    - capability: slack.com/user/downloadFile
+      filter: fileId == "F0ALLOWED"
+      action: allow
+    - capability: fs.write
+      filter: path glob "/downloads/*" and max_bytes <= 20000000
+      action: allow
+  # Deliberate sentinel: an allowed call must reach secrets.get, which is
+  # denied here before a token can be read or a request can be sent.
+  '@submilli/slack-user': []
