@@ -23,10 +23,10 @@ const dataAttributes = {
 		type="button"
 		data-open-modal
 		disabled
-		aria-label={Astro.locals.t('search.label')}
 		aria-keyshortcuts="Control+K"
 	>
 		<Icon name="magnifier" />
+		<span class="sr-only">{Astro.locals.t('search.label')}</span>
 		<span class="sl-hidden md:sl-block" aria-hidden="true">{Astro.locals.t('search.label')}</span>
 		<kbd class="sl-hidden md:sl-flex" style="display: none;">
 			<kbd>{Astro.locals.t('search.ctrlKey')}</kbd><kbd>K</kbd>
@@ -68,7 +68,19 @@ const dataAttributes = {
 					</div>
 				) : (
 					<div class="search-container">
+						<p data-search-loading role="status" hidden>Loading full-text search…</p>
+						<p data-search-error role="status" hidden>Search couldn’t load. Reload this page to try again.</p>
 						<div id="starlight__search" />
+						<nav class="guide-links" aria-label="Suggested guides" hidden>
+							<p aria-live="polite"></p>
+							<div></div>
+						</nav>
+						<button type="button" data-widen-search hidden>Search all docs</button>
+						<div class="search-recovery">
+							<p>Try a shorter phrase or start with a guide.</p>
+							<a href="/docs/agents/first-agent/">Create your first agent</a>
+							<a href="/docs/runtime/quickstart/">Run a local program</a>
+						</div>
 					</div>
 				)
 			}
@@ -91,6 +103,26 @@ const dataAttributes = {
 </script>
 
 <script>
+	import { findGuides } from '../lib/search-guides';
+	import { productForPathname, PRODUCT_LABELS } from '../lib/product-routing';
+
+	interface SearchHit {
+		url: string;
+		meta: { title: string; product?: string };
+		sub_results?: { url: string; title: string }[];
+	}
+
+	// The h1 is already the main link. Keep only distinct, deep-linked sections.
+	function formatHit(hit: SearchHit) {
+		const { product, ...meta } = hit.meta;
+		const shortName = product?.replace(/^Submilli /, '');
+		const title = shortName && !meta.title.endsWith(shortName) ? shortName + ' · ' + meta.title : meta.title;
+		return {
+			...hit, meta: { ...meta, title },
+			sub_results: hit.sub_results?.filter(section => !section.url.endsWith('#_top')),
+		};
+	}
+
 	interface PagefindInstance {
 		triggerFilters: (filters: Record<string, string | string[]>) => void;
 	}
@@ -113,38 +145,148 @@ const dataAttributes = {
 			let initPromise: Promise<void> | undefined;
 			let activeScope = scopeButtons.find((button) => button.getAttribute('aria-pressed') === 'true')
 				?.dataset.searchScope ?? 'all';
+			const current = productForPathname(location.pathname);
+			const suggestions = this.querySelector<HTMLElement>('.guide-links');
+			const widen = this.querySelector<HTMLButtonElement>('[data-widen-search]');
+			const field = () => this.querySelector<HTMLInputElement>('.pagefind-ui__search-input');
+
+			const suggest = () => {
+				if (!suggestions || !widen) return;
+				const query = field()?.value.trim() || '';
+				const scope = activeScope === 'all' ? undefined :
+					activeScope === PRODUCT_LABELS.runtime ? 'runtime' : 'agents';
+				const choices = findGuides(query, current, scope);
+				const recovery = this.querySelector<HTMLElement>('.search-recovery');
+				if (recovery) recovery.hidden = Boolean(scope || choices.length);
+				suggestions.hidden = choices.length === 0;
+				suggestions.querySelector('p')!.textContent = query ? 'Go directly to' : 'Common tasks';
+				suggestions.querySelector('div')!.replaceChildren(...choices.map(guide => {
+					const link = document.createElement('a');
+					link.href = '/docs/' + guide.path;
+					const label = document.createElement('span');
+					label.textContent = guide.path.startsWith('runtime/') ? 'Runtime' : 'Agents';
+					link.append(label, guide.title);
+					return link;
+				}));
+				widen.hidden = !query || !scope;
+			};
+
+			// Pagefind may finish a previous search during the filter debounce.
+			// Keep late results from another product out of both pointer and keyboard navigation.
+			const filterResults = () => {
+				for (const row of dialog.querySelectorAll<HTMLElement>('.pagefind-ui__result')) {
+					const link = row.querySelector<HTMLAnchorElement>('.pagefind-ui__result-link');
+					row.hidden = !!link && activeScope !== 'all' && PRODUCT_LABELS[productForPathname(link.pathname)] !== activeScope;
+				}
+			};
+			const search = this.querySelector('#starlight__search');
+			if (search) new MutationObserver(filterResults).observe(search, { childList: true, subtree: true, attributeFilter: ['href'] });
 
 			const applyScope = (scope: string) => {
+				if (scope === activeScope) return;
 				activeScope = scope;
+				filterResults();
 				for (const button of scopeButtons) {
 					button.setAttribute('aria-pressed', String(button.dataset.searchScope === scope));
 				}
+				suggest();
 				if (pagefindUi) {
 					pagefindUi.triggerFilters(scope === 'all' ? {} : { product: scope });
 				}
 			};
 
+			widen?.addEventListener('click', () => {
+				applyScope('all');
+				field()?.focus();
+			});
+
+			// Let Pagefind own full-text results. Never follow a previous query
+			// while a new search is still debouncing.
+			dialog.addEventListener('keydown', event => {
+				if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+				const input = field();
+				const target = event.target;
+				if (!input || !(target instanceof HTMLElement)) return;
+				const enter = event.key === 'Enter' && target === input && input.value.trim();
+				if (!enter && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+				const links = [...dialog.querySelectorAll<HTMLAnchorElement>('.guide-links a, .pagefind-ui__result-link')];
+				const message = dialog.querySelector('.pagefind-ui__message')?.textContent ?? '';
+				const term = input.value.trim();
+				const ready = term && message.trim().replace(/^[\d,]+ results? for /, '') === term;
+				const visible = links.filter(link => {
+					if (!link.getClientRects().length) return false;
+					return ready || link.closest('.guide-links');
+				});
+				if (!visible.length || (target !== input && !visible.includes(target as HTMLAnchorElement))) return;
+				event.preventDefault();
+				if (enter) return visible[0].click();
+				const items: HTMLElement[] = [input, ...visible];
+				const next = items.indexOf(target) + (event.key === 'ArrowDown' ? 1 : -1);
+				items[(next + items.length) % items.length].focus();
+			});
+
 			const ensurePagefind = () => {
 				if (import.meta.env.DEV || initPromise) return initPromise;
+				const loading = this.querySelector<HTMLElement>('[data-search-loading]');
+				const message = this.querySelector<HTMLElement>('[data-search-error]');
+				// showModal initially focuses the first scope button. Preserve any
+				// later keyboard move instead of pulling focus away from the reader.
+				const initialFocus = document.activeElement;
+				if (loading) loading.hidden = false;
+				if (message) message.hidden = true;
 				initPromise = (async () => {
-					// @ts-expect-error — Missing types for @pagefind/default-ui package.
-					const { PagefindUI } = await import('@pagefind/default-ui');
+					const bundlePath = import.meta.env.BASE_URL.replace(/\/$/, '') + '/pagefind/';
+					// Pagefind normally fetches the engine and index on focus. A quick
+					// keyboard jump can abort both in WebKit. Warm them on search open
+					// so the UI reuses the same module and initialized index.
+					const [{ PagefindUI }, engine] = await Promise.all([
+						// @ts-expect-error — Missing types for @pagefind/default-ui package.
+						import('@pagefind/default-ui'),
+						import(/* @vite-ignore */ bundlePath + 'pagefind.js'),
+					]);
+					await engine.options({ baseUrl: import.meta.env.BASE_URL });
+					await engine.filters();
+					const restoreFocus = dialog.open && document.activeElement === initialFocus;
 					pagefindUi = new PagefindUI({
 						element: '#starlight__search',
 						baseUrl: import.meta.env.BASE_URL,
-						bundlePath: import.meta.env.BASE_URL.replace(/\/$/, '') + '/pagefind/',
+						bundlePath,
 						showImages: false,
+						debounceTimeoutMs: 150,
+						// Preserve pasted identifiers as one phrase instead of matching
+						// unrelated pages that contain the individual words.
+						processTerm: (term: string) => /^\w+(?:-\w+){2,}$/.test(term.trim()) ? '"' + term.trim() + '"' : term,
+						processResult: formatHit,
 						showEmptyFilters: false,
-						translations,
+						translations: {
+							...translations,
+							zero_results: 'No full-text matches for [SEARCH_TERM]',
+						},
 						showSubResults: true,
 					});
+					const input = this.querySelector<HTMLInputElement>('.pagefind-ui__search-input');
+					input?.setAttribute('aria-label', translations.placeholder || 'Search docs');
+					const drawer = this.querySelector('.pagefind-ui__drawer');
+					if (drawer && suggestions && widen) drawer.before(suggestions, widen);
+					input?.addEventListener('input', suggest);
+					this.querySelector('.pagefind-ui__search-clear')?.addEventListener('click', () => {
+						requestAnimationFrame(() => {
+							suggest();
+							if (dialog.open) input?.focus();
+						});
+					});
+					suggest();
 					if (activeScope !== 'all') {
 						pagefindUi?.triggerFilters({ product: activeScope });
 					}
-					if (dialog.open) {
-						this.querySelector<HTMLInputElement>('input')?.focus();
-					}
-				})();
+					if (restoreFocus) input?.focus();
+				})().catch(() => {
+					initPromise = undefined;
+					if (message) message.hidden = false;
+					suggest();
+				}).finally(() => {
+					if (loading) loading.hidden = true;
+				});
 				return initPromise;
 			};
 
@@ -167,14 +309,20 @@ const dataAttributes = {
 			const openModal = (event?: MouseEvent) => {
 				event?.stopPropagation();
 				dialog.showModal();
-				// Defer focus, body-attribute style invalidation, and lazy index mount
-				// past the first dialog paint to keep click-to-paint INP under 200ms.
+				window.addEventListener('click', onClick);
+				// On reopen the input already exists. Restore focus immediately and
+				// leave the next frame alone if the user has moved to a result.
+				if (pagefindUi) {
+					suggest();
+					field()?.focus();
+				}
 				requestAnimationFrame(() => {
 					if (!dialog.open) return;
 					document.body.toggleAttribute('data-search-modal-open', true);
-					window.addEventListener('click', onClick);
-					void ensurePagefind();
-					this.querySelector<HTMLInputElement>('input')?.focus();
+					if (!pagefindUi) {
+						suggest();
+						void ensurePagefind();
+					}
 				});
 			};
 
@@ -185,6 +333,7 @@ const dataAttributes = {
 			closeBtn.addEventListener('click', closeModal);
 
 			dialog.addEventListener('close', () => {
+				if (dialog.open) return;
 				document.body.toggleAttribute('data-search-modal-open', false);
 				window.removeEventListener('click', onClick);
 			});
@@ -196,16 +345,6 @@ const dataAttributes = {
 				}
 			});
 
-			if (!import.meta.env.DEV) {
-				const scheduleIdleInit = () => {
-					const onIdle = window.requestIdleCallback || ((cb: () => void) => setTimeout(cb, 1200));
-					onIdle(() => {
-						void ensurePagefind();
-					});
-				};
-				if (document.readyState === 'complete') scheduleIdleInit();
-				else window.addEventListener('load', scheduleIdleInit, { once: true });
-			}
 		}
 	}
 
@@ -345,6 +484,48 @@ const dataAttributes = {
 				(var(--sl-search-result-pad-inline-start) - var(--sl-search-tree-diagram-size)) / 2
 			);
 		}
+		site-search .search-recovery {
+			display: none;
+			color: var(--sl-color-gray-2);
+			font-size: .9375rem;
+		}
+		.search-container:has(.pagefind-ui__drawer:not(.pagefind-ui__hidden) .pagefind-ui__results:empty) .search-recovery:not([hidden]) {
+			display: block;
+		}
+		site-search .search-recovery a { display: block; color: var(--sub-link); padding-block: .625rem; }
+		site-search .guide-links {
+			margin-top: 1rem;
+			color: var(--sl-color-gray-3);
+		}
+		site-search .guide-links p {
+			margin: 0 .75rem .35rem;
+			font-size: .82rem;
+		}
+		site-search .guide-links a {
+			display: grid;
+			grid-template-columns: 4.25rem 1fr;
+			align-items: center;
+			padding: .5rem .75rem;
+			min-height: 2.75rem;
+			border-radius: var(--radius-sm);
+			color: var(--sl-color-white);
+			font: 550 .975rem/1.4 var(--sl-font);
+			text-decoration: none;
+		}
+		site-search .guide-links a:hover, site-search .guide-links a:focus-visible { background: var(--sub-current); }
+		site-search .guide-links span {
+			color: var(--sub-link);
+			font: 500 .75rem/1.4 var(--sl-font-mono);
+		}
+		site-search [data-widen-search] {
+			background: transparent;
+			border: 0;
+			color: var(--sub-link);
+			cursor: pointer;
+			font: 600 .9rem/1.4 var(--sl-font);
+			min-height: 2.75rem;
+			padding-inline: .75rem;
+		}
 		#starlight__search .pagefind-ui__form::before {
 			--pagefind-ui-text: var(--sl-color-gray-1);
 			opacity: 1;
@@ -381,6 +562,7 @@ const dataAttributes = {
 		#starlight__search .pagefind-ui__results > * + * {
 			margin-top: var(--sl-search-result-spacing);
 		}
+		#starlight__search .pagefind-ui__result[hidden] { display: none; }
 		#starlight__search .pagefind-ui__result {
 			border: 0;
 			padding: 0;

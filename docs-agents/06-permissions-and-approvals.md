@@ -277,7 +277,7 @@ Test your rules in a sandbox Space before putting real customer traffic on them.
 1. Open a Console chat on `refund-assistant` and supply the test variable `customerId` set to `pied_piper`.
 2. In one message, ask the agent to list `pied_piper` charges, issue a `$50.00` refund (`amountCents: 5000`), and attempt to list `hooli` charges without catching the error.
 3. Watch the three outcomes. Listing `pied_piper` runs right away, the `$50.00` refund stops on an inline **Approve** / **Deny** card, and the `hooli` lookup fails with `PermissionDeniedError` under `permissions.default: deny`.
-4. Decide the refund card, then open **Agents** -> `refund-assistant` -> **Activity**, click the session, and check the **Approvals** header count, the recorded approval card in **Steps**, and each executed **Program** alongside its **What came out** return or error output. (Console **Steps** records programs, step outputs or errors, and approval decisions rather than a separate per-call allow/deny log.)
+4. Approve or decline the refund, then select **Inspect session** in chat. You can also open the session from **Agents** → `refund-assistant` → **Activity**. Check the **Approvals** count and find the approval card under **What happened**. Compare each **Program** with its result or error in **What came out**. There’s no separate allow or deny log for each call.
 
 ## Next steps
 

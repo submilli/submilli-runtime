@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { findGuides } from '../src/lib/search-guides.ts';
 import { parseFrontmatter } from 'astro/markdown';
 import { legacyDocsRoutes, movedRuntimeRoutes } from '../src/lib/legacy-docs.ts';
 import {
@@ -121,4 +122,48 @@ test('sidebar and pagination stay strictly isolated between Submilli Agents and 
 	const runtimePagination = computeIsolatedPagination(runtimeSidebar, 'runtime');
 	assert.equal(runtimePagination.prev, undefined);
 	assert.equal(runtimePagination.next?.href, '/docs/runtime/why/');
+});
+
+test('ambiguous search suggestions prioritize the current product and respect explicit filters', () => {
+	for (const product of ['agents', 'runtime'] as const) {
+		assert.equal(findGuides('quickstart', product)[0].path, product === 'agents' ? 'agents/first-agent/' : 'runtime/quickstart/');
+		assert.equal(findGuides('permissions', product)[0].path.split('/')[0], product);
+		assert.equal(findGuides('', product, 'runtime').length, 2);
+		assert.deepEqual(findGuides('connect slack', product, 'runtime'), []);
+	}
+});
+
+test('pasted setup errors lead directly to the recovery step', () => {
+	for (const query of ['Sign in with Google', 'Sign in with Microsoft', 'invited email']) {
+		assert.equal(findGuides(query, 'agents')[0].path, 'agents/quickstart/#sign-in-to-your-workspace');
+	}
+	assert.equal(findGuides("can't create an agent", 'agents')[0].path, 'agents/quickstart/#you-can-sign-in-but-cant-create-an-agent');
+	assert.equal(findGuides('403 not_a_user', 'runtime')[0].path, 'agents/quickstart/#sign-in-returns-not_a_user');
+	assert.equal(findGuides('Get access to your assistant', 'agents')[0].path, 'agents/quickstart/#get-access-to-your-assistant');
+	assert.equal(findGuides('SUBMILLI_SERVER_TOKEN is not set', 'agents')[0].path, 'runtime/server/connect-the-cli/#give-it-the-token');
+	assert.deepEqual(findGuides('error-no-such-term', 'runtime'), []);
+});
+
+test('first tasks have a direct guide even when the reader uses a question', () => {
+	assert.equal(findGuides('How do I run my first agent?', 'agents')[0].path, 'agents/first-agent/');
+	for (const query of ['What is Submilli Agents?', 'Agents overview']) {
+		assert.equal(findGuides(query, 'agents')[0].path, '');
+	}
+	assert.equal(findGuides('workspace setup', 'agents')[0].path, 'agents/quickstart/');
+	assert.equal(findGuides('Install the CLI', 'agents')[0].path, 'runtime/install/');
+	assert.equal(findGuides('API trigger', 'agents')[0].path, 'agents/channels-and-triggers/#call-an-agent-from-your-backend-with-an-api-trigger');
+});
+
+test('Console labels lead to the evidence in the first agent session', () => {
+	for (const query of ['Inspect session', 'What happened', 'No sessions', 'PermissionDeniedError']) {
+		assert.equal(findGuides(query, 'agents')[0].path, 'agents/quickstart/#find-the-program-results');
+	}
+});
+
+test('Concept questions lead to the reference even from Runtime', () => {
+	assert.equal(findGuides('What is a Skill?', 'agents')[0].path, 'agents/reference/concepts/#skills-and-reusable-code');
+	for (const query of ['what is a space', 'how do spaces work', 'Space roles', 'workspace grants']) {
+		assert.equal(findGuides(query, 'runtime')[0].path, 'agents/reference/concepts/#spaces-and-declarative-yaml');
+		assert.deepEqual(findGuides(query, 'agents', 'runtime'), []);
+	}
 });

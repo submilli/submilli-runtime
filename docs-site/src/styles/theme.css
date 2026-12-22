@@ -29,8 +29,7 @@
 	--sub-red: var(--status-danger-text);
 	--sub-slate-700: var(--slate-700);
 
-	/* Preserve the self-hosted Nunito Variable face before the canonical fallback. */
-	--sl-font: 'SF Pro Rounded', 'Nunito Variable', var(--font-rounded);
+	--sl-font: Nunito, system-ui, sans-serif;
 	--sl-font-mono: var(--font-mono);
 	--sub-ease-out: var(--ease-out);
 	--sub-dur-fast: var(--dur-fast);
@@ -74,6 +73,8 @@
 @media (min-width: 72rem) {
 	:root {
 		--sl-content-pad-x: 2.5rem;
+		/* At this breakpoint Starlight replaces the mobile bar with the side rail. */
+		--sl-mobile-toc-height: 0rem;
 	}
 }
 
@@ -84,12 +85,11 @@
 	}
 }
 
-/* Suppress transitions for one frame during interactive theme switching so
-   recoloring thousands of DOM nodes stays under the 200ms INP budget. */
-:root[data-theme-switching],
-:root[data-theme-switching] *,
-:root[data-theme-switching] *::before,
-:root[data-theme-switching] *::after {
+/* Disable control transitions for the theme swap. Matching every element
+   and pseudo-element here forces a style pass on every syntax token. */
+:root[data-theme-switching] :is(a, button, summary, input, select, svg),
+:root[data-theme-switching] :is(a, button, summary)::before,
+:root[data-theme-switching] :is(a, button, summary)::after {
 	transition: none !important;
 }
 
@@ -220,6 +220,90 @@
 	--sl-shadow-lg: var(--shadow-lg);
 }
 
+/* Submilli reading palette. Scope the overrides to the docs, leaving the
+   shared design-system snapshot and its other consumers untouched. */
+@font-face {
+	font-family: Nunito;
+	font-weight: 200 800;
+	font-style: normal;
+	font-display: swap;
+	src: url('../assets/brand/nunito-latin-wght-normal.woff2') format('woff2');
+}
+
+:root[data-theme] {
+	--surface-canvas: #020c10;
+	--surface-raised: #061419;
+	--surface-card: #0b2025;
+	--surface-code: #091d22;
+	--text-primary: #edfffb;
+	--text-secondary: #bfd6d7;
+	--text-accent: #93f4e6;
+	--accent: #93f4e6;
+	--accent-ink: #042127;
+	--border-subtle: #21393d;
+	--border-strong: #436268;
+	--sub-fg3: #95b4b8;
+	--sub-reading: #d2e5e5;
+	--sl-color-gray-1: var(--text-primary);
+	--sl-color-gray-4: var(--border-strong);
+	--sl-color-accent-high: var(--text-accent);
+	--surface-selected: var(--accent-soft);
+	--accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+	--border-selected: color-mix(in srgb, var(--accent) 25%, transparent);
+	--sub-fg2: var(--text-secondary);
+	--sub-link: var(--text-accent);
+	--sub-link-underline: color-mix(in srgb, var(--text-accent) 48%, transparent);
+	--sub-code-bg: var(--surface-code);
+	--sub-inline: color-mix(in srgb, var(--accent) 9%, transparent);
+	--sub-code-hl: var(--accent-soft);
+	--sub-note-bg: color-mix(in srgb, var(--accent) 6%, transparent);
+	--sub-security: var(--text-accent);
+	--sub-security-bg: var(--sub-note-bg);
+}
+:root[data-theme='light'] {
+	--surface-canvas: #fcfefd;
+	--surface-raised: #f2faf8;
+	--surface-card: #fff;
+	--surface-code: #edf6f4;
+	--sub-bg: var(--surface-canvas);
+	--text-primary: #042127;
+	--text-secondary: #315e61;
+	--text-accent: #096c65;
+	--accent: #0e716b;
+	--accent-ink: #fff;
+	--border-subtle: #c8deda;
+	--border-strong: #88a8a5;
+	--sub-fg3: #46696c;
+	--sub-reading: #213f45;
+	--accent-soft: #daf1ec;
+}
+
+/* On ultrawide monitors the three columns share one center. Keep full-width
+   chrome, and align its contents and the fixed chapter pane with the book. */
+@media (min-width: 72rem) {
+	:root {
+		--book-width: 91rem;
+		--book-gutter: max(0px, (100% - var(--book-width)) / 2);
+		--sl-sidebar-width: clamp(15rem, 20vw, 18rem);
+		--sl-content-pad-x: clamp(2rem, 3.65vw, 3.5rem);
+		--sl-nav-pad-x: calc(var(--book-gutter) + 1.5rem);
+		--sl-text-h1: 2.5rem;
+	}
+	.main-frame {
+		width: 100%;
+		max-width: var(--book-width);
+		margin-inline: auto;
+	}
+	.sidebar-pane {
+		width: calc(var(--book-gutter) + var(--sl-sidebar-width));
+		padding-inline-start: var(--book-gutter);
+	}
+	[data-has-sidebar][data-has-toc] .main-pane {
+		width: calc(100% - var(--sl-sidebar-width));
+	}
+	.right-sidebar-container { width: var(--sl-sidebar-width); }
+}
+
 /* ------------------------------------------------------------------ */
 /* Base                                                                */
 /* ------------------------------------------------------------------ */
@@ -231,7 +315,7 @@ body {
 }
 
 ::selection {
-	background: color-mix(in srgb, var(--blue-300) 35%, transparent);
+	background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 :focus-visible {
@@ -373,8 +457,8 @@ site-search dialog::backdrop {
 }
 #starlight__search .pagefind-ui__message {
 	font: 500 0.6875rem/1 var(--sl-font-mono);
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
+	letter-spacing: 0;
+	text-transform: none;
 	color: var(--sl-color-gray-3);
 }
 #starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)),
@@ -458,8 +542,8 @@ site-search dialog::backdrop {
 	background: var(--sub-hover);
 }
 .sidebar-content .large {
-	font-size: 0.84375rem;
-	font-weight: 700;
+	font-size: 0.875rem;
+	font-weight: 650;
 	color: var(--sl-color-white);
 }
 .sidebar-content summary .caret {
@@ -501,10 +585,9 @@ site-search dialog::backdrop {
 .sidebar-content a[aria-current='page']:hover,
 .sidebar-content a[aria-current='page']:focus {
 	background: var(--sub-current);
+	box-shadow: inset 3px 0 var(--sub-link);
 	color: var(--sl-color-text-accent);
 	font-weight: 600;
-	/* A 2px accent bar just outside the item, as in the design. */
-	box-shadow: -7px 0 0 -5px var(--sl-color-accent);
 }
 
 @media (max-width: 49.99rem) {
@@ -550,39 +633,121 @@ site-search dialog::backdrop {
 }
 .right-sidebar-panel {
 	padding-top: 3rem;
+	padding-inline: var(--space-2);
+}
+.right-sidebar-panel .sl-container {
+	/* Use the available rail for endpoint paths, bounded on wide screens. */
+	width: min(100%, var(--sl-sidebar-width));
+	max-width: 100%;
 }
 .right-sidebar-panel h2 {
 	margin-bottom: 0.625rem;
-	padding-inline-start: 0.75rem;
-	font: 600 0.6875rem/1 var(--sl-font-mono);
-	letter-spacing: 0.08em;
-	text-transform: uppercase;
+	/* Sits over the section names. The track hangs in the margin beside them. */
+	padding-inline-start: 0.875rem;
+	font: 650 0.84375rem/1.3 var(--sl-font);
+	letter-spacing: 0;
+	text-transform: none;
 	color: var(--sl-color-gray-3);
 }
+
+/* The outline is a track. One rail runs beside it and each section is a
+   checkpoint on that rail. The section in view is the filled node, and the rail
+   is lit from the top of the page down to it. The nodes are the ones at the gate
+   in the product drawings. Styling only: Starlight still sets `aria-current`. */
+starlight-toc,
+mobile-starlight-toc {
+	--toc-node: 0.4375rem;
+	--toc-rail: var(--sub-line);
+	--toc-lit: var(--sub-accent);
+}
 starlight-toc nav > ul {
-	border-inline-start: 1px solid var(--sub-line);
+	/* The centre of a link's first line: its block padding plus half a line. */
+	--toc-node-y: calc(0.3125rem + 0.8125rem * 1.4 / 2);
+	border-inline-start: 0;
 }
 starlight-toc a {
-	--pad-inline: 0.75rem;
-	margin-inline-start: -1px;
-	border-inline-start: 2px solid transparent;
-	border-radius: 0;
+	position: relative;
+	text-wrap: pretty;
+	margin-inline-start: 0;
+	border-inline-start: 0;
+	border-radius: var(--radius-xs);
 	padding-block: 0.3125rem;
+	padding-inline: calc(1rem * var(--depth) + 0.875rem) var(--space-1);
 	font-size: 0.8125rem;
 	font-weight: 500;
 	line-height: 1.4;
 	color: var(--sl-color-gray-3);
-	transition:
-		color var(--sub-dur-base) var(--sub-ease-out),
-		border-color var(--sub-dur-base) var(--sub-ease-out);
+	transition: color var(--sub-dur-base) var(--sub-ease-out);
+}
+/* Each link draws its own length of rail, so the lit part can stop at any link. */
+starlight-toc a::before {
+	content: '';
+	position: absolute;
+	inset-block: 0;
+	inset-inline-start: calc((var(--toc-node) - 1px) / 2);
+	width: 1px;
+	background: var(--toc-rail);
+}
+/* The rail runs from the first checkpoint to the last, not past them. */
+starlight-toc nav > ul > li:first-child > a::before {
+	inset-block-start: var(--toc-node-y);
+}
+starlight-toc nav > ul > li:last-child > a:only-child::before {
+	inset-block-end: calc(100% - var(--toc-node-y));
+}
+/* A checkpoint for each section. A subsection shows a node only while it is in view. */
+starlight-toc nav > ul > li > a::after,
+starlight-toc a[aria-current='true']::after {
+	content: '';
+	position: absolute;
+	inset-block-start: calc(var(--toc-node-y) - var(--toc-node) / 2);
+	inset-inline-start: 0;
+	box-sizing: border-box;
+	width: var(--toc-node);
+	height: var(--toc-node);
+	border: 1.5px solid var(--sub-line-strong);
+	border-radius: 50%;
+	background: var(--sl-color-bg);
 }
 starlight-toc a:hover {
 	color: var(--sl-color-white);
 }
+starlight-toc nav > ul > li > a:hover::after {
+	border-color: var(--toc-lit);
+}
+/* Everything before the section in view: earlier sections, and the section a
+   subsection in view belongs to. */
+starlight-toc li:has(~ li a[aria-current='true']) a::before,
+starlight-toc li:has(> ul a[aria-current='true']) > a::before {
+	background: var(--toc-lit);
+}
+starlight-toc nav > ul > li:has(~ li a[aria-current='true']) > a::after,
+starlight-toc nav > ul > li:has(> ul a[aria-current='true']) > a::after {
+	border-color: var(--toc-lit);
+}
+/* The section in view. Its rail is lit down to the node, and a small gap
+   separates the node from the rail. */
 starlight-toc a[aria-current='true'] {
-	border-inline-start-color: var(--sl-color-accent);
 	color: var(--sl-color-text-accent);
 	font-weight: 600;
+}
+starlight-toc a[aria-current='true']::before {
+	background: linear-gradient(var(--toc-lit) 0 var(--toc-node-y), var(--toc-rail) 0);
+}
+starlight-toc nav > ul > li:first-child > a[aria-current='true']::before {
+	background: var(--toc-rail);
+}
+starlight-toc a[aria-current='true']::after {
+	border-color: var(--toc-lit);
+	background: var(--toc-lit);
+	box-shadow: 0 0 0 0.1875rem var(--sl-color-bg);
+}
+@media (forced-colors: active) {
+	starlight-toc,
+	mobile-starlight-toc {
+		--toc-rail: GrayText;
+		--toc-lit: Highlight;
+	}
 }
 
 /* Mobile "On this page" bar */
@@ -598,9 +763,9 @@ mobile-starlight-toc summary {
 }
 mobile-starlight-toc .toggle {
 	display: contents;
-	font: 600 0.6875rem/1 var(--sl-font-mono);
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
+	font: 650 0.84375rem/1.3 var(--sl-font);
+	letter-spacing: 0;
+	text-transform: none;
 	color: var(--sl-color-gray-3);
 }
 mobile-starlight-toc .display-current {
@@ -630,6 +795,24 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 	color: var(--sl-color-white);
 	font-weight: 600;
 }
+/* On a phone the same filled node marks the section in view, in the bar and in
+   the open list. It takes no extra row. */
+mobile-starlight-toc .display-current:not(:empty)::before,
+mobile-starlight-toc .isMobile a[aria-current='true']::after {
+	content: '';
+	flex: none;
+	align-self: center;
+	width: var(--toc-node);
+	height: var(--toc-node);
+	border-radius: 50%;
+	-webkit-mask-image: none;
+	mask-image: none;
+	background-color: var(--toc-lit);
+}
+mobile-starlight-toc .display-current:not(:empty)::before {
+	display: inline-block;
+	margin-inline-end: 0.4375rem;
+}
 
 /* ------------------------------------------------------------------ */
 /* Content panels                                                      */
@@ -644,7 +827,8 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 }
 @media (min-width: 50rem) {
 	.content-panel:first-child {
-		padding-top: 3rem;
+		/* Keep the title inside the outline observer's initial reading area. */
+		padding-top: 2.25rem;
 	}
 }
 [data-has-hero] main {
@@ -656,7 +840,7 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 }
 @media (min-width: 50rem) {
 	[data-has-hero] .content-panel:first-child {
-		padding-top: 3.5rem;
+		padding-top: var(--space-12);
 	}
 }
 
@@ -667,11 +851,12 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 .sl-markdown-content {
 	font-size: var(--sl-text-body);
 	line-height: var(--sl-line-height);
-	color: var(--sl-color-gray-2);
+	color: var(--sub-reading);
 }
 .sl-markdown-content :is(h1, h2, h3, h4, h5, h6):not(:where(.not-content *)) {
 	color: var(--sl-color-white);
-	font-weight: 700;
+	font-weight: 650;
+	letter-spacing: -0.025em;
 	text-wrap: pretty;
 }
 .sl-markdown-content h1:not(:where(.not-content *)) {
@@ -681,7 +866,7 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 }
 .sl-markdown-content h2:not(:where(.not-content *)) {
 	line-height: 1.25;
-	letter-spacing: -0.01em;
+	letter-spacing: -0.025em;
 }
 .sl-markdown-content h3:not(:where(.not-content *)) {
 	line-height: 1.3;
@@ -837,6 +1022,8 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 
 /* Heading anchor links */
 .sl-markdown-content .sl-anchor-link {
+	/* The copy button is inline with the heading, not a new Markdown block. */
+	margin-top: 0;
 	color: var(--sl-color-gray-3);
 }
 
@@ -846,15 +1033,9 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 
 .expressive-code {
 	--ec-frm-edTabBrdRad: 0;
-	/* Code blocks hold most of a page's elements (2,200 of 3,000 on the
-	   quickstart). Opening the search dialog or switching the theme restyles
-	   the whole page, so let the browser skip blocks that are off screen.
-	   `auto` remembers a block's real height once it has been shown. */
-	content-visibility: auto;
-	contain-intrinsic-size: auto 12rem;
-	/* Containment clips painting at the block's edge; keep focus rings and
-	   the copy feedback visible. */
-	overflow-clip-margin: 0.5rem;
+	/* Keep real block heights in the layout. Estimated offscreen heights
+	   can move the heading after a jump from the outline. */
+	contain: layout style;
 }
 .expressive-code .frame {
 	background: var(--sub-code-bg);
@@ -907,6 +1088,43 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 		width: 2.75rem;
 		height: 2.75rem;
 	}
+}
+
+.expressive-code .url-segment {
+	display: inline-block;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	white-space: normal;
+	vertical-align: top;
+}
+
+/* Keep each option beside its help, or above it in a narrow column. */
+.expressive-code pre.cli-help > code {
+	box-sizing: border-box;
+	min-width: 0;
+	width: 100%;
+	padding-inline: 1.125rem;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+	color: var(--sub-reading);
+	container-type: inline-size;
+}
+.cli-option {
+	display: inline-grid;
+	width: 100%;
+	grid-template-columns: minmax(0, 36%) minmax(0, 1fr);
+	column-gap: 1rem;
+	vertical-align: top;
+	white-space: normal;
+}
+.cli-option + .cli-option { margin-top: 0.5rem; }
+.cli-name {
+	color: var(--sl-color-text-accent);
+	font-weight: 500;
+}
+@container (max-width: 33rem) {
+	.cli-option { grid-template-columns: minmax(0, 1fr); }
+	.cli-description { padding-inline-start: 1rem; }
 }
 
 /* Results use a quiet left rule instead of a second toolbar. */
@@ -979,8 +1197,8 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 	margin: 0;
 	padding-inline-start: 2rem;
 	font: 600 0.75rem/1.25rem var(--sl-font-mono);
-	letter-spacing: 0.08em;
-	text-transform: uppercase;
+	letter-spacing: 0;
+	text-transform: none;
 	color: var(--sl-color-asides-text-accent);
 }
 .starlight-aside__icon {
@@ -1167,4 +1385,62 @@ mobile-starlight-toc .isMobile a[aria-current='true'] {
 	.home-hero__glow {
 		display: none;
 	}
+}
+
+/* Preserve tokens as a unit. Long paths still wrap inside a narrow column. */
+.sl-markdown-content :not(pre) > code:not(:where(.not-content *)) {
+	display: inline-block;
+	max-width: 100%;
+	vertical-align: baseline;
+	padding-block: 0;
+	overflow-wrap: anywhere;
+	white-space: normal;
+	line-height: 1.55;
+}
+.expressive-code pre:focus-visible { outline-offset: -3px; }
+#starlight__search .pagefind-ui__result-excerpt { display: none; }
+#starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title {
+	line-height: 1.35;
+}
+#starlight__search .pagefind-ui__result-nested .pagefind-ui__result-link {
+	font-weight: 500;
+	font-size: 0.90625rem;
+	color: var(--sub-fg2);
+}
+#starlight__search .pagefind-ui__result-nested { padding-block: 0.55rem; }
+#starlight__search .pagefind-ui__result-nested:hover .pagefind-ui__result-link {
+	color: var(--sub-link);
+}
+
+:root[data-theme] {
+  --sl-font: "SF Pro Rounded", Nunito, system-ui, sans-serif;
+  --surface-canvas: var(--ink-850);
+  --surface-raised: var(--ink-800);
+  --surface-card: var(--grey-900);
+  --surface-code: var(--ink-900);
+  --text-primary: var(--white);
+  --text-secondary: var(--grey-300);
+  --text-accent: var(--blue-300);
+  --accent: var(--blue-300);
+  --accent-ink: var(--ink-900);
+  --border-subtle: var(--grey-800);
+  --border-strong: var(--grey-500);
+  --sub-fg3: var(--grey-300);
+  --sub-reading: color-mix(in srgb, var(--white) 80%, var(--grey-300));
+}
+:root[data-theme='light'] {
+  --surface-canvas: var(--white);
+  --surface-raised: var(--blue-50);
+  --surface-card: var(--white);
+  --surface-code: var(--blue-50);
+  --text-primary: var(--grey-900);
+  --text-secondary: var(--grey-700);
+  --text-accent: var(--blue-900);
+  --accent: var(--blue-900);
+  --accent-ink: var(--white);
+  --border-subtle: var(--blue-300);
+  --border-strong: var(--grey-550);
+  --sub-fg3: var(--grey-700);
+  --sub-reading: var(--grey-900);
+  --accent-soft: var(--blue-100);
 }

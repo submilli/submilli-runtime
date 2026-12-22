@@ -1,292 +1,384 @@
 ---
+import { agentBookmarks } from '../lib/legacy-docs';
 import PageActions from './PageActions.astro';
 import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
-import { productForPathname, productLabel, rewriteRuntimeDocsHref } from '../lib/product-routing';
-/**
- * Product landing header. Renders the `hero` frontmatter of the Agents and Runtime
- * landing pages: mono eyebrow, display title, lead, two actions, and a "Start with"
- * grid of the chapters `nextSteps` names, labelled from the isolated sidebar.
- */
-const { entry, sidebar } = Astro.locals.starlightRoute;
+import {
+	type DocsProduct,
+	normalizePathname,
+	rewriteRuntimeDocsHref,
+} from '../lib/product-routing';
+const { entry } = Astro.locals.starlightRoute;
 const { data } = entry;
-const product = productForPathname(Astro.url.pathname);
-const isRuntimeHome = entry.id === 'runtime';
-const { title = data.title, tagline, actions: rawActions = [] } = data.hero || {};
-const eyebrow = productLabel(product) === title ? 'Documentation' : productLabel(product);
-const actions = rawActions.map((action) => ({
-	...action,
-	link: isRuntimeHome ? rewriteRuntimeDocsHref(action.link) : action.link,
-}));
-const { nextSteps = [] } = data;
+const basePrefix = import.meta.env.BASE_URL.replace(/\/$/, '');
+const pathname = normalizePathname(Astro.url.pathname);
+// The Agents landing has an empty entry id, so the route decides which landing this is.
+const landing: DocsProduct | undefined =
+	pathname === (basePrefix || '/')
+		? 'agents'
+		: pathname === `${basePrefix}/runtime`
+			? 'runtime'
+			: undefined;
+const isRuntimeHome = landing === 'runtime';
+const { title: heading = data.title, tagline, actions = [] } = data.hero ?? {};
+const lead = landing === 'agents' ? data.description : tagline;
 const slug = entry.id === 'index' ? '' : entry.id;
 const showActions = entry.id !== '404' && !entry.data.sidebar.hidden;
 
-interface Step {
-	label: string;
-	href: string;
-	group: string;
-}
-
-type Entries = typeof sidebar;
-
-// A card names the part a chapter is in, so nested groups keep the top label.
-function collectSteps(entries: Entries, group: string, into: Step[]): Step[] {
-	for (const item of entries) {
-		if (item.type === 'group') {
-			collectSteps(item.entries, group || item.label, into);
-		} else if (!item.isCurrent) {
-			into.push({ label: item.label, href: item.href, group });
-		}
-	}
-	return into;
-}
-
-const chapters = collectSteps(sidebar, '', []);
-const basePrefix = import.meta.env.BASE_URL.replace(/\/$/, '');
-const steps = nextSteps.flatMap((stepSlug) => {
-	const resolved = isRuntimeHome && !stepSlug.startsWith('runtime/') ? `runtime/${stepSlug}` : stepSlug;
-	return chapters.filter((step) => step.href.replace(/\/$/, '') === `${basePrefix}/${resolved}`);
-});
+const rows = actions.map(({ attrs: { class: className, ...attrs } = {}, link, text, variant }) => ({
+	href: isRuntimeHome ? rewriteRuntimeDocsHref(link) : link,
+	label: text,
+	classes: ['home-hero__action', `home-hero__action--${variant}`, className],
+	attrs,
+}));
+const first = landing ? rows[0] : undefined;
+const guides = first ? rows.slice(1) : rows;
 ---
 
-<div class="home-hero">
-	<div class="home-hero__glow" aria-hidden="true"></div>
-	<p class="home-hero__eyebrow">{eyebrow}</p>
+<div class="home-hero" data-product-home={landing}>
 	<div class="home-hero__title">
-		<h1 id="_top" data-page-title set:html={title} />
+		{landing && <span class="home-hero__context" data-pagefind-ignore>{isRuntimeHome ? 'Open-source runtime' : 'Submilli Agents · Overview'}</span>}
+		<h1 id="_top" data-page-title set:html={heading} />
 		{showActions && <PageActions slug={slug} />}
 	</div>
-	{tagline && <p class="home-hero__lead" set:html={tagline} />}
+	{isRuntimeHome && (
+		<p class="home-hero__note" data-pagefind-ignore>
+			<strong>Installed name</strong> Submilli Runtime installs as <code>submilli</code>.
+		</p>
+	)}
+	{lead && <p class="home-hero__lead" set:html={lead} />}
 	{
-		actions.length > 0 && (
-			<div class="home-hero__actions">
-				{actions.map(({ attrs: { class: className, ...attrs } = {}, link: href, text, variant }) => (
-					<a
-						{href}
-						class:list={['home-hero__action', `home-hero__action--${variant}`, className]}
-						{...attrs}
-					>
-						{text}
-						{variant === 'primary' && (
-							<svg
-								width="14"
-								height="14"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="2.4"
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								aria-hidden="true"
-							>
-								<path d="M5 12h14M13 6l6 6-6 6" />
-							</svg>
-						)}
-					</a>
-				))}
-			</div>
+		isRuntimeHome && (
+			<figure class="home-hero__figure" aria-label="How a Blueprint checks the calls a program makes">
+				<svg
+					class="home-hero__art"
+					viewBox="0 0 640 64"
+					preserveAspectRatio="none"
+					fill="none"
+					aria-hidden="true"
+					focusable="false"
+				>
+					<path class="wall" d="M320 4H11A10 10 0 0 0 1 14V50A10 10 0 0 0 11 60H320" />
+					<path class="strand" d="M22 32C52 32 58 14 92 14H320" />
+					<path class="strand" d="M22 32H320" />
+					<path class="strand" d="M22 32C52 32 58 50 92 50H320" />
+					<path class="node" d="M22 32h.01" />
+					<path class="rail" d="M320 14H640" />
+					<path class="rail" d="M320 50H640" />
+					<path class="gate" d="M320 2V62" />
+					<path class="halo" d="M320 14h.01M320 32h.01M320 50h.01" />
+					<path class="node" d="M320 14h.01M320 50h.01" />
+					<path class="node node--held" d="M320 32h.01" />
+					<path class="node-core" d="M320 32h.01" />
+				</svg>
+				<ol class="home-hero__stages" role="list">
+					{['Program in a sandbox', 'Blueprint checks gated calls', 'Allowed calls go through'].map((stage) => (
+						<li>{stage}</li>
+					))}
+				</ol>
+			</figure>
 		)
 	}
 	{
-		steps.length > 0 && (
+		rows.length > 0 && (
 			<section class="home-hero__steps" aria-labelledby="start-with">
-				<AnchorHeading level={2} id="start-with">Start with</AnchorHeading>
-				<div class="home-hero__grid">
-					{steps.map((step, index) => (
-						<a href={step.href} class="home-hero__card">
-							<span class="home-hero__card-index">{String(index + 1).padStart(2, '0')}</span>
-							<span class="home-hero__card-title">{step.label}</span>
-							{step.group && <span class="home-hero__card-group">{step.group}</span>}
-						</a>
+				{first && (
+					<a href={first.href} class:list={['home-hero__row', 'home-hero__row--first', ...first.classes]} {...first.attrs}>
+						<span class="home-hero__row-label">
+							{first.label}
+							<span class="home-hero__outcome">Check that a program can read one customer’s charges and gets blocked on another’s.</span>
+						</span>
+						<span class="home-hero__row-arrow" aria-hidden="true">→</span>
+					</a>
+				)}
+				<AnchorHeading level={2} id="start-with">Choose a guide</AnchorHeading>
+				<ul class="home-hero__path" role="list" aria-label="Guides by task">
+					{guides.map((row) => (
+						<li>
+							<a
+								href={row.href}
+								class:list={['home-hero__row', ...row.classes]}
+								{...row.attrs}
+							>
+								<span class="home-hero__row-label">{row.label}</span>
+								<svg
+									class="home-hero__row-arrow"
+									width="14"
+									height="14"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="2"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+									aria-hidden="true"
+								>
+									<path d="M5 12h14M13 6l6 6-6 6" />
+								</svg>
+							</a>
+						</li>
 					))}
-				</div>
+				</ul>
 			</section>
 		)
 	}
 </div>
 
+<!-- Preserve anchors from earlier versions of the Agents homepage. -->
+{landing === 'agents' && (
+	<script is:inline define:vars={{ agentBookmarks }}>
+		const followBookmark = () => {
+			const id = location.hash.slice(1);
+			if (!Object.hasOwn(agentBookmarks, id)) return;
+			const target = new URL(agentBookmarks[id], location.origin);
+			target.search = location.search;
+			location.replace(target.href);
+		};
+		followBookmark();
+		window.addEventListener('hashchange', followBookmark);
+	</script>
+)}
+
 <style>
-	.home-hero__title { display: flex; align-items: center; flex-wrap: wrap; width: 100%; gap: 0.8rem; margin-bottom: 1.25rem; }
 	.home-hero {
 		position: relative;
 		display: flex;
 		flex-direction: column;
 		align-items: flex-start;
 	}
-	/* The refraction whisper from the brand canvas, clipped by <main>. */
-	.home-hero__glow {
-		position: absolute;
-		top: -14rem;
-		left: -6rem;
-		width: 47.5rem;
-		height: 32.5rem;
-		background: radial-gradient(
-			closest-side,
-			color-mix(in srgb, var(--blue-600) 16%, transparent),
-			transparent 70%
-		);
-		pointer-events: none;
-		z-index: -1;
+
+	/* Match the tool row on chapter pages and keep the product title together. */
+	.home-hero__title {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		column-gap: var(--space-3);
+		width: 100%;
+		margin-bottom: var(--space-3);
 	}
-	.home-hero__eyebrow {
-		margin: 0 0 1.125rem;
-		font: 500 0.75rem/1 var(--sl-font-mono);
-		letter-spacing: 0.08em;
-		text-transform: none;
-		color: var(--sl-color-gray-3);
+	.home-hero__title :global(.page-actions) {
+		grid-area: 1 / 2;
+		justify-self: end;
 	}
 	h1 {
+		grid-area: 1 / 1;
 		margin: 0;
-		font-size: 2.5rem;
-		font-weight: 800;
-		line-height: 1.06;
-		letter-spacing: -0.02em;
+		font-size: clamp(1.875rem, 1.4rem + 2.6vw, 2.75rem);
+		font-weight: 600;
+		line-height: 1.08;
+		letter-spacing: -0.03em;
 		color: var(--sl-color-white);
 		text-wrap: balance;
 	}
 	.home-hero__lead {
-		margin: 0 0 1.75rem;
-		font-size: 1.1875rem;
-		line-height: 1.6;
+		max-width: 38rem;
+		margin: 0 0 var(--space-6);
+		font-size: clamp(1.0625rem, 1rem + 0.35vw, 1.1875rem);
+		font-weight: 500;
+		line-height: 1.5;
 		color: var(--sl-color-gray-2);
 		text-wrap: pretty;
 	}
-	.home-hero__actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.75rem;
-		margin-bottom: 3rem;
+
+	/* The Runtime introduction illustrates the Blueprint check. */
+	.home-hero__figure {
+		width: 100%;
+		margin: 0 0 var(--space-6);
 	}
-	.home-hero__action {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.5rem;
-		height: 2.625rem;
-		padding: 0 1.125rem;
-		border-radius: var(--radius-md);
-		font: 600 0.9375rem/1 var(--sl-font);
-		text-decoration: none;
-		transition:
-			filter var(--sub-dur-base) var(--sub-ease-out),
-			background-color var(--sub-dur-base) var(--sub-ease-out);
+	.home-hero__art {
+		display: block;
+		width: 100%;
+		height: clamp(2.75rem, 1.6rem + 4.6vw, 4rem);
+		-webkit-mask-image: linear-gradient(90deg, #000 88%, transparent);
+		mask-image: linear-gradient(90deg, #000 88%, transparent);
 	}
-	.home-hero__action:active {
-		transform: scale(0.98);
+	.home-hero__art :is(.strand, .rail, .gate, .wall, .halo, .node, .node-core) {
+		vector-effect: non-scaling-stroke;
+		stroke-linecap: round;
+		stroke-linejoin: round;
 	}
-	.home-hero__action--primary {
-		background: var(--sub-accent);
-		color: var(--sub-accent-ink);
-		font-weight: 700;
+	.home-hero__art .strand {
+		stroke: var(--sub-accent);
+		stroke-opacity: 0.5;
+		stroke-width: 1.25;
 	}
-	.home-hero__action--primary:hover {
-		filter: brightness(1.05);
+	.home-hero__art .rail {
+		stroke: var(--sub-accent);
+		stroke-width: 1.5;
 	}
-	.home-hero__action--secondary,
-	.home-hero__action--minimal {
-		border: 1px solid var(--sub-line-strong);
-		color: var(--sl-color-white);
+	.home-hero__art .wall {
+		stroke: var(--sl-color-gray-3);
+		stroke-width: 1;
+		stroke-dasharray: 2 4;
 	}
-	.home-hero__action--secondary:hover,
-	.home-hero__action--minimal:hover {
-		background: var(--sub-hover);
+	.home-hero__art .gate {
+		stroke: var(--sl-color-gray-2);
+		stroke-width: 1.25;
 	}
+	/* A node is a zero-length round stroke, so it stays a circle when the drawing stretches.
+	   The halo clears a small gap around it. */
+	.home-hero__art .halo {
+		stroke: var(--sl-color-bg);
+		stroke-width: 10;
+	}
+	.home-hero__art .node {
+		stroke: var(--sub-accent);
+		stroke-width: 6;
+	}
+	.home-hero__art .node--held {
+		stroke: var(--sl-color-gray-3);
+	}
+	.home-hero__art .node-core {
+		stroke: var(--sl-color-bg);
+		stroke-width: 3;
+	}
+	.home-hero__stages {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		column-gap: var(--space-3);
+		margin: var(--space-2) 0 0;
+		padding: 0;
+		list-style: none;
+		font: 500 0.8125rem/1.35 var(--sl-font);
+		color: var(--sl-color-gray-2);
+	}
+	.home-hero__stages li {
+		margin: 0;
+		text-wrap: balance;
+	}
+	.home-hero__stages li:nth-child(2) {
+		text-align: center;
+	}
+	.home-hero__stages li:nth-child(3) {
+		text-align: end;
+	}
+
 	.home-hero__steps {
 		width: 100%;
+		margin-bottom: var(--space-5);
 	}
 	.home-hero__steps :global(.sl-heading-wrapper) {
-		margin: 0 0 1rem;
-		font: 600 0.875rem/1.4 var(--sl-font);
-		letter-spacing: 0.06em;
-		text-transform: none;
-		color: var(--sl-color-gray-3);
+		margin: 0 0 var(--space-2);
+		font: 600 1.375rem/1.3 var(--sl-font);
+		letter-spacing: -.025em;
+		color: var(--sl-color-white);
 	}
 	.home-hero__steps :global(h2) { display: inline; margin: 0; padding-inline-end: var(--sl-anchor-icon-space); font: inherit; color: inherit; }
 	.home-hero__steps :global(.sl-anchor-link) { margin-inline-start: calc(-1 * var(--sl-anchor-icon-size)); }
-	.home-hero__grid {
+	.home-hero__path {
 		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.75rem;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+		column-gap: var(--space-4);
+		margin: 0;
+		padding: 0;
+		list-style: none;
 	}
-	.home-hero__card {
-		display: flex;
-		flex-direction: column;
-		gap: 0.375rem;
-		padding: 1.25rem 1.375rem;
-		border: 1px solid var(--sub-line);
-		border-radius: 8px;
-		background: transparent;
+	.home-hero__path li {
+		margin: 0;
+	}
+	.home-hero__row {
+		position: relative;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		column-gap: var(--space-3);
+		min-height: 2.5rem;
+		padding: .625rem var(--space-2);
+		height: 100%;
+		border-radius: var(--radius-sm);
+		color: var(--sl-color-gray-1);
 		text-decoration: none;
-		color: inherit;
-		transition: border-color var(--sub-dur-base) var(--sub-ease-out);
+		transition:
+			background-color var(--sub-dur-base) var(--sub-ease-out),
+			color var(--sub-dur-base) var(--sub-ease-out);
 	}
-	.home-hero__card:hover {
-		border-color: var(--sub-line-strong);
+	.home-hero__row-label {
+		font: 550 0.96875rem/1.35 var(--sl-font);
+		text-wrap: pretty;
 	}
-	.home-hero__card-index {
-		font: 500 0.6875rem/1 var(--sl-font-mono);
-		letter-spacing: 0.08em;
+	.home-hero__row-arrow {
 		color: var(--sl-color-gray-3);
+		transition:
+			color var(--sub-dur-base) var(--sub-ease-out),
+			transform var(--sub-dur-base) var(--sub-ease-out);
 	}
-	.home-hero__card-title {
-		font: 700 1.0625rem/1.3 var(--sl-font);
+	.home-hero__row:hover {
+		background: var(--sub-hover);
 		color: var(--sl-color-white);
 	}
-	.home-hero__card-group {
-		font: 400 0.90625rem/1.5 var(--sl-font);
-		color: var(--sl-color-gray-2);
+	.home-hero__row:hover .home-hero__row-arrow {
+		color: var(--sl-color-text-accent);
+		transform: translateX(2px);
 	}
 
+	.home-hero__row--first {
+		margin: 0 0 var(--space-6);
+		height: auto;
+		padding: var(--space-4);
+		background: var(--sub-current);
+		color: var(--sl-color-white);
+		border: 1px solid var(--sub-line-strong);
+	}
+	.home-hero__outcome {
+		display: block;
+		margin-top: .25rem;
+		font: 400 .9375rem/1.5 var(--sl-font);
+		color: var(--sl-color-gray-2);
+		text-wrap: pretty;
+	}
+	.home-hero__row--first .home-hero__row-label {
+		font-weight: 650;
+	}
+	.home-hero__row--first .home-hero__row-arrow {
+		color: var(--sl-color-text-accent);
+	}
+	.home-hero__row--first:hover {
+		background: color-mix(in srgb, var(--sub-accent) 20%, transparent);
+	}
+
+	.home-hero__context {
+		font: 550 .875rem/1.4 var(--sl-font);
+		color: var(--sl-color-gray-3);
+	}
+	[data-product-home] .home-hero__title {
+		margin-top: -.875rem;
+		row-gap: .75rem;
+	}
+	[data-product-home] h1 { grid-area: 2 / 1 / auto / -1; }
+	.home-hero__note {
+		margin: 0 0 var(--space-5);
+		font: 500 .875rem/1.55 var(--sl-font);
+		color: var(--sl-color-gray-2);
+		text-wrap: pretty;
+	}
+	.home-hero__note strong {
+		margin-inline-end: .5rem;
+		color: var(--sl-color-text-accent);
+		font-weight: 650;
+	}
+	.home-hero__note code { font-family: var(--sl-font-mono); }
+
 	@media (max-width: 49.99rem) {
-		.home-hero__glow {
-			top: -10rem;
-			left: -4rem;
-			width: 28.75rem;
-			height: 22.5rem;
-		}
-		.home-hero__eyebrow {
-			margin-bottom: 0.875rem;
-			font-size: 0.6875rem;
-		}
+		.home-hero__context { font-size: .8125rem; }
+		[data-product-home] .home-hero__title { margin-top: calc(-1 * var(--space-5)); row-gap: 0; }
 		h1 {
-			margin-bottom: 0.875rem;
-			font-size: 2rem;
-			line-height: 1.08;
+			grid-area: 2 / 1 / auto / -1;
 		}
 		.home-hero__lead {
-			margin-bottom: 1.375rem;
-			font-size: 1.03125rem;
+			margin-bottom: var(--space-5);
 		}
-		.home-hero__actions {
-			flex-direction: column;
-			align-self: stretch;
-			gap: 0.625rem;
-			margin-bottom: 2.25rem;
+		.home-hero__figure {
+			margin-bottom: var(--space-5);
 		}
-		.home-hero__action {
-			justify-content: center;
-			height: 2.875rem;
-		}
-		.home-hero__steps :global(.sl-heading-wrapper) {
+		.home-hero__stages {
+			column-gap: var(--space-2);
 			font-size: 0.75rem;
-			margin-bottom: 0.75rem;
 		}
-		.home-hero__grid {
-			grid-template-columns: 1fr;
-			gap: 0.625rem;
+		.home-hero__row {
+			min-height: 2.875rem;
 		}
-		.home-hero__card {
-			flex-direction: row;
-			align-items: center;
-			gap: 0.875rem;
-			padding: 0.875rem 1rem;
-			border-radius: var(--radius-md);
+		.home-hero__row-label {
+			font-size: 0.9375rem;
 		}
-		.home-hero__card-title {
-			flex: 1;
-			font-size: 0.96875rem;
-		}
-		.home-hero__card-group {
-			display: none;
-		}
+		.home-hero__note { font-size: .8125rem; }
 	}
 </style>

@@ -93,6 +93,7 @@ export const retiredBookRoutes: Record<string, string> = {
 
 // All legacy chapter URLs that get both single-hop HTML redirects and Markdown aliases.
 export const legacyDocsRoutes: Record<string, string> = {
+	"/agents/overview": "/docs/",
 	...retiredBookRoutes,
 	...movedRuntimeRoutes,
 };
@@ -111,3 +112,20 @@ export function buildLegacyRedirectRoutes(
 }
 
 export const legacyRedirectRoutes: Record<string, string> = buildLegacyRedirectRoutes(introduction);
+
+// Bookmarks from earlier versions of the Agents overview.
+const concepts = '/docs/agents/reference/concepts/';
+const tutorial = '/docs/agents/first-agent/';
+export const agentBookmarks: Record<string, string> = {
+	'start-with': concepts + '#spaces-and-declarative-yaml',
+	'what-ships-in-v0154-and-what-is-planned': concepts + '#what-ships-and-what-is-planned',
+	'next-steps': tutorial + '#put-the-agent-to-work',
+};
+for (const id of [
+	'inside-a-workspace', 'spaces-and-declarative-yaml', 'console-space-map-and-session-review',
+	'channels-and-triggers', 'the-learning-loop', 'isolation-permissions-and-secrets',
+	'submilli-agents-vs-open-source-submilli-runtime', 'start-with-one-workflow', 'what-ships-and-what-is-planned',
+]) agentBookmarks[id] = concepts + '#' + id;
+for (const id of ['1-create-a-billing-agent', '2-check-the-balance', '3-test-the-permission-rule', 'put-the-agent-to-work']) {
+	agentBookmarks[id] = tutorial + '#' + id;
+}

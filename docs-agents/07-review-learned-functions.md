@@ -78,7 +78,9 @@ The default learner instructions require at least three successful trial runs on
 | Admin **Activate** (`POST .../activate`) | `trial` or `deprecated` -> `active` (keeps `active`) | Acts on the current revision (`{"revision": "..."}` required, unknown fields rejected). Refuses `invalid` |
 | Admin **Deprecate** (`POST .../deprecate`) | `trial` or `active` -> `deprecated` (keeps `deprecated`) | Requires `{"revision": "..."}`. Refuses `invalid`. Blocks new invocations (existing open sessions retain their pinned Function revision until closed) |
 
-An `active` Function can finish matching trigger runs without asking the agent's model to review the result. The code can still make permitted model calls. Any thrown error, bad argument, denied Capability, or `escalate(reason)` increments `Fallbacks` and lets the agent's model finish the turn.
+An `active` Function can finish matching trigger runs without asking the agent's model to review the result. The code can still make permitted model calls. To test [human escalation](/docs/agents/learning/#decide-who-handles-an-exception), return a review result from code that makes no model calls. Check that your application receives it and that `Fallbacks` stays unchanged.
+
+Any thrown error, bad argument, denied Capability, or `escalate(reason)` increments `Fallbacks` and lets the agent's model finish the turn.
 
 Realized savings appear under **Saved so far** on the Function and Proposal pages (separate from projected monthly savings). **Saved so far** sums `(baseline - measured cost)` across closed runs served by the Function, including `trial` runs at their real model-review cost (which can be negative until the Function graduates to `active`). Failed runs, active runs that fell back to the agent's model, and runs with missing price or usage data are excluded.
 

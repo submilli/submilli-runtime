@@ -268,7 +268,7 @@ Check that the agent validates cleanly and reaches only the Capabilities you gra
 
 1. Run a dry run (Console **Review**, `POST /v1/documents?dry_run=true`, or Workspace MCP `dry_run_resources`). Check `outcomes` to confirm there are no `rejected` entries, inspect `outcomes[].applied.validity` (`state: "valid"` on the agent and any entry points), and check `agents[].after` to make sure no existing agent became `invalid` from a missing Space grant or dropped permission.
 2. Call `list_capabilities` over Workspace MCP with `space` and `packages` to check Capability names and filter fields. Without `packages`, the server lists only built-in Capabilities.
-3. Attach a Console `Channel` to your test agent (or configure an API trigger) and run one test turn that calls the attached Package, `@mcp/<alias>` tool, or `/reports` mount. Open the session's **Steps** evidence pane and verify the executed TypeScript **Program**, the step return output in **What came out** (and any approval card if an `ask-*` rule matched), and the absence of raw secret values in the transcript. (Console **Steps** records executed code, step results or errors, and approval cards rather than a separate per-call allow/deny log.)
+3. Attach a Console `Channel` to your test agent (or configure an API trigger) and run one test turn that calls the attached Package, `@mcp/<alias>` tool, or `/reports` mount. Open the session. In chat, choose **Inspect session**. Under **What happened**, check the executed TypeScript in **Program**, the result in **What came out** and any approval card for an `ask-*` rule. Verify that the transcript contains no raw secrets. There’s no separate allow or deny log for each call.
 
 ## Next steps
 

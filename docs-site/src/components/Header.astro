@@ -7,7 +7,7 @@ import SiteTitle from './SiteTitle.astro';
 import ThemeSelect from './ThemeSelect.astro';
 import { productForPathname } from '../lib/product-routing';
 
-const WEBSITE_URL = 'https://submilli.ai';
+const WEBSITE_URL = 'https://submilli.ai/';
 const activeProduct = productForPathname(Astro.url.pathname);
 const isAgents = activeProduct === 'agents';
 const isRuntime = activeProduct === 'runtime';
@@ -73,7 +73,7 @@ const isRuntime = activeProduct === 'runtime';
 	.docs-header {
 		position: relative;
 		display: flex;
-		gap: 0.875rem;
+		gap: clamp(0.875rem, 1.4vw, 1.5rem);
 		align-items: center;
 		height: 100%;
 	}
@@ -91,7 +91,7 @@ const isRuntime = activeProduct === 'runtime';
 		gap: 2px;
 		padding: 3px;
 		border: 1px solid var(--border-subtle);
-		border-radius: var(--radius-md);
+		border-radius: 100px;
 		background: var(--surface-card);
 	}
 	.product-switcher__link {
@@ -101,7 +101,7 @@ const isRuntime = activeProduct === 'runtime';
 		min-height: 1.875rem;
 		padding: 0 0.75rem;
 		border: 1px solid transparent;
-		border-radius: var(--radius-sm);
+		border-radius: 100px;
 		background: transparent;
 		font: 600 0.84375rem/1 var(--sl-font);
 		color: var(--text-secondary);
@@ -118,7 +118,7 @@ const isRuntime = activeProduct === 'runtime';
 	.product-switcher__link[aria-current='true'] {
 		background: var(--surface-selected);
 		border-color: var(--border-selected);
-		color: var(--text-primary);
+		color: var(--sl-color-text-accent);
 	}
 	.search-wrapper {
 		display: flex;
@@ -128,7 +128,7 @@ const isRuntime = activeProduct === 'runtime';
 	}
 	.search-wrapper > :global(*) {
 		width: 100%;
-		max-width: 22rem;
+		max-width: 26rem;
 	}
 	.github-slot,
 	.theme-slot,
@@ -247,7 +247,7 @@ const isRuntime = activeProduct === 'runtime';
 			min-height: 2.125rem;
 			padding: 0 0.75rem;
 			font-size: 0.8125rem;
-			border-radius: var(--radius-sm);
+			border-radius: 100px;
 		}
 	}
 </style>

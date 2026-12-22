@@ -52,7 +52,7 @@
   <!-- Bridge arrows placed cleanly beside pills -->
   <line x1="64" y1="236" x2="64" y2="296" stroke="#f5d632" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arr-warn-ll-dark)"/>
   <rect x="82" y="252" width="276" height="32" rx="8" fill="#1b1c1e" stroke="rgba(245,214,50,0.45)"/>
-  <text x="220" y="273" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#f5d632">New case, error, or escalate()</text>
+  <text x="220" y="273" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#f5d632">Error, limit, or escalate()</text>
 
   <rect x="402" y="252" width="276" height="32" rx="8" fill="#1b1c1e" stroke="rgba(136,229,255,0.45)"/>
   <text x="540" y="273" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#88e5ff">Graduates after clean trial runs</text>

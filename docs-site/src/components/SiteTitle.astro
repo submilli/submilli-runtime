@@ -5,7 +5,7 @@ const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
 ---
 
 <a href={siteTitleHref} class="site-title" aria-label={siteTitle}>
-	<Logo size={18} />
+	<Logo />
 	<span class="divider" aria-hidden="true"></span>
 	<span class="docs-label" translate="no">Docs</span>
 </a>
@@ -16,7 +16,7 @@ const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
 		align-items: center;
 		gap: 0.75rem;
 		text-decoration: none;
-		color: var(--sl-color-white);
+		color: var(--sl-color-gray-2);
 		white-space: nowrap;
 		min-width: 0;
 	}
@@ -26,8 +26,8 @@ const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
 		background: var(--sub-line-strong);
 	}
 	.docs-label {
-		font: 700 0.9375rem/1 var(--sl-font);
-		color: var(--sl-color-white);
+		font: 550 0.9375rem/1 var(--sl-font);
+		color: var(--sl-color-gray-2);
 	}
 	@media (max-width: 49.99rem) {
 		.site-title {
@@ -38,6 +38,12 @@ const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
 		}
 		.docs-label {
 			font-size: 0.875rem;
+		}
+	}
+	@media (max-width: 22rem) {
+		.divider,
+		.docs-label {
+			display: none;
 		}
 	}
 </style>

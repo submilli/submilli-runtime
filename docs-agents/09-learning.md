@@ -18,16 +18,16 @@ Submilli Agents adds a learning loop. For autonomous agents, learners can write 
 ## Four stages from proposal to active code
 
 <figure class="doc-diagram-figure">
-  <button type="button" class="doc-diagram-trigger" aria-label="View Submilli Agents learning loop diagram full size">
-    <img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-learning-loop-dark.svg" alt="Submilli Agents learning loop diagram showing matching trigger runs executing an active Function directly as code without calling the agent's model, while new cases, errors, or escalations fall back to the model and progress through four governed stages: 1. Proposal, 2. Admin review, 3. Trial runs, and 4. Active Function." />
-    <img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-learning-loop-light.svg" alt="Submilli Agents learning loop diagram showing matching trigger runs executing an active Function directly as code without calling the agent's model, while new cases, errors, or escalations fall back to the model and progress through four governed stages: 1. Proposal, 2. Admin review, 3. Trial runs, and 4. Active Function." />
+  <button type="button" class="doc-diagram-trigger" aria-label="Expand diagram of Submilli Agents learning loop">
+    <img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-learning-loop-dark.svg" alt="A proposed Function goes through admin review and trial runs. Once active, it runs matching triggers as code. Errors, resource limits, denied calls or explicit escalation can return control to the model." />
+    <img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-learning-loop-light.svg" alt="A proposed Function goes through admin review and trial runs. Once active, it runs matching triggers as code. Errors, resource limits, denied calls or explicit escalation can return control to the model." />
     <span class="doc-diagram-hint" aria-hidden="true">Expand diagram</span>
   </button>
   <details class="doc-diagram-summary">
     <summary>Diagram summary</summary>
     <ul>
-      <li><strong>Fast path (4. Active Function):</strong> A schedule, webhook, or API trigger runs a bound <code>active</code> Function directly inside the WebAssembly sandbox without calling the agent's model.</li>
-      <li><strong>Fallback path:</strong> New cases, thrown errors, denied Capabilities, or <code>escalate(reason)</code> hand execution back to the agent's model, creating fresh transcript evidence.</li>
+      <li><strong>Fast path (4. Active Function):</strong> A schedule, webhook, or API trigger runs a bound <code>active</code> Function directly inside the WebAssembly sandbox. The code can still make permitted model calls.</li>
+      <li><strong>Fallback path:</strong> Thrown errors, resource limits, denied Capabilities, or <code>escalate(reason)</code> hand execution back to the agent's model, creating fresh transcript evidence.</li>
       <li><strong>Four stages:</strong> A learner proposes a change based on completed runs. A Space admin inspects the diff and approves or denies it. The agent's model checks live trial outputs. Once active, the Function handles matching triggers directly.</li>
       <li><strong>Shared governance:</strong> The same WebAssembly sandbox, permission rules, and transcripts govern every stage.</li>
     </ul>
@@ -90,7 +90,18 @@ When the trigger fires, the server opens a session and passes the structured inp
 
 If the Function is `active` and returns cleanly, the run completes without calling the agent's model. If the TypeScript code itself calls `submilli:llm` (for example to classify an unusual note with a small model the agent's rules allow), those bounded calls run under the agent's permission rules and carry their own model cost.
 
-When an `active` Function hits a case it was not written for, it does not fail silently. If the code throws an error, receives invalid arguments, hits a denied Capability or resource budget, or calls `escalate(reason)` from `submilli:functions`, the server increments the Function's `fallbacks` counter and hands the turn to the agent's model. The model receives its regular instructions plus the Function's pinned source, arguments, and structured failure context (`kind` and `message`, such as `unavailable`, `invalid_arguments`, `escalated`, `permission_denied`, `budget_exhausted`, or `failed`) so it can finish the work. That fallback session then becomes fresh evidence for the next learner pass.
+### Decide who handles an exception
+
+Suppose a carrier renames the tracking field in its shipment updates. You can handle that change in two ways.
+
+- **Fully deterministic agent.** Check for the expected field in the Function. If it’s missing, return a result such as `{ status: "needs_review", reason: "missing tracking_id" }` and have your application route it to a person. The Function completes normally. With no model calls in the code, this path uses no model.
+- **Self-healing software.** Call `escalate(reason)` to let the model try to recover the tracking number under the same permissions. A Learner can use a successful recovery to propose a code change. An admin reviews the change before it enters trials.
+
+The `escalate(reason)` helper hands work to the **model**. To escalate to a person without a model call, handle the case explicitly and return normally.
+
+### What triggers automatic fallback?
+
+If the code throws an error, receives invalid arguments, hits a denied Capability or resource budget, or calls `escalate(reason)` from `submilli:functions`, the server increments the Function's `fallbacks` counter and hands the turn to the agent's model. The model receives its regular instructions plus the Function's pinned source, arguments, and structured failure context (`kind` and `message`, such as `unavailable`, `invalid_arguments`, `escalated`, `permission_denied`, `budget_exhausted`, or `failed`) so it can finish the work. That fallback session then becomes fresh evidence for the next learner pass.
 
 ## Learners and Researchers
 

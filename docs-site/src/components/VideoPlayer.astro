@@ -1,82 +1,65 @@
 ---
-import { embedUrl, type Film } from '../lib/videos';
-interface Props { film: Film; }
-const { film } = Astro.props;
-const url = embedUrl(film);
+import { embedUrl, watchUrl, type Film } from '../lib/videos';
+interface Props { film: Film; compact?: boolean; }
+const { film, compact } = Astro.props;
 ---
-<div class="video-player" aria-label={film.title}>
-  <div class="video-player__backdrop" aria-hidden="true">
-    <span class="video-player__badge">Submilli Runtime video</span>
-    <span class="video-player__title">{film.title}</span>
-    <span class="video-player__status">Loading video</span>
-  </div>
-  <iframe
-    src={url}
-    title={film.title}
-    loading="lazy"
-    allow="autoplay; fullscreen; picture-in-picture"
-    allowfullscreen
-  ></iframe>
-</div>
+<details class="video-player not-content" data-pagefind-ignore>
+  <summary>
+    <svg class="play" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.4" />
+      <path d="M10 7.8 16.5 12 10 16.2Z" fill="currentColor"/>
+    </svg>
+    <span class="show">{compact ? 'Watch the quickstart' : 'Show video'}</span><span class="close">Close video</span>
+    <span class="sr-only"> for {film.title}</span>
+    <svg class="trace" width="216" height="56" viewBox="0 0 216 56" fill="none" stroke="currentColor" aria-hidden="true">
+      {Array.from({length: 13}, (_,i) => (
+        <path d={`M0 ${28+14*Math.sin(i*.5)} C48 ${-18+i*8} 81 ${76-i*8} 130 ${19+i*1.5} S192 ${19+i*1.5} 216 ${19+i*1.5}`}
+          opacity={i % 3 === 0 ? 0.72 : 0.25} stroke-width={i % 3 === 0 ? 1.2 : 0.65} />
+      ))}
+    </svg>
+  </summary>
+  <template>
+    <iframe src={embedUrl(film)} title={film.title} referrerpolicy="no-referrer"
+      allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
+  </template>
+  <a class="fallback" href={watchUrl(film)} target="_blank" rel="noreferrer">Watch in a new tab ↗</a>
+</details>
+<script>
+  // Keep third-party players off the reading path and stop playback on collapse.
+  for (const panel of document.querySelectorAll<HTMLDetailsElement>('details.video-player')) {
+    const template = panel.querySelector('template');
+    panel.addEventListener('toggle', () => {
+      if (!panel.open) panel.querySelector('iframe')?.remove();
+      else if (template && !panel.querySelector('iframe')) template.after(template.content.cloneNode(true));
+    });
+  }
+</script>
 <style>
   .video-player {
-    position: relative;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    background: var(--surface-code);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
+    padding: 0;
+    color: var(--sub-link);
+    background: var(--sub-note-bg);
+    border: 1px solid var(--sub-line);
+    border-radius: 0.625rem;
     overflow: hidden;
   }
-  .video-player__backdrop {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
+  summary {
+    list-style: none;
     display: flex;
-    flex-direction: column;
+    gap: .7rem;
     align-items: center;
-    justify-content: center;
-    gap: 0.75rem;
-    padding: 1.5rem;
-    text-align: center;
-    background:
-      radial-gradient(
-        80% 70% at 50% 25%,
-        color-mix(in srgb, var(--blue-600) 18%, transparent),
-        transparent 75%
-      ),
-      var(--surface-code);
-    color: var(--white);
+    min-height: 3.5rem;
+    padding-inline-start: 1rem;
+    cursor: pointer;
+    font: 600 .9375rem/1.4 var(--sl-font);
+    white-space: nowrap;
   }
-  .video-player__badge {
-    font: 500 0.75rem/1.2 var(--sl-font-mono);
-    letter-spacing: 0.04em;
-    color: var(--blue-300);
-    padding: 0.25rem 0.625rem;
-    border-radius: var(--radius-pill);
-    border: 1px solid color-mix(in srgb, var(--blue-300) 35%, transparent);
-    background: color-mix(in srgb, var(--blue-300) 10%, transparent);
-  }
-  .video-player__title {
-    font: 700 1.0625rem/1.3 var(--sl-font);
-    color: var(--white);
-    max-width: 36ch;
-  }
-  .video-player__status {
-    font: 500 0.78125rem/1.2 var(--sl-font-mono);
-    color: var(--grey-300);
-    padding: 0.25rem 0.75rem;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border-subtle);
-    background: color-mix(in srgb, var(--surface-raised) 82%, transparent);
-  }
-  iframe {
-    position: relative;
-    z-index: 1;
-    display: block;
-    width: 100%;
-    height: 100%;
-    border: 0;
-    background: transparent;
-  }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--sub-current); }
+  summary:focus-visible { outline-offset: -3px; }
+  .play { flex: none; }
+  .trace { margin-inline-start: auto; min-width: 0; mask-image: linear-gradient(90deg, transparent, black 45%); }
+  details[open] .show, details:not([open]) .close { display: none; }
+  iframe { display: block; width: 100%; height: auto; aspect-ratio: 16/9; border: 0; background: #020c10; }
+  .fallback { display: inline-flex; padding: .75rem 1rem; font-size: .875rem; color: var(--sub-link); }
 </style>

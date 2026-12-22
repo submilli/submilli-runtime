@@ -1,5 +1,5 @@
 ---
-import { films, videoHeadingId, watchUrl } from '../lib/videos';
+import { films, videoHeadingId } from '../lib/videos';
 import VideoPlayer from './VideoPlayer.astro';
 import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
 ---
@@ -10,7 +10,6 @@ import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
       <div class="player"><VideoPlayer film={film} /></div>
       <figcaption>
         <span class="video-summary">{film.description}</span>
-        <a class="video-watch-link" href={watchUrl(film)} target="_blank" rel="noopener noreferrer">Open watch page</a>
       </figcaption>
     </figure>
   </article>) : <p>No videos available.</p>}
@@ -25,8 +24,6 @@ import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
   .number { color: var(--sl-color-gray-2); font: .75em var(--sl-font-mono); margin-right: .3em; }
   figcaption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem 1rem; margin-top: .75rem; font-size: .9375rem; line-height: 1.5; color: var(--sl-color-gray-2); }
   .video-summary { flex: 1 1 28ch; }
-  .video-watch-link { font-size: .875rem; font-weight: 600; color: var(--sl-color-text-accent); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
-  .video-watch-link:hover { color: var(--sl-color-white); }
   @media (max-width: 480px) {
     article { padding: .75rem; }
     article :global(.sl-heading-wrapper) { font-size: 1.125rem; }

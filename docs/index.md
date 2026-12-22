@@ -5,22 +5,26 @@ docType: explanation
 product: runtime
 description: The runtime for the code your agent writes, under rules you set.
 hero:
-  title: The runtime for the code your agent writes, under rules you set.
+  title: Submilli Runtime
   tagline: >-
     Submilli Runtime runs the programs your agent writes in a sandbox.
     It checks each call against the rules you set.
   actions:
-    - text: Start the quickstart
+    - text: Run a local program
       link: /docs/runtime/quickstart/
       variant: primary
-    - text: Read the introduction
+    - text: Install the CLI and server
+      link: /docs/runtime/install/
+      variant: secondary
+    - text: Understand how Runtime works
       link: /docs/runtime/why/
       variant: secondary
-nextSteps:
-  - why
-  - quickstart
-  - blueprints
-  - tutorials/connect-a-harness
+    - text: Define tool access in a Blueprint
+      link: /docs/runtime/blueprints/
+      variant: secondary
+    - text: Connect your agent framework
+      link: /docs/runtime/tutorials/connect-a-harness/
+      variant: secondary
 ---
 
 Submilli Runtime is open source under Apache-2.0. You run it with your own

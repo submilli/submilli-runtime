@@ -15,7 +15,7 @@ const stars = variant === 'label' ? await getGitHubStars() : null;
 	data-analytics-cta="github"
 	rel="me"
 	class:list={['github-link', `github-link--${variant}`]}
-	aria-label="Submilli on GitHub"
+	aria-label={variant === 'icon' ? 'Submilli on GitHub' : undefined}
 >
 	<span class="github-link__main">
 		<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

@@ -16,6 +16,7 @@ const markdownUrl = markdownPath(slug);
 			<rect x="9" y="9" width="11" height="11" rx="2" />
 			<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
 		</svg>
+		<span class="page-actions__label">Copy page</span>
 	</button>
 	<a class="sl-anchor-link section-link-native" href="#_top" aria-label="Link to page heading" title="Link to page heading"><Icon name="link" size="16" /></a>
 	<button type="button" class="page-actions__retry" data-retry hidden>Retry</button>
@@ -143,11 +144,25 @@ const markdownUrl = markdownPath(slug);
 		outline: 2px solid var(--sl-color-text-accent);
 		outline-offset: 2px;
 	}
-	@media (hover: hover) and (pointer: fine) {
-		.page-actions__button { opacity: 0; }
-		:global(.page-title__heading:is(:hover, :focus-within)) .page-actions__button,
-		:global(.home-hero__title:is(:hover, :focus-within)) .page-actions__button {
-			opacity: 1;
-		}
+	.page-actions { gap: 0.125rem; justify-content: flex-end; }
+	.page-actions__button { font-weight: 550; }
+	.page-actions :global(.sl-anchor-link:not([hidden])) {
+		display: inline-flex;
+		position: relative;
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		width: 2.75rem;
+		height: 2.75rem;
+		color: var(--sub-fg3);
+		border-radius: var(--radius-sm);
+	}
+	.page-actions :global(.sl-anchor-link:hover) { color: var(--sub-link); background: var(--sub-hover); }
+	.page-actions__status:empty { display: none; }
+	@media (min-width: 50rem) {
+		.page-actions__button { width: auto; padding-inline: 0.625rem; }
+	}
+	@media (max-width: 49.99rem) {
+		.page-actions__label { display: none; }
 	}
 </style>

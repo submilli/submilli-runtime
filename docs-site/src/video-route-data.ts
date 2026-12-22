@@ -23,7 +23,22 @@ export const onRequest = defineRouteMiddleware(({ url, locals }) => {
 		next: isolatedPagination.next as typeof route.pagination.next,
 	};
 
-	if (normalizePathname(url.pathname) !== '/docs/videos') return;
+	// The product introductions live outside Markdown. Include their entry
+	// points in the desktop and phone outlines just like authored headings.
+	const path = normalizePathname(url.pathname);
+	if (path === '/docs' || path === '/docs/runtime') {
+		const title = route.head.find(({ tag }) => tag === 'title');
+		if (title?.content) title.content = title.content.replace(/^Submilli /, '');
+	}
+	if (route.toc && path === '/docs/runtime') {
+		const start = { depth: 2, slug: 'start-with', text: 'Choose a guide' };
+		route.headings.unshift(start);
+		route.toc.items.splice(1, 0, { ...start, children: [] });
+		const reference = { depth: 2, slug: 'reference', text: 'Runtime reference' };
+		route.headings.push(reference);
+		route.toc.items.push({ ...reference, children: [] });
+	}
+	if (path !== '/docs/videos') return;
 
 	// VideoLibrary renders these headings outside Markdown. Register them before
 	// Starlight renders the desktop and mobile tables of contents.

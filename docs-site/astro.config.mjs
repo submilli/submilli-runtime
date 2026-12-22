@@ -14,6 +14,9 @@ import { legacyDocsRoutes, legacyRedirectRoutes } from "./src/lib/legacy-docs.ts
 export default defineConfig({
   site: "https://submilli.ai",
   base: "/docs",
+  // A hover fetch races the navigation in WebKit and cannot be reused on
+  // password-protected hosts. Fetch each chapter once when it opens.
+  prefetch: false,
   redirects: { ...legacyDocsRoutes, ...legacyRedirectRoutes },
   // Match the URL prefix on static hosts that publish dist/ at the domain root.
   outDir: "./dist/docs",
@@ -29,12 +32,10 @@ export default defineConfig({
     sitemap({ filter: (page) => !new URL(page).pathname.startsWith("/docs/videos/embed/") }),
     starlight({
       routeMiddleware: "./src/video-route-data.ts",
-      title: "Submilli",
+      title: "Submilli Docs",
       description:
-        "Documentation for Submilli Agents and open-source Submilli Runtime.",
+        "Documentation for Submilli Agents and the open-source Submilli Runtime.",
       customCss: [
-        // Self-hosted fallbacks; SF Pro Rounded wins on Apple devices via the font stack.
-        "@fontsource-variable/nunito",
         "@fontsource/ibm-plex-mono/400.css",
         "@fontsource/ibm-plex-mono/500.css",
         "@fontsource/ibm-plex-mono/600.css",
@@ -129,8 +130,9 @@ export default defineConfig({
             {
               label: "Start here",
               items: [
-                { label: "Overview", slug: "index" },
-                { label: "Quickstart", slug: "agents/quickstart" },
+                { label: "What is Submilli Agents?", slug: "index" },
+                { label: "Create your first agent", slug: "agents/first-agent" },
+                { label: "Setup and troubleshooting", slug: "agents/quickstart" },
               ],
             },
             {
@@ -155,6 +157,7 @@ export default defineConfig({
               label: "Reference",
               collapsed: true,
               items: [
+                { label: "Concepts and architecture", slug: "agents/reference/concepts" },
                 { label: "Resources", slug: "agents/reference/resources" },
                 { label: "Workspace MCP tools", slug: "agents/reference/workspace-mcp" },
                 { label: "HTTP API", slug: "agents/reference/api" },
@@ -165,8 +168,13 @@ export default defineConfig({
         {
           label: "Submilli Runtime",
           items: [
-            { label: "Overview", slug: "runtime" },
-            { label: "Start here", items: [{ autogenerate: { directory: "../docs/part-1-start-here" } }] },
+            {
+              label: "Start here",
+              items: [
+                { label: "Overview", slug: "runtime" },
+                { autogenerate: { directory: "../docs/part-1-start-here" } },
+              ],
+            },
             { label: "Blueprints", collapsed: true, items: [{ autogenerate: { directory: "../docs/part-2-blueprints" } }] },
             { label: "Packages", collapsed: true, items: [{ autogenerate: { directory: "../docs/part-3-packages" } }] },
             { label: "Server", collapsed: true, items: [{ autogenerate: { directory: "../docs/part-4-server" } }] },

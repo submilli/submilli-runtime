@@ -1,104 +1,144 @@
 ---
-title: "Quickstart: sign in and run your first agent"
-description: "Sign in to a hosted Submilli Agents workspace, create a Pied Piper billing-check agent with the Submilli assistant, and verify a calculation and a blocked HTTP call in the session view."
+title: "Agent setup and troubleshooting"
+description: "Check your workspace access, fix sign-in problems and find the results of your first run."
 slug: agents/quickstart
-docType: tutorial
+docType: how-to
 product: agents
 sidebar:
-  label: "Quickstart"
+  label: "Setup and troubleshooting"
   order: 2
 ---
 
-Create a billing agent, check an invoice total in the sandbox, and see the runtime block an HTTP request to a host outside your rules.
+Already at **Ask the assistant**? [Create your first agent](/docs/agents/first-agent/#1-create-a-billing-agent).
 
 ## Prerequisites
 
-- A hosted workspace URL. [Request one from Submilli](https://submilli.ai/contact/). Replace `pied-piper` in the examples with your workspace name.
-- A registered account with the [Space admin role](/docs/agents/reference/resources/#roles) in your target Space.
-- Console chat access in the built-in `system-assistant` Space.
-- A model configured for the assistant and a model granted to your target Space.
+You’ll need your workspace link, access to **Submilli assistant** in `system-assistant` and the [Space admin role](/docs/agents/reference/resources/#roles) in a [Space](/docs/agents/reference/concepts/#spaces-and-declarative-yaml) with a model. If your team already uses Agents, ask your Workspace admin for access. Otherwise, [request a workspace](https://submilli.ai/contact/).
 
-## Step 1: sign in to your workspace
+## Sign in to your workspace
 
-Open your workspace URL in a browser, for example:
+1. Open the `agents.submilli.ai/w/…` link in your invitation.
+2. Select **Sign in with Google** or **Sign in with Microsoft** if your workspace offers it.
+3. Choose the account whose email matches your invitation. If you have multiple accounts, check the address before you continue.
+
+If you see **Sign in as** in a training workspace, use the training username instead.
+
+## Find the assistant
+
+Open **Submilli assistant**. The name after **Acts in** tells you where the assistant will create your agent. For example, **Acts in Billing** means the new agent will belong to the Billing Space. To change it, select another Space in the sidebar.
+
+When you can type in **Ask the assistant**, [create your first agent](/docs/agents/first-agent/#1-create-a-billing-agent).
+
+If you can’t sign in or type a message, [match your screen to a setup fix](#troubleshoot-setup).
+
+## Troubleshoot setup
+
+After fixing access, return to [create the agent](/docs/agents/first-agent/#1-create-a-billing-agent).
+
+### Sign-in returns not_a_user
+
+First check the workspace link and the email you chose. If your browser picked a different account, open the invitation in a private window and choose the invited address.
+
+If you still see `403 not_a_user`, ask a Workspace admin to check that address under **Workspace settings** → **Users** in this workspace. Once they add or correct it, open the invitation again.
+
+### You can sign in but can’t create an agent
+
+In the sidebar, select the Space your admin set up for you. You may only have **Space user** access in the default Space. If you still can’t create the agent, ask your Workspace admin to confirm **Space admin** and a [granted model](#choose-a-model) in that Space. The **Workspace admin** badge alone doesn’t tell you your Space role.
+
+### Find your workspace
+
+Use the URL in your invitation. For example, a hosted workspace named `pied-piper` opens here.
 
 ```text
 https://agents.submilli.ai/w/pied-piper/
 ```
 
-Select **Sign in** and log in through your identity provider.
+### Set up your assistant
 
-After sign-in, **Submilli assistant** opens with **Ask the assistant** and a Space switcher in the sidebar.
+No model or assistant is configured. A Workspace admin who also has **Space admin** in `system-assistant` can connect a provider, enter its key in the masked field and choose a model. Providers include Anthropic, OpenAI, Amazon Bedrock, Google Gemini and xAI.
 
-## Step 2: check that the assistant has a model
+If the model exists but you lack the Space admin role during setup, select **Review assistant setup access** to see the role bindings for `system-assistant`.
 
-Check that you can type in the chat box at the bottom of **Submilli assistant**. If you cannot open chat or sign in, see [Troubleshooting sign-in](#troubleshooting-sign-in).
+### Restore your assistant
 
-## Step 3: create `billing-helper` with Submilli assistant
+The existing configuration needs repair. Ask your Workspace admin to check the model and assistant settings.
 
-Pick your Space from the sidebar switcher and send this prompt to the assistant (swap `<your-space>` for your Space name):
+### Get access to your assistant
 
-```text
-Create a chat agent named billing-helper in the <your-space> space
-with a Console channel.
-It calculates invoice totals from numbers provided in chat by writing
-TypeScript in the sandbox.
-Set permissions.default to deny, allow http.get only for
-host == "status.pied-piper.example", and keep replies brief with dollar totals.
-```
+You lack chat access. Select **Prepare a request for an administrator**. A Workspace admin can grant access under **Workspace settings** or through a `SpaceRoleBinding`. Once you have access, reload the Console.
 
-The one allowed host makes `submilli:http` available to the compiler so you can test a runtime denial on another host.
+Without chat access you can still create the agent directly under **Agents** → **Create an agent**.
 
-The assistant reads your Space grants first. When several models are granted, pick one on the prompt card. When a provider key is missing, enter it in the **Save secret** card so the vault keeps the key and the assistant receives only a secret reference.
+### You land on Home, Approvals or Agents
 
-Next, you get a **Review resource changes** card showing a dry run for `billing-helper` and its Console `Channel` plus any permission warnings (**Technical details** shows the full payload). Click **Approve and apply** to create both resources and open the links on the updated card.
+If you can’t open **Submilli assistant**, ask your Workspace admin for **Assistant user** in `system-assistant`. This grants chat access. You’ll still need **Space admin** in the Space where you create the agent.
 
-## Step 4: test a calculation and a blocked request
+### Choose a model
 
-Open `billing-helper` from the applied card (or go to **Agents** -> `billing-helper` in your Space), then select **Chat** to open a Console conversation.
+In your Space, open **Granted by the workspace** → **Models**. Send the assistant the model’s **Name** and the name of the Space you selected in the sidebar. The longer **Provider model** identifies the model at the provider and won’t work as the local name.
 
-Run two separate turns so the calculation and the permission denial each produce their own step in the session record.
-
-First, verify sandboxed TypeScript arithmetic:
+If the assistant reports no models but you see one, reply with the Space and model name in the same conversation. For example, if the Space is Operations and the Name is `claude-haiku-4-5`, send this.
 
 ```text
-Customer pied_piper has three April charges: $420.00, $185.50, and $94.50,
-plus a $75.00 credit memo.
-Calculate the net balance due in TypeScript and report the dollar total.
+Use claude-haiku-4-5 in Operations. Keep the existing grants.
+Propose just billing-helper and its Console channel for review.
 ```
 
-Wait for the reply and confirm the net balance is `$625.00` (`$420.00 + $185.50 + $94.50 - $75.00`).
+If the list is empty, ask your workspace admin to grant a model to that Space. When it appears, [return to the setup prompt](/docs/agents/first-agent/#1-create-a-billing-agent).
 
-Second, ask the agent to call a host outside its allow rule without catching the error, so the runtime denial surfaces directly in the recorded step result:
+### The assistant asks for a key
 
-```text
-Now run TypeScript that calls http.get("https://hooli.example/export")
-without catching the error, so the runtime denial surfaces in the step
-output, and tell me what happened.
-```
+Choose a model already granted to your Space. If you need to supply a provider key, use **Save secret**. The assistant gets a vault reference. Keep keys out of chat.
 
-Model wording varies from run to run, so expect a reply shaped like:
+## Check the proposed changes
 
-```text
-The program failed with PermissionDeniedError when calling
-http.get("https://hooli.example/export") because permissions.default is deny.
-```
+Use the [agent creation prompt](/docs/agents/first-agent/#1-create-a-billing-agent) in the Space you selected. If the proposed permissions differ, ask the assistant to correct them before you approve. If the assistant offers several models, choose one granted to that Space.
 
-Confirm both steps in the recorded session evidence next.
+<details>
+<summary>Why allow one host?</summary>
 
-## Step 5: verify the evidence in the session view
+The rule exposes the HTTP tool so you can test a blocked call. Without any HTTP rule the tool would be unavailable and the program couldn’t try the request. Both example hosts are placeholders.
 
-Open **Agents** -> `billing-helper` -> **Activity**, then select the session you just ran under **Newest sessions**.
+</details>
 
-Check three things on the session page:
+<details>
+<summary>Read the dry run and resource details</summary>
 
-1. In the **Steps** list, select the first code-execution step and confirm the executed **Program** TypeScript source and **What came out** showing `$625.00`.
-2. Select the step that calls `http.get("https://hooli.example/export")`. Check **What came out** for `PermissionDeniedError`. If the program caught the error, the step shows the returned value instead. Repeat the request without a catch block.
-3. In the top header stats, confirm **Outcome** reads **Not yet** (an open Console chat session stays **Not yet** until it closes) and **Approvals** shows **None** (because `billing-helper` has no `ask-human` or `ask-admin` rule).
+The sidebar may show **Billing** while the configuration uses its identifier `billing`. Check the selected Space and both proposed resources. In a dry run, `applied` describes what would happen if you approved the change. A proposed `revision: "0"` means the resource must be new. Its first saved revision is `1`. If you see `root.ephemeral`, temporary storage resets after each program.
 
-No matter how the model phrased its chat message, the session view holds the exact program that ran and the uncaught runtime `PermissionDeniedError` returned to the turn.
+</details>
 
-To check more run metadata, click **Session details** for the pinned `Agent revision`, `Space revision`, `Model`, token counts, cost split, and WebAssembly fuel.
+## Pause scheduled learning
+
+Approving the Agent and Channel can also create `billing-helper-learner` and a daily schedule. The [Learner](/docs/agents/learning/#learners-and-researchers) reviews completed chats and can propose changes to instructions or code. Its runs use model tokens and can incur charges.
+
+To stop future runs, open **Agents** → **billing-helper** → **Learning** and turn **Learning** off. This pauses the schedule and keeps the configuration and history. You can still chat with `billing-helper`.
+
+## Reopen the chat
+
+To return to the agent after setup, open **Agents** → `billing-helper` → **Chat**. On **New chat**, check the selected agent before choosing **Start chat**.
+
+Send the [balance prompt](/docs/agents/first-agent/#2-check-the-balance). Wait for the reply before trying the [optional permission test](/docs/agents/first-agent/#3-test-the-permission-rule) in the same chat.
+
+## Find the program results
+
+For a quick check, open **Tool calls** in chat. Turn on **Advanced** if the panel is hidden.
+
+For the full record, select **Inspect session**. Under **What happened**, find **Ran a program** for each turn. Messages and replies count as steps too, so use the turn labels.
+
+**Turn 1 · Calculation.** Select **Ran a program** in the first turn. If the details cover the list, use **Previous** to move past the messages. Check that **Program** subtracts the credit from the three charges. Read the result above **What came out**. The balance is $625.00, which the program may express as dollars or as 62500 cents.
+
+**No calculation?** If there’s a reply but no program step, send the [balance prompt](/docs/agents/first-agent/#2-check-the-balance) again. Ask the agent to run the calculation in TypeScript and check the latest turn.
+
+**Optional · Blocked request.** If you also sent the [permission test](/docs/agents/first-agent/#3-test-the-permission-rule), look in the turn that tested the rule for **Ran a program** marked **Refused**. Check **Why** for `PermissionDeniedError` and **Program** for `hooli.example`. Your rule allows only `status.pied-piper.example`.
+
+**No refused step?** If the agent skipped the call or caught the error, the record won’t show the refusal. Send the [permission test](/docs/agents/first-agent/#3-test-the-permission-rule) again and check the new program step.
+
+**Closed the chat?** Go to **Agents** → `billing-helper` → **Activity** → **Newest sessions**. If the list is empty despite a recent start, select **Look at the last 30 days** and open your conversation.
+
+To confirm which model ran, open **Session details** → **Usage** → **Model**. The suffix in `claude-haiku-4-5@1` means revision 1. This identifies the agent’s model. The Console assistant may use a different model. Ask the admin who configured it in `system-assistant` to confirm.
+
+While chat is open, **Outcome** reads **Not yet**. **Approvals** shows **None** because neither rule asks a person to decide. **Session details** shows the revision, model, tokens and fuel. Cost can read **Not known** if the model has no price.
 
 ## Let it learn
 
@@ -106,11 +146,6 @@ Close the chat and rate the result. A learner can review completed sessions and 
 
 To see repeated work on a schedule, use an **autonomous** agent with a [schedule trigger](/docs/agents/channels-and-triggers/#cron-schedule-trigger). Let it handle several real cases with learning enabled. Check **Learning** -> **Proposals** for proposed changes. A Space admin can [review a learned Function](/docs/agents/review-learned-functions/) before it runs. See [How agents learn](/docs/agents/learning/) for what happens during trials.
 
-## Troubleshooting sign-in
+## Continue the tutorial
 
-| What you see | What to do |
-| --- | --- |
-| HTTP `403` (`not_a_user`) | Ask a Workspace admin to add your account under **Workspace settings** -> **Users** and grant your Space role. |
-| Space **Home**, **Approvals**, or **Agents** instead of chat | Ask for Console chat access in `system-assistant`. A Space admin can also create the agent directly under **Agents** -> **Create an agent**. |
-| **Get access to your assistant** | Select **Prepare a request for an administrator**. A Workspace admin can grant themselves access in `system-assistant` under **Workspace settings**, then reload the workspace. |
-| **Set up your assistant** or **Restore your assistant** | A Workspace admin with **Space admin** in `system-assistant` can connect a provider and choose a model. If you see **Review assistant setup access**, use it to check the role binding. |
+Return to [the first agent tutorial](/docs/agents/first-agent/) to finish your checks. To use your own data, [connect a tool](/docs/agents/tools-and-mcp/) and [set its permissions](/docs/agents/permissions-and-approvals/). You can also [review the code an agent proposes for repeat requests](/docs/agents/review-learned-functions/).

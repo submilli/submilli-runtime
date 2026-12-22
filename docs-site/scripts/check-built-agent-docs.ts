@@ -1,13 +1,35 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { agents, promptLink } from '../src/lib/agent-prompt-context.mjs';
 import { films, introduction } from '../src/lib/videos.ts';
 import videoRegistry from '../src/data/videos.json' with { type: 'json' };
 import { createAgentDocs, readChapters, markdownPath } from '../src/lib/agent-docs.ts';
-import { legacyDocsRoutes, legacyRedirectRoutes } from '../src/lib/legacy-docs.ts';
+import { guides } from '../src/lib/search-guides.ts';
+import { agentBookmarks, legacyDocsRoutes, legacyRedirectRoutes } from '../src/lib/legacy-docs.ts';
 import { productForSlug, productLabel } from '../src/lib/product-routing.ts';
 
 const directory = new URL('../dist/', import.meta.url);
+// Pagefind can finish successfully with empty files when storage runs low.
+const searchDirectory = new URL('docs/pagefind/', directory);
+const searchAssets = await readdir(searchDirectory, { recursive: true, withFileTypes: true });
+for (const name of ['pagefind.js', 'pagefind-entry.json']) {
+	assert.ok(searchAssets.some(file => file.name === name && file.isFile()), `Missing search asset: ${name}`);
+}
+for (const file of searchAssets) {
+	if (file.isFile()) {
+		const content = await readFile(join(file.parentPath, file.name));
+		assert.ok(content.length, `Empty search asset: ${file.name}`);
+	}
+}
+
 const chapters = await readChapters();
+// These links render on demand, so a static HTML crawl cannot see them.
+for (const { path } of guides) {
+	const [route, hash] = path.split('#');
+	const html = await readFile(new URL('docs/' + route + 'index.html', directory), 'utf8');
+	assert.ok(html.includes('data-page-title') && (!hash || html.includes('id="' + hash + '"')), 'Search guide ' + path);
+}
 for (const [path, expected] of createAgentDocs(chapters)) {
 	assert.equal(await readFile(new URL(`.${path}`, directory), 'utf8'), expected, path);
 }
@@ -58,6 +80,55 @@ assert.ok(!docsHome.includes('http-equiv="refresh"'), '/docs/ must render Submil
 assert.ok(docsHome.includes('Submilli Agents') && docsHome.includes('/docs/agents/workspace-mcp/'));
 assert.ok(docsHome.includes('data-product-switch="agents"') && docsHome.includes('data-product-switch="runtime"'));
 
+// The overview opens first. Its primary action leads directly to the tutorial.
+const tutorial = await readFile(new URL('docs/agents/first-agent/index.html', directory), 'utf8');
+assert.match(docsHome, /<h1[^>]*>What is Submilli Agents\?<\/h1>/);
+assert.ok(docsHome.includes('href="/docs/agents/first-agent/"'));
+assert.ok((await readFile(new URL('docs/index.md', directory), 'utf8')).includes('/docs/agents/first-agent.md'));
+assert.deepEqual(chapters.slice(0, 3).map(chapter => chapter.slug), ['', 'agents/first-agent', 'agents/quickstart']);
+
+// The tutorial has three Console prompts and a separate, optional coding-agent setup.
+const quickstart = await readFile(new URL('docs/agents/quickstart/index.html', directory), 'utf8');
+const prompts = (html: string) => Array.from(html.matchAll(/<textarea[^>]*aria-label="Prompt to copy"[^>]*>([\s\S]*?)<\/textarea>/g), match => match[1]);
+const starter = prompts(tutorial);
+assert.equal(prompts(docsHome).length, 0);
+assert.equal(starter.length, 4);
+const [assistant, codingAgent, balance, refusal] = starter;
+assert.equal(prompts(quickstart).length, 0);
+for (const step of ['1-create-a-billing-agent', '2-check-the-balance', '3-test-the-permission-rule']) {
+	assert.ok(tutorial.includes(`id="${step}"`));
+	assert.ok(quickstart.includes(`href="/docs/agents/first-agent/#${step}"`));
+}
+assert.match(assistant, /billing-helper.*current Space/);
+assert.match(assistant, /list_granted/);
+assert.ok(assistant.includes('console') && assistant.includes('http.get'));
+assert.match(balance, /185\.50/);
+assert.match(refusal, /hooli\.example/);
+assert.equal(tutorial.match(/<button\b[^>]*data-copy-prompt\b/g)?.length, 4);
+assert.ok(tutorial.includes('Submilli assistant'));
+assert.match(codingAgent, /dry_run_resources[\s\S]*explicit approval[\s\S]*apply_resources/);
+assert.ok(!codingAgent.includes('list_granted'));
+// A client URL must always prefill the review-first MCP prompt, never the Console prompt.
+for (const client of agents) {
+	const href = promptLink(client, codingAgent);
+	assert.ok(href && tutorial.includes(`href="${href}"`), `Missing setup handoff for ${client.name}`);
+}
+assert.equal(tutorial.match(/data-agent-launch=/g)?.length, agents.length);
+assert.ok(/<h1[^>]*>Create your first agent<\/h1>/.test(tutorial) && tutorial.includes('$625.00'));
+assert.ok(!docsHome.includes('id="where-to-go-next"'));
+assert.ok(quickstart.includes('id="find-the-program-results"') && quickstart.includes('id="troubleshoot-setup"'));
+assert.ok(!docsHome.includes('id="spaces-and-declarative-yaml"'));
+const concepts = await readFile(new URL('docs/agents/reference/concepts/index.html', directory), 'utf8');
+for (const section of ['skills-and-reusable-code', 'spaces-and-declarative-yaml', 'inside-a-workspace']) {
+	assert.ok(concepts.includes(`id="${section}"`), `Missing concepts heading ${section}`);
+}
+
+for (const [fragment, destination] of Object.entries(agentBookmarks)) {
+	const [route, id] = destination.split('#');
+	const page = await readFile(new URL('.' + route + 'index.html', directory), 'utf8');
+	assert.ok(docsHome.includes(fragment) && page.includes('id="' + id + '"'), 'Broken Agents bookmark #' + fragment);
+}
+
 const runtimeHome = await readFile(new URL('docs/runtime/index.html', directory), 'utf8');
 assert.ok(runtimeHome.includes('Submilli Runtime'));
 assert.ok(runtimeHome.includes('Submilli Runtime runs the programs your agent writes'));
@@ -71,7 +142,7 @@ const files = await readdir(new URL('docs/', directory), { recursive: true });
 const legacyMarkdown = Object.keys(legacyDocsRoutes).map(source => `/docs${source}.md`);
 const expectedMarkdown = [...chapters.map(chapter => markdownPath(chapter.slug)), ...legacyMarkdown].sort();
 for (const [source, target] of Object.entries(legacyDocsRoutes)) {
-	const canonical = await readFile(new URL(`.${target.replace(/\/$/, '')}.md`, directory), 'utf8');
+	const canonical = await readFile(new URL(`.${target === '/docs/' ? '/docs/index' : target.slice(0, -1)}.md`, directory), 'utf8');
 	assert.equal(await readFile(new URL(`./docs${source}.md`, directory), 'utf8'), canonical, source);
 	const redirect = await readFile(new URL(`./docs${source}/index.html`, directory), 'utf8');
 	assert.ok(redirect.includes('http-equiv="refresh"') && redirect.includes(target), source);
