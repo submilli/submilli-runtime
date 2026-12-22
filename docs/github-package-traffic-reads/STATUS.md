@@ -1,3 +1,10 @@
+---
+title: GitHub package traffic reads status
+slug: github-package-traffic-reads/status
+sidebar:
+  hidden: true
+---
+
 # GitHub package traffic reads: status
 
 2026-12-21: started. Adding typed traffic views and clones reads to `@submilli/github`.
