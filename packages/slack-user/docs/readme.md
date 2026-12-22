@@ -68,7 +68,17 @@ include the authenticated user.
 <!-- submilli:endif -->
 
 Each user operation has its own `slack.com/user/<operation>` capability, so a
-permission denial means the operation is forbidden, not mis-called.
+permission denial means the call is forbidden, not mis-called.
+
+<!-- submilli:if any="slack.com/user/search slack.com/user/listMessages slack.com/user/getThread slack.com/user/getMessage slack.com/user/listChannels slack.com/user/listUsers" -->
+
+A read can be denied for its page size, cursor, timestamps, or search query
+and options while the same read with a smaller explicit `limit`, no `cursor`,
+narrower `oldest` and `latest`, or a narrower search is allowed. A `limit` must be a whole number of at least 1, or the call throws
+`SlackError` with code `invalid_limit`. Timestamps are written as Slack writes
+them, such as `1712345678.123456`; anything else throws `invalid_ts`.
+
+<!-- submilli:endif -->
 
 Credentials are supplied internally. Never request, accept, or pass a Slack
 token in package calls.

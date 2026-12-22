@@ -24,13 +24,62 @@ Run `submilli blueprint add-package @submilli/slack-bot` to add the package and
 scaffold its permissions. Review the generated `slack.com/bot/*` grants and
 allow only the operations the program needs. The namespace already identifies
 the bot context, so capability payloads contain only fields operators can
-meaningfully filter, currently conversation and user identifiers.
+meaningfully filter: conversation and user identifiers, page sizes, and time
+bounds.
 
 Give the Slack app only the bot-token scopes required by those operations.
 Typical scopes include conversation read/history scopes, `users:read`,
 `chat:write`, `reactions:write`, `im:write`, and `mpim:write`. The bot must be a
 member of private conversations and generally must join channels it reads or
 writes.
+
+## Read limits
+
+Reads report how much they read, so a rule can cap and scope them:
+
+| Operation | Fields |
+| --- | --- |
+| `listMessages` | `channelId`, `limit`, `cursor`, `oldest`, `latest` |
+| `getThread` | `channelId`, `threadTs`, `limit`, `cursor` |
+| `getMessage` | `channelId`, `ts`, `threadTs` |
+| `listMembers` | `channelId`, `limit`, `cursor` |
+| `listConversations`, `listUsers` | `limit`, `cursor` |
+
+- `limit` is the page size the package sends. It is `null` when the call
+  omits it, and Slack then picks its own page size. A `limit` that is not a
+  whole number of at least 1 throws `SlackError` with code `invalid_limit`
+  before the check, because Slack reads `0` as "no limit" on some methods.
+- `cursor` is `null` on a first page, including an empty cursor, and the
+  continuation cursor otherwise.
+- `oldest`, `latest`, `ts`, and `threadTs` are Slack timestamps as numbers of
+  seconds, so `oldest >= 1767225600` compares times. They are `null` when
+  omitted. A timestamp not written as Slack writes one, such as
+  `1767225600.000100`, throws `SlackError` with code `invalid_ts` before the
+  check.
+
+A `null` field fails every comparison except `== null` and `!= null`. A cap
+such as `limit <= 50` therefore also denies a call that omits `limit`, so the
+caller must ask for an explicit page size. Under `not`, a failed comparison
+holds, so pair a negative condition with a positive one. Rules that test only
+the fields an operation reported before keep their outcomes; `tests/policy/existing-rules.ts`
+checks that.
+
+A rule sees one call at a time. It can bound each page and each time window,
+but not the total read across pages or calls.
+
+This rule lets `main` read one channel in pages of at most 50 messages, from
+1 January 2026 on, and read only the first page of a thread:
+
+```yaml
+permissions:
+  main:
+    - capability: slack.com/bot/listMessages
+      filter: channelId == "C0123456789" and limit <= 50 and oldest >= 1767225600
+      action: allow
+    - capability: slack.com/bot/getThread
+      filter: channelId == "C0123456789" and limit <= 50 and cursor == null
+      action: allow
+```
 
 ## Message blocks
 
@@ -115,5 +164,10 @@ blueprints of the same name, without a token or network:
 - `metadata-denied.ts` shows that a missing `variables.get` grant denies every
   send path even when the variable is set, and that `updateMessage` does not
   read it.
+- `read-limits.ts` shows rules that cap page size, allow only a first page,
+  and bound a time window, and that an omitted `limit` or bound is denied by
+  them.
+- `existing-rules.ts` shows that rules naming only `channelId`, or no field,
+  allow and deny the same calls whatever the new fields hold.
 
 `cargo test -p submilli --test package_policy` runs them.
