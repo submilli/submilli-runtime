@@ -44,8 +44,7 @@ would have nothing to govern. You pay by wrapping your systems as Packages.
 
 ## A Package, from the inside
 
-Here is one operation of the billing Package, the one the previous
-chapter's rules were about:
+Here is one operation of a billing Package. It adds a credit to a customer's account:
 
 ```typescript title="package/src/lib.ts (fragment)"
 import { check } from "submilli:security";
@@ -90,11 +89,11 @@ values, and throws `PermissionDeniedError` if not.
 :::tip[Did you know?]
 The compiler keeps the `@capability` tag and the `check` call in step. When
 you build a Package, it compares the fields the tag declares with the
-fields the call passes, and warns when they disagree: a field in one and
-not the other, a tag with no check, a check with no tag.
+fields the call passes, and refuses to build when a field the code sends is
+missing from the tag:
 
 ```text
-warning: payload key `customerClass` missing from `@capability` binding
+error: payload key `customerClass` missing from `@capability` binding
   --> package/src/lib.ts:24:37
    |
 23 |     const customerClass = lookUpClass(customerId);
@@ -168,7 +167,7 @@ function main(): string {
 ```
 
 Calls are synchronous. There is no `await`, and the program gets the value back. Run
-under the previous chapter's Blueprint, bound to `pied_piper`:
+under a Blueprint that allows credits for premium customers, bound to `pied_piper`:
 
 ```text
 credited 1500 cents
@@ -176,7 +175,7 @@ credited 1500 cents
 
 The program never sees the billing API, its URL, or the key that
 authenticates the request. The Package holds all three. When the Blueprint
-refuses the call, the program gets the error you saw in the quickstart, and
+refuses the call, the program gets a `PermissionDeniedError`, and
 the model reads it.
 
 ## The tools to build one

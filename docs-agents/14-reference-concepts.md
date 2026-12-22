@@ -35,7 +35,7 @@ A workspace contains Spaces. Each Space brings together agents, people and the r
 
 ## Inside a workspace
 
-An installation of Submilli Agents is called a workspace. Hosted workspaces live under a dedicated path such as `https://agents.submilli.ai/w/pied-piper/`, and teams on Enterprise can also deploy a workspace inside their own cloud account.
+An installation of Submilli Agents is called a workspace. Submilli's cloud is the default for both free and Enterprise workspaces (under a dedicated path such as `https://agents.submilli.ai/w/pied-piper/`), and Enterprise teams can also deploy a workspace inside their own cloud account (BYOC).
 
 <figure class="doc-diagram-figure">
   <button type="button" class="doc-diagram-trigger" aria-label="Expand diagram of Submilli Agents workspace topology">
@@ -67,7 +67,7 @@ A [Space](/docs/agents/reference/resources/#space-cluster-user-group-and-cluster
 **Follow one request through Billing**
 
 1. In the [quickstart](/docs/agents/first-agent/#1-create-a-billing-agent), create `billing-helper` in a Space with a model grant. The agent uses `permissions.default: deny` and allows `http.get` only for `status.pied-piper.example`.
-2. Open the agent’s Console chat. This **Channel** connects you to the agent. The conversation creates a **Session**. Ask it to total the three charges and subtract the credit. The code can do that calculation inside the sandbox.
+2. Open the agent’s Console chat. This **Channel** connects you to the agent. The conversation creates a **Session**. Ask it to total three charges of $420.00, $185.50, and $94.50 and subtract a $75.00 credit. The code can do that calculation inside the sandbox.
 3. Ask it to fetch `https://hooli.example/export`. In chat, select **Inspect session**. Under **What happened**, [check the two program results](/docs/agents/quickstart/#find-the-program-results). Look for `$625.00` on the calculation and `PermissionDeniedError` on the web request.
 
 **Why did the second request fail?** Your role lets you chat with the agent, and the Space has a model grant. Neither gives the program permission to read another host. The runtime checks the host even when the model writes code that tries to reach it.

@@ -126,7 +126,7 @@ For a quick check, open **Tool calls** in chat. Turn on **Advanced** if the pane
 
 For the full record, select **Inspect session**. Under **What happened**, find **Ran a program** for each turn. Messages and replies count as steps too, so use the turn labels.
 
-**Turn 1 · Calculation.** Select **Ran a program** in the first turn. If the details cover the list, use **Previous** to move past the messages. Check that **Program** subtracts the credit from the three charges. Read the result above **What came out**. The balance is $625.00, which the program may express as dollars or as 62500 cents.
+**Turn 1 · Calculation.** Select **Ran a program** in the first turn. If the details cover the list, use **Previous** to move past the messages. Check that **Program** subtracts the $75.00 credit from the three charges ($420.00, $185.50, and $94.50). Read the result above **What came out**. The balance is $625.00, which the program may express as dollars or as 62500 cents.
 
 **No calculation?** If there’s a reply but no program step, send the [balance prompt](/docs/agents/first-agent/#2-check-the-balance) again. Ask the agent to run the calculation in TypeScript and check the latest turn.
 

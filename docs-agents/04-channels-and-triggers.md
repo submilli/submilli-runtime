@@ -110,7 +110,7 @@ Slack channels cannot accept ephemeral `session` secrets, so binding an agent th
 
 Use `use_chat` to embed a workspace agent inside your own web application using the Vercel AI SDK `useChat` SSE stream (`x-vercel-ai-ui-message-stream: v1`).
 
-If your backend passes per-user variables such as `customerId`, declare them under `Agent.spec.variables` on the target chat agent first (for example on a dedicated `billing-portal` agent, keeping `billing-helper` free of required custom variables so Slack channels stay valid):
+If your backend passes per-user variables such as `customerId`, declare them under `Agent.spec.variables` on a dedicated chat agent (for example `billing-portal`), keeping any agent bound to a Slack channel free of required custom variables so Slack channels stay valid:
 
 ```yaml title="Agent (fragment)"
 spec:

@@ -131,7 +131,7 @@ for (const [fragment, destination] of Object.entries(agentBookmarks)) {
 
 const runtimeHome = await readFile(new URL('docs/runtime/index.html', directory), 'utf8');
 assert.ok(runtimeHome.includes('Submilli Runtime'));
-assert.ok(runtimeHome.includes('Submilli Runtime runs the programs your agent writes'));
+assert.ok(runtimeHome.includes("Submilli Runtime runs your agent's programs"));
 assert.ok(!runtimeHome.includes('most complete and powerful'), 'Runtime home must not use promotional superlatives');
 assert.ok(!runtimeHome.includes('rel="prev"'), '/docs/runtime/ must not paginate back into Agents');
 

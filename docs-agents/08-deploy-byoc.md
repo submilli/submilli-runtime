@@ -9,7 +9,7 @@ sidebar:
   order: 8
 ---
 
-Bring your own cloud (BYOC) is part of Submilli Agents Enterprise. [Talk to us](https://submilli.ai/contact/) about container image access before you start. Usage is metered by WebAssembly fuel with a $5,000 monthly minimum.
+Submilli Agents Enterprise runs in Submilli's cloud by default and includes optional bring your own cloud (BYOC) deployment in your own cloud account. [Talk to us](https://submilli.ai/contact/) about container image access before you start. Usage is metered by WebAssembly fuel with a $5,000 monthly minimum.
 
 You need four components, plus S3 if you enable uploads.
 

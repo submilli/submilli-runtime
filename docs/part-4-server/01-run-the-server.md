@@ -226,7 +226,7 @@ The server keeps its state under `server/`, apart from the CLI's own
 `packages/`, `secrets/`, and `mcp_oauth.yaml`. It does read the CLI's
 `packages/` as a read-only fallback. So a Package installed with
 `submilli install` or `submilli build publish-local` is visible to a
-server on the same machine, and the quickstart relied on this.
+server on the same machine.
 
 ## Turn on the secret store
 

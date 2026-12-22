@@ -119,9 +119,9 @@ spec:
 
 Preview the updated `Space` with Console **Review**, Workspace MCP `dry_run_resources`, or `POST /v1/documents?dry_run=true` before applying. Confirm that `outcomes` has no `rejected` entries, `outcomes[].applied.validity` (when present) is `valid`, and `agents[].after` does not turn any existing agent `invalid`.
 
-Create the `billing-api-key` Space Secret as shown [above](#wire-sealed-secrets-oauth-and-auth_proxy). For verification, bind a Console `Channel` to `billing-accounts`.
+Create the `billing-api-key` Space Secret as shown in [Wire sealed secrets, OAuth, and auth_proxy](#wire-sealed-secrets-oauth-and-auth_proxy). For verification, bind a Console `Channel` to `billing-accounts`.
 
-Finally, the Space admin attaches `@pied-piper/billing` on a dedicated `Agent` (named `billing-accounts` here so adding a required `customerId` variable does not break the earlier `billing-helper` Slack channel, because Slack rejects required variables other than `email` unless they have a default) and grants `main` permission to call its Capabilities (plus any `http.*` or `secrets.get` rules the Package itself requires under its own caller key):
+Finally, the Space admin attaches `@pied-piper/billing` on a dedicated `Agent` named `billing-accounts` (if a Slack channel already uses an agent, adding a required custom variable without a default would break it, so attach the Package to a separate agent) and grants `main` permission to call its Capabilities (plus any `http.*` or `secrets.get` rules the Package itself requires under its own caller key):
 
 ```yaml
 apiVersion: agents.submilli.ai/v1

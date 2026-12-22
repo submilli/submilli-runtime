@@ -78,7 +78,7 @@ async function investigate() {
 
 This code is written by an agent in vanilla TypeScript. The loop, the conditions, and the calculations run as deterministic code, outside the model's context. The model receives a compact return value, and the charge and account records stay out of its context. It is important for 2 reasons: efficient context management, and preventing the model from accessing any data it doesn't strictly need to perform the task at hand.
 
-The same program handles ten failures or ten thousand. The model sees
+This is a generic example. Submilli programs are synchronous, with no `await`. The same program handles ten failures or ten thousand. The model sees
 the summary, and the program does the arithmetic.
 
 ## Agent generated code is risky
@@ -133,7 +133,7 @@ make it do. Control must live outside the model.
 
 <!-- video:helps -->
 
-Submilli closes this gap. Submilli's runtime makes sure generated code cannot make arbitrary
+Submilli Runtime closes this gap. It makes sure generated code cannot make arbitrary
 calls. It has no raw network connection, and no credential access. It can only call the tools you expose to it, under the conditions you supply.
 
 ### Blueprints
@@ -159,10 +159,10 @@ permissions:
 
 This agent may list Stripe charges and post Slack messages and nothing else, only for the signed-in customer, and only to one channel. Your application binds `stripeCustomerId` when the session starts. The value comes from the login, not the conversation, so the model cannot choose it or change it. Nothing else appears in the Blueprint, so none of the other actions the agent may want to take (e.g. HTTP call to another Stripe API) are possible.
 
-Now consider the attack in the support email. The program tries to export the
-customer list. The Blueprint allows only the signed-in customer's charges,
-so the runtime denies the export even if the model follows the email's
-instructions.
+Suppose an email to your support agent tells it to export the full customer
+list to an outside address. The program tries to. The Blueprint allows only the
+signed-in customer's charges, so the runtime denies the export even if the
+model follows the email's instructions.
 
 ## Summary
 

@@ -7,8 +7,8 @@ description: The runtime for the code your agent writes, under rules you set.
 hero:
   title: Submilli Runtime
   tagline: >-
-    Submilli Runtime runs the programs your agent writes in a sandbox.
-    It checks each call against the rules you set.
+    Submilli Runtime runs your agent's programs in a sandbox.
+    It checks each permission-gated call against the rules you set.
   actions:
     - text: Run a local program
       link: /docs/runtime/quickstart/

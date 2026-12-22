@@ -18,25 +18,25 @@ Start by describing a task in chat. You can inspect each step and decide which a
 
 ## What can an agent do?
 
-Imagine your team needs a release brief every Friday. An agent can gather the changes from your repositories and issue tracker, then give you one draft to review before it reaches the team.
+Imagine your team needs weekly release notes every Friday. An agent can gather the changes from your repositories and issue tracker, then give you one draft to review before it reaches the team.
 
 | What you decide | What happens on a run |
 | --- | --- |
 | Which sources to use | The agent reads merged pull requests and linked issues from the projects you allow. |
-| What to produce | It writes and runs code to group changes by product area, then drafts the brief. |
+| What to produce | It writes and runs code to group changes by product area, then drafts the release notes. |
 | Who can publish | A rule holds the Slack post for your approval. If you decline, the draft stays unpublished. |
 
-Start in chat to refine the brief. When you’re happy with it, [set up a schedule](/docs/agents/channels-and-triggers/#cron-schedule-trigger) for an autonomous agent. It starts work every Friday morning without waiting for a chat message.
+Start in chat to refine the release notes. When you’re happy with them, [set up a schedule](/docs/agents/channels-and-triggers/#cron-schedule-trigger) for an autonomous agent. It starts work every Friday morning without waiting for a chat message.
 
 ## How do you check its work?
 
-The runtime isolates the agent’s code and checks [permissions](/docs/agents/permissions-and-approvals/) on gated calls. Even if an issue tells the agent to post in a different channel, your rules still apply. Open the [session record](/docs/agents/security/#audit-evidence-and-session-transcripts) to see the code, program results and approval decisions behind the brief. The record has no separate entry for each allowed call or each denial the program catches.
+Take an agent that drafts weekly release notes and asks before posting them to Slack. The runtime isolates the agent’s code and checks [permissions](/docs/agents/permissions-and-approvals/) on gated calls. Even if an issue tells the agent to post in a different channel, your rules still apply. Open the [session record](/docs/agents/security/#audit-evidence-and-session-transcripts) to see the code, program results and approval decisions behind the draft. The record has no separate entry for each allowed call or each denial the program catches.
 
 ## When can it run without a model?
 
-A [Learner](/docs/agents/learning/) reviews completed runs and proposes code for work the agent repeats. For the release brief, that might be fetching and grouping changes by product area.
+Take an agent that drafts weekly release notes. A [Learner](/docs/agents/learning/) reviews completed runs and proposes code for work the agent repeats, such as fetching and grouping changes by product area.
 
-A Space admin reviews and approves the code. The agent’s model checks the first live results. Once the Function is active, a schedule linked to it runs the code directly. Grouping changes by label can run without a model. If the code asks a model to classify a change, that call still runs under your permission rules. Errors, resource limits and `escalate(reason)` hand the task back to the agent’s model. Chat always starts with a model.
+A Space admin reviews and approves the code. The agent’s model checks the first live results. Once the Function is active, a schedule linked to it runs the code directly. If each change already has a product label, grouping by label can run without a model. If the code asks a model to classify a change, that call still runs under your permission rules. Errors, resource limits and `escalate(reason)` hand the task back to the agent’s model. Chat always starts with a model.
 
 What if a change has no product label? For a fully deterministic agent, write a rule that sends the change to a person for review. For a self-healing workflow, let the model try to identify the product from the linked issue. A Learner can then propose a rule for your team to review.
 

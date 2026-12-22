@@ -42,7 +42,7 @@ An agent's `spec.permissions` block uses the same rule language as the permissio
 
 For `main`, the runtime also inserts generated session grants around your explicit rules: Memory grants (with fallback denies) and enabled agent/learner tools are prepended before your `main` rules, while pinned Skills (`skill.load`), human questions (`human.ask`), and session attachment reads (`/attachments`) are appended after your `main` rules so an earlier `deny` rule can block them. Attached top-level Packages remain importable under `default: deny`, while each gated operation enforces its `check()` call against those ordered rules.
 
-This fictional sandbox test assumes you already have the `billing-api-key` Space `Secret` (from [Packages, outbound MCP, and secrets](/docs/agents/tools-and-mcp/#wire-sealed-secrets-oauth-and-auth_proxy)), a mock `@pied-piper/billing` Package granted to `pied-piper`, and a Console `Channel` bound to `refund-assistant`. It lets `main` read charges and run step-up verification for a supplied `customerId`, asks the chat participant before issuing refunds up to `$500`, asks a Space approver for larger refunds, grants `@pied-piper/billing` only the HTTP, secret, and sensitive `human.ask` Capabilities its code needs, and denies all other calls:
+This illustrative sandbox example assumes you already have the `billing-api-key` Space `Secret` (from [Packages, outbound MCP, and secrets](/docs/agents/tools-and-mcp/#wire-sealed-secrets-oauth-and-auth_proxy)), your own mock `@pied-piper/billing` Package implementing `charges.list`, `refunds.create`, and `step-up.verify` granted to `pied-piper`, and a Console `Channel` bound to `refund-assistant`. It lets `main` read charges and run step-up verification for a supplied `customerId`, asks the chat participant before issuing refunds up to `$500`, asks a Space approver for larger refunds, grants `@pied-piper/billing` only the HTTP, secret, and sensitive `human.ask` Capabilities its code needs, and denies all other calls:
 
 ```yaml
 apiVersion: agents.submilli.ai/v1
@@ -275,7 +275,7 @@ In Slack, respond straight on the thread's Block Kit card with **Approve** / **D
 Test your rules in a sandbox Space before putting real customer traffic on them. Make sure you have the `billing-api-key` Space `Secret`, a mock `@pied-piper/billing` Package granted to the Space, and a Console `Channel` bound to `refund-assistant`:
 
 1. Open a Console chat on `refund-assistant` and supply the test variable `customerId` set to `pied_piper`.
-2. In one message, ask the agent to list `pied_piper` charges, issue a `$50.00` refund (`amountCents: 5000`), and attempt to list `hooli` charges without catching the error.
+2. In one message, ask the agent to list `pied_piper` charges, issue a `$50.00` refund (`amountCents: 5000`), and attempt to list `hooli` charges (a second customer these rules should refuse) without catching the error.
 3. Watch the three outcomes. Listing `pied_piper` runs right away, the `$50.00` refund stops on an inline **Approve** / **Deny** card, and the `hooli` lookup fails with `PermissionDeniedError` under `permissions.default: deny`.
 4. Approve or decline the refund, then select **Inspect session** in chat. You can also open the session from **Agents** → `refund-assistant` → **Activity**. Check the **Approvals** count and find the approval card under **What happened**. Compare each **Program** with its result or error in **What came out**. There’s no separate allow or deny log for each call.
 

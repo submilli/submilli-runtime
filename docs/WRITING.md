@@ -13,12 +13,12 @@ material that only a code-writing agent needs belongs there.
 ## The shape of the book
 
 The book follows [Diátaxis](https://diataxis.fr/): every page is one of four
-types, and the type decides how it is written. The parts are a single reading
-line: each page assumes only what earlier pages established. Blueprints come
-before Packages everywhere, the policy first and then the operation it governs.
-One scenario runs through the book: the Pied Piper support agent, its
-`@pied-piper/billing` Package, the customer `pied_piper`, the denied customer
-`hooli`, and the injected ticket. Keep the Silicon Valley references subtle;
+types, and the type decides how it is written. Readers land on any page. Each page, and each section, states its example in
+one line before using it rather than assuming the reader finished an earlier
+chapter. Blueprints come before Packages everywhere, the policy first and then
+the operation it governs. When examples use the Pied Piper billing domain
+(`@pied-piper/billing`, customer `pied_piper`, denied customer `hooli`), name
+the operations and setup on that page. Keep the Silicon Valley references subtle;
 descriptive API identifiers such as `customerId`, `@pied-piper/billing`, and
 `pied-piper.example/*` remain stable contracts.
 
