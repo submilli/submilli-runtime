@@ -29,7 +29,7 @@ After setup, [try it out](#try-it-out).
 
 ## Set up manually
 
-The files read this terminal's environment; they do not automatically load
+The files read this terminal's environment. They do not automatically load
 `.env` files. Use your running server's base URL and registered Blueprint.
 Replace these values before running the files:
 
@@ -54,7 +54,7 @@ example. Keep
 `SUBMILLI_SERVER_TOKEN` exported in the shell where you run this example.
 If your Blueprint requires variables or harness secrets, pass them with the
 middleware's `variables=` and `secrets=` callables from your run context. The
-values are bound when the session opens; the model cannot set them. The
+values are bound when the session opens. The model cannot set them. The
 [`langchain-submilli` middleware reference](https://github.com/submilli/submilli-python/tree/main/packages/langchain-submilli#middleware-reference)
 describes the binding options.
 
@@ -146,7 +146,7 @@ The profile removes Deep Agents' built-in tools, including file, shell, and
 subagent delegation tools, and disables its general-purpose subagent.
 `tools=[]` and `subagents=[]` add no direct tools or custom subagents. This
 example exposes only Submilli's tools to the model. The profile is registered
-for `model_name` in this process; use the same name in `create_deep_agent`.
+for `model_name` in this process. Use the same name in `create_deep_agent`.
 
 ## Try it out
 
@@ -180,10 +180,10 @@ SDK](/docs/tutorials/connect-openai-agents) tutorial.
 
 To reuse application tools under Blueprint permissions, pass your LangChain
 tools to `SubmilliMiddleware`'s `ptc` parameter. They become callable from
-Submilli programs; the middleware does not expose them directly to the model.
+Submilli programs. The middleware does not expose them directly to the model.
 Keep `create_deep_agent`'s `tools` empty: adding the same tools there creates a
 direct path that bypasses Submilli. Use `interrupt_on` for callback
 calls that need LangChain human-in-the-loop approval. The
 [harness tools overview](/docs/tutorials/connect-a-harness#call-harness-tools-from-programs)
-describes the shared lifecycle; the [`langchain-submilli` reference](https://github.com/submilli/submilli-python/tree/main/packages/langchain-submilli#application-tools)
+describes the shared lifecycle. The [`langchain-submilli` reference](https://github.com/submilli/submilli-python/tree/main/packages/langchain-submilli#application-tools)
 covers the integration contract.
