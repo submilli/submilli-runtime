@@ -2170,7 +2170,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
 dependencies = [
  "bstr",
- "hashbrown 0.15.5",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -5867,8 +5867,9 @@ dependencies = [
 
 [[package]]
 name = "submilli-wasm"
-version = "0.2.0"
-source = "git+https://github.com/submilli/submilli-wasm?rev=ab04e0b642266b88e7097a21824a3f91865a3121#ab04e0b642266b88e7097a21824a3f91865a3121"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b31969215fe41d02d2d879c9f667475da35db8571dd8613c948031722b8d3a8"
 dependencies = [
  "anyhow",
  "async-trait",
