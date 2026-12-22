@@ -26,14 +26,17 @@ permissions:
       action: allow
     # Search: queries beginning with the word "atlas", asking for messages and never for files, at
     # most 10 per page, first page only, after 2023-11-14 and, when bounded, before 2027-01-15,
-    # never asking for DMs, a context channel, or surrounding messages.
+    # in public channels only, with no context channel, and explicitly without surrounding messages.
+    # Omitted options are null, so each negative condition is paired with a positive one: a call
+    # that leaves `channelTypes` or `includeContextMessages` to Slack's default is denied.
     - capability: slack.com/user/search
       filter: >-
         query glob "atlas *" and limit <= 10 and cursor == null and after >= 1700000000
         and (before == null or before <= 1800000000)
         and contentTypes contains "messages" and not (contentTypes contains "files")
-        and not (channelTypes contains "im") and contextChannelId == null
-        and not (includeContextMessages == true)
+        and channelTypes contains "public_channel" and not (channelTypes contains "im")
+        and not (channelTypes contains "mpim") and not (channelTypes contains "private_channel")
+        and contextChannelId == null and includeContextMessages == false
       action: allow
     # Files: one file ID, for both metadata and downloads.
     - capability: slack.com/user/getFile

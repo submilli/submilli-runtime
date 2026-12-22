@@ -9,8 +9,9 @@ const DOWNLOAD_MAX_BYTES = 20000000;
 // One Slack user ID: a `U` or `W` followed by capital letters and digits.
 const USER_ID = /^[UW][A-Z0-9]+$/;
 // One Slack timestamp as Slack writes message IDs: up to ten digits of Unix seconds and up to six decimals.
-// The bounds keep the number the check sees finite and precise to the microsecond, so it compares as the
-// time Slack reads from the text.
+// The bounds keep the number the check sees finite, and precise enough to compare as the time Slack reads
+// from the text for all practical timestamps: a double's step is about 0.24 microseconds near today's
+// 1.79e9 seconds, and grows to about 1.9 microseconds only above 2^33 seconds (after the year 2242).
 const SLACK_TS = /^[0-9]{1,10}(\.[0-9]{1,6})?$/;
 
 /** A Slack transport or application error with a stable Slack error code. */

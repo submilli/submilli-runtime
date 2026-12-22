@@ -93,32 +93,42 @@ function timeWindowIsBounded(): void {
     rejected("invalid_ts", () => { getThread(CHANNEL, "", { limit: 10 }); });
 }
 
+// Options the search rule allows: each test changes one of them.
+function scoped(): SearchOptions {
+    return { limit: 10, after: 1700000000, contentTypes: ["messages"], channelTypes: ["public_channel"], includeContextMessages: false };
+}
+
 function searchIsScoped(): void {
     const capability = "slack.com/user/search";
-    const scoped: SearchOptions = { limit: 10, after: 1700000000, contentTypes: ["messages"] };
-    allowed(() => { search("atlas launch notes", scoped); });
-    denied(capability, () => { search("salary bands", scoped); });
-    denied(capability, () => { search("atlas launch notes", { limit: 11, after: 1700000000, contentTypes: ["messages"] }); });
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1600000000, contentTypes: ["messages"] }); });
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1700000000, contentTypes: ["messages", "files"] }); });
-    // Omitted content types are null and leave the choice to Slack, so the positive condition denies them.
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1700000000 }); });
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1700000000, contentTypes: [] }); });
+    allowed(() => { search("atlas launch notes", scoped()); });
+    denied(capability, () => { search("salary bands", scoped()); });
+    denied(capability, () => { const o = scoped(); o.limit = 11; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.after = 1600000000; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.contentTypes = ["messages", "files"]; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.cursor = "bmV4dA=="; search("atlas launch notes", o); });
+    allowed(() => { const o = scoped(); o.before = 1750000000; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.before = 1900000000; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.contextChannelId = "C0123456789"; search("atlas launch notes", o); });
+
+    // Omitted options are null and leave the choice to Slack, so the positive conditions deny them.
+    denied(capability, () => { const o = scoped(); o.contentTypes = undefined; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.contentTypes = []; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.channelTypes = undefined; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.channelTypes = []; search("atlas launch notes", o); });
+    denied(capability, () => { const o = scoped(); o.includeContextMessages = undefined; search("atlas launch notes", o); });
     denied(capability, () => { search("atlas launch notes"); });
-    // Each remaining option reaches the check under its own name.
-    const messages: string[] = ["messages"];
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1700000000, contentTypes: messages, cursor: "bmV4dA==" }); });
-    allowed(() => { search("atlas launch notes", { limit: 10, after: 1700000000, before: 1750000000, contentTypes: messages }); });
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1700000000, before: 1900000000, contentTypes: messages }); });
-    allowed(() => { search("atlas launch notes", { limit: 10, after: 1700000000, contentTypes: messages, channelTypes: ["public_channel"] }); });
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1700000000, contentTypes: messages, channelTypes: ["public_channel", "im"] }); });
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1700000000, contentTypes: messages, contextChannelId: "C0123456789" }); });
-    allowed(() => { search("atlas launch notes", { limit: 10, after: 1700000000, contentTypes: messages, includeContextMessages: false }); });
-    denied(capability, () => { search("atlas launch notes", { limit: 10, after: 1700000000, contentTypes: messages, includeContextMessages: true }); });
+
+    // Public channels only: any other channel type alongside is denied.
+    for (const other of ["im", "mpim", "private_channel"]) {
+        denied(capability, () => { const o = scoped(); o.channelTypes = ["public_channel", other]; search("atlas launch notes", o); });
+        denied(capability, () => { const o = scoped(); o.channelTypes = [other]; search("atlas launch notes", o); });
+    }
+    denied(capability, () => { const o = scoped(); o.includeContextMessages = true; search("atlas launch notes", o); });
+
     // A time bound that is not whole Unix seconds in Slack's timestamp range is refused.
     for (const bad of [-1, 1700000000.5, 10000000000, Number.NaN, Number.POSITIVE_INFINITY]) {
-        rejected("invalid_ts", () => { search("atlas launch notes", { limit: 10, after: bad, contentTypes: messages }); });
-        rejected("invalid_ts", () => { search("atlas launch notes", { limit: 10, after: 1700000000, before: bad, contentTypes: messages }); });
+        rejected("invalid_ts", () => { const o = scoped(); o.after = bad; search("atlas launch notes", o); });
+        rejected("invalid_ts", () => { const o = scoped(); o.before = bad; search("atlas launch notes", o); });
     }
 }
 
