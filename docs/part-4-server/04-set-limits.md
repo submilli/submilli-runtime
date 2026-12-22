@@ -2,8 +2,8 @@
 title: "Set limits"
 description: "How to set the server's limits: bound CPU work with fuel, keep a time limit as the backstop for your callers, size memory and the container, bound recursion, cap model spending and session state, and read what a program sees when it passes one."
 slug: server/set-limits
-# Fuel calibration: release f9c1608b, Apple M4 Pro, macOS 26.4, 2026-10-05.
-# Reproduction: scripts/calibrate-fuel.py.
+# Fuel calibration: SUB-2796 release build, Apple M4 Pro, macOS 27.3, 2026-12-21.
+# Reproduction: scripts/calibrate-fuel.py --http.
 # The logfmt server log line was captured on main 51ce450b.
 sidebar:
   order: 4
@@ -65,7 +65,7 @@ and the machine running them.
 ### What a budget buys
 
 As a rough guide, a loop of a million simple iterations costs about
-38 million fuel and takes around 130 milliseconds to execute:
+99 million fuel and takes around 235 milliseconds to execute:
 
 ```typescript title="million.ts"
 function main(): number {
@@ -77,36 +77,36 @@ function main(): number {
 }
 ```
 
-At that loop's measured CPU rate, a billion fuel buys about 3.4 seconds,
-and the default trillion about 57 minutes. Host work has a different
+At that loop's measured CPU rate, a billion fuel buys about 2.3 seconds,
+and the default trillion about 38 minutes. Host work has a different
 rate. For example, parsing and stringifying the 1 MB JSON sample uses
-about 61 million fuel per CPU second, compared with the loop's 293 million.
-A trillion fuel at that JSON rate would buy about 275 minutes. These are
+about 273 million fuel per CPU second, compared with the loop's 444 million.
+A trillion fuel at that JSON rate would buy about 61 minutes. These are
 extrapolations for those workloads, not CPU-time guarantees.
 
 The table uses decimal sizes (1 MB = 1,000,000 bytes) and the fastest of
-three runs on 2026-10-05. Wall time includes CLI startup and compilation.
+three runs on 2026-12-21. Wall time includes CLI startup and compilation.
 Fuel includes constructing the inputs. JSON contains roughly 400 records
 per 100 KB, each with a number and a 229-character string. The HTTP sample
 reads and parses the same 1 MB JSON from a local server.
 
 | Work | Input | Fuel | Wall time |
 | --- | --- | --- | --- |
-| Arithmetic loop | 1,000,000 iterations | 38,000,105 | 161 ms |
-| `toUpperCase` | 100 KB / 1 MB | 137,641 / 1,375,143 | 17 / 24 ms |
-| `replaceAll` | 100 KB / 1 MB | 197,663 / 1,975,165 | 18 / 20 ms |
-| `split` | 100 KB / 1 MB | 345,161 / 3,450,163 | 78 / 5,192 ms |
-| `JSON.parse` + `JSON.stringify` | 100 KB / 1 MB | 1,129,498 / 11,271,041 | 23 / 210 ms |
-| Global regex, 5,000 matches | 100 KB | 1,138,514 | 25 ms |
-| Build a `Map` with string keys | 10,000 / 100,000 entries | 3,407,748 / 46,335,920 | 410 / 30,119 ms |
-| Build a numeric array | 10,000 / 100,000 elements | 854,430 / 7,917,280 | 45 / 723 ms |
-| Build and numerically sort an array | 10,000 / 100,000 elements | 8,218,904 / 105,447,546 | 429 / 15,719 ms |
-| Read and parse an HTTP response | 1 MB | 10,780,683 | 132 ms |
+| Arithmetic loop | 1,000,000 iterations | 99,420,839 | 249 ms |
+| `toUpperCase` | 100 KB / 1 MB | 137,703 / 1,375,205 | 26 / 33 ms |
+| `replaceAll` | 100 KB / 1 MB | 197,725 / 1,975,227 | 26 / 27 ms |
+| `split` | 100 KB / 1 MB | 345,222 / 3,450,224 | 28 / 65 ms |
+| `JSON.parse` + `JSON.stringify` | 100 KB / 1 MB | 1,000,452 / 9,979,195 | 28 / 61 ms |
+| Global regex, 5,000 matches | 100 KB | 1,138,829 | 27 ms |
+| Build a `Map` with string keys | 10,000 / 100,000 entries | 3,498,525 / 47,236,647 | 53 / 376 ms |
+| Build a numeric array | 10,000 / 100,000 elements | 1,555,315 / 18,325,614 | 33 / 108 ms |
+| Build and numerically sort an array | 10,000 / 100,000 elements | 9,286,322 / 120,826,525 | 123 / 1,324 ms |
+| Read and parse an HTTP response | 1 MB | 9,773,765 | 33 ms |
 
-A budget of ten billion, `10B`, is about 34 seconds of this arithmetic
-loop, or the fuel for roughly 887 of the 1 MB JSON workloads. To give your
+A budget of ten billion, `10B`, is about 23 seconds of this arithmetic
+loop, or the fuel for roughly 1,000 of the 1 MB JSON workloads. To give your
 agent roughly one minute of CPU time for Web Assembly computation, set
-`max_execution_fuel: 18B`.
+`max_execution_fuel: 27B`.
 
 Collection sizes and output shapes can change the CPU cost substantially. Measure
 your programs with `--report` and set a [time limit](#keep-a-time-limit-as-the-backstop)
@@ -148,7 +148,7 @@ submilli run --report million.ts
 
 ```text
 42
-fuel: 38,000,105 (wasm 38,000,026, host 79)   memory peak: 0.1 MB   wall: 94 ms (compile 5 ms, run 88 ms)
+fuel: 99,420,839 (wasm 99,420,722, host 117)   memory peak: 0.1 MB   wall: 239 ms (compile 5 ms, run 234 ms)
 ```
 
 The fuel is one budget spent two ways. `wasm` is the program's

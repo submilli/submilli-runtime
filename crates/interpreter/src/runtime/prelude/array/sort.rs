@@ -83,9 +83,11 @@ async fn sorts_after<T: Copy>(
     a: T,
     b: T,
 ) -> wasmtime::Result<bool> {
-    let a = to_val(caller, a)?;
-    let b = to_val(caller, b)?;
-    Ok(comparator.compare(caller, a, b).await? > 0.0)
+    let mut scope = wasmtime::RootScope::new(caller);
+    let mut caller = scope.caller();
+    let a = to_val(&mut caller, a)?;
+    let b = to_val(&mut caller, b)?;
+    Ok(comparator.compare(&mut caller, a, b).await? > 0.0)
 }
 
 /// Snapshot each UTF-16 key once, then sort by successive code units. Common

@@ -48,11 +48,15 @@ type HostVtableBody = dyn for<'a, 'b> Fn(
 struct HostVtableFunction {
     func: Func,
     body: std::sync::Arc<HostVtableBody>,
+    abi: crate::runtime::host::HostAbiSig,
 }
 
 pub(crate) struct HostVtableBodies {
     global: Global,
-    slots: [std::sync::Arc<HostVtableBody>; 4],
+    slots: [(
+        std::sync::Arc<HostVtableBody>,
+        crate::runtime::host::HostAbiSig,
+    ); 4],
 }
 
 /// Direct handles to the three host-owned vtable globals, returned by
@@ -215,7 +219,7 @@ fn define_vtable(
     bodies.try_reserve(1).map_err(fatal_host_error)?;
     bodies.push(HostVtableBodies {
         global,
-        slots: slots.map(|slot| slot.body),
+        slots: slots.map(|slot| (slot.body, slot.abi)),
     });
     Ok(global)
 }
@@ -274,8 +278,8 @@ async fn call_vtable_slot(
 ) -> wasmtime::Result<Val> {
     let body = host_vtable_body(caller, vtable, slot)?;
     let mut out = [Val::null_any_ref()];
-    if let Some(body) = body {
-        crate::runtime::host::check_host_abi(&func.ty(&*caller), args, &out)?;
+    if let Some((body, abi)) = body {
+        abi.check(args, &out)?;
         fuel::charge_call(&mut *caller)?;
         std::pin::Pin::from(body(caller, args, &mut out)).await?;
     } else {
@@ -289,18 +293,24 @@ fn host_vtable_body(
     caller: &mut Caller<'_, StoreData>,
     vtable: &Rooted<StructRef>,
     slot: usize,
-) -> wasmtime::Result<Option<std::sync::Arc<HostVtableBody>>> {
+) -> wasmtime::Result<
+    Option<(
+        std::sync::Arc<HostVtableBody>,
+        crate::runtime::host::HostAbiSig,
+    )>,
+> {
     // Global reads and reference comparisons invoke no callbacks and cannot
     // change the registry, so each index remains within this fixed length.
     for index in 0..caller.data().host_vtable_bodies.len() {
-        let entry = &caller.data().host_vtable_bodies[index];
-        let global = entry.global;
-        let body = entry.slots.get(slot).cloned();
+        let global = caller.data().host_vtable_bodies[index].global;
         let Val::AnyRef(Some(candidate)) = global.get(&mut *caller) else {
             return Err(fatal_host_error("host vtable global is not an object"));
         };
         if Rooted::ref_eq(&*caller, vtable, &candidate)? {
-            return body
+            return caller.data().host_vtable_bodies[index]
+                .slots
+                .get(slot)
+                .cloned()
                 .map(Some)
                 .ok_or_else(|| fatal_host_error("invalid host vtable slot"));
         }
@@ -393,6 +403,7 @@ where
 {
     let body: std::sync::Arc<HostVtableBody> = std::sync::Arc::new(body);
     let registered_body = std::sync::Arc::clone(&body);
+    let abi = crate::runtime::host::HostAbiSig::from_func_type(&ty);
     let func = fuel::host_func_async(store, ty, move |mut caller, params, results| {
         let body = std::sync::Arc::clone(&registered_body);
         Box::new(async move {
@@ -407,7 +418,7 @@ where
             result
         })
     });
-    HostVtableFunction { func, body }
+    HostVtableFunction { func, body, abi }
 }
 
 // ---------------------------------------------------------------------------

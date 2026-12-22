@@ -237,9 +237,18 @@ impl ArrayStorage {
         }
         let capacity = grown_capacity(capacity, required)?;
         fuel::charge(&mut *caller, fuel::ELEM, u64::from(self.len))?;
-        let raw_ty = intrinsic_types(&mut *caller)?.raw_array.clone();
-        let pre = ArrayRefPre::new(&mut *caller, raw_ty);
-        let backing = ArrayRef::new(&mut *caller, &pre, &Val::null_any_ref(), capacity)?;
+        let backing = if let Some(pre) = caller
+            .data()
+            .host_abi
+            .as_ref()
+            .map(|abi| std::sync::Arc::clone(&abi.raw_array_pre))
+        {
+            ArrayRef::new(&mut *caller, &pre, &Val::null_any_ref(), capacity)?
+        } else {
+            let raw_ty = intrinsic_types(&mut *caller)?.raw_array.clone();
+            let pre = ArrayRefPre::new(&mut *caller, raw_ty);
+            ArrayRef::new(&mut *caller, &pre, &Val::null_any_ref(), capacity)?
+        };
         for index in 0..self.len {
             let element = self
                 .backing

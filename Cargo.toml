@@ -34,7 +34,7 @@ submilli-policy = { path = "crates/submilli-policy", version = "=0.6.6" }
 submilli-build = { path = "crates/submilli-build", version = "=0.6.6" }
 submilli-blueprint = { path = "crates/submilli-blueprint", version = "=0.6.6" }
 submilli-shared = { path = "crates/submilli-shared", version = "=0.6.6" }
-wasmtime = { package = "submilli-wasm", version = "0.2.0", features = ["async"] }
+wasmtime = { package = "submilli-wasm", version = "0.2.1", features = ["async"] }
 wasm-encoder = "0.248"
 wasmparser = "0.248"
 wast = "248"

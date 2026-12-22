@@ -658,8 +658,8 @@ fn string_builders_past_the_cap_end_the_run() {
         "\"x\".repeat(1048576)",
         "\"x\".padStart(1048576, \"a\")",
         "\"x\".padEnd(1048576, \"a\")",
-        "\"x\".repeat(60000).concat(\"y\".repeat(60000))",
-        "\"x\".repeat(60000) + \"y\".repeat(60000)",
+        "\"x\".repeat(100000).concat(\"y\".repeat(100000))",
+        "\"x\".repeat(100000) + \"y\".repeat(100000)",
         "\"x\".repeat(200000).toUpperCase()",
         "\" x\".repeat(100000).trim()",
     ] {

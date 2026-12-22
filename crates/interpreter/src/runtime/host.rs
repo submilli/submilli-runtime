@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, ArrayType, AsContext, AsContextMut, Caller, Engine, FieldType,
@@ -117,15 +118,32 @@ fn install_prelude(
     )?;
     let member_functions = super::prelude::member::functions(linker, store);
     let member_constants = super::prelude::member::constants(linker, store);
+    let code_units_ty = string_array_type(store.engine());
+    let uint8_raw_ty = uint8_array_array_type(store.engine());
+    let code_units_pre = Arc::new(ArrayRefPre::new(&mut *store, code_units_ty));
+    let uint8_raw_pre = Arc::new(ArrayRefPre::new(&mut *store, uint8_raw_ty));
+    let string_pre = Arc::new(StructRefPre::new(&mut *store, intr.string.clone()));
+    let uint8_pre = Arc::new(StructRefPre::new(&mut *store, intr.uint8_array.clone()));
+    let array_pre = Arc::new(StructRefPre::new(&mut *store, intr.array.clone()));
+    let raw_array_pre = Arc::new(ArrayRefPre::new(&mut *store, intr.raw_array.clone()));
+    let boxed_number_pre = Arc::new(StructRefPre::new(&mut *store, intr.boxed_number.clone()));
+    let boxed_boolean_pre = Arc::new(StructRefPre::new(&mut *store, intr.boxed_boolean.clone()));
     store.data_mut().host_abi = Some(HostAbi {
         member_functions,
         member_constants,
         string_type: intr.string,
-        uint8_type: intr.uint8_array,
         array_type: intr.array,
         raw_array_type: intr.raw_array,
         boxed_number_type: intr.boxed_number,
         boxed_boolean_type: intr.boxed_boolean,
+        string_pre,
+        code_units_pre,
+        uint8_pre,
+        uint8_raw_pre,
+        array_pre,
+        raw_array_pre,
+        boxed_number_pre,
+        boxed_boolean_pre,
         field_names_type: intr.field_names,
         object_shape_type: intr.object_shape,
         object_fields_type: intr.object_fields,
@@ -761,6 +779,15 @@ pub(crate) fn write_code_units(
     units: &[u16],
 ) -> wasmtime::Result<Rooted<ArrayRef>> {
     fuel::charge(&mut ctx, fuel::COPY, units.len() as u64)?;
+    if let Some(pre) = ctx
+        .as_context()
+        .data()
+        .host_abi
+        .as_ref()
+        .map(|abi| Arc::clone(&abi.code_units_pre))
+    {
+        return ArrayRef::new_from_i16_slice(&mut ctx, &pre, units);
+    }
     let array_ty = string_array_type(ctx.as_context().engine());
     let pre = ArrayRefPre::new(&mut ctx, array_ty);
     ArrayRef::new_from_i16_slice(&mut ctx, &pre, units)
@@ -832,11 +859,18 @@ pub struct HostAbi {
     pub(crate) member_functions: std::collections::BTreeMap<String, wasmtime::Func>,
     pub(crate) member_constants: std::collections::BTreeMap<String, wasmtime::Global>,
     pub(crate) string_type: StructType,
-    pub(crate) uint8_type: StructType,
     pub(crate) array_type: StructType,
     pub(crate) raw_array_type: ArrayType,
     pub(crate) boxed_number_type: StructType,
     pub(crate) boxed_boolean_type: StructType,
+    pub(crate) string_pre: Arc<StructRefPre>,
+    pub(crate) code_units_pre: Arc<ArrayRefPre>,
+    pub(crate) uint8_pre: Arc<StructRefPre>,
+    pub(crate) uint8_raw_pre: Arc<ArrayRefPre>,
+    pub(crate) array_pre: Arc<StructRefPre>,
+    pub(crate) raw_array_pre: Arc<ArrayRefPre>,
+    pub(crate) boxed_number_pre: Arc<StructRefPre>,
+    pub(crate) boxed_boolean_pre: Arc<StructRefPre>,
     pub(crate) field_names_type: ArrayType,
     pub(crate) object_shape_type: StructType,
     pub(crate) object_fields_type: ArrayType,
@@ -1055,16 +1089,15 @@ pub fn write_submilli_string_struct_units(
 ) -> wasmtime::Result<Rooted<StructRef>> {
     // `write_code_units` charges the copy.
     let raw = write_code_units(&mut *caller, units)?;
-    let string_type = {
+    let pre = {
         let abi = caller
             .data()
             .host_abi
             .as_ref()
             .ok_or_else(|| wasmtime::Error::msg("host_abi unset (prelude not instantiated)"))?;
-        abi.string_type.clone()
+        Arc::clone(&abi.string_pre)
     };
     let vtable = host_string_vtable(caller)?;
-    let pre = StructRefPre::new(&mut *caller, string_type);
     StructRef::new(
         &mut *caller,
         &pre,
@@ -1078,18 +1111,17 @@ pub fn write_submilli_uint8array_struct(
     caller: &mut Caller<'_, StoreData>,
     bytes: &[u8],
 ) -> wasmtime::Result<Rooted<StructRef>> {
-    let array_ty = uint8_array_array_type(caller.engine());
-    let raw = write_uint8_array(&mut *caller, array_ty, bytes)?;
-    let uint8_type = {
+    let (raw_pre, pre) = {
         let abi = caller
             .data()
             .host_abi
             .as_ref()
             .ok_or_else(|| wasmtime::Error::msg("host_abi unset (prelude not instantiated)"))?;
-        abi.uint8_type.clone()
+        (Arc::clone(&abi.uint8_raw_pre), Arc::clone(&abi.uint8_pre))
     };
+    fuel::charge(&mut *caller, fuel::COPY, bytes.len() as u64)?;
+    let raw = ArrayRef::new_from_i8_slice(&mut *caller, &raw_pre, bytes)?;
     let vtable = host_uint8_array_vtable(caller)?;
-    let pre = StructRefPre::new(&mut *caller, uint8_type);
     StructRef::new(
         &mut *caller,
         &pre,
@@ -1127,9 +1159,15 @@ pub(crate) fn write_boxed_boolean_struct(
     caller: &mut Caller<'_, StoreData>,
     value: bool,
 ) -> wasmtime::Result<Rooted<StructRef>> {
-    let boxed_type = intrinsic_types(&mut *caller)?.boxed_boolean.clone();
+    let pre = {
+        let abi = caller
+            .data()
+            .host_abi
+            .as_ref()
+            .ok_or_else(|| wasmtime::Error::msg("host_abi unset (prelude not instantiated)"))?;
+        Arc::clone(&abi.boxed_boolean_pre)
+    };
     let vtable = host_boxed_boolean_vtable(caller)?;
-    let pre = StructRefPre::new(&mut *caller, boxed_type);
     StructRef::new(&mut *caller, &pre, &[vtable, Val::I32(i32::from(value))])
 }
 
@@ -1139,16 +1177,15 @@ pub(crate) fn write_boxed_number_struct(
     caller: &mut Caller<'_, StoreData>,
     n: f64,
 ) -> wasmtime::Result<Rooted<StructRef>> {
-    let boxed_type = {
+    let pre = {
         let abi = caller
             .data()
             .host_abi
             .as_ref()
             .ok_or_else(|| wasmtime::Error::msg("host_abi unset (prelude not instantiated)"))?;
-        abi.boxed_number_type.clone()
+        Arc::clone(&abi.boxed_number_pre)
     };
     let vtable = host_boxed_number_vtable(caller)?;
-    let pre = StructRefPre::new(&mut *caller, boxed_type);
     StructRef::new(&mut *caller, &pre, &[vtable, Val::F64(n.to_bits())])
 }
 
@@ -1170,18 +1207,16 @@ pub(crate) fn write_submilli_array_struct_precharged(
     elements: &[Val],
 ) -> wasmtime::Result<Rooted<StructRef>> {
     let len = super::array_storage::checked_length(elements.len())?;
-    let (array_type, raw_array_type) = {
+    let (pre, raw_pre) = {
         let abi = caller
             .data()
             .host_abi
             .as_ref()
             .ok_or_else(|| wasmtime::Error::msg("host_abi unset (prelude not instantiated)"))?;
-        (abi.array_type.clone(), abi.raw_array_type.clone())
+        (Arc::clone(&abi.array_pre), Arc::clone(&abi.raw_array_pre))
     };
-    let raw_pre = ArrayRefPre::new(&mut *caller, raw_array_type);
     let raw = ArrayRef::new_fixed(&mut *caller, &raw_pre, elements)?;
     let vtable = host_array_vtable(caller)?;
-    let pre = StructRefPre::new(&mut *caller, array_type);
     StructRef::new(
         &mut *caller,
         &pre,
@@ -1763,39 +1798,46 @@ impl std::fmt::Display for FatalHostError {
 
 impl std::error::Error for FatalHostError {}
 
-/// Check the storage shape before a callback can perform effects. Concrete GC
-/// subtype validation remains the engine's responsibility; guest dynamic values
-/// are validated by the operation that consumes them.
-pub(crate) fn check_host_abi(
-    ty: &FuncType,
-    params: &[Val],
-    results: &[Val],
-) -> wasmtime::Result<()> {
-    if params.len() != ty.params().len() || results.len() != ty.results().len() {
-        return Err(invariant_trap("host ABI: incorrect buffer length"));
-    }
-    for (value, expected) in params.iter().zip(ty.params()) {
-        let valid = match (value, expected) {
-            (Val::I32(_), ValType::I32)
-            | (Val::I64(_), ValType::I64)
-            | (Val::F32(_), ValType::F32)
-            | (Val::F64(_), ValType::F64)
-            | (Val::V128(_), ValType::V128) => true,
-            (value, ValType::Ref(reference)) => {
-                let nullable = reference.is_nullable();
-                match (value, reference.heap_type()) {
-                    (
-                        Val::FuncRef(value),
-                        HeapType::Func | HeapType::NoFunc | HeapType::ConcreteFunc(_),
-                    ) => nullable || value.is_some(),
-                    (Val::ExternRef(value), HeapType::Extern | HeapType::NoExtern) => {
-                        nullable || value.is_some()
-                    }
-                    (Val::ExnRef(value), HeapType::Exn | HeapType::NoExn) => {
-                        nullable || value.is_some()
-                    }
-                    (
-                        Val::AnyRef(value),
+#[derive(Clone, Copy, Debug)]
+enum AbiParam {
+    I32,
+    I64,
+    F32,
+    F64,
+    V128,
+    FuncRef { nullable: bool },
+    ExternRef { nullable: bool },
+    ExnRef { nullable: bool },
+    AnyRef { nullable: bool },
+    Unsupported,
+}
+
+/// Precomputed storage-shape signature for host callbacks so ABI checks never
+/// materialize `FuncType::params()` / `FuncType::results()` handles on each call.
+#[derive(Clone, Debug)]
+pub(crate) struct HostAbiSig {
+    params: Arc<[AbiParam]>,
+    results: usize,
+}
+
+impl HostAbiSig {
+    pub(crate) fn from_func_type(ty: &FuncType) -> Self {
+        let params = ty
+            .params()
+            .map(|expected| match expected {
+                ValType::I32 => AbiParam::I32,
+                ValType::I64 => AbiParam::I64,
+                ValType::F32 => AbiParam::F32,
+                ValType::F64 => AbiParam::F64,
+                ValType::V128 => AbiParam::V128,
+                ValType::Ref(reference) => {
+                    let nullable = reference.is_nullable();
+                    match reference.heap_type() {
+                        HeapType::Func | HeapType::NoFunc | HeapType::ConcreteFunc(_) => {
+                            AbiParam::FuncRef { nullable }
+                        }
+                        HeapType::Extern | HeapType::NoExtern => AbiParam::ExternRef { nullable },
+                        HeapType::Exn | HeapType::NoExn => AbiParam::ExnRef { nullable },
                         HeapType::Any
                         | HeapType::Eq
                         | HeapType::I31
@@ -1803,20 +1845,59 @@ pub(crate) fn check_host_abi(
                         | HeapType::ConcreteStruct(_)
                         | HeapType::Array
                         | HeapType::ConcreteArray(_)
-                        | HeapType::None,
-                    ) => nullable || value.is_some(),
-                    _ => false,
+                        | HeapType::None => AbiParam::AnyRef { nullable },
+                        _ => AbiParam::Unsupported,
+                    }
                 }
-            }
-            _ => false,
-        };
-        if !valid {
-            return Err(invariant_trap(
-                "host ABI: incorrect argument representation",
-            ));
+            })
+            .collect();
+        Self {
+            params,
+            results: ty.results().len(),
         }
     }
-    Ok(())
+
+    pub(crate) fn check(&self, params: &[Val], results: &[Val]) -> wasmtime::Result<()> {
+        if params.len() != self.params.len() || results.len() != self.results {
+            return Err(invariant_trap("host ABI: incorrect buffer length"));
+        }
+        for (value, &expected) in params.iter().zip(self.params.iter()) {
+            let valid = match (value, expected) {
+                (Val::I32(_), AbiParam::I32)
+                | (Val::I64(_), AbiParam::I64)
+                | (Val::F32(_), AbiParam::F32)
+                | (Val::F64(_), AbiParam::F64)
+                | (Val::V128(_), AbiParam::V128) => true,
+                (Val::FuncRef(value), AbiParam::FuncRef { nullable }) => {
+                    nullable || value.is_some()
+                }
+                (Val::ExternRef(value), AbiParam::ExternRef { nullable }) => {
+                    nullable || value.is_some()
+                }
+                (Val::ExnRef(value), AbiParam::ExnRef { nullable }) => nullable || value.is_some(),
+                (Val::AnyRef(value), AbiParam::AnyRef { nullable }) => nullable || value.is_some(),
+                _ => false,
+            };
+            if !valid {
+                return Err(invariant_trap(
+                    "host ABI: incorrect argument representation",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Check the storage shape before a callback can perform effects. Concrete GC
+/// subtype validation remains the engine's responsibility; guest dynamic values
+/// are validated by the operation that consumes them.
+#[cfg(test)]
+pub(crate) fn check_host_abi(
+    ty: &FuncType,
+    params: &[Val],
+    results: &[Val],
+) -> wasmtime::Result<()> {
+    HostAbiSig::from_func_type(ty).check(params, results)
 }
 
 pub(crate) fn abi_arg(params: &[Val], index: usize) -> wasmtime::Result<&Val> {
@@ -2039,13 +2120,13 @@ pub fn register_host_fn(
 ) -> wasmtime::Result<()> {
     let call_fuel = call_fuel_of(module);
     let ends_its_calls = begins_calls(module);
-    let abi = ty.clone();
+    let abi = HostAbiSig::from_func_type(&ty);
     linker.func_new(
         module,
         mangled_name.as_str(),
         ty,
         move |mut hc, params, results| {
-            check_host_abi(&abi, params, results)?;
+            abi.check(params, results)?;
             let marker = ends_its_calls.then(|| enter_host_call(&hc)).flatten();
             let outcome =
                 charge_host_fuel(&mut hc, call_fuel).and_then(|()| body(&mut hc, params, results));
@@ -2141,14 +2222,14 @@ where
     let body = std::sync::Arc::new(body);
     let call_fuel = call_fuel_of(module);
     let ends_its_calls = begins_calls(module);
-    let abi = ty.clone();
+    let abi = HostAbiSig::from_func_type(&ty);
     linker.func_new_async(
         module,
         mangled_name.as_str(),
         ty,
         move |mut hc, params, results| {
             let body = std::sync::Arc::clone(&body);
-            let shape = check_host_abi(&abi, params, results);
+            let shape = abi.check(params, results);
             Box::new(async move {
                 shape?;
                 let marker = ends_its_calls.then(|| enter_host_call(&hc)).flatten();

@@ -18,7 +18,7 @@ mod replace_callback;
 pub use install::{declare, install};
 pub(crate) use install::{declare_types, groups_type, install_class, replacement_type};
 
-use wasmtime::{Caller, ExternRef, Rooted, StructRef, StructRefPre, Val};
+use wasmtime::{AsContextMut, Caller, ExternRef, Rooted, StructRef, StructRefPre, Val};
 
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
@@ -30,6 +30,11 @@ use crate::runtime::host_class::{HostClass, STATE_SLOT};
 use crate::runtime::intrinsic_types::intrinsic_types;
 use crate::runtime::prelude::vtable::read_string_units;
 use engine::{ChargedRegex, ExecSnapshot, FlagSet, compile_charged, exec_snapshot};
+
+/// Check the store's epoch deadline periodically in long host-side string loops so
+/// an expired `max_execution_time` interrupts promptly instead of waiting for the
+/// entire call to finish.
+const EPOCH_CHECK_INTERVAL: usize = 256;
 
 /// `g | y` — the two flags whose presence makes matching consult and advance
 /// `lastIndex`.
@@ -999,7 +1004,10 @@ fn replace_regex_bounded(
         capture_slots.saturating_mul(128),
     )?;
     let mut position = 0;
+    let mut iterations = 0usize;
     while let Some(hit) = engine::exec_snapshot(regex, input, position) {
+        check_epoch_every(caller, iterations)?;
+        iterations = iterations.wrapping_add(1);
         fuel::charge(&mut *caller, fuel::ELEM, capture_slots)?;
         let prefix = input_units(caller, input, previous..hit.match_start)?;
         output.append(caller, &prefix)?;
@@ -1194,7 +1202,10 @@ fn split_regex_bounded(
     }
     let mut part_start = 0;
     let mut position = 0;
+    let mut iterations = 0usize;
     while position < size {
+        check_epoch_every(caller, iterations)?;
+        iterations = iterations.wrapping_add(1);
         let Some(hit) = engine::exec_snapshot(regex, input, position) else {
             break;
         };
@@ -1246,14 +1257,18 @@ fn split_literal_bounded(
     cap: usize,
 ) -> wasmtime::Result<()> {
     if separator.is_empty() {
-        for unit in input.iter().take(cap) {
+        for (iterations, unit) in input.iter().take(cap).enumerate() {
+            check_epoch_every(caller, iterations)?;
             push_split_part(caller, elements, &[*unit])?;
         }
         return Ok(());
     }
     let matcher = super::string::search::Search::new(separator, false);
     let mut position = 0;
+    let mut iterations = 0usize;
     while let Some(found) = matcher.find(input, position) {
+        check_epoch_every(caller, iterations)?;
+        iterations = iterations.wrapping_add(1);
         if elements.values().len() == cap {
             return Ok(());
         }
@@ -1291,7 +1306,10 @@ fn replace_literal_bounded(
     let matcher = super::string::search::Search::new(search, false);
     let mut output = output::Buffer::new();
     let mut position = 0;
+    let mut iterations = 0usize;
     while let Some(found) = matcher.find(input, position) {
+        check_epoch_every(caller, iterations)?;
+        iterations = iterations.wrapping_add(1);
         output.append(caller, checked_units(input, position, found)?)?;
         let end = found.checked_add(search.len()).ok_or_else(|| {
             crate::runtime::host::fatal_host_error("replacement match offset overflow")
@@ -1318,6 +1336,13 @@ fn replace_literal_bounded(
         output.append(caller, checked_units(input, position, input.len())?)?;
     }
     Ok(output)
+}
+
+fn check_epoch_every(caller: &mut Caller<'_, StoreData>, iteration: usize) -> wasmtime::Result<()> {
+    if iteration.is_multiple_of(EPOCH_CHECK_INTERVAL) {
+        caller.as_context_mut().check_epoch_deadline()?;
+    }
+    Ok(())
 }
 
 fn expand_literal(

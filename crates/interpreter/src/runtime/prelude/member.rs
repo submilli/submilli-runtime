@@ -626,7 +626,7 @@ fn builtin_method_value(
     )?;
     let metadata = super::arguments::with_metadata(caller, tag, parameters)?;
     let receiver_ty = super::closure::receiver_type(caller)?;
-    let pre = StructRefPre::new(&mut *caller, receiver_ty);
+    let pre = StructRefPre::new(&mut *caller, (*receiver_ty).clone());
     let env = Val::AnyRef(Some(
         StructRef::new(&mut *caller, &pre, &[metadata, Val::null_any_ref()])?.to_anyref(),
     ));
