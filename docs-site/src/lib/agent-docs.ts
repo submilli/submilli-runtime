@@ -5,6 +5,7 @@ import { gfm } from 'micromark-extension-gfm';
 import { decodeString } from 'micromark-util-decode-string';
 import {
 	type DocsProduct,
+	productLabel,
 	productForSlug,
 	rewriteRuntimeDocsHref,
 	runtimeSlugFromSource,
@@ -91,13 +92,13 @@ export async function readChapters(directory?: URL): Promise<Chapter[]> {
 export function createAgentDocs(chapters: Chapter[]): Map<string, string> {
 	const outputs = new Map<string, string>();
 	const visiblePaths = new Set(chapters.map((chapter) => htmlPath(chapter.slug)));
-	const sections: string[] = [];
+	const sections: Record<DocsProduct, string[]> = { agents: [], runtime: [] };
 	for (const chapter of chapters) {
 		const url = DOCS_ORIGIN + markdownPath(chapter.slug);
 		const body = rewriteLinks(chapter.body, chapter.slug, visiblePaths);
 		const markdown = `# ${chapter.title}\n\nSource: ${url}\n\n${body}\n`;
 		outputs.set(markdownPath(chapter.slug), markdown);
-		sections.push(markdown);
+		sections[chapter.product ?? productForSlug(chapter.slug)].push(markdown);
 	}
 
 	const formatLink = (chapter: Chapter) =>
@@ -117,14 +118,25 @@ export function createAgentDocs(chapters: Chapter[]): Map<string, string> {
 	];
 
 	if (agentsChapters.length > 0 && runtimeChapters.length > 0) {
-		indexLines.push('## Submilli Agents', '', ...agentsChapters.map(formatLink), '');
-		indexLines.push('## Submilli Runtime', '', ...runtimeChapters.map(formatLink), '');
+		const descriptions = {
+			agents: 'Run business agents that learn from completed work under your permission rules. Choose a hosted workspace or Enterprise deployment.',
+			runtime: 'Self-host the open-source Apache-2.0 runtime with your own agent framework. It does not include the learning loop.',
+		};
+		for (const product of ['agents', 'runtime'] as const) {
+			const label = productLabel(product);
+			const group = product === 'agents' ? agentsChapters : runtimeChapters;
+			indexLines.push(`## ${label}`, '', descriptions[product], '', ...group.map(formatLink), '');
+			// The overview already has the product heading. Reuse it when present.
+			if (!sections[product][0].startsWith(`# ${label}\n`)) {
+				sections[product].unshift(`# ${label}\n`);
+			}
+		}
 	} else {
 		indexLines.push('## Chapters', '', ...chapters.map(formatLink), '');
 	}
 
 	outputs.set(DOCS_INDEX, indexLines.join('\n'));
-	outputs.set('/docs/llms-full.txt', sections.join('\n---\n\n'));
+	outputs.set('/docs/llms-full.txt', [...sections.agents, ...sections.runtime].join('\n---\n\n'));
 	return outputs;
 }
 

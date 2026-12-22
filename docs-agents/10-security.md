@@ -19,23 +19,23 @@ Each TypeScript program an agent writes compiles to WebAssembly and executes ins
 
 <figure class="doc-diagram-figure">
   <button type="button" class="doc-diagram-trigger" aria-label="View Submilli Agents trust boundary diagram full size">
-    <img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-trust-boundary-dark.svg" alt="Submilli Agents trust boundary diagram separating untrusted inputs (emails, uploads with optional S3 GuardDuty scanning, webhooks, chat), the configured model endpoint (Anthropic, OpenAI, Amazon Bedrock, Google Gemini, or xAI receiving messages, inline images, and eligible PDF content), the WebAssembly sandbox inside the workspace (agent-written TypeScript with no raw sockets, host filesystem, or main secrets.get), and server-side policy rules, XChaCha20-Poly1305 vault, optional auth proxy for main HTTPS, approvals queue, and session transcripts outside the sandbox." />
-    <img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-trust-boundary-light.svg" alt="Submilli Agents trust boundary diagram separating untrusted inputs (emails, uploads with optional S3 GuardDuty scanning, webhooks, chat), the configured model endpoint (Anthropic, OpenAI, Amazon Bedrock, Google Gemini, or xAI receiving messages, inline images, and eligible PDF content), the WebAssembly sandbox inside the workspace (agent-written TypeScript with no raw sockets, host filesystem, or main secrets.get), and server-side policy rules, XChaCha20-Poly1305 vault, optional auth proxy for main HTTPS, approvals queue, and session transcripts outside the sandbox." />
+    <img class="doc-diagram doc-diagram-dark" src="/docs/diagrams/agents-trust-boundary-dark.svg" alt="Submilli Agents trust boundary diagram separating untrusted inputs (emails, uploads with optional S3 GuardDuty scanning, webhooks, chat), the configured model endpoint (Anthropic, OpenAI, Amazon Bedrock, Google Gemini, xAI, or an OpenAI-compatible endpoint receiving messages, inline images, and eligible PDF content), the WebAssembly sandbox inside the workspace (agent-written TypeScript with no raw sockets, host filesystem, or main secrets.get), and server-side permission rules, XChaCha20-Poly1305 vault, optional auth proxy for main HTTPS, approvals queue, and session transcripts outside the sandbox." />
+    <img class="doc-diagram doc-diagram-light" src="/docs/diagrams/agents-trust-boundary-light.svg" alt="Submilli Agents trust boundary diagram separating untrusted inputs (emails, uploads with optional S3 GuardDuty scanning, webhooks, chat), the configured model endpoint (Anthropic, OpenAI, Amazon Bedrock, Google Gemini, xAI, or an OpenAI-compatible endpoint receiving messages, inline images, and eligible PDF content), the WebAssembly sandbox inside the workspace (agent-written TypeScript with no raw sockets, host filesystem, or main secrets.get), and server-side permission rules, XChaCha20-Poly1305 vault, optional auth proxy for main HTTPS, approvals queue, and session transcripts outside the sandbox." />
     <span class="doc-diagram-hint" aria-hidden="true">Expand diagram</span>
   </button>
   <details class="doc-diagram-summary">
     <summary>Diagram summary</summary>
     <ul>
       <li><strong>Untrusted inputs:</strong> Emails, tickets, webhooks, chat messages, and uploaded files (optionally scanned by AWS GuardDuty when S3 uploads are enabled) enter the workspace. Sessions holding uploads or inline images automatically escalate allowed outbound writes and MCP calls to <code>ask-human</code>.</li>
-      <li><strong>Configured model endpoint (outside the sandbox):</strong> Your chosen <code>ModelProvider</code> (Anthropic, OpenAI, Amazon Bedrock, Google Gemini, or xAI) receives conversation messages, tool results, inline images, and eligible PDF content, and proposes TypeScript code. It does not execute inside WebAssembly.</li>
+      <li><strong>Configured model endpoint (outside the sandbox):</strong> Your chosen <code>ModelProvider</code> (Anthropic, OpenAI, Amazon Bedrock, Google Gemini, xAI, or an OpenAI-compatible endpoint) receives conversation messages, tool results, inline images, and eligible PDF content, and proposes TypeScript code. It does not execute inside WebAssembly.</li>
       <li><strong>WebAssembly sandbox (inside the workspace):</strong> Agent-written synchronous TypeScript compiles and runs inside an isolated WebAssembly sandbox with no raw sockets, no host filesystem access, and no <code>main</code> access to <code>secrets.get</code>.</li>
-      <li><strong>Policy, vault, and durability (outside the model and sandbox):</strong> Every gated operation passes per-caller <code>default: deny</code> policy rules (<code>allow</code>, <code>deny</code>, <code>ask-human</code>, <code>ask-admin</code>). Sealed credentials stay in the <code>XChaCha20-Poly1305</code> vault and are injected into matching <code>main</code> HTTPS calls via <code>auth_proxy</code> (or read by explicitly authorized Packages via <code>secrets.get</code>), backed by single-node durable checkpoints.</li>
-      <li><strong>Outputs and records:</strong> Only allowed calls reach external APIs and MCP servers; gated calls pause durably in the Approvals queue; workspace SQL stores session transcripts (programs and outputs), approval decision records, and session fuel and cost totals separately.</li>
+      <li><strong>Permissions, vault, and durability (outside the model and sandbox):</strong> Every gated operation passes per-caller permission checks (<code>allow</code>, <code>deny</code>, <code>ask-human</code>, <code>ask-admin</code>). Sealed credentials stay in the <code>XChaCha20-Poly1305</code> vault and are injected into matching <code>main</code> HTTPS calls via <code>auth_proxy</code> (or read by explicitly authorized Packages via <code>secrets.get</code>), backed by single-node durable checkpoints.</li>
+      <li><strong>Outputs and records:</strong> Only allowed calls reach external APIs and MCP servers. Calls that need approval pause until a decision or timeout. SQL stores transcripts, approval decisions, and session fuel and cost totals.</li>
     </ul>
   </details>
 </figure>
 
-Stored data and model traffic follow separate network boundaries. Catalog documents, SQL transcripts, volumes, sealed vault records, and optional S3 upload buckets stay inside your VPC, database, and storage accounts. Outbound inference requests (conversation messages, tool outputs, inline images, and newer `read_attachment` PDFs that fit provider limits, with older PDFs sent as extracted text) go to your configured `ModelProvider` endpoint, where the model provider runs inference in its own environment. Pointing Amazon Bedrock at an AWS PrivateLink VPC endpoint keeps that inference traffic off the public internet without changing that Bedrock operates its own model deployment accounts.
+Stored data and model traffic follow separate network boundaries. In a [bring-your-own-cloud deployment](/docs/agents/deploy-byoc/), catalog documents, SQL transcripts, volumes, sealed vault records, and optional S3 upload buckets stay inside your VPC, database, and storage accounts. For hosted workspaces, Submilli manages that storage. In both deployments, outbound inference requests (conversation messages, tool outputs, inline images, and newer `read_attachment` PDFs that fit provider limits, with older PDFs sent as extracted text) go to your configured `ModelProvider` endpoint, where the model provider runs inference in its own environment. Pointing Amazon Bedrock at an AWS PrivateLink VPC endpoint keeps that inference traffic off the public internet without changing that Bedrock operates its own model deployment accounts.
 
 The runtime checks each permission-gated operation against your rules and pauses calls that need human consent. Those checks enforce what an agent is allowed to do. They do not decide whether an allowed operation is the wise business response to untrusted input.
 
@@ -44,20 +44,20 @@ The runtime checks each permission-gated operation against your rules and pauses
 Authority inside a workspace sits on two layers:
 
 1. Workspace admins manage global resources (models, Packages, outbound MCP servers, webhooks, OAuth providers, skill repositories, global secrets, and global volumes) and grant chosen items to each `Space` in `Space.spec.grants`.
-2. Space admins define `Agent` documents inside those Space grants, placing ordered rules under `spec.permissions` for `main` and each selected Package. A Space admin cannot widen Space grants, and admission refuses rules targeting unselected Packages.
+2. Space admins define `Agent` documents inside those Space grants, placing ordered rules under `spec.permissions` for `main` and each selected Package. A Space admin cannot widen Space grants, and admission refuses rules targeting unselected Packages. These rules use the same language as the permissions in a [Submilli Runtime Blueprint](/docs/runtime/reference/permissions/).
 
 Opening a session pins its agent revision, Space revision, Package commits, mounts, variables, and secret references. Editing an agent later never widens access for a session already running. Tighter live rules take effect at two runtime checkpoints:
 
-1. **Before a program starts or replays:** When the runtime builds an execution store, it reads the current live policy and intersects it with the session's pinned rules. New denials, revoked grants, or upgraded `ask-admin` rules override earlier allows.
-2. **When a paused approval is approved:** Before resuming, the runtime checks current live policy again and denies the call if a rule now blocks it or raised an `ask-human` check to `ask-admin`.
+1. **Before a program starts or replays:** When the runtime builds an execution store, it reads the current permission rules and intersects them with the session's pinned rules. New denials, revoked grants, or upgraded `ask-admin` rules override earlier allows.
+2. **When a paused approval is approved:** Before resuming, the runtime checks current permission rules again and denies the call if a rule now blocks it or raised an `ask-human` check to `ask-admin`.
 
 Calls inside a program that is already running do not re-read the catalog on every step. Policy tightenings apply at the next store setup, replay, or approval resolution (and on the next API or MCP call for principal and grant checks).
 
-Session variables participate directly in policy filters (`${vars.NAME}`), so treat their source as part of your trust boundary. On Console channels, only a variable literally named `email` is populated automatically by name from verified OIDC claims; any other verified identity variable must declare `identity: true` in `spec.variables` (no `default` allowed), which Console binds to the verified `<provider>:<subject>` string and protects against caller overrides. Ordinary required variables (including one named `identity` without `identity: true`) remain caller-supplied. Embedded `useChat` and API trigger callers are trusted backends that supply variables such as `customerId` from their own authenticated server state.
+Session variables participate directly in permission filters (`${vars.NAME}`), so treat their source as part of your trust boundary. On Console channels, only a variable literally named `email` is populated automatically by name from verified OIDC claims. Any other verified identity variable must declare `identity: true` in `spec.variables` (no `default` allowed), which Console binds to the verified `<provider>:<subject>` string and protects against caller overrides. Ordinary required variables (including one named `identity` without `identity: true`) remain caller-supplied. Embedded `useChat` and API trigger callers are trusted backends that supply variables such as `customerId` from their own authenticated server state.
 
 ## Credential isolation and the XChaCha20-Poly1305 vault
 
-Stored `Secret` and `GlobalSecret` values, outbound OAuth tokens, PKCE verifiers, and encrypted outbound OAuth client credentials are sealed with `XChaCha20-Poly1305` (`SingleKeyVault`) using a 32-byte node secret and domain-specific associated data so ciphertexts cannot be transplanted across secrets or sessions. Resource API and Workspace MCP reads redact stored secret values to `value_set: true`. Inbound Workspace MCP OAuth uses public clients (`token_endpoint_auth_method: "none"`, with no client secret), so their non-secret registration metadata (`id`, `name`, `redirect_uris`) is stored directly in SQL (`mcp_clients`).
+Stored `Secret` and `GlobalSecret` values, outbound OAuth tokens, PKCE verifiers, and encrypted outbound OAuth client credentials are sealed with `XChaCha20-Poly1305` using a 32-byte node secret and domain-specific associated data so ciphertexts cannot be transplanted across secrets or sessions. Resource API and Workspace MCP reads redact stored secret values to `value_set: true`. Inbound Workspace MCP OAuth uses public clients (`token_endpoint_auth_method: "none"`, with no client secret), so their non-secret registration metadata (`id`, `name`, `redirect_uris`) is stored directly in SQL (`mcp_clients`).
 
 Code accesses credentials through one of two mutually exclusive paths:
 
@@ -69,7 +69,7 @@ Four credential patterns build on this vault:
 - Static secrets stored as Space `Secret` or workspace `GlobalSecret` resources, or operator-only global `env` and `file` references read live without entering the catalog.
 - OAuth connections (`OAuthProvider`) bound `per_user` (keyed by Space, `identity` variable, and provider), `per_session`, or as a shared `type: oauth_secret` Secret. Refreshable tokens renew with a 60-second margin, and disconnecting deletes local sealed material without revoking at the external provider.
 - Outbound MCP server OAuth (`type: mcp_oauth_secret` or per-user/per-session MCP binding), isolated per MCP server and audience and never readable via `secrets.get` or `auth_proxy`.
-- Ephemeral `session` secrets (`spec: { type: opaque, session: {} }`), supplied at session start in Console chat, `useChat`, or API triggers. The node seals them alongside a random 32-byte per-session data key (and seals durable recorded copies under an HKDF subkey of that session key), then erases both values and key when the session closes or is deleted.
+- Ephemeral `session` secrets (`spec: { type: opaque, session: {} }`), supplied at session start in Console chat, `useChat`, or API triggers. The server seals them alongside a random 32-byte per-session data key (and seals durable recorded copies under an HKDF subkey of that session key), then erases both values and key when the session closes or is deleted.
 
 ## Prompt injection and untrusted upload controls
 
@@ -77,7 +77,7 @@ Files uploaded in Console chat start as metadata lines only, naming read-only pa
 
 When S3 uploads and malware scanning are configured (`malware_scan = true`, default), browsers upload directly through single-use presigned `PUT` URLs (`If-None-Match: *`) and files wait until AWS GuardDuty Malware Protection for S3 tags the object `NO_THREATS_FOUND`. Any other verdict refuses the upload.
 
-When an agent reads an attachment through `read_attachment`, the runtime wraps the extracted text in `<untrusted_file id="..." name="...">` tags and escapes closing tags; for providers that support whole-PDF inputs, eligible recent PDFs are also sent to the configured model provider as document blocks within request limits. Any session holding an attachment or inline image (PNG, JPEG, WebP, or GIF sent as base64 `data:` URLs, with no remote URL fetching) also upgrades allowed outbound Capabilities to `ask-human` (`session-holds-files`) for both `main` and Packages:
+When an agent reads an attachment through `read_attachment`, the runtime wraps the extracted text in `<untrusted_file id="..." name="...">` tags and escapes closing tags. For providers that support whole-PDF inputs, eligible recent PDFs are also sent to the configured model provider as document blocks within request limits. Any session holding an attachment or inline image (PNG, JPEG, WebP, or GIF sent as base64 `data:` URLs, with no remote URL fetching) also upgrades allowed outbound Capabilities to `ask-human` (`session-holds-files`) for both `main` and Packages:
 
 - `http.post`, `http.put`, `http.patch`, `http.delete`, and `http.request`
 - `git.push` (refused immediately because Git workers cannot pause for approval)
@@ -87,31 +87,26 @@ Any `deny` rule still blocks the call.
 
 ## Approvals and masked human questions
 
-Whenever a policy rule returns `ask-human` or `ask-admin`, or a program calls `ask()` from `submilli:human`, the server saves the run state and waits for an answer. By default, a wait expires after 24 hours (you can set a different limit per agent in `execution.approval_timeout`), and server restarts keep that original expiry clock. Approving a prompt authorizes that single call. If the script tries the same action again later, the runtime asks again.
+Whenever a permission rule returns `ask-human` or `ask-admin`, or a program calls `ask()` from `submilli:human`, the server saves the run state and waits for an answer. By default, a wait expires after 24 hours (you can set a different limit per agent in `execution.approval_timeout`), and server restarts keep that original expiry clock. Approving a prompt authorizes that single call. If the script tries the same action again later, the runtime asks again.
 
 Chat sessions deliver `ask-human` directly inside Console chat, `useChat`, or Slack. Slack refuses requests whose approval details pass 100,000 UTF-8 bytes so reviewers never sign off on truncated arguments. All `ask-admin` prompts, along with `ask-human` prompts from schedules, webhooks, and API triggers, route to the Console **Approvals** queue for a human **Approver**, **Space admin**, or **Workspace admin**. On API triggers, the `trigger_runner` principal that started the run can also answer `to: "human"` prompts.
 
-Packages can ask for one-time codes or temporary passwords with `sensitive: true` (`main` cannot). Normal chat boxes and Slack threads ignore replies to those prompts. Console shows a masked field and Slack opens a private Block Kit modal, both collapsing to `••••` on submit. The workspace vault (`SingleKeyVault`, `XChaCha20-Poly1305`) seals the answer envelope bound to the approval ID, while a subkey derived from the per-session data key computes a keyed digest stored in SQL (`approval_questions.answer_digest`), leaving `answer_text` null and excluding plaintext from transcripts, call logs, and API responses. Structured approval `tracing` logs emit only state metadata (`approval_id`, `session_id`, `status`, `event`), never the plaintext or digest. Once the step records (or the session closes), the server erases the sealed answer envelope while retaining only the non-reversible digest in SQL. See [Permissions and approvals](/docs/agents/permissions-and-approvals/) for authoring details.
+Packages can ask for one-time codes or temporary passwords with `sensitive: true` (`main` cannot). Normal chat boxes and Slack threads ignore replies to those prompts. Console shows a masked field and Slack opens a private Block Kit modal, both collapsing to `••••` on submit. The vault seals the answer for that approval. Transcripts, call logs, and API responses omit the plaintext. Once the step records or the session closes, the server erases the sealed answer. Only a keyed digest remains in SQL. See [Permissions and approvals](/docs/agents/permissions-and-approvals/) for authoring details.
 
 ## Audit evidence and session transcripts
 
-Execution and governance records live in two places in `v0.1.54`:
+Execution and governance records live in two places:
 
-- Operational SQL tables hold four distinct record sets: immutable YAML revisions, session transcripts (messages, executed TypeScript programs, and step return or error outputs retrieved via `/v1/sessions/{id}/transcript` or `read_transcript`), session metadata and usage records (pinned revisions, fuel, tokens, cost, and execution metadata retrieved via `GET /v1/sessions/{id}`, `GET /v1/spaces/{space}/sessions/totals`, or Workspace MCP `get_session`, `get_session_totals`, and `list_code_executions`), and explicit approval decision records (`ask-human`, `ask-admin`, and `submilli:human`, retrieved via `GET /v1/approvals` or `GET /v1/sessions/{id}/approvals`) alongside trigger ticks and webhook deliveries. Read them in the Console (**Activity**, **Steps**, **Track record**, **Side by side**). Neither transcripts nor session summaries store an independent per-call allow/deny audit log for caught denials or silent allows.
+- SQL stores resource revisions, transcripts, usage, approval decisions, trigger ticks, and webhook deliveries. Inspect runs under **Activity** in the Console or use the [HTTP API](/docs/agents/reference/api/). Transcripts and session summaries do not record a separate event for each allowed call or each denial the program catches.
 - Standard stdout/stderr `tracing` logs emit structured records for committed approval transitions and Workspace MCP tool calls (principal, grant ID or token hash, tool name, and success flag, with no arguments, tokens, transcript prose, or volume bytes).
 
-Standalone [Submilli Runtime (`submilli-server`)](/docs/runtime/reference/audit-trail/) supports `logging.audit.file` (`submilli.audit/1`) logfmt files. `submilli-agents-server` does not ship that logfmt sink or a workspace-wide admin audit-log view in `v0.1.54`.
+Standalone [Submilli Runtime (`submilli-server`)](/docs/runtime/reference/audit-trail/) supports `logging.audit.file` (`submilli.audit/1`) logfmt files. `submilli-agents-server` does not ship that logfmt sink or a workspace-wide admin audit-log view.
 
 ## Sign-in, RBAC, and inbound OAuth 2.1
 
 Users sign in via configured OIDC identity providers matched by verified subject or verified email against a pre-registered `User` resource. Unknown accounts get HTTP `403` (`not_a_user`). Browser sessions use host-only, `HttpOnly`, `SameSite=Lax` cookies (`submilli_id` and `submilli_refresh`) scoped to the workspace prefix so one browser can sign in to separate workspaces independently.
 
-Permissions use fixed roles assigned through `ClusterRoleBinding` and `SpaceRoleBinding`:
-
-| Binding | Roles |
-| --- | --- |
-| Workspace (`ClusterRoleBinding`) | `admin` (Workspace admin) and `read_only` (Workspace read only) |
-| Space (`SpaceRoleBinding`) | `admin` (Space admin), `user` (Space user), `approver` (Approver), `space_improver` (Space improver), `session_assessor` (Session assessor), `trigger_runner` (Trigger runner), `console_user` (Console user), and `assistant_user` (Assistant user) |
+The [roles reference](/docs/agents/reference/resources/#roles) lists the permissions assigned through `ClusterRoleBinding` and `SpaceRoleBinding`.
 
 Each role covers a narrow job. For example, an **Approver** can decide items in **Approvals** and still cannot read full session transcripts, a **Session assessor** can record pass or fail ratings while locked out of chats, and a **Trigger runner** can start API triggers only.
 
@@ -119,9 +114,9 @@ Non-human callers authenticate with Space `ServiceAccount` tokens (`Authorizatio
 
 ## Single-node durability and crash recovery
 
-As each step finishes, the workspace node and embedded runtime save execution state to disk. If the process crashes or restarts, finished steps are not repeated, paused approvals and OAuth waits stay open, and an in-flight turn keeps running even when the caller disconnects.
+As each step finishes, the workspace server and embedded runtime save execution state to disk. If the process crashes or restarts, finished steps are not repeated, paused approvals and OAuth waits stay open, and an in-flight turn keeps running even when the caller disconnects.
 
-Keep these `v0.1.54` limits in mind:
+Keep these limits in mind:
 
 - A step interrupted before its result commits can run again on replay, so external mutations such as billing charges or outbound messages must be idempotent.
 - A code execution whose environment changed or hit an unrecoverable boundary (compatibility, history, filesystem change, credentials, interruption, fuel, timeout, or legacy unknown outcome) stops in `stuck` and requires an explicit resume (`POST /v1/sessions/{id}/executions/{turn}/{request}/resume`) or turn cancellation.

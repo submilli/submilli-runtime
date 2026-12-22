@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { parse, postprocess, preprocess } from 'micromark';
+import { gfm } from 'micromark-extension-gfm';
 import { parseFrontmatter } from 'astro/markdown';
 import {
 	createAgentDocs,
@@ -54,6 +56,13 @@ test('the index and exports cover both Submilli Agents (first) and Submilli Runt
 	);
 
 	const full = outputs.get('/docs/llms-full.txt')!;
+	assert.match(index, /## Submilli Agents\n\nRun business agents/);
+	assert.match(index, /## Submilli Runtime\n\nSelf-host .*does not include the learning loop/);
+	assert.ok(full.startsWith('# Submilli Agents\n'));
+	assert.deepEqual(full.match(/^# Submilli (?:Agents|Runtime)$/gm), ['# Submilli Agents', '# Submilli Runtime']);
+	const boundary = full.indexOf('\n# Submilli Runtime\n');
+	assert.ok(boundary > full.indexOf('Source: https://submilli.ai/docs/agents/reference/api.md'));
+	assert.ok(boundary < full.indexOf('Source: https://submilli.ai/docs/runtime.md'));
 	assert.ok(
 		full.indexOf('Source: https://submilli.ai/docs/agents/security.md') <
 			full.indexOf('Source: https://submilli.ai/docs/runtime.md'),
@@ -80,6 +89,20 @@ test('the index and exports cover both Submilli Agents (first) and Submilli Runt
 		assert.ok(!outputs.has(path));
 		assert.ok(!index.includes(`https://submilli.ai${path}`));
 		assert.ok(!full.includes(`Source: https://submilli.ai${path}\n`));
+	}
+});
+
+test('Agents prose avoids semicolons while code examples stay intact', async () => {
+	function semicolonLines(body: string) {
+		const parser = parse({ extensions: [gfm()] });
+		const events = postprocess(parser.document().write(preprocess()(body, 'utf8', true)));
+		return events.flatMap(([event, token]) =>
+			event === 'enter' && token.type === 'data' && body.slice(token.start.offset, token.end.offset).includes(';')
+				? [token.start.line] : []);
+	}
+	assert.deepEqual(semicolonLines('One; two.\n\n`a;`\n\n```ts\na();\n```'), [1]);
+	for (const chapter of await readChapters(docsAgentsDirectory)) {
+		assert.deepEqual(semicolonLines(chapter.body), [], chapter.file);
 	}
 });
 

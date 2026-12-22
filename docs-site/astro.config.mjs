@@ -134,21 +134,21 @@ export default defineConfig({
               ],
             },
             {
-              label: "Guides",
-              items: [
-                { label: "Workspace MCP", slug: "agents/workspace-mcp" },
-                { label: "Channels and triggers", slug: "agents/channels-and-triggers" },
-                { label: "Tools and outbound MCP", slug: "agents/tools-and-mcp" },
-                { label: "Permissions and approvals", slug: "agents/permissions-and-approvals" },
-                { label: "Review learned Functions", slug: "agents/review-learned-functions" },
-                { label: "Deploy in your cloud", slug: "agents/deploy-byoc" },
-              ],
-            },
-            {
               label: "Concepts",
               items: [
                 { label: "How agents learn", slug: "agents/learning" },
                 { label: "Security architecture", slug: "agents/security" },
+              ],
+            },
+            {
+              label: "Guides",
+              items: [
+                { label: "Workspace MCP", slug: "agents/workspace-mcp" },
+                { label: "Channels and triggers", slug: "agents/channels-and-triggers" },
+                { label: "Packages, outbound MCP, and secrets", slug: "agents/tools-and-mcp" },
+                { label: "Permissions and approvals", slug: "agents/permissions-and-approvals" },
+                { label: "Review learned Functions", slug: "agents/review-learned-functions" },
+                { label: "Deploy in your cloud", slug: "agents/deploy-byoc" },
               ],
             },
             {

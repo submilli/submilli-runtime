@@ -31,6 +31,8 @@ for (const chapter of chapters) {
 	// Verify Pagefind product tagging and strict sidebar/pagination isolation on every built chapter.
 	const product = productForSlug(chapter.slug);
 	const expectedProductLabel = productLabel(product);
+	assert.match(html, new RegExp(`data-search-scope="${expectedProductLabel}"[^>]*aria-pressed="true"`), path);
+	assert.doesNotMatch(html, /less than a millisecond/i, path);
 	assert.ok(
 		html.includes(`data-pagefind-filter="product:${expectedProductLabel}"`),
 		`${path}: missing Pagefind product filter for ${expectedProductLabel}`,
@@ -58,7 +60,7 @@ assert.ok(docsHome.includes('data-product-switch="agents"') && docsHome.includes
 
 const runtimeHome = await readFile(new URL('docs/runtime/index.html', directory), 'utf8');
 assert.ok(runtimeHome.includes('Submilli Runtime'));
-assert.ok(runtimeHome.includes('Submilli runs the programs your agent writes'));
+assert.ok(runtimeHome.includes('Submilli Runtime runs the programs your agent writes'));
 assert.ok(!runtimeHome.includes('most complete and powerful'), 'Runtime home must not use promotional superlatives');
 assert.ok(!runtimeHome.includes('rel="prev"'), '/docs/runtime/ must not paginate back into Agents');
 

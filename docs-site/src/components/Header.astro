@@ -24,17 +24,19 @@ const isRuntime = activeProduct === 'runtime';
 			href="/docs/"
 			class="product-switcher__link"
 			aria-current={isAgents ? 'true' : undefined}
+			aria-label="Submilli Agents"
 			data-product-switch="agents"
 		>
-			Agents
+			<span class="product-detail">Submilli&nbsp;</span>Agents
 		</a>
 		<a
 			href="/docs/runtime/"
 			class="product-switcher__link"
 			aria-current={isRuntime ? 'true' : undefined}
+			aria-label="Submilli Runtime (open source)"
 			data-product-switch="runtime"
 		>
-			Runtime
+			<span class="product-detail">Submilli&nbsp;</span>Runtime<span class="product-detail">&nbsp;(open source)</span>
 		</a>
 	</nav>
 	<div class="search-wrapper print:hidden">
@@ -153,6 +155,9 @@ const isRuntime = activeProduct === 'runtime';
 	}
 	.website-link:hover {
 		color: var(--sl-color-white);
+	}
+	@media (max-width: 79.99rem) {
+		.product-detail { display: none; }
 	}
 	@media (max-width: 71.99rem) {
 		.website-link {

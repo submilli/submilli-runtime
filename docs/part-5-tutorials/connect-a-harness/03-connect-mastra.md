@@ -1,4 +1,5 @@
 ---
+product: runtime
 title: "Connect Mastra"
 description: "Connect a Mastra agent to a registered Submilli Blueprint with @submilli/mastra."
 slug: tutorials/connect-mastra

@@ -11,7 +11,7 @@ sidebar:
 
 Connect Codex, Claude Code, or Cursor to your Submilli Agents workspace when you want to inspect resource schemas, dry-run and apply YAML, review learner Proposals, run `useChat` test sessions, start API triggers, or read transcripts from your coding agent or terminal.
 
-Submilli Agents uses MCP in two distinct directions. This guide configures inbound Workspace MCP at `https://agents.submilli.ai/w/<name>/mcp` so external coding agents can work against your workspace. Outbound MCP servers (`kind: McpServer`, imported by agent programs as `@mcp/<alias>`) are configured separately in [Tools and outbound MCP](/docs/agents/tools-and-mcp/).
+Submilli Agents uses MCP in two distinct directions. This guide configures inbound Workspace MCP at `https://agents.submilli.ai/w/<name>/mcp` so external coding agents can work against your workspace. Outbound MCP servers (`kind: McpServer`, imported by agent programs as `@mcp/<alias>`) are configured separately in [Packages, outbound MCP, and secrets](/docs/agents/tools-and-mcp/).
 
 Before you begin, confirm two prerequisites:
 
@@ -91,14 +91,9 @@ Open Cursor Settings, go to **Tools and MCP**, and start OAuth sign-in for `subm
 When your client opens a browser tab, the workspace signs you in through your OIDC provider and shows the consent form. Consent requests expire after 10 minutes and can be allowed or denied once.
 
 - Resource definitions and session metadata (`resources:read`) are always included.
-- Nine optional checkboxes appear whenever the client asks for them (`resources:apply`, `resources:delete`, `access:manage`, `proposals:read`, `proposals:decide`, `triggers:run-api`, `sessions:chat`, `transcripts:read`, and `volumes:read`). Clients that omit `scope` ask for all ten scopes. On a first connection, only `resources:apply` and `transcripts:read` start ticked, and `[mcp.oauth] default_scopes` in `node.toml` can only narrow those two defaults (config alone never preselects the other seven scopes). When you reconnect the same client while a previous grant is still active, the consent form combines those configured defaults with the scopes, Spaces, and global selection from your latest active grant.
-- Under Spaces, pick each Space you want the client to reach, **Global resources**, or both. Selecting **Global resources** does not grant session or transcript access across Spaces: every session and transcript tool resolves the session's Space and requires explicit selection of that Space in the OAuth grant plus live role authorization checked independently:
-  - **Unfiltered session metadata (`list_sessions`, `get_session`, `get_session_totals`):** requires OAuth scope `resources:read`. Live role: **Space admin**, **Space user**, or **Space improver** can inspect metadata for all sessions in the Space (even when a **Space user** cannot read another opener's transcript); **Console user** and **Assistant user** can inspect only their own sessions.
-  - **Function-filtered session listing (`list_sessions` with `function`):** requires BOTH OAuth scopes (`resources:read` and `transcripts:read`) AND live transcript-read rights on every matching session (**Space admin** or **Space improver** sees all matching Space sessions; a **Space user**, **Console user**, or **Assistant user** sees only matching sessions they opened, never other openers' sessions).
-  - **Code executions (`list_code_executions`):** requires OAuth scope `transcripts:read`, while the live check enforces session access (all Space sessions for **Space admin**, **Space user**, or **Space improver**; own sessions only for **Console user** or **Assistant user**).
-  - **Transcripts (`read_transcript`):** requires OAuth scope `transcripts:read` and live transcript-read rights (**Space admin** or **Space improver** for all sessions in the Space, or the session opener with **Space user**, **Console user**, or **Assistant user** for own sessions only).
-  Spaces created later stay hidden until you authorize the client again.
-- Delegated consent only narrows your live workspace and Space roles. It never adds authority your account lacks.
+- Select the optional scopes your client needs. Review the preselected scopes, especially when reconnecting an existing client.
+- Select each Space the client needs. **Global resources** alone does not grant access to sessions or transcripts. Authorize the client again to add a new Space.
+- Consent can only narrow your [current roles](/docs/agents/reference/resources/#roles). Check the [scope and role requirements](/docs/agents/reference/workspace-mcp/) before granting transcript access.
 
 Issued credentials follow fixed lifetimes and audience rules:
 
@@ -140,7 +135,7 @@ Both the coding-agent prompt and manual setup end at the same check. Ask your co
 Inspect the structured tool payloads returned by your client:
 
 1. `get_mcp_access` returns `effective_scopes` (always including `"resources:read"`) and `delegated_access` showing your consented `scopes`, `spaces`, and `globals` flag (`null` when authenticated with a `sma_` token). If an expected tool is missing from your client, compare `effective_scopes` against any local client allow-list (in Codex, inspect `codex mcp get submilli` and check `enabled_tools`).
-2. `list_resource_kinds` returns a `kinds` array of 27 entries (`16` `Global` and `11` `InSpace`). This excerpt shows four entries:
+2. `list_resource_kinds` returns a `kinds` array with `Global` and `InSpace` entries. This excerpt shows four entries:
 
 ```json
 {
@@ -170,9 +165,9 @@ Inspect the structured tool payloads returned by your client:
 
 If your Space has no agents yet, `items` is `[]` and `next_after` is `null`. Accounts with a narrower Space role (such as `approver` or `trigger_runner` without **Space user** or **Space admin**) cannot list `Agent` documents and should verify using `get_mcp_access` and `list_resource_kinds`. Seeing the structured payloads confirms network reachability, OAuth consent, and live role evaluation for your Space.
 
-## What Workspace MCP exposes in v0.1.54
+## What Workspace MCP exposes
 
-Workspace MCP serves 31 tools across 10 OAuth scopes, filtered dynamically in `tools/list` by your token's scopes and live roles. See the [Workspace MCP tools reference](/docs/agents/reference/workspace-mcp/) for each tool's arguments and return schema.
+`tools/list` shows the tools available under your token's scopes and current roles. See the [Workspace MCP tools reference](/docs/agents/reference/workspace-mcp/) for arguments and return values.
 
 | Area | Tools | Required scope |
 | --- | --- | --- |
@@ -182,12 +177,12 @@ Workspace MCP serves 31 tools across 10 OAuth scopes, filtered dynamically in `t
 | Learner proposals | `list_proposals`, `get_proposal`, `approve_proposal`, `deny_proposal` | `proposals:read` or `proposals:decide` (`approve_proposal` also requires `resources:apply`) |
 | Delegated `useChat` sessions | `list_chat_channels`, `open_session`, `send_message`, `close_chat_session` | `sessions:chat` (explicit OAuth only) |
 | API triggers and starts | `start_api_run`, `get_api_run_status`, `get_trigger_starts` | `triggers:run-api` to start, `resources:read` to poll status and starts |
-| Sessions and transcripts | `list_sessions`, `get_session`, `get_session_totals`, `read_transcript`, `list_code_executions` | `resources:read` for unfiltered metadata and totals; `resources:read` + `transcripts:read` + live transcript-read rights for `function`-filtered `list_sessions` (Space `user` sees own matching sessions only); `transcripts:read` for `read_transcript` (live transcript-read role) and `list_code_executions` (live session-read role) |
+| Sessions and transcripts | `list_sessions`, `get_session`, `get_session_totals`, `read_transcript`, `list_code_executions` | `resources:read` for metadata and totals. `transcripts:read` for transcripts and code executions. Both scopes for Function-filtered listings. [Session access rules](/docs/agents/reference/workspace-mcp/#sessions-transcripts-and-executions-5-tools) also apply. |
 | Volumes | `list_volume_files`, `read_volume_file`, `download_volume` | `volumes:read` |
 
 ## Boundaries and exclusions
 
-Even with all ten scopes checked, Workspace MCP enforces clear limits:
+These limits apply even if you grant all scopes:
 
 - Secret values stay redacted (`value_set: true`) on resource reads.
 - No MCP tool approves, denies, or answers pending runtime permission approvals or `submilli:human` questions (though `send_message` on a `useChat` session can answer a non-sensitive in-chat question).
@@ -198,6 +193,6 @@ Even with all ten scopes checked, Workspace MCP enforces clear limits:
 
 ## Next steps
 
-- Look up exact arguments and return fields for all 31 tools in the [Workspace MCP tools reference](/docs/agents/reference/workspace-mcp/).
+- Look up exact arguments and return fields in the [Workspace MCP tools reference](/docs/agents/reference/workspace-mcp/).
 - Wire Slack, schedules, webhooks, and API triggers in [Channels and triggers](/docs/agents/channels-and-triggers/).
 - Inspect and decide learner proposals from the Console or MCP in [Review learned Functions](/docs/agents/review-learned-functions/).

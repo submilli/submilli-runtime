@@ -1,6 +1,6 @@
 ---
 title: "Deploy Submilli Agents in your cloud"
-description: "Architecture, storage, vault secret, uploads, OIDC sign-in, container setup, and v0.1.54 limits for deploying Submilli Agents in your own cloud account."
+description: "Architecture, storage, vault secret, uploads, OIDC sign-in, container setup, and limits for deploying Submilli Agents in your own cloud account."
 slug: agents/deploy-byoc
 docType: how-to
 product: agents
@@ -9,9 +9,9 @@ sidebar:
   order: 8
 ---
 
-Submilli Agents Enterprise supports bring-your-own-cloud (BYOC) deployment so stored credentials, SQL transcripts, volumes, and optional S3 uploads stay inside infrastructure you operate. Model-provider requests (conversation messages, tool results, inline images, and eligible PDFs) still go to whichever `ModelProvider` endpoint you configure; model inference runs in your chosen provider's environment, and pointing Amazon Bedrock at an AWS PrivateLink VPC endpoint keeps that traffic off the public internet. Enterprise usage is metered by WebAssembly fuel with a $5,000/month minimum.
+Bring your own cloud (BYOC) is part of Submilli Agents Enterprise. [Talk to us](https://submilli.ai/contact/) about container image access before you start. Usage is metered by WebAssembly fuel with a $5,000 monthly minimum.
 
-You need four baseline pieces (plus S3 infrastructure if you enable browser uploads) before starting the server container:
+You need four components, plus S3 if you enable uploads.
 
 - A Linux container host (Docker, AWS ECS Fargate, or single-replica Kubernetes) with access to pull `ghcr.io/submilli/submilli-agents` (`linux/amd64` or `linux/arm64`).
 - Persistent disk mounted at `/data` for volumes, compiled Packages, Skills, and durable objects, plus either SQLite on `/data` or a PostgreSQL 17 server.
@@ -21,7 +21,7 @@ You need four baseline pieces (plus S3 infrastructure if you enable browser uplo
 
 ## Deployment architecture
 
-A single-workspace installation runs one `submilli-agents-server` process. That binary serves the REST API (`/v1/*`), inbound OAuth 2.1 server (`/oauth/*`), Workspace MCP (`/mcp`), embedded Submilli Runtime WebAssembly engine, and the bundled web Console SPA (`/usr/share/submilli-agents/console`).
+A single-workspace installation runs one `submilli-agents-server` process, also called a node. That binary serves the REST API (`/v1/*`), inbound OAuth 2.1 server (`/oauth/*`), Workspace MCP (`/mcp`), embedded Submilli Runtime WebAssembly engine, and the bundled web Console SPA (`/usr/share/submilli-agents/console`).
 
 ```text
 HTTPS load balancer / TLS termination
@@ -40,7 +40,14 @@ submilli-agents-server (single replica, non-root UID 10001)
         structured tracing logs to CloudWatch or your collector
 ```
 
-For multi-tenant installations (matching Submilli's own AWS ECS Fargate reference stack in `deploy/aws/`), a stateless `nginx` workspace gateway sits behind an HTTPS load balancer and proxies `/w/<workspace>/*`, OAuth `.well-known` discovery paths, and `/v1/auth/callback` or `/v1/oauth/callback` to each workspace's dedicated task over private DNS (`<workspace>.workspaces.internal:8080`). Each workspace task gets its own isolated database, EFS Access Point (`/workspaces/<workspace>`), S3 prefix (`ws/<workspace>/*`), and HKDF-derived node secret.
+## What leaves your cloud
+
+Your database, sealed credentials, Volumes, and optional S3 uploads stay in infrastructure you operate. Plan for these network connections.
+
+- The container host pulls the server image from GitHub Container Registry (`ghcr.io`).
+- The configured model endpoint receives conversation messages, tool results, inline images, and eligible PDFs. AWS PrivateLink can keep Amazon Bedrock traffic off the public internet. The provider still runs inference.
+- Agents can send data to external APIs and MCP servers as your permissions allow.
+- If you configure server usage analytics under `[analytics]`, the server writes inventory and usage records to its log or sends them to the configured PostHog host. Without that section, the server does not send these analytics. Confirm how your Enterprise deployment reports fuel usage with Submilli before setting outbound network rules.
 
 ## Write `node.toml`
 
@@ -105,7 +112,7 @@ A few configuration points matter most in production:
 
 - For SQLite, set `mode = "sqlite"` and `path = "/data/submilli.db"` under `[database]`. Omitting `[database]` writes to `$SUBMILLI_HOME/agents/db/submilli.db` (`/var/data` inside the container image), which is lost on container replacement unless mounted. To migrate an existing SQLite installation into an empty PostgreSQL 17 database, start once with `mode = "migrate_to_postgres"`, `source = "/data/submilli.db"`, and the target PostgreSQL fields under `[database.destination]`, let the transactional copy finish, then switch to `mode = "postgres"` with `[database.connection]`.
 - Vault encryption (`SingleKeyVault`, `XChaCha20-Poly1305`) uses `secret`. That same 32-byte value derives the Ed25519 signing key for inbound OAuth 2.1 (`HKDF-SHA256`) and the durable execution history key, so keep it unchanged across restarts.
-- Browser uploads go straight to S3 through single-use presigned `PUT` URLs (`If-None-Match: *`). Configure default `SSE-S3` (`AES256`) encryption on the upload bucket (KMS-encrypted buckets are not yet supported), bucket CORS allowing `PUT` from your workspace origin with `Content-Type` and `If-None-Match`, and prefix-scoped IAM permissions (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:GetObjectTagging`, and prefix-conditioned `s3:ListBucket`). With `malware_scan = true`, enable GuardDuty Malware Protection for S3 object tagging ahead of time so the server can poll the `GuardDutyMalwareScanStatus` tag and accept an upload only when GuardDuty writes `NO_THREATS_FOUND`.
+- Browser uploads go straight to S3 through single-use presigned `PUT` URLs (`If-None-Match: *`). Configure default `SSE-S3` (`AES256`) encryption on the upload bucket (KMS-encrypted buckets are not supported), bucket CORS allowing `PUT` from your workspace origin with `Content-Type` and `If-None-Match`, and prefix-scoped IAM permissions (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:GetObjectTagging`, and prefix-conditioned `s3:ListBucket`). With `malware_scan = true`, enable GuardDuty Malware Protection for S3 object tagging ahead of time so the server can poll the `GuardDutyMalwareScanStatus` tag and accept an upload only when GuardDuty writes `NO_THREATS_FOUND`.
 - Agent sandboxes block loopback, link-local, RFC 1918, and plain HTTP traffic by default (`private_network = false`, `insecure_http = false`).
 
 ## Prepare bootstrap operator configuration and run as a single replica
@@ -156,9 +163,9 @@ docker run -d \
   ghcr.io/submilli/submilli-agents:v0.1.54
 ```
 
-**Private GitHub Package repositories:** If your workspace installs private Packages or needs higher GitHub API limits, uncomment `github_token = { env = "GITHUB_TOKEN" }` in `node.toml` and pass `-e GITHUB_TOKEN="$GITHUB_TOKEN"` to `docker run`. Whenever `github_token` is configured in `node.toml`, the node reads and validates the token during startup and refuses to boot if the variable is missing or empty.
+**Private GitHub Package repositories:** If your workspace installs private Packages or needs higher GitHub API limits, uncomment `github_token = { env = "GITHUB_TOKEN" }` in `node.toml` and pass `-e GITHUB_TOKEN="$GITHUB_TOKEN"` to `docker run`. Whenever `github_token` is configured in `node.toml`, the server reads and validates the token during startup and refuses to boot if the variable is missing or empty.
 
-**Revoking operator-declared users or groups:** Operator-declared resources cannot be altered by users in the Console or API. On restart, the node removes undeclared operator-managed resources, **except** that it retains any `User` still referenced by surviving role bindings or explicit `Group` memberships (and retains any `Group` still referenced by surviving role bindings), logging a `kept User ...` or `kept Group ...` warning. To revoke an operator-declared administrator safely:
+**Revoking operator-declared users or groups:** Operator-declared resources cannot be altered by users in the Console or API. On restart, the server removes undeclared operator-managed resources, **except** that it retains any `User` still referenced by surviving role bindings or explicit `Group` memberships (and retains any `Group` still referenced by surviving role bindings), logging a `kept User ...` or `kept Group ...` warning. To revoke an operator-declared administrator safely:
 
 1. Remove every dependent `ClusterRoleBinding`, `SpaceRoleBinding`, and explicit `Group` membership that names the user (both operator-declared YAML files and any Console-created bindings), together with the user's operator YAML document.
 2. Restart the container so startup reconciliation runs.
@@ -167,17 +174,17 @@ docker run -d \
 
 ## Logs, backups, and single-node limits
 
-Catalog revisions, session transcripts, approval decisions, trigger ticks, and webhook deliveries are stored in your PostgreSQL or SQLite database. The server prints structured `tracing` logs (including approval commits and Workspace MCP tool calls) to stdout and stderr at the level set in `RUST_LOG`, which you can ship to CloudWatch Logs or another log collector. In `v0.1.54`, `submilli-agents-server` does not ship standalone [Submilli Runtime](/docs/runtime/reference/audit-trail/)'s `[logging]` block or `submilli.audit/1` logfmt file sink.
+Catalog revisions, session transcripts, approval decisions, trigger ticks, and webhook deliveries are stored in your PostgreSQL or SQLite database. The server prints structured `tracing` logs (including approval commits and Workspace MCP tool calls) to stdout and stderr at the level set in `RUST_LOG`, which you can ship to CloudWatch Logs or another log collector. `submilli-agents-server` does not ship standalone [Submilli Runtime](/docs/runtime/reference/audit-trail/)'s `[logging]` block or `submilli.audit/1` logfmt file sink.
 
-`submilli-agents-server` requires **one active replica per database and storage directory** with coordinated storage ownership. Even when configured with PostgreSQL, the node acquires local OS filesystem locks (`<database_path>.lock` plus `.submilli-storage.lock` files under `storage_dir`, waiting up to `lock_wait_seconds`, default `300`). Local filesystem locks do not fence two independent hosts pointing at the same remote PostgreSQL database, so your orchestrator must guarantee that only one replica runs at a time (`desired_count = 1` with `maximum_percent = 100` and `minimum_healthy_percent = 0` on ECS, or `Recreate` on Kubernetes). Rolling blue/green deploys are not supported: stop the old container briefly, start the new one, and open durable sessions replay from SQL and `/data/durable-objects/`. Back up PostgreSQL and `/data` together so catalog state, transcripts, Memory Git repos, and volumes stay in sync.
+`submilli-agents-server` requires **one active replica per database and storage directory** with coordinated storage ownership. Even when configured with PostgreSQL, the server acquires local OS filesystem locks (`<database_path>.lock` plus `.submilli-storage.lock` files under `storage_dir`, waiting up to `lock_wait_seconds`, default `300`). Local filesystem locks do not fence two independent hosts pointing at the same remote PostgreSQL database, so your orchestrator must guarantee that only one replica runs at a time (`desired_count = 1` with `maximum_percent = 100` and `minimum_healthy_percent = 0` on ECS, or `Recreate` on Kubernetes). Rolling blue/green deploys are not supported: stop the old container briefly, start the new one, and open durable sessions replay from SQL and `/data/durable-objects/`. Back up PostgreSQL and `/data` together so catalog state, transcripts, Memory Git repos, and volumes stay in sync.
 
-## What ships for BYOC in v0.1.54 and what is open
+## What ships for BYOC and what is open
 
-| Area | Shipped in v0.1.54 | Open or planned |
+| Area | Shipped | Open or planned |
 | --- | --- | --- |
 | Container and AWS reference stack | Multi-arch `ghcr.io/submilli/submilli-agents` image with bundled Console SPA, plus multi-tenant AWS ECS Fargate + Cloud Map + nginx gateway + RDS Postgres 17 + EFS + S3/GuardDuty Terraform reference in `deploy/aws/` | Turnkey single-customer BYOC Terraform module, Helm chart, and Kubernetes manifests |
 | Database and storage | SQLite (WAL) and PostgreSQL 17 (`REPEATABLE READ`, `ssl_mode = "verify-full"`, `migrate_to_postgres`), encrypted EFS Access Points | PostgreSQL IAM auth token refresh, PostgreSQL advisory-lock fencing, Multi-AZ RDS, and coordinated RDS + EFS DR automation |
-| Networking | HTTPS ALB termination, default SSRF/private-network blocking for agent code | Private-subnet NAT egress topology in `deploy/aws/` and corporate outbound HTTP proxy support (MCP and OAuth clients currently set `.no_proxy()`) |
+| Networking | HTTPS ALB termination, default SSRF/private-network blocking for agent code | Private-subnet NAT egress topology in `deploy/aws/` and corporate outbound HTTP proxy support (MCP and OAuth clients set `.no_proxy()`) |
 | Vault and uploads | `XChaCha20-Poly1305` vault keyed from a single 32-byte node secret, S3 uploads with `SSE-S3` (`AES256`) and GuardDuty Malware Protection | AWS KMS vault integration, multi-key rotation, and KMS-encrypted upload bucket support |
 | Availability and audit | Single-node durable crash recovery, SQL operational history, `tracing` stdout/stderr logs, optional privacy-preserving `[analytics]` counts | Multi-node clustering, cross-host takeover, OIDC group-to-role claims, and a dedicated SIEM audit-log sink |
 
@@ -195,7 +202,7 @@ curl -fsS https://agents.pied-piper.example/readyz
 Both should return HTTP `200` and `ok`. Separate startup failures from readiness failures when troubleshooting:
 
 - **Startup failures** (container exits or never opens port `8080`): check container stdout for invalid `node.toml` keys, missing environment secrets (such as `GITHUB_TOKEN` when `github_token` is enabled), local storage lock timeouts, or initial PostgreSQL connection and TLS CA errors.
-- **`/readyz` returning `503 not ready`** on a running node: `/readyz` runs a live database connectivity check with a 2-second timeout, so inspect PostgreSQL reachability, credentials, TLS settings, or database load.
+- **`/readyz` returning `503 not ready`** on a running server: `/readyz` runs a live database connectivity check with a 2-second timeout, so inspect PostgreSQL reachability, credentials, TLS settings, or database load.
 
 2. Open `https://agents.pied-piper.example/` in your browser, sign in as a **Workspace admin**, and check that **Workspace settings** loads.
 3. If `[mcp] enabled = true`, check that protected-resource discovery returns JSON:
@@ -206,4 +213,4 @@ curl -fsS https://agents.pied-piper.example/.well-known/oauth-protected-resource
 
 4. If `[uploads]` is enabled, attach a benign test file in a Console chat session and verify that the browser `PUT` completes without a CORS error, GuardDuty tags the object `NO_THREATS_FOUND` (when `malware_scan = true`), and the file appears under `/attachments` inside the session.
 
-Once those checks pass, review [Security architecture](/docs/agents/security/) for the trust model and single-node recovery limits, connect your coding agent in [Workspace MCP](/docs/agents/workspace-mcp/), or talk to the Submilli team about Enterprise BYOC through [Contact us](https://submilli.ai/contact/).
+Once those checks pass, review [Security architecture](/docs/agents/security/) for recovery limits or connect your coding agent over [Workspace MCP](/docs/agents/workspace-mcp/). [Talk to us](https://submilli.ai/contact/) about Enterprise BYOC.

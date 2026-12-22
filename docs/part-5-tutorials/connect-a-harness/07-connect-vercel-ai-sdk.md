@@ -1,4 +1,5 @@
 ---
+product: runtime
 title: "Connect Vercel AI SDK"
 description: "Connect a Vercel AI SDK application to a registered Submilli Blueprint with @submilli/ai-sdk."
 slug: tutorials/connect-vercel-ai-sdk

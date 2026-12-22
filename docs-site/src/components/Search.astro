@@ -1,6 +1,9 @@
 ---
 import { Icon } from '@astrojs/starlight/components';
 
+import { productForPathname, productLabel } from '../lib/product-routing';
+
+const currentProduct = productLabel(productForPathname(Astro.url.pathname));
 const pagefindTranslations = {
 	placeholder: Astro.locals.t('search.label'),
 	...Object.fromEntries(
@@ -34,14 +37,14 @@ const dataAttributes = {
 		<div class="dialog-frame sl-flex">
 			<div class="search-dialog-bar">
 				<div class="search-scope" role="group" aria-label="Filter search by product">
-					<button type="button" class="search-scope__btn" data-search-scope="all" aria-pressed="true">
+					<button type="button" class="search-scope__btn" data-search-scope="all" aria-pressed="false">
 						All docs
 					</button>
 					<button
 						type="button"
 						class="search-scope__btn"
 						data-search-scope="Submilli Agents"
-						aria-pressed="false"
+						aria-pressed={currentProduct === 'Submilli Agents'}
 					>
 						Agents
 					</button>
@@ -49,7 +52,7 @@ const dataAttributes = {
 						type="button"
 						class="search-scope__btn"
 						data-search-scope="Submilli Runtime"
-						aria-pressed="false"
+						aria-pressed={currentProduct === 'Submilli Runtime'}
 					>
 						Runtime
 					</button>
@@ -108,7 +111,8 @@ const dataAttributes = {
 
 			let pagefindUi: PagefindInstance | undefined;
 			let initPromise: Promise<void> | undefined;
-			let activeScope = 'all';
+			let activeScope = scopeButtons.find((button) => button.getAttribute('aria-pressed') === 'true')
+				?.dataset.searchScope ?? 'all';
 
 			const applyScope = (scope: string) => {
 				activeScope = scope;

@@ -54,7 +54,7 @@ spec:
     instructions: Help Pied Piper staff check customer invoices and credits.
 ```
 
-On Console channels, only a variable literally named `email` is populated automatically by name from verified OIDC sign-in claims. Any other verified identity variable must declare `identity: true` in `spec.variables` (with no `default`, because `identity: true` implies required); Console binds that variable to the verified `<provider>:<subject>` identity string and rejects caller overrides. Ordinary required variables (including one named `identity` without `identity: true`) stay caller-supplied.
+On Console channels, only a variable literally named `email` is populated automatically by name from verified OIDC sign-in claims. Any other verified identity variable must declare `identity: true` in `spec.variables` (with no `default`, because `identity: true` implies required). Console binds that variable to the verified `<provider>:<subject>` identity string and rejects caller overrides. Ordinary required variables (including one named `identity` without `identity: true`) stay caller-supplied.
 
 ```yaml title="Agent (fragment)"
 spec:
@@ -97,7 +97,7 @@ spec:
       allowed_users: []
 ```
 
-Key Slack fields in `v0.1.54`:
+Key Slack fields:
 
 - `allowed_channels` restricts which Slack channel IDs (`C...` or `G...`) the bot responds in. Leave it empty to allow any channel the bot is invited to.
 - `listen_channels` names channels where the bot receives messages even without an `@mention`. If `allowed_channels` is non-empty, listed `listen_channels` IDs must also appear in `allowed_channels`. In listen channels, the agent can decline to reply by calling `no_response`.
@@ -145,7 +145,7 @@ curl -sS -X POST "https://agents.submilli.ai/w/pied-piper/v1/sessions" \
   }'
 ```
 
-The response returns `{ "id": "<session-id>", "chat_token": { "token": "sct_...", "expires_at": 1791910800 } }`. `expires_at` is an optional Unix timestamp in seconds: it is present when `chat_token_expires_in_hours` is set, and omitted when you leave `chat_token_expires_in_hours` unset (in which case the token stays valid until the session closes). Pass the `sct_` token to your browser app so the browser streams messages directly to `POST /v1/sessions/{id}/chat` without exposing your backend credential. On that SSE stream, permission approvals arrive as `data-approval` parts and explicit `submilli:human` questions arrive as `data-question` parts (see [Permissions and approvals](/docs/agents/permissions-and-approvals/#understand-how-approvals-and-questions-are-routed)). Changes to `allowed_origins` take effect live on the CORS layer without restarting the node.
+The response returns `{ "id": "<session-id>", "chat_token": { "token": "sct_...", "expires_at": 1791910800 } }`. `expires_at` is an optional Unix timestamp in seconds: it is present when `chat_token_expires_in_hours` is set, and omitted when you leave `chat_token_expires_in_hours` unset (in which case the token stays valid until the session closes). Pass the `sct_` token to your browser app so the browser streams messages directly to `POST /v1/sessions/{id}/chat` without exposing your backend credential. On that SSE stream, permission approvals arrive as `data-approval` parts and explicit `submilli:human` questions arrive as `data-question` parts (see [Permissions and approvals](/docs/agents/permissions-and-approvals/#understand-how-approvals-and-questions-are-routed)). Changes to `allowed_origins` take effect live on the CORS layer without restarting the server.
 
 ## Cron schedule trigger
 
@@ -175,14 +175,14 @@ Set `missed` to `skip`, `once` (default), or `all` to control catch-up after dow
 
 ## Webhook triggers (Linear and Google Cloud Pub/Sub)
 
-Webhooks use a two-step grant model. First, a workspace admin creates a global `Webhook` resource and grants it in `Space.spec.grants.webhooks`:
+Webhooks use a two-step grant model. First, a Workspace admin creates a global `Webhook` resource and grants it in `Space.spec.grants.webhooks`:
 
 - `linear` verifies deliveries with an HMAC signature backed by a `webhook_signing_secret` `GlobalSecret`.
 - `google_pubsub` verifies pushes with a Google-signed RS256 OIDC bearer token (checking issuer, configured audience, expiry, `email_verified`, and `service_account_email`) and verifies that the push envelope's `subscription` field matches `spec.google_pubsub.subscription` (no shared secret).
 
-Read `spec.endpoint_id` from the applied `Webhook` resource (or **Endpoint UUID** on its Console page) to find the receiver URL `{public_url}/v1/webhooks/{endpoint_id}`. The node commits each verified delivery plus matching run requests in one transaction before returning HTTP `200`.
+Read `spec.endpoint_id` from the applied `Webhook` resource (or **Endpoint UUID** on its Console page) to find the receiver URL `{public_url}/v1/webhooks/{endpoint_id}`. The server commits each verified delivery plus matching run requests in one transaction before returning HTTP `200`.
 
-Second, a space admin binds a `Trigger` to one or more event types on that granted webhook:
+Second, a Space admin binds a `Trigger` to one or more event types on that granted webhook:
 
 ```yaml
 apiVersion: agents.submilli.ai/v1
@@ -260,7 +260,7 @@ curl -sS -X POST "https://agents.submilli.ai/w/pied-piper/v1/spaces/pied-piper/t
   }'
 ```
 
-A new run comes back with `201 Created` and `{"session": "<session-id>"}`. Secret names in the request body are validated first (malformed secret names fail before replay lookup); after validation, retrying with the same caller, `Idempotency-Key`, and inputs returns `200 OK` with that original session ID before sealing or processing any replacement `secrets` in the retry body. If the agent binds any ephemeral `session` secrets, the initial caller must supply every bound secret name inside `"secrets": { "NAME": "value" }` in the JSON body; if the agent binds none, omit `"secrets"` (unbound secret names are rejected). Missing or unexpected inputs or session secrets on a new run return HTTP `400`.
+A new run returns `201 Created` and `{"session": "<session-id>"}`. Supply all bound session secrets in `secrets` on the first request. For a retry, use the same caller, `Idempotency-Key`, and inputs. A matching retry returns `200 OK` with the original session ID. See [API-trigger runs](/docs/agents/reference/api/#triggers-and-api-trigger-runs) for validation and replay rules.
 
 Check run status and open explicit questions with `GET /v1/spaces/{space}/triggers/{name}/runs/{session}`:
 
@@ -269,10 +269,10 @@ curl -sS "https://agents.submilli.ai/w/pied-piper/v1/spaces/pied-piper/triggers/
   -H "Authorization: Bearer $TRIGGER_RUNNER_TOKEN"
 ```
 
-The REST JSON payload gives `state` (`running`, `succeeded` with `result`, `inconclusive` with `answer`, `failed` with `reason`, or `cancelled`) and a `questions` array containing pending explicit `submilli:human` questions only. (Over Workspace MCP, `get_api_run_status` returns `state` plus a `pending_questions` integer count instead of a `questions` array.) Permission approval requests (`ask-human` and `ask-admin`) are not included in `questions`, and a run paused on a permission rule still reports `state: "running"` with an empty `questions` array. To find and decide pending permission approvals for a run, list `GET /v1/approvals?space=<space>&status=pending` (which returns up to 100 rows per page by default; follow `next_cursor` until null), match items where `session` equals `<session-id>` (permission approval items include `rule` and omit `questions`; question items include `questions` and omit `rule`), check `can_decide`, and post decisions to `POST /v1/approvals/{id}/decision`. `ask-admin` items wait on a human approver in the Console **Approvals** queue. See [Permissions and approvals](/docs/agents/permissions-and-approvals/#understand-how-approvals-and-questions-are-routed) for the full routing matrix.
+Check `state` for completion. The `questions` array lists explicit questions only. If the run stays `running` with an empty array, [check for a pending permission approval](/docs/agents/permissions-and-approvals/#understand-how-approvals-and-questions-are-routed).
 
-:::note[API trigger callbacks in v0.1.54]
-`spec.api.callback` (`url` and `signing_secret`) is accepted and validated in `v0.1.54` YAML schemas, but outbound signed callback delivery is not yet wired. Poll `GET /v1/spaces/{space}/triggers/{name}/runs/{session}` to track completion and waits.
+:::note[API trigger callbacks]
+The server accepts `spec.api.callback` but does not deliver callbacks. Poll the run status endpoint to track completion and waits.
 :::
 
 ## Verify your entry point
@@ -290,6 +290,6 @@ Verify that the entry point is valid and actually opens a session:
 
 ## Next steps
 
-- Attach Packages, outbound MCP servers, Volumes, and secrets in [Tools and outbound MCP](/docs/agents/tools-and-mcp/).
+- Attach Packages, outbound MCP servers, Volumes, and secrets in [Packages, outbound MCP, and secrets](/docs/agents/tools-and-mcp/).
 - Lock down operations with `default: deny` and approvals in [Permissions and approvals](/docs/agents/permissions-and-approvals/).
 - Look up all YAML fields and HTTP routes in [Resources](/docs/agents/reference/resources/) and [HTTP API](/docs/agents/reference/api/).

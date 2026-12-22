@@ -1,4 +1,5 @@
 ---
+import { productForPathname, productLabel } from '../lib/product-routing';
 import PageActions from './PageActions.astro';
 
 /**
@@ -17,7 +18,7 @@ function containsCurrent(entries: Entries): boolean {
 }
 
 const group = sidebar.find((item) => item.type === 'group' && containsCurrent(item.entries));
-const eyebrow = group?.label;
+const eyebrow = group && `${productLabel(productForPathname(Astro.url.pathname))} · ${group.label}`;
 const slug = entry.id === 'index' ? '' : entry.id;
 const showActions = entry.id !== '404' && !entry.data.sidebar.hidden;
 

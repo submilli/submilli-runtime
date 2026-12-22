@@ -38,11 +38,11 @@ After applying your rules, complete [Verify rules and approval handling](#verify
 
 ## Write per-caller default-deny rules
 
-Each `Agent` carries `spec.permissions`, compiled into the same semantic policy engine used by [Submilli Runtime Blueprints](/docs/runtime/reference/permissions/). Rules are grouped by caller (`main` for model-generated TypeScript, plus one optional list per attached Package) and evaluated in order from top to bottom. The first matching rule decides the call (`allow`, `deny`, `ask-human`, or `ask-admin`). Unmatched calls fall through to `permissions.default` (`deny` or `allow`).
+An agent's `spec.permissions` block uses the same rule language as the permissions in a [Submilli Runtime Blueprint](/docs/runtime/reference/permissions/). Rules are grouped by caller (`main` for model-generated TypeScript and one optional list per attached Package). The first matching rule decides the call (`allow`, `deny`, `ask-human`, or `ask-admin`). Unmatched calls use `spec.permissions.default`. If you omit `default`, it is `deny`.
 
-For `main`, the runtime also inserts generated session grants around your explicit rules: Memory grants (with fallback denies) and enabled agent/learner tools are prepended before your `main` rules, while pinned Skills (`skill.load`), human questions (`human.ask`), and session attachment reads (`/attachments`) are appended after your `main` rules so an earlier `deny` rule can block them. Attached top-level Packages remain importable under `default: deny`, while each gated operation enforces its `check()` call against those ordered rules. See [Tools and outbound MCP](/docs/agents/tools-and-mcp/) for the full evaluation order.
+For `main`, the runtime also inserts generated session grants around your explicit rules: Memory grants (with fallback denies) and enabled agent/learner tools are prepended before your `main` rules, while pinned Skills (`skill.load`), human questions (`human.ask`), and session attachment reads (`/attachments`) are appended after your `main` rules so an earlier `deny` rule can block them. Attached top-level Packages remain importable under `default: deny`, while each gated operation enforces its `check()` call against those ordered rules.
 
-This fictional sandbox test assumes you already have the `billing-api-key` Space `Secret` (from [Tools and outbound MCP](/docs/agents/tools-and-mcp/#wire-sealed-secrets-oauth-and-auth_proxy)), a mock `@pied-piper/billing` Package granted to `pied-piper`, and a Console `Channel` bound to `refund-assistant`. It lets `main` read charges and run step-up verification for a supplied `customerId`, asks the chat participant before issuing refunds up to `$500`, asks a Space approver for larger refunds, grants `@pied-piper/billing` only the HTTP, secret, and sensitive `human.ask` capabilities its code needs, and denies all other calls:
+This fictional sandbox test assumes you already have the `billing-api-key` Space `Secret` (from [Packages, outbound MCP, and secrets](/docs/agents/tools-and-mcp/#wire-sealed-secrets-oauth-and-auth_proxy)), a mock `@pied-piper/billing` Package granted to `pied-piper`, and a Console `Channel` bound to `refund-assistant`. It lets `main` read charges and run step-up verification for a supplied `customerId`, asks the chat participant before issuing refunds up to `$500`, asks a Space approver for larger refunds, grants `@pied-piper/billing` only the HTTP, secret, and sensitive `human.ask` Capabilities its code needs, and denies all other calls:
 
 ```yaml
 apiVersion: agents.submilli.ai/v1
@@ -98,9 +98,9 @@ spec:
 ```
 
 :::caution[Do not rely on an unverified input variable for customer isolation]
-In the sandbox example above, `customerId` is an ordinary required variable supplied when opening a test chat. A filter like `customerId == ${vars.customerId}` checks only that the tool call matches that session variable; it does not prove the caller owns that customer account. In production, derive customer scope from verified identity:
+In the sandbox example above, `customerId` is an ordinary required variable supplied when opening a test chat. A filter like `customerId == ${vars.customerId}` checks only that the tool call matches that session variable. It does not prove the caller owns that customer account. In production, derive customer scope from verified identity:
 
-- For Console chat, only a variable literally named `email` is populated automatically by name from verified OIDC claims. Any other verified identity variable must declare `identity: true` in `spec.variables` (with no `default`, because `identity: true` implies required); an ordinary variable named `identity: { required: true }` without `identity: true` stays caller-supplied. Console binds an `identity: true` variable to the verified OIDC `<provider>:<subject>` string and rejects caller overrides:
+- For Console chat, only a variable literally named `email` is populated automatically by name from verified OIDC claims. Any other verified identity variable must declare `identity: true` in `spec.variables` (with no `default`, because `identity: true` implies required). An ordinary variable named `identity: { required: true }` without `identity: true` stays caller-supplied. Console binds an `identity: true` variable to the verified OIDC `<provider>:<subject>` string and rejects caller overrides:
 
 ```yaml title="Agent (fragment)"
 spec:
@@ -115,7 +115,7 @@ spec:
 
 Filter expressions support `==`, `!=`, `<`, `<=`, `>`, `>=`, `glob`, `matches`, `contains`, boolean combinators `and`, `or`, `not`, parentheses, and `${vars.NAME}` substitution (any referenced variable must appear in `spec.variables`). See the [Runtime filter language reference](/docs/runtime/reference/filter-language/) for the complete grammar.
 
-Set `spec.execution.approval_timeout` to override the node's default 24-hour (`86400s`) wait deadline. Waiting on a person does not consume the program's `max_duration` budget, and restarting the server preserves the original deadline without extending it.
+Set `spec.execution.approval_timeout` to override the server's default 24-hour (`86400s`) wait deadline. Waiting on a person does not consume the program's `max_duration` budget, and restarting the server preserves the original deadline without extending it.
 
 ## Understand how approvals and questions are routed
 
@@ -146,13 +146,13 @@ Permission approval requests (`ask-human` / `ask-admin`) and explicit `submilli:
 | Any origin | `to: "admin"` | Console **Approvals** queue (and `questions` for API trigger runs, though only admins/approvers can decide) | Human **Approver**, **Space admin**, or **Workspace admin** |
 
 :::caution[API trigger `questions` omits permission approvals]
-On REST, `GET /v1/spaces/{space}/triggers/{name}/runs/{session}` returns `state` plus a `questions` array of pending `submilli:human` questions only; over Workspace MCP, `get_api_run_status` returns `state` plus a `pending_questions` integer count (not a `questions` array). Neither includes `ask-human` or `ask-admin` permission approvals, and a run paused on a permission rule still reports `state: "running"` with `questions: []` (or `pending_questions: 0`).
+On REST, `GET /v1/spaces/{space}/triggers/{name}/runs/{session}` returns `state` plus a `questions` array of pending `submilli:human` questions only. Over Workspace MCP, `get_api_run_status` returns `state` plus a `pending_questions` integer count (not a `questions` array). Neither includes `ask-human` or `ask-admin` permission approvals, and a run paused on a permission rule still reports `state: "running"` with `questions: []` (or `pending_questions: 0`).
 :::
 
 To handle permission approvals programmatically for an API trigger run (or any Space workflow):
 
 1. List pending items with `GET /v1/approvals?space=<space>&status=pending`. The queue defaults to 100 rows per page (`limit` up to 500), so follow `next_cursor` until null when scanning active Spaces.
-2. Match rows to the run by `item.session == <session_id>`. Serialized permission approval items include `rule` and omit `questions` when empty; serialized question items include `questions` and omit `rule` when absent.
+2. Match rows to the run by `item.session == <session_id>`. Serialized permission approval items include `rule` and omit `questions` when empty. Serialized question items include `questions` and omit `rule` when absent.
 3. Check `can_decide` on each item (or `can_decide_in_chat` on items returned by `GET /v1/sessions/{id}/approvals` for embedded chat callers).
 4. Submit a decision to `POST /v1/approvals/{id}/decision` (or `POST /v1/sessions/{session}/approvals/{id}/decision` for chat sessions) with `{"decision": "approve"}` or `{"decision": "deny", "reason": "..."}` for permission approvals, or `{"decision": "answer", "answers": [...]}` / `{"decision": "deny"}` for questions.
 
@@ -164,7 +164,7 @@ When a user attaches a file or pastes an inline image in chat, the runtime treat
 
 - `http.post`, `http.put`, `http.patch`, `http.delete`, and `http.request`
 - `git.push` (refused outright because Git workers cannot suspend for consent)
-- WebSocket exchanges (`ws.exchange`), enabled space tools (`tools.call`), sub-agent runs (`agent.run`), and any outbound `mcp.*` call
+- WebSocket exchanges (`ws.exchange`), enabled Space tools (`tools.call`), sub-agent runs (`agent.run`), and any outbound `mcp.*` call
 
 Explicit `deny` rules stay denied. You do not need to write extra rules to enable this guard, and reviewers will see `session-holds-files` noted on the approval card.
 
@@ -258,13 +258,13 @@ Masked questions work differently from ordinary prompts:
 
 - `main` cannot set `sensitive: true`. Only Packages can ask for masked secrets, and Package code should use the unsealed answer directly instead of returning it to `main`.
 - Console chat and **Approvals** show a masked input box that collapses to `••••` after submission, and ordinary chat replies cannot answer the prompt. Slack ignores thread replies and collects the secret in a private Block Kit modal via **Answer** so it never lands in channel history.
-- **Vault envelope, digest, trace, and erasure:** The workspace vault (`SingleKeyVault`, `XChaCha20-Poly1305`) seals the sensitive answer envelope bound to the approval ID. Separately, a subkey derived from the per-session data key computes a keyed digest stored in SQL (`approval_questions.answer_digest`), leaving `answer_text` null and omitting plaintext from transcripts, call logs, and API responses. Structured approval `tracing` logs emit only state transition metadata (`approval_id`, `session_id`, `status`, `event`), never the plaintext or digest. Once the paused execution step records (or the session closes), the server erases the sealed envelope, leaving only the non-reversible digest in SQL.
+- The vault seals the answer until the step records or the session closes. The server then erases the sealed answer and retains only a keyed digest. See [Security architecture](/docs/agents/security/#approvals-and-masked-human-questions).
 
 ## Review and decide requests in Console or Slack
 
 Pending approvals sit under **Work** -> **Approvals** in your Space, ordered in **Waiting on you** by soonest deadline.
 
-You do not need to read raw JSON to decide a request. Each card names the action in plain text and shows the agent's reason and arguments. When your account also has transcript-read access for that session, the card includes an **Open session** link; a standalone **Approver** without transcript access can decide the card without seeing the full transcript. Open **Technical details** to check the Capability, caller, rule name, filter, and raw payload.
+You do not need to read raw JSON to decide a request. Each card names the action in plain text and shows the agent's reason and arguments. When your account also has transcript-read access for that session, the card includes an **Open session** link. A standalone **Approver** without transcript access can decide the card without seeing the full transcript. Open **Technical details** to check the Capability, caller, rule name, filter, and raw payload.
 
 Approving or answering resumes the paused program. Denying or declining (with an optional note) throws `PermissionDeniedError` for a permission rule or `NoAnswerError` for a `submilli:human` question. Past decisions stay searchable under **Earlier approvals** by status (`Approved`, `Answered`, `Denied`, `Expired`, `Cancelled`).
 

@@ -9,14 +9,14 @@ sidebar:
   order: 2
 ---
 
+Create a billing agent, check an invoice total in the sandbox, and see the runtime block an HTTP request to a host outside your rules.
+
 ## Prerequisites
 
-You need four things before starting:
-
-- A hosted workspace URL provisioned by Submilli, such as `https://agents.submilli.ai/w/<name>/`. Examples below use `pied-piper`; swap in your workspace name. Need one? Reach out via [Contact us](https://submilli.ai/contact/) or `hello@submilli.ai`.
-- A `User` record mapped to your OIDC identity with **Space admin** in your target Space (a Workspace admin who also holds Space admin there works too) so you can add `Agent` and `Channel` resources.
-- Console chat access in the built-in `system-assistant` Space (granted by a Console role such as **Assistant user**, **Console user**, **Space user**, or **Space admin** in `system-assistant`) so `/` opens **Submilli assistant**. Accounts without that access and without Space creation rights redirect straight to Space **Home**, **Approvals**, or **Agents** instead; if you hold Space creation rights (for example as a Workspace admin) without `system-assistant` chat access, `/` stays on the assistant setup or access screen rather than opening chat. Either way, any Space admin in your target Space can still create `billing-helper` directly from **Agents** -> **Create an agent**.
-- A `Model` granted to your target Space and configured on the assistant. If nobody has set up the assistant yet, a Workspace admin with **Space admin** in `system-assistant` and a model provider key (Anthropic, OpenAI, Amazon Bedrock, Google Gemini, or xAI) can finish setup in Step 2.
+- A hosted workspace URL. [Request one from Submilli](https://submilli.ai/contact/). Replace `pied-piper` in the examples with your workspace name.
+- A registered account with the [Space admin role](/docs/agents/reference/resources/#roles) in your target Space.
+- Console chat access in the built-in `system-assistant` Space.
+- A model configured for the assistant and a model granted to your target Space.
 
 ## Step 1: sign in to your workspace
 
@@ -28,19 +28,11 @@ https://agents.submilli.ai/w/pied-piper/
 
 Select **Sign in** and log in through your identity provider.
 
-When your email has no `User` record yet, the server returns HTTP `403` (`not_a_user`). Ask a Workspace admin to add your account under **Workspace settings** -> **Users** and grant a Space role.
-
-With Console chat access to `system-assistant`, login lands on **Submilli assistant** (`/`), showing **Ask the assistant** before your first message and your Spaces in the sidebar switcher. Without `system-assistant` chat access (and without Space creation rights), the Console redirects to your Space **Home**, **Approvals**, or **Agents** page instead of showing a lockout screen. A Workspace admin who has Space creation rights but no `system-assistant` chat role stays on `/`, where `/v1/assistant/status` returns `forbidden` before checking assistant configuration so they can grant themselves `system-assistant` access first.
+After sign-in, **Submilli assistant** opens with **Ask the assistant** and a Space switcher in the sidebar.
 
 ## Step 2: check that the assistant has a model
 
-Check the chat box at the bottom of **Submilli assistant**. If you can type right away, the assistant is ready and you can go straight to Step 3.
-
-If the assistant is not ready for your account yet, `/` displays one of three states: **Set up your assistant** (you have `system-assistant` access, and no model or assistant config exists yet), **Restore your assistant** (configuration needs repair), or **Get access to your assistant** (`/v1/assistant/status` returned `forbidden` because your account lacks Console chat permission in `system-assistant`, checked before configuration state):
-
-- A Workspace admin who already holds **Space admin** in `system-assistant` sees **Connect a model provider**, **Define a model**, **Set up assistant**, or **Choose a model for the assistant**. Paste a provider key into the masked input and choose a model.
-- In the `unconfigured` state, a user who has `system-assistant` chat access and a defined `Model` but lacks **Space admin** in `system-assistant` sees **Review assistant setup access** to open the `system-assistant` `SpaceRoleBinding` view.
-- In the `forbidden` state (lacking `system-assistant` chat access), `/` shows **Prepare a request for an administrator**; a Workspace admin without `system-assistant` chat access should grant themselves a role in `system-assistant` via **Workspace settings** (or `SpaceRoleBinding` YAML) and reload `/` to continue setup.
+Check that you can type in the chat box at the bottom of **Submilli assistant**. If you cannot open chat or sign in, see [Troubleshooting sign-in](#troubleshooting-sign-in).
 
 ## Step 3: create `billing-helper` with Submilli assistant
 
@@ -55,7 +47,7 @@ Set permissions.default to deny, allow http.get only for
 host == "status.pied-piper.example", and keep replies brief with dollar totals.
 ```
 
-Allowing `http.get` on one controlled host (`status.pied-piper.example`) makes the runtime compile the `submilli:http` module into the sandbox while `permissions.default: deny` blocks every other host at runtime. Without at least one potentially grantable `http.*` rule, the compiler hides `submilli:http` completely and an HTTP call fails at compile time before reaching the runtime permission check.
+The one allowed host makes `submilli:http` available to the compiler so you can test a runtime denial on another host.
 
 The assistant reads your Space grants first. When several models are granted, pick one on the prompt card. When a provider key is missing, enter it in the **Save secret** card so the vault keeps the key and the assistant receives only a secret reference.
 
@@ -101,18 +93,24 @@ Open **Agents** -> `billing-helper` -> **Activity**, then select the session you
 Check three things on the session page:
 
 1. In the **Steps** list, select the first code-execution step and confirm the executed **Program** TypeScript source and **What came out** showing `$625.00`.
-2. Select the second code-execution step and confirm the executed **Program** calling `http.get("https://hooli.example/export")` alongside the error output in **What came out** showing `PermissionDeniedError` raised by the runtime outside the model. (If a program catches `PermissionDeniedError` and returns a normal value, **Steps** records that returned value instead; Console **Steps** displays executed code, step return or error outputs, and approval cards rather than a separate per-call allow/deny log.)
+2. Select the step that calls `http.get("https://hooli.example/export")`. Check **What came out** for `PermissionDeniedError`. If the program caught the error, the step shows the returned value instead. Repeat the request without a catch block.
 3. In the top header stats, confirm **Outcome** reads **Not yet** (an open Console chat session stays **Not yet** until it closes) and **Approvals** shows **None** (because `billing-helper` has no `ask-human` or `ask-admin` rule).
 
 No matter how the model phrased its chat message, the session view holds the exact program that ran and the uncaught runtime `PermissionDeniedError` returned to the turn.
 
 To check more run metadata, click **Session details** for the pinned `Agent revision`, `Space revision`, `Model`, token counts, cost split, and WebAssembly fuel.
 
-## What you built and where to go next
+## Let it learn
 
-You signed in to a hosted workspace, created `billing-helper` and its Console channel through **Submilli assistant**, verified a `$625.00` sandboxed TypeScript calculation, triggered a live `http.get` permission denial against a prohibited host under `permissions.default: deny`, and inspected both steps in the session view. On real workloads, rating sessions **Helpful** or **Not helpful** feeds into future learner passes (see [Review learned Functions](/docs/agents/review-learned-functions/)).
+Close the chat and rate the result. A learner can review completed sessions and propose changes when it finds a pattern. A single test does not guarantee a Proposal.
 
-- Connect Codex, Claude Code, or Cursor to edit agent YAML and inspect transcripts from your coding agent in [Workspace MCP](/docs/agents/workspace-mcp/).
-- Connect Slack, webhooks, schedules, or your own backend in [Channels and triggers](/docs/agents/channels-and-triggers/).
-- Add Packages, outbound MCP servers, Volumes, and sealed secrets in [Tools and outbound MCP](/docs/agents/tools-and-mcp/).
-- Read [Security architecture](/docs/agents/security/) to see how permissions, credentials, and crash recovery work underneath.
+To see repeated work on a schedule, use an **autonomous** agent with a [schedule trigger](/docs/agents/channels-and-triggers/#cron-schedule-trigger). Let it handle several real cases with learning enabled. Check **Learning** -> **Proposals** for proposed changes. A Space admin can [review a learned Function](/docs/agents/review-learned-functions/) before it runs. See [How agents learn](/docs/agents/learning/) for what happens during trials.
+
+## Troubleshooting sign-in
+
+| What you see | What to do |
+| --- | --- |
+| HTTP `403` (`not_a_user`) | Ask a Workspace admin to add your account under **Workspace settings** -> **Users** and grant your Space role. |
+| Space **Home**, **Approvals**, or **Agents** instead of chat | Ask for Console chat access in `system-assistant`. A Space admin can also create the agent directly under **Agents** -> **Create an agent**. |
+| **Get access to your assistant** | Select **Prepare a request for an administrator**. A Workspace admin can grant themselves access in `system-assistant` under **Workspace settings**, then reload the workspace. |
+| **Set up your assistant** or **Restore your assistant** | A Workspace admin with **Space admin** in `system-assistant` can connect a provider and choose a model. If you see **Review assistant setup access**, use it to check the role binding. |

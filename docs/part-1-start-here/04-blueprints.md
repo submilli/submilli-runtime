@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: explanation
 title: "Blueprints"
 description: "The Blueprint in full: default deny, rules per caller, the variable the application binds, secrets, files, and models, and what no rule can grant."
 slug: blueprints
@@ -103,7 +105,7 @@ apart, and the Blueprint gives each a separate list of rules. `main` holds
 the rules for the generated code, and each Package has a list under its name. Permissions are per
 caller, not per program.
 
-A Package declares its **capabilities**. It *provides* operations a
+A Package declares its **Capabilities**. It *provides* operations a
 program can be granted, such as `pied-piper.example/credits.apply`. It *requires*
 what its own code needs to do its job, such as an HTTP request to the
 billing host and the secret that authenticates it.

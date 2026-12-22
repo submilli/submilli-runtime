@@ -9,11 +9,11 @@ sidebar:
   order: 9
 ---
 
-Most production agents start each task from scratch. Even when a morning billing check for Pied Piper follows the same five API calls day after day, a typical agent pays a model to plan the steps, inspect tool schemas, and decide each call again. Paths drift between runs, and bills scale with token volume.
+Suppose Pied Piper checks invoices every morning. If each check needs the same five API calls, the agent can save time and model calls by reusing the code that worked yesterday.
 
-Code mode already cuts model round trips before any learning happens because the agent writes one program to batch multiple API calls in a single turn. On Submilli's 9 Nov 2026 run of the AppWorld benchmark (Stony Brook, ACL 2024, with public results in [submilli/submilli-appworld](https://github.com/submilli/submilli-appworld) measured before learning on open-source Submilli Runtime), Claude Haiku 5.5 on Submilli was 29× cheaper, 2× faster (median 12.9 s against 27.0 s), and had 39% fewer failures than the larger Claude Sonnet 5.5 calling the same tools over MCP.
+Before learning, an agent can already reduce model calls by batching API requests in one program. On 9 November 2026, Submilli ran [AppWorld](https://github.com/submilli/submilli-appworld) (Stony Brook, ACL 2024) on open-source Submilli Runtime. Claude Sonnet 5.5 calling tools over MCP cost about 29 times as much as Claude Haiku 5.5 on Runtime. Haiku ran about 2 times as fast. Median run time fell from 27.0 to 12.9 seconds, with 39% fewer failures. These results compare two model and tool configurations before learning.
 
-Submilli Agents puts a learning loop on top of that runtime. Much as a CPU keeps hot data in L1 cache, a workspace keeps proven routines as tested TypeScript code. Once real runs show a pattern that keeps repeating, learners capture facts in `Memory`, write instructions in a `Skill`, and extract stable TypeScript into a `Function` so future triggers run that code directly.
+Submilli Agents adds a learning loop. For autonomous agents, learners can write facts directly to `Memory`. They can also propose reusable TypeScript Functions. A Space Researcher can propose shared Skills. A Space admin reviews these proposed changes before they take effect.
 
 ## Four stages from proposal to active code
 
@@ -28,7 +28,7 @@ Submilli Agents puts a learning loop on top of that runtime. Much as a CPU keeps
     <ul>
       <li><strong>Fast path (4. Active Function):</strong> A schedule, webhook, or API trigger runs a bound <code>active</code> Function directly inside the WebAssembly sandbox without calling the agent's model.</li>
       <li><strong>Fallback path:</strong> New cases, thrown errors, denied Capabilities, or <code>escalate(reason)</code> hand execution back to the agent's model, creating fresh transcript evidence.</li>
-      <li><strong>Four governed stages:</strong> (1) <strong>Proposal</strong>: the Learner reviews completed model transcripts, commits Git Memory notes directly for autonomous agents before Proposal approval, and opens a <code>Proposal</code> citing source steps; (2) <strong>Admin review</strong>: a Space admin inspects the diff, permissions, and projected savings and approves or denies; (3) <strong>Trial runs</strong>: the approved Function starts in <code>trial</code> while the agent's model verifies live output (default policy: 3 clean runs); (4) <strong>Active Function</strong>: the verified revision graduates to <code>active</code> and handles matching triggers directly.</li>
+      <li><strong>Four stages:</strong> A learner proposes a change based on completed runs. A Space admin inspects the diff and approves or denies it. The agent's model checks live trial outputs. Once active, the Function handles matching triggers directly.</li>
       <li><strong>Shared governance:</strong> The same WebAssembly sandbox, permission rules, and transcripts govern every stage.</li>
     </ul>
   </details>
@@ -39,8 +39,8 @@ Once initial model runs produce a repeating pattern, work moves through four gov
 | Stage | What runs | Role of the agent's model | How edge cases run |
 | --- | --- | --- | --- |
 | 1. Proposal | Learner inspects finished model transcripts, commits Memory notes (autonomous agents), and opens a `Proposal` with typed `Function` code or edits | Ran the earlier exploratory sessions that supplied evidence | Handled by the agent's model during exploratory runs |
-| 2. Admin review | Space admin checks the compiled diff, permission findings, and projected savings, then approves or denies the `Proposal` | No live change applies until approved | Denied notes return to the learner on its next pass |
-| 3. Trial runs | Bound trigger runs the newly approved `trial` `Function` first and passes its output to the agent's model to check | Reviews every `trial` run against real inputs before graduation (default learner bar: 3 clean runs) | Model checks and corrects each `trial` run before finishing |
+| 2. Admin review | Space admin checks the compiled diff, permission findings, and projected savings, then approves or denies the `Proposal` | No live change applies until approved | The denial reason returns to the learner on its next pass |
+| 3. Trial runs | Bound trigger runs the newly approved `trial` `Function` first and passes its output to the agent's model to check | Reviews every `trial` run against real inputs | Model checks and corrects each `trial` run before finishing |
 | 4. Active Function | Bound schedule, webhook, or API trigger runs the `active` `Function` directly inside WebAssembly | Skipped when the Function succeeds (separate `submilli:llm` calls inside the code still incur their own cost) | Hands off to the agent's model on error, limit, or `escalate(reason)` |
 
 Open-source [Submilli Runtime](/docs/runtime/) does not ship this learning loop. Teams embedding Submilli Runtime in their own framework get sandboxed code mode and Blueprint rules without Learners, Memory curation, or Function proposals.
@@ -59,7 +59,7 @@ An agent declares how it may use a Memory under `spec.memories`:
 - `remember` lets a running program drop candidate observations into `inbox/` (`submilli/memory.remember`).
 - `write` lets the Memory's single named `curator` commit notes, update `overview.md`, and drain `inbox/` (`submilli/memory.manage`).
 
-When a session opens, the node injects `overview.md` and a compact `id: description` note index from each readable Memory into the agent's prompt, with separate 4 KiB budgets for overview and index text. Team members can browse, edit, stage retirements, and commit notes under **Learning** -> **Memory** in the Console. The built-in learner instructions tell learners to verify human-authored notes and flag retirements for human review. Because that guidance lives in learner instructions (it is not enforced by a runtime lock or catalog `Proposal`), the server records each Memory change as a Git commit that you can inspect in the Console or undo with **Revert run** (note that reverting a learner run permanently deletes that learner session and its transcript).
+When a session opens, the server injects `overview.md` and a compact `id: description` note index from each readable Memory into the agent's prompt, with separate 4 KiB budgets for overview and index text. Team members can browse, edit, stage retirements, and commit notes under **Learning** -> **Memory** in the Console. The built-in learner instructions tell learners to verify human-authored notes and flag retirements for human review. The server tracks changes in Git. [Revert run](/docs/agents/review-learned-functions/#undo-a-learner-run) permanently deletes the learner session and transcript. Only the latest closed run is eligible, and only if none of its Proposals have been approved. Other limits apply.
 
 ### Skills
 
@@ -69,7 +69,7 @@ A `Skill` bundles reusable Markdown instructions (`SKILL.md`) and supporting fil
 
 A `Function` is a compiled TypeScript module stored as a Space resource (`kind: Function`) containing a plain-language `description`, TypeScript `source` with `export function run(...)`, and an `evidence` list (which can be empty for manually authored Functions, and cites `{ session, sequence }` transcript entries when proposed by a learner). Parameter and result contracts come straight from the TypeScript signature of `run`.
 
-Agents opt in explicitly under `spec.functions` with no wildcards. At admission time, the node compiles the Function against the Space's granted Packages, extracts the Capabilities its source requires, and checks that the invoking agent's permission rules cover them. Because a Function always executes under the invoking agent's rules, lifting code into a Function never widens authority. During a model turn, the agent can call listed Functions via `call_function`, inspect them with `function_source`, or import them from `@functions` using camelCase names (for example `billing-anomaly-scan` imports as `billingAnomalyScan`). A Function's own source cannot import `@functions`.
+Agents opt in explicitly under `spec.functions` with no wildcards. At admission time, the server compiles the Function against the Space's granted Packages, extracts the Capabilities its source requires, and checks that the invoking agent's permission rules cover them. Because a Function always executes under the invoking agent's rules, lifting code into a Function never widens authority. During a model turn, the agent can call listed Functions via `call_function`, inspect them with `function_source`, or import them from `@functions` using camelCase names (for example `billing-anomaly-scan` imports as `billingAnomalyScan`). A Function's own source cannot import `@functions`.
 
 ## Trigger runs without the agent's model and automatic fallback
 
@@ -82,23 +82,23 @@ run:
   function: billing-anomaly-scan
 ```
 
-When the trigger fires, the node opens a session and passes the structured input straight to `run(...)`:
+When the trigger fires, the server opens a session and passes the structured input straight to `run(...)`:
 
 - A schedule trigger passes the tick's zoned ISO timestamp string.
 - A webhook trigger passes `{ id, event_type, payload }`.
 - An API trigger passes the caller's `{ [inputName]: string }` variables object.
 
-If the Function is `active` and returns cleanly, the run completes without calling the agent's model. If the TypeScript code itself calls `submilli:llm` (for example to classify an unusual note with a small model the agent's rules allow), those bounded calls run under the agent's policy and carry their own model cost.
+If the Function is `active` and returns cleanly, the run completes without calling the agent's model. If the TypeScript code itself calls `submilli:llm` (for example to classify an unusual note with a small model the agent's rules allow), those bounded calls run under the agent's permission rules and carry their own model cost.
 
-When an `active` Function hits a case it was not written for, it does not fail silently. If the code throws an error, receives invalid arguments, hits a denied Capability or resource budget, or calls `escalate(reason)` from `submilli:functions`, the node increments the Function's `fallbacks` counter and hands the turn to the agent's model. The model receives its regular instructions plus the Function's pinned source, arguments, and structured failure context (`kind` and `message`, such as `unavailable`, `invalid_arguments`, `escalated`, `permission_denied`, `budget_exhausted`, or `failed`; some fallback reasons provide structured context without a stack trace) so it can finish the work. That fallback session then becomes fresh evidence for the next learner pass.
+When an `active` Function hits a case it was not written for, it does not fail silently. If the code throws an error, receives invalid arguments, hits a denied Capability or resource budget, or calls `escalate(reason)` from `submilli:functions`, the server increments the Function's `fallbacks` counter and hands the turn to the agent's model. The model receives its regular instructions plus the Function's pinned source, arguments, and structured failure context (`kind` and `message`, such as `unavailable`, `invalid_arguments`, `escalated`, `permission_denied`, `budget_exhausted`, or `failed`) so it can finish the work. That fallback session then becomes fresh evidence for the next learner pass.
 
 ## Learners and Researchers
 
-Learning is turned on by default (`spec.learning`) for chat and autonomous agents you create. When you create an agent without setting `spec.learning: disabled`, the node attempts to align a companion Learner agent (`<agent>-learner`, `spec.type: learner`, `spec.subject: { agent: <agent> }`) on a daily UTC trigger. Companion Learner provisioning can be skipped with a server warning (`agent learns but has no learner`) if, for example, the Space grants no model or grants multiple models with no installation default, the agent's name cannot be used as a Memory name, that Memory is already curated by another agent or the agent itself, a Learner resource name is taken, or the edit would conflict with the agent's mounts. Pausing a provisioned learner (`spec.learning: disabled`) disables its triggers while keeping its history and configuration intact.
+Learning is turned on by default (`spec.learning`) for chat and autonomous agents you create. When you create an agent without setting `spec.learning: disabled`, the server attempts to align a companion Learner agent (`<agent>-learner`, `spec.type: learner`, `spec.subject: { agent: <agent> }`) on a daily UTC trigger. Companion Learner provisioning can be skipped with a server warning (`agent learns but has no learner`) if, for example, the Space grants no model or grants multiple models with no installation default, the agent's name cannot be used as a Memory name, that Memory is already curated by another agent or the agent itself, a Learner resource name is taken, or the edit would conflict with the agent's mounts. Setting `spec.learning: disabled` on the subject agent pauses its learner's triggers while keeping its history and configuration intact.
 
-Two learner roles ship in `v0.1.54`:
+The server supports two learner roles.
 
-- An agent Learner (`subject: { agent: <name> }`) watches one agent. For an autonomous agent, the node provisions a dedicated curated `Memory` (`remember` for the subject, `write` for the Learner), and the Learner commits Memory updates directly during its passes without waiting for Proposal approval. For a chat agent, the Learner proposes Functions and instruction edits and is blocked by runtime policy from writing Memory (`a channel agent's learner may only read memory`). Agent Learners do not create new agents or Skills.
+- An agent Learner (`subject: { agent: <name> }`) watches one agent. For an autonomous agent, the server provisions a dedicated curated `Memory` (`remember` for the subject, `write` for the Learner), and the Learner commits Memory updates directly during its passes without waiting for Proposal approval. For a chat agent, the Learner proposes Functions and instruction edits and cannot write Memory (`a channel agent's learner may only read memory`). Agent Learners do not create new agents or Skills.
 - A Space Researcher (`subject: { space: true }`) watches all agents in a Space against `SpaceProfile.spec.goal`. It must curate at least one Space `Memory` and can propose new agents, shared Skills, cross-agent Functions, promotions, and retirements.
 
 Learners run as normal agents inside your Space, so their own sessions and token spend appear beside the agents they watch. Inside code, a learner imports `@learning` (`facts`, `sessions`, `transcript`, `statistics`, `activate`, `check_function`, `propose`, `list_proposals`). A server-managed read watermark tracks which facts the learner has already processed (completed runs, Console or Slack emoji assessments, Function failures and fallbacks, Memory commits, and denied Proposals) and moves forward only after a pass completes. If a learner run fails, that bookmark stays put so the next pass sees the same facts, and human feedback recorded days later still reaches the learner.
@@ -107,7 +107,7 @@ Learners run as normal agents inside your Space, so their own sessions and token
 
 Learners commit Memory updates directly (for autonomous agents and Researchers), while code, agent, Skill, and trigger changes require an admin-approved `Proposal`. Proposals expire after 14 days, cap instruction edits at 20% of the current instruction length or 400 characters (whichever is larger), and reject unreferenced new Functions or Skills. See [Review learned Functions](/docs/agents/review-learned-functions/) for the step-by-step Console and Workspace MCP review workflow, **Track record**, **Side by side**, and **Revert run**.
 
-Approved Functions start in `trial`, where a bound trigger runs the Function first and passes its result to the agent's model to verify against real inputs. Under the **default built-in learner policy**, a learner waits for at least 3 clean `trial` runs with zero failures, fallbacks, or negative assessments before calling `activate({ function, revision })` to graduate that exact revision from `trial` to `active` without another approval. Stage transitions follow these server rules:
+A bound trigger runs the approved Function on real inputs during `trial`. The agent's model checks the result. The default learner instructions require at least three successful trials of the same revision, no failures or fallbacks, no human assessment of failure, and no unresolved review problems. The learner can then call `activate({ function, revision })` without another approval. The server checks the revision and stage but does not enforce the trial threshold.
 
 | Action or edit | Resulting stage | Notes |
 | --- | --- | --- |
@@ -115,15 +115,15 @@ Approved Functions start in `trial`, where a bound trigger runs the Function fir
 | Changed `description` or `evidence` only (unchanged `source`) | Preserves `trial`, `active`, or `deprecated` | Resets `invalid` to `trial` once the revised document compiles cleanly |
 | Edit whose `spec.source` fails to compile | Rejected (no stage change) | Applying a non-compiling edit returns a compile error and leaves the current `trial` or `active` revision unchanged |
 | Unchanged operator-managed Function fails recompilation at startup | `invalid` | Recorded as `invalid` during startup declaration reconciliation and refused by both learner and admin activation until revised |
-| Learner `activate({ function, revision })` | `trial` -> `active` (keeps `active`) | Fails if revision changed since read; refuses `deprecated` and `invalid` |
-| Admin **Activate** (`POST .../activate`) | `trial` or `deprecated` -> `active` (keeps `active`) | Acts on the current revision (`{"revision": "..."}` required; unknown fields rejected); refuses `invalid` |
-| Admin **Deprecate** (`POST .../deprecate`) | `trial` or `active` -> `deprecated` (keeps `deprecated`) | Requires `{"revision": "..."}`; refuses `invalid`; remove `spec.run.function` from every bound trigger before deprecating (blocks new invocations while existing open sessions keep their pinned revision until closed) |
+| Learner `activate({ function, revision })` | `trial` -> `active` (keeps `active`) | Fails if revision changed since read. Refuses `deprecated` and `invalid` |
+| Admin **Activate** (`POST .../activate`) | `trial` or `deprecated` -> `active` (keeps `active`) | Acts on the current revision (`{"revision": "..."}` required, unknown fields rejected). Refuses `invalid` |
+| Admin **Deprecate** (`POST .../deprecate`) | `trial` or `active` -> `deprecated` (keeps `deprecated`) | Requires `{"revision": "..."}`. Refuses `invalid`. Remove `spec.run.function` from every bound trigger before deprecating (blocks new invocations while existing open sessions keep their pinned revision until closed) |
 
-When taking a Function off live traffic, pausing a trigger (`spec.disabled: true`) is not enough because a disabled trigger retains its `spec.run.function` binding (while dropping scheduled ticks and webhook matches, rejecting API starts, and still allowing manual schedule **Run now**). Always remove `spec.run.function` from every bound trigger, verify that an enabled unbound trigger completes cleanly through the model, and only then deprecate the Function. Deprecation blocks new trigger and caller invocations while existing open sessions keep their pinned Function revision until closed; close open sessions (`POST /v1/sessions/{id}/close`) if you need immediate cutoff.
+To [take a Function off live traffic](/docs/agents/review-learned-functions/#remove-a-function-from-live-traffic), unbind its triggers first. Pausing a trigger keeps its binding.
 
-## What ships in v0.1.54 and what is planned
+## What ships and what is planned
 
-| Area | Shipped in v0.1.54 | Planned |
+| Area | Shipped | Planned |
 | --- | --- | --- |
 | Memory | Git-backed `Memory` resources, `@submilli/memory`, separate 4 KiB overview and index prompt budgets, Console Memory browser, and Git history with **Revert run** | Semantic search over Memory, per-end-user Memory keyed by chat identity, and remote Git mirroring |
 | Functions and triggers | `Function` (`trial`, `active`, `deprecated`, `invalid`), `@functions`, `call_function`, schedule/webhook/API trigger runs without the agent's model, `escalate(reason)` fallback, and transcript **Evidence** links | Shadow mode, canary rollouts, offline transcript replay, and passing a summary of prior external effects to fallback turns |

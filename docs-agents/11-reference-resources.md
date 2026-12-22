@@ -1,6 +1,6 @@
 ---
 title: "Resources reference"
-description: "Complete v0.1.54 YAML specification for all 27 agents.submilli.ai/v1 resource kinds, document envelope, quantities, status fields, and validation rules."
+description: "YAML resources for Submilli Agents, including document structure, roles, examples, fields, and validation rules."
 slug: agents/reference/resources
 docType: reference
 product: agents
@@ -9,7 +9,7 @@ sidebar:
   order: 11
 ---
 
-Workspace configuration in Submilli Agents lives in YAML documents under `apiVersion: agents.submilli.ai/v1`. Applying a changed document writes an immutable revision; applying a document identical to the active revision returns `changed: false` without creating another revision. The parser rejects unknown keys in `metadata` and `spec`, except under `Agent.spec.permissions` where attached Package names act as caller keys.
+Workspace configuration in Submilli Agents lives in YAML documents under `apiVersion: agents.submilli.ai/v1`. Applying a changed document writes an immutable revision. Applying a document identical to the active revision returns `changed: false` without creating another revision. The parser rejects unknown keys in `metadata` and `spec`, except under `Agent.spec.permissions` where attached Package names act as caller keys.
 
 ## Document envelope and quantities
 
@@ -29,7 +29,7 @@ status:
 
 ### Apply and dry-run response shapes
 
-`POST /v1/documents` returns a `DocumentOutcome[]` array (one outcome per submitted document, in order); `POST /v1/documents?dry_run=true` returns `{ "outcomes": [...], "agents"?: [...], "permission_findings"?: [...] }`, omitting `agents` and `permission_findings` whenever those arrays are empty.
+`POST /v1/documents` returns a `DocumentOutcome[]` array (one outcome per submitted document, in order). `POST /v1/documents?dry_run=true` returns `{ "outcomes": [...], "agents"?: [...], "permission_findings"?: [...] }`, omitting `agents` and `permission_findings` whenever those arrays are empty.
 
 ```json title="Successful change, unchanged apply, and rejected document"
 [
@@ -69,7 +69,9 @@ status:
 | Byte | `<u64>` with optional decimal (`K`, `M`, `G`, `T`) or binary (`Ki`, `Mi`, `Gi`, `Ti`) suffix | `256Mi`, `10Gi` |
 | Count | Positive integer or string with `K`, `M`, `B`, or `T` suffix | `1B`, `1000000` |
 
-## All 27 shipped resource kinds (v0.1.54)
+## Resource kinds
+
+Global resources belong to the workspace. `InSpace` resources require a Space name. The `Cluster` resource describes the workspace.
 
 | Kind | Placement | REST path segment | Operator-declarable | Space-grantable |
 | --- | --- | --- | --- | --- |
@@ -106,7 +108,57 @@ Two related types are not catalog resource kinds:
 - `Proposal` is a Space-scoped operational record created by learners and managed via `/v1/spaces/{space}/proposals` or Workspace MCP, not applied as YAML.
 - `Patch` (`kind: Patch`) is an operator-config-only startup patch document targeting `Space`, `Agent`, or `Channel`, not accepted by `POST /v1/documents`.
 
+## Roles
+
+Workspace roles use `ClusterRoleBinding`. Space roles use `SpaceRoleBinding` and apply to the named Space.
+
+| Role | YAML `spec.role` | Access |
+| --- | --- | --- |
+| Workspace admin | `admin` | Manage global resources and Space role bindings. |
+| Workspace read only | `read_only` | Read global resources. |
+| Space admin | `admin` | Manage Space resources, inspect transcripts, and decide Proposals and approvals. |
+| Space user | `user` | Run agents, read Space resources and session metadata, and read own transcripts. |
+| Approver | `approver` | Review and decide approvals. |
+| Space improver | `space_improver` | Read sessions and transcripts across the Space. |
+| Session assessor | `session_assessor` | Record assessments. |
+| Trigger runner | `trigger_runner` | Start API triggers. |
+| Console user | `console_user` | Chat in the Console and read own sessions. |
+| Assistant user | `assistant_user` | Use assistant chat and read own sessions. |
+
 ## Space-scoped resources
+
+These documents define a scheduled agent. They assume the `pied-piper` Space grants the `billing-model` Model and the `billing-runner` ServiceAccount can open sessions.
+
+```yaml
+apiVersion: agents.submilli.ai/v1
+kind: Agent
+metadata:
+  space: pied-piper
+  name: billing-scanner
+spec:
+  type: autonomous
+  model: billing-model
+  instructions: Calculate the net invoice amount from the supplied charges and credits.
+  permissions:
+    default: deny
+  root:
+    ephemeral:
+      size: 16Mi
+---
+apiVersion: agents.submilli.ai/v1
+kind: Trigger
+metadata:
+  space: pied-piper
+  name: morning-billing-scan
+spec:
+  service_account: billing-runner
+  schedule:
+    cron: "0 8 * * 1-5"
+    time_zone: America/Los_Angeles
+  run:
+    agent: billing-scanner
+    prompt: Calculate the net amount for charges of $420 and $185 with a $75 credit.
+```
 
 ### `Agent`
 
@@ -114,7 +166,7 @@ Two related types are not catalog resource kinds:
 | --- | --- | --- |
 | `spec.type` | No | `"chat"` (default), `"autonomous"`, or `"learner"`. |
 | `spec.subject` | Conditional | Required when `type: learner`, forbidden otherwise. Either `{ agent: "<name>" }` or `{ space: true }`. Immutable after creation. |
-| `spec.learning` | No | `"enabled"` or `"disabled"` (`chat` and `autonomous` only, forbidden on `learner`). Omitting it aligns a companion learner automatically if absent. |
+| `spec.learning` | No | `"enabled"` or `"disabled"` (`chat` and `autonomous` only, forbidden on `learner`). When omitted, the server tries to create a missing companion learner. See [provisioning limits](/docs/agents/learning/#learners-and-researchers). |
 | `spec.model` | No | Granted `Model` name. Defaults to the installation default model list when omitted. |
 | `spec.instructions` | Yes | Prompt text, may interpolate `${vars.NAME}`. |
 | `spec.goal` | No | Hidden from the acting agent, read by learners and evaluators. |
@@ -126,13 +178,13 @@ Two related types are not catalog resource kinds:
 | `spec.memories` | No | Map of Space `Memory` name to `{ access: "read" \| "remember" \| "write" }`. `write` requires the agent to be that Memory's `curator`. |
 | `spec.mcp` | No | Map of alias (`[A-Za-z0-9_-]+`, imported as `@mcp/<alias>`) to `{ server: string, credentials?: Record<slot, AgentSecretName>, connection?: { binding: "per_user" \| "per_session" } \| { secret: string } \| { global_secret: string } }`. `credentials` and `connection` are mutually exclusive. |
 | `spec.secrets` | No | Map of agent secret name to `{ global_secret: string }`, `{ secret: string }`, or `{ oauth: { provider, scopes?, binding: "per_user" \| "per_session" } }`. |
-| `spec.permissions` | Yes | `{ default?: "deny" \| "allow", main?: Rule[], "<@scope/pkg>"?: Rule[] }`. Each rule has `{ name?, capability, filter?, action: "allow" \| "deny" \| "ask-human" \| "ask-admin" }`. |
+| `spec.permissions` | Yes | `{ default?: "deny" \| "allow", main?: Rule[], "<@scope/pkg>"?: Rule[] }`. If omitted, `default` is `deny`. Each rule has `{ name?, capability, filter?, action: "allow" \| "deny" \| "ask-human" \| "ask-admin" }`. |
 | `spec.auth_proxy` | No | List of `{ host, auth?: { bearer: string } \| { basic: { username, password } }, headers?: Record<string, string>, query?: Record<string, string> }`. Applies to `main` HTTPS requests only, exact lowercase host match. |
 | `spec.git` | No | `{ identity: { name, email }, username? }`. Supports `${vars.NAME}`. Private remotes use a declared `GIT_TOKEN` secret. |
 | `spec.llm_models` | No | Granted `Model` names callable through `submilli:llm`. |
 | `spec.embedding_models` | No | Granted `EmbeddingModel` names callable through `submilli:embedding`. |
 | `spec.model_settings` | No | `{ max_output_tokens?: u64 }`. |
-| `spec.execution` | No | `{ approval_timeout?, max_duration?, max_memory?, max_fuel?, max_output?, max_llm_tokens? }`. Defaults: `approval_timeout` `86400s` (node default), `max_duration` `30s`, `max_memory` `256Mi`, `max_fuel` `1B`, `max_output` `1Mi`, `max_llm_tokens` `1M`. `max_duration` and `max_output` also accept `"unlimited"`. |
+| `spec.execution` | No | `{ approval_timeout?, max_duration?, max_memory?, max_fuel?, max_output?, max_llm_tokens? }`. Defaults: `approval_timeout` `86400s` (server default), `max_duration` `30s`, `max_memory` `256Mi`, `max_fuel` `1B`, `max_output` `1Mi`, `max_llm_tokens` `1M`. `max_duration` and `max_output` also accept `"unlimited"`. |
 | `spec.limits` | No | `{ max_session_state_bytes?, max_total_tokens?, max_model_calls_per_turn? }`. Defaults: 16 MiB state, no total token cap, 20 model calls per turn (accepts `"unlimited"`). |
 | `spec.root` | Yes | One-key map: `{ ephemeral: { size } }`, `{ per_session: { size } }`, or `{ volume: MountSpec }`. |
 | `spec.mounts` | No | Map of guest absolute path (under `/`) to `{ volume: { volume: string } \| { global_volume: string }, sub_path?, access: "read_only" \| "read_write" }`. |
@@ -156,7 +208,7 @@ Two related types are not catalog resource kinds:
 | `spec.instructions` | No | Literal session instructions. |
 | `spec.schedule` | One source | `{ cron: string, time_zone?: string, missed?: "skip" \| "once" \| "all", concurrency?: "allow" \| "forbid" }`. |
 | `spec.webhook` | One source | `{ name: string, events: [{ type: string }] }` referencing a granted global `Webhook`. |
-| `spec.api` | One source | `{ inputs?: string[], concurrency?: "allow" \| "forbid", callback?: { url: string, signing_secret: string } }`. Outbound callback delivery is not yet wired in `v0.1.54`. |
+| `spec.api` | One source | `{ inputs?: string[], concurrency?: "allow" \| "forbid", callback?: { url: string, signing_secret: string } }`. The server accepts and stores `callback`. Delivery is planned. Poll for results. |
 | `spec.run` | Yes | `{ agent: string, prompt: string, function?: string, variables?: Record<string, string> }`. |
 
 ### `Function`
@@ -240,8 +292,8 @@ Two related types are not catalog resource kinds:
 
 | Kind | Rules |
 | --- | --- |
-| `Package` | `metadata.name` is `"@scope/name"`, `spec.source` is `{ organization, repository, ref? }` (or node-declared `{ builtin: { name } }`), and optional `spec.settings: Record<string, string>` provides compile-time values for `src/config.ts`. |
-| `McpServer` | `spec.endpoint` (Streamable HTTP URL) and `spec.authentication` tagged by `type` (`none`, `bearer` with no extra fields because agents bind `credentials.token`, `headers` with nested `headers: Record<string, string>` using `${credentials.<slot>}` templates and rejecting protocol headers, or `oauth` with `issuer`, `resource`, `authorization_endpoint`, `token_endpoint`, optional `scopes`, `client_auth`, plus either `client_id` + optional `client_secret` or `dynamic_registration: true` + `registration_endpoint`). |
+| `Package` | `metadata.name` is `"@scope/name"`, `spec.source` is `{ organization, repository, ref? }` (or operator-declared `{ builtin: { name } }`), and optional `spec.settings: Record<string, string>` provides compile-time values for `src/config.ts`. |
+| `McpServer` | `spec.endpoint` (Streamable HTTP URL) and `spec.authentication` tagged by `type` (`none`, `bearer` with no extra fields because agents bind `credentials.token`, `headers` with nested `headers: Record<string, string>` using `${credentials.<slot>}` templates and rejecting protocol headers, or `oauth` with `issuer`, `resource`, `authorization_endpoint`, `token_endpoint`, optional `scopes`, `client_auth`, plus either `client_id` + optional `client_secret` or `dynamic_registration: true` + `registration_endpoint`). Discovery times out after 10 seconds and calls after 60 seconds. The discovery limit is 4,096 tools. |
 | `SkillRepository` | `spec.github: { repository: "owner/repo" }` plus either `spec.commit` (full SHA) or `spec.tag` (existing tag only). |
 | `OAuthProvider` | `spec.preset` (`slack`, `linear`, `github`, `notion`, `google`, `custom`), optional `default_scopes`, `client_id`, `client_secret` (`GlobalSecret` of type `oauth_client_secret`), `dynamic_registration`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `pkce`, `client_auth`, `authorization_params`, `scope_parameter`, `scope_separator`, `token_request_encoding` (`form` or `json`), `token_response_field`, `assumed_lifetime_seconds` (`61` to `604800`), and `token_target` (`user` or `bot` for Slack). |
 | `Webhook` | Optional `spec.endpoint_id` (UUID, server-generated if omitted) plus either `spec.linear: { signing_secret }` or `spec.google_pubsub: { subscription, service_account_email, audience?, event_type_attribute?, concurrency_key_attribute? }`. |

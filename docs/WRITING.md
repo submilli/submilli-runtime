@@ -31,6 +31,9 @@ descriptive API identifiers such as `customerId`, `@pied-piper/billing`, and
 | 5 · Tutorials | `docs/part-5-tutorials/` | Tutorial | In order, by group |
 | 6 · Reference | `docs/part-6-reference/` | [Reference](https://diataxis.fr/reference/) | Looked up |
 
+Each page declares its product (`agents` or `runtime`) in `product` and one
+page type in `docType`. The site schema requires both fields.
+
 A page's URL comes from
 its `slug` frontmatter, not its path; its position comes from `sidebar.order`.
 A folder inside a part is a sidebar group, named in `astro.config.mjs`.
