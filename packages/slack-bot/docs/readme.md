@@ -40,9 +40,11 @@ permission denial means the call is forbidden, not mis-called.
 
 A read can be denied for its page size, cursor, or timestamps while the same
 read with a smaller explicit `limit`, no `cursor`, or narrower `oldest` and
-`latest` is allowed. A `limit` must be a whole number of at least 1, or the call throws
+`latest` is allowed.
+
+A `limit` must be a whole number of at least 1, or the call throws
 `SlackError` with code `invalid_limit`. Timestamps are written as Slack writes
-them, such as `1712345678.123456`; anything else throws `invalid_ts`.
+them, such as `1712345678.123456`. Anything else throws `invalid_ts`.
 
 <!-- submilli:endif -->
 

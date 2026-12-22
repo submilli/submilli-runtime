@@ -53,21 +53,24 @@ Reads report how much they read, so a rule can cap and scope them:
   continuation cursor otherwise.
 - `oldest`, `latest`, `ts`, and `threadTs` are Slack timestamps as numbers of
   seconds, so `oldest >= 1767225600` compares times. They are `null` when
-  omitted. A timestamp not written as Slack writes one, such as
-  `1767225600.000100`, throws `SlackError` with code `invalid_ts` before the
-  check.
+  omitted. Slack writes timestamps such as `1767225600.000100`: up to ten
+  digits, then up to six decimals. Anything else throws `SlackError` with code
+  `invalid_ts` before the check.
+- `threadTs` on `getThread` names the thread. Slack accepts any message in
+  the thread there and returns the whole thread, so it does not bound which
+  replies come back.
 
-A `null` field fails every comparison except `== null` and `!= null`. A cap
+On a `null` field, `== null` holds and every other comparison fails. A cap
 such as `limit <= 50` therefore also denies a call that omits `limit`, so the
 caller must ask for an explicit page size. Under `not`, a failed comparison
 holds, so pair a negative condition with a positive one. Rules that test only
-the fields an operation reported before keep their outcomes; `tests/policy/existing-rules.ts`
-checks that.
+`channelId`, or no field, keep their outcomes, and
+`tests/policy/existing-rules.ts` checks that.
 
 A rule sees one call at a time. It can bound each page and each time window,
 but not the total read across pages or calls.
 
-This rule lets `main` read one channel in pages of at most 50 messages, from
+These rules let `main` read one channel in pages of at most 50 messages, from
 1 January 2026 on, and read only the first page of a thread:
 
 ```yaml

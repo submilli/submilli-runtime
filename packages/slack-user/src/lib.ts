@@ -8,8 +8,10 @@ const FILES_API = "https://files.slack.com/";
 const DOWNLOAD_MAX_BYTES = 20000000;
 // One Slack user ID: a `U` or `W` followed by capital letters and digits.
 const USER_ID = /^[UW][A-Z0-9]+$/;
-// One Slack timestamp: Unix seconds, optionally with a fraction, as Slack writes message IDs.
-const SLACK_TS = /^[0-9]+(\.[0-9]+)?$/;
+// One Slack timestamp as Slack writes message IDs: up to ten digits of Unix seconds and up to six decimals.
+// The bounds keep the number the check sees finite and precise to the microsecond, so it compares as the
+// time Slack reads from the text.
+const SLACK_TS = /^[0-9]{1,10}(\.[0-9]{1,6})?$/;
 
 /** A Slack transport or application error with a stable Slack error code. */
 export class SlackError extends Error {
@@ -243,9 +245,9 @@ export interface SearchOptions {
     includeBots?: boolean;
     /** Include relevant surrounding messages. */
     includeContextMessages?: boolean;
-    /** Only results before this Unix timestamp. */
+    /** Only results before this Unix timestamp, in whole seconds. */
     before?: number;
-    /** Only results after this Unix timestamp. */
+    /** Only results after this Unix timestamp, in whole seconds. */
     after?: number;
     /** Sort field: score or timestamp. */
     sort?: string;
@@ -454,17 +456,16 @@ export function search(query: string, options: SearchOptions = {}): SearchPage {
         channelTypes = [];
         for (const channelType of requestedChannelTypes) channelTypes.push(channelType);
     }
-    const pageSize = pageLimit(limit);
     const pageCursor = cursorParam(cursor);
     check("slack.com/user/search", {
         query: query,
-        limit: pageSize,
+        limit: pageLimit(limit),
         cursor: pageCursor,
         contentTypes: contentTypes ?? null,
         channelTypes: channelTypes ?? null,
         contextChannelId: contextChannelId ?? null,
-        before: before ?? null,
-        after: after ?? null,
+        before: unixSeconds("before", before),
+        after: unixSeconds("after", after),
         includeContextMessages: includeContextMessages ?? null,
     });
     const body: SearchRequest = {
@@ -912,8 +913,7 @@ function cursorParam(value: string | undefined): string | null {
     return value;
 }
 
-// Policy compares Slack timestamps as numbers of seconds. Only Slack's own spelling is accepted, so
-// the number the check sees is the time Slack reads from the same text.
+// Policy compares Slack timestamps as numbers of seconds.
 function timestamp(name: string, value: string): number {
     if (!SLACK_TS.test(value)) {
         throw new SlackError("invalid_ts", name + " must be a Slack timestamp, such as 1712345678.123456", 0);
@@ -924,6 +924,16 @@ function timestamp(name: string, value: string): number {
 function optionalTimestamp(name: string, value: string | undefined): number | null {
     if (value === undefined) return null;
     return timestamp(name, value);
+}
+
+// Search bounds take the same range as Slack timestamps, in whole seconds. A non-finite number would
+// reach the check as null, and one outside the range is not a time Slack is known to read as written.
+function unixSeconds(name: string, value: number | undefined): number | null {
+    if (value === undefined) return null;
+    if (!Number.isInteger(value) || value < 0 || value > 9999999999) {
+        throw new SlackError("invalid_ts", name + " must be whole Unix seconds, such as 1712345678", 0);
+    }
+    return value;
 }
 
 function requireOk(envelope: SlackEnvelope, status: number): void {

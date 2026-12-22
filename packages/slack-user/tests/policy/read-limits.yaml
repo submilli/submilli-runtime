@@ -5,30 +5,35 @@ packages:
 default: deny
 permissions:
   main:
-    # Page size and time window: at most 20 messages from 2023-11-14 to 2027-01-15.
+    # Page size and time window: at most 20 messages from 2023-11-14 to 2027-01-15, first page only.
     - capability: slack.com/user/listMessages
-      filter: limit <= 20 and oldest >= 1700000000 and latest <= 1800000000
+      filter: limit <= 20 and cursor == null and oldest >= 1700000000 and latest <= 1800000000
       action: allow
-    # Cursor gate: the first page of a thread only, at most 50 messages.
+    # Cursor gate: the first page of a thread, at most 50 messages, named by a message posted after 2023-11-14.
     - capability: slack.com/user/getThread
-      filter: cursor == null and limit <= 50
+      filter: cursor == null and limit <= 50 and threadTs >= 1700000000
       action: allow
-    # A single message only if it was posted after 2023-11-14.
+    # A single message only if it, and the thread message it names, were posted after 2023-11-14.
     - capability: slack.com/user/getMessage
-      filter: ts >= 1700000000
+      filter: ts >= 1700000000 and (threadTs == null or threadTs >= 1700000000)
       action: allow
-    # Directory reads: channels on the first page only, users in pages of at most 200.
+    # Directory reads: first pages only, channels in pages of at most 100 and users of at most 200.
     - capability: slack.com/user/listChannels
       filter: cursor == null and limit <= 100
       action: allow
     - capability: slack.com/user/listUsers
-      filter: limit <= 200
+      filter: limit <= 200 and cursor == null
       action: allow
-    # Search: one topic, message results only, at most 10 per page, no older than 2023-11-14.
+    # Search: queries beginning with the word "atlas", asking for messages and never for files, at
+    # most 10 per page, first page only, after 2023-11-14 and, when bounded, before 2027-01-15,
+    # never asking for DMs, a context channel, or surrounding messages.
     - capability: slack.com/user/search
       filter: >-
-        query glob "atlas *" and limit <= 10 and after >= 1700000000
+        query glob "atlas *" and limit <= 10 and cursor == null and after >= 1700000000
+        and (before == null or before <= 1800000000)
         and contentTypes contains "messages" and not (contentTypes contains "files")
+        and not (channelTypes contains "im") and contextChannelId == null
+        and not (includeContextMessages == true)
       action: allow
     # Files: one file ID, for both metadata and downloads.
     - capability: slack.com/user/getFile

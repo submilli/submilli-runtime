@@ -31,13 +31,14 @@ function main(): void {
     assert(codeOf(() => { listMessages("C1", { limit: 1 }); }) === "missing_token", "limit 1 reaches the token");
 
     label("a timestamp in any spelling but Slack's is refused before the token");
-    for (const bad of ["1.7e9", "1712345678.", ".5", "now", ""]) {
+    for (const bad of ["1.7e9", "1712345678.", ".5", "now", "", "1712345678.1234567", "1" + "0".repeat(400)]) {
         assert(codeOf(() => { listMessages("C1", { oldest: bad }); }) === "invalid_ts", "oldest " + bad);
         assert(codeOf(() => { listMessages("C1", { latest: bad }); }) === "invalid_ts", "latest " + bad);
         assert(codeOf(() => { getThread("C1", bad); }) === "invalid_ts", "threadTs " + bad);
         assert(codeOf(() => { getMessage({ channelId: "C1", ts: bad }); }) === "invalid_ts", "ts " + bad);
     }
     assert(codeOf(() => { listMessages("C1", { oldest: "1712345678", latest: "1712345678.123456" }); }) === "missing_token", "Slack timestamps reach the token");
+    assert(codeOf(() => { listMessages("C1", { oldest: "0" }); }) === "missing_token", "the start of time reaches the token");
     assert(codeOf(() => { getThread("C1", "1712345678.123456", { cursor: "" }); }) === "missing_token", "an empty cursor reaches the token");
 }
 

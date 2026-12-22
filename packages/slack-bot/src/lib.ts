@@ -11,8 +11,10 @@ export { SlackError } from "./error";
 const API = "https://slack.com/api/";
 // One Slack user ID: a `U` or `W` followed by capital letters and digits.
 const USER_ID = /^[UW][A-Z0-9]+$/;
-// One Slack timestamp: Unix seconds, optionally with a fraction, as Slack writes message IDs.
-const SLACK_TS = /^[0-9]+(\.[0-9]+)?$/;
+// One Slack timestamp as Slack writes message IDs: up to ten digits of Unix seconds and up to six decimals.
+// The bounds keep the number the check sees finite and precise to the microsecond, so it compares as the
+// time Slack reads from the text.
+const SLACK_TS = /^[0-9]{1,10}(\.[0-9]{1,6})?$/;
 
 /** Identity represented by `SLACK_BOT_TOKEN`. */
 export interface SlackIdentity {
@@ -650,8 +652,7 @@ function cursorParam(value: string | undefined): string | null {
     return value;
 }
 
-// Policy compares Slack timestamps as numbers of seconds. Only Slack's own spelling is accepted, so
-// the number the check sees is the time Slack reads from the same text.
+// Policy compares Slack timestamps as numbers of seconds.
 function timestamp(name: string, value: string): number {
     if (!SLACK_TS.test(value)) {
         throw new SlackError("invalid_ts", name + " must be a Slack timestamp, such as 1712345678.123456", 0);
