@@ -1,6 +1,6 @@
 ---
 title: "What is Submilli Agents?"
-description: "Submilli Agents is a workspace where AI agents write and run code using only the tools you allow. After approval and testing, the same code can handle recurring jobs without calling the model."
+description: "Submilli Agents is a workspace where AI agents write and run code using only the tools you allow. After approval and live trials, matching triggers can run the code directly."
 slug: ""
 docType: explanation
 product: agents
@@ -36,7 +36,7 @@ The runtime isolates the agent’s code and checks [permissions](/docs/agents/pe
 
 A [Learner](/docs/agents/learning/) reviews completed runs and proposes code for work the agent repeats. For the release brief, that might be fetching and grouping changes by product area.
 
-A Space admin reviews and approves the code. The agent’s model checks the first live results. Once those trials pass, matching scheduled runs can use the approved code alone. The code can still make permitted model calls. Errors, resource limits and `escalate(reason)` hand the task back to the agent’s model. Chat always starts with a model.
+A Space admin reviews and approves the code. The agent’s model checks the first live results. Once the Function is active, a schedule linked to it runs the code directly. Grouping changes by label can run without a model. If the code asks a model to classify a change, that call still runs under your permission rules. Errors, resource limits and `escalate(reason)` hand the task back to the agent’s model. Chat always starts with a model.
 
 What if a change has no product label? For a fully deterministic agent, write a rule that sends the change to a person for review. For a self-healing workflow, let the model try to identify the product from the linked issue. A Learner can then propose a rule for your team to review.
 

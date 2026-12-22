@@ -71,7 +71,9 @@ A `Function` is a compiled TypeScript module stored as a Space resource (`kind: 
 
 Agents opt in explicitly under `spec.functions` with no wildcards. At admission time, the server compiles the Function against the Space's granted Packages, extracts the Capabilities its source requires, and checks that the invoking agent's permission rules cover them. Because a Function always executes under the invoking agent's rules, lifting code into a Function never widens authority. During a model turn, the agent can call listed Functions via `call_function`, inspect them with `function_source`, or import them from `@functions` using camelCase names (for example `billing-anomaly-scan` imports as `billingAnomalyScan`). A Function's own source cannot import `@functions`.
 
-## Trigger runs without the agent's model and automatic fallback
+<span id="trigger-runs-without-the-agents-model-and-automatic-fallback"></span>
+
+## How triggers run Functions and fall back to the model
 
 Chat channels always open on the model because free-form human messages require interpretation, though the model can still call listed Functions during a chat turn. Only a `Trigger` (schedule, webhook, or API trigger) binds a `Function` directly under `spec.run.function`:
 
@@ -88,7 +90,7 @@ When the trigger fires, the server opens a session and passes the structured inp
 - A webhook trigger passes `{ id, event_type, payload }`.
 - An API trigger passes the caller's `{ [inputName]: string }` variables object.
 
-If the Function is `active` and returns cleanly, the run completes without calling the agent's model. If the TypeScript code itself calls `submilli:llm` (for example to classify an unusual note with a small model the agent's rules allow), those bounded calls run under the agent's permission rules and carry their own model cost.
+When an `active` Function returns normally, the agent’s model skips the trial-stage review. If the TypeScript code itself calls `submilli:llm` (for example to classify an unusual note with a small model the agent's rules allow), those bounded calls run under the agent's permission rules and carry their own model cost.
 
 ### Decide who handles an exception
 
@@ -137,7 +139,7 @@ To [take a Function off live traffic](/docs/agents/review-learned-functions/#rem
 | Area | Shipped | Planned |
 | --- | --- | --- |
 | Memory | Git-backed `Memory` resources, `@submilli/memory`, separate 4 KiB overview and index prompt budgets, Console Memory browser, and Git history with **Revert run** | Semantic search over Memory, per-end-user Memory keyed by chat identity, and remote Git mirroring |
-| Functions and triggers | `Function` (`trial`, `active`, `deprecated`, `invalid`), `@functions`, `call_function`, schedule/webhook/API trigger runs without the agent's model, `escalate(reason)` fallback, and transcript **Evidence** links | Shadow mode, canary rollouts, offline transcript replay, and passing a summary of prior external effects to fallback turns |
+| Functions and triggers | `Function` (`trial`, `active`, `deprecated`, `invalid`), `@functions`, `call_function`, direct Function execution on schedule, webhook and API triggers, `escalate(reason)` fallback, and transcript **Evidence** links | Shadow mode, canary rollouts, offline transcript replay, and passing a summary of prior external effects to fallback turns |
 | Learners and Proposals | Default-on learning (`spec.learning`), Agent Learners and Space Researchers, server-managed read watermarks, durable multi-document Proposals, **Track record**, **Side by side**, measured **Saved so far** views, and **Revert run** | Per-space or per-learner spend budgets (per-run limits still apply) and automatic turn-level model tiering |
 
 To put this loop into practice, walk through approving a Function, checking savings, and rolling back in [Review learned Functions](/docs/agents/review-learned-functions/). For the permission and vault rules that still govern learned Functions, read [Security architecture](/docs/agents/security/) or look up the YAML fields in [Resources](/docs/agents/reference/resources/).

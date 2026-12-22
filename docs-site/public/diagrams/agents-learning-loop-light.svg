@@ -31,7 +31,7 @@
   <!-- Top lane: Fast path (Stage 4 in production) -->
   <rect x="28" y="94" width="704" height="142" rx="14" fill="rgba(8,145,178,0.09)" stroke="rgba(8,145,178,0.48)" stroke-width="1.4"/>
   <text x="46" y="122" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#006f8b">Fast path · stage 4 active Function on trigger</text>
-  <text x="714" y="122" text-anchor="end" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#006f8b">Skips agent's model</text>
+  <text x="714" y="122" text-anchor="end" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#006f8b">Skips model review</text>
 
   <rect x="46" y="138" width="194" height="80" rx="10" fill="#ffffff" stroke="rgba(32,32,32,0.24)"/>
   <text x="62" y="166" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#202020">Trigger fires</text>
@@ -90,7 +90,7 @@
   <!-- Stage 4 -->
   <rect x="400" y="472" width="314" height="90" rx="10" fill="#ffffff" stroke="rgba(8,145,178,0.48)"/>
   <text x="416" y="500" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="700" fill="#202020">4. Active Function</text>
-  <text x="416" y="524" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Runs bound triggers without the model</text>
+  <text x="416" y="524" font-family="'Nunito', 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" fill="#444444">Code can call a permitted model</text>
   <text x="416" y="546" font-family="'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" fill="#006f8b">Falls back on error or escalate()</text>
 
   <!-- Bottom shared governance strip -->

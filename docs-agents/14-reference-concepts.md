@@ -31,7 +31,7 @@ A workspace contains Spaces. Each Space brings together agents, people and the r
 
 - **[Skill](/docs/agents/learning/#skills).** Instructions in `SKILL.md` and supporting files an agent can load when it needs them. A team can share a procedure across agents.
 - **[Learner](/docs/agents/learning/).** A companion agent that reviews finished sessions and proposes improvements for an admin to review.
-- **[Function](/docs/agents/learning/#functions).** Code for a repeatable operation. After approval and trials, a trigger can run the code directly without calling the agent’s model.
+- **[Function](/docs/agents/learning/#functions).** Code for a repeatable operation. After approval and live trials, a matching trigger can run the active Function directly. The code can still make permitted model calls.
 
 ## Inside a workspace
 
@@ -48,7 +48,7 @@ An installation of Submilli Agents is called a workspace. Hosted workspaces live
     <ul>
       <li><strong>Control plane:</strong> Web Console, Assistant, CLI, and Workspace MCP (OAuth 2.1, dry-run) for Codex, Claude Code, and Cursor.</li>
       <li><strong>Inbound entry points:</strong> Console chat, Slack Socket Mode, embedded <code>useChat</code>, cron schedules, Linear and Pub/Sub webhooks, and HTTP API triggers.</li>
-      <li><strong>Governed Space:</strong> Agents and approved Functions run inside a WebAssembly sandbox alongside Learners, Proposals, and the Approvals queue, bounded by Workspace-granted resources, policy rules, and <code>auth_proxy</code>.</li>
+      <li><strong>Governed Space:</strong> Agents and approved Functions run inside a WebAssembly sandbox alongside Learners, Proposals, and the Approvals queue, bounded by Workspace-granted resources, permission rules, and <code>auth_proxy</code>.</li>
       <li><strong>Outbound tools and storage:</strong> GitHub-pinned Packages, outbound Streamable HTTP MCP servers, HTTPS internal and SaaS APIs, Volumes and Git Memory, and SQL transcripts plus the XChaCha20-Poly1305 vault.</li>
     </ul>
   </details>

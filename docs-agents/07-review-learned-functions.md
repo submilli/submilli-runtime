@@ -90,7 +90,7 @@ Check that the approved Function handles real trigger traffic:
 
 1. Under **Learning** -> **Proposals**, check that the Proposal is **Applied** and all steps succeeded.
 2. Start a live run (click **Run now** on a schedule trigger, or send a test event to a webhook or API trigger).
-3. Open **Learning** -> **Functions** -> `<function-name>` and check that `Invocations` went up while `Failures` stayed at zero. Open the new session under **Recent sessions** to verify that a `trial` run passed model review or an `active` run completed without calling the agent's model. The Function itself can still call a model its permission rules allow.
+3. Open **Learning** -> **Functions** -> `<function-name>` and check that `Invocations` went up while `Failures` stayed at zero. Open the new session under **Recent sessions**. For a `trial` run, verify that the result passed model review. For an `active` run, verify that the Function finished without falling back to the agent’s model. The Function itself can still make permitted model calls.
 
 ## Roll back a Function or revert a learner run
 
