@@ -30,7 +30,7 @@ After setup, [try it out](#try-it-out).
 
 ## Set up manually
 
-The files read this terminal's environment; they do not automatically load
+The files read this terminal's environment. They do not automatically load
 `.env` files. Use your running server's base URL and registered Blueprint.
 Replace these values before running the files:
 
@@ -179,7 +179,7 @@ export function main(): number { return 2 + 2; }'
 ```
 
 The script prints the SDK messages. Confirm that they contain a call to
-Submilli's execute tool and a tool result containing `4`; the final
+Submilli's execute tool and a tool result containing `4`. The final
 assistant text alone does not verify where the calculation ran. This example
 uses the model provider for the agent conversation. The TypeScript program
 itself only computes a value and calls no Package, application tool, or
