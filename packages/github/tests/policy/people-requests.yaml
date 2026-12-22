@@ -14,6 +14,10 @@ permissions:
       action: allow
     - capability: github.com/forks.list
       action: allow
+    - capability: github.com/traffic.views
+      action: allow
+    - capability: github.com/traffic.clones
+      action: allow
     - capability: github.com/users.get
       action: allow
     - capability: github.com/userOrganizations.list

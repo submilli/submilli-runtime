@@ -6,24 +6,33 @@ import {
     ApiEvent,
     ApiFork,
     ApiStargazer,
+    ApiTrafficClones,
+    ApiTrafficViews,
     ApiUserOrganization,
     ApiUserProfile,
     ApiUserSocialAccount,
     RepositoryEvent,
     RepositoryFork,
     Stargazer,
+    TrafficClones,
+    TrafficPer,
+    TrafficViews,
     UserOrganization,
     UserProfile,
     UserSocialAccount,
     repositoryEventFrom,
     repositoryForkFrom,
     stargazerFrom,
+    trafficClonesFrom,
+    trafficViewsFrom,
     userOrganizationFrom,
     userProfileFrom,
     userSocialAccountFrom,
 } from "./people";
 
-export { RepositoryEvent, RepositoryFork, Stargazer, UserOrganization, UserProfile, UserSocialAccount } from "./people";
+export {
+    RepositoryEvent, RepositoryFork, Stargazer, TrafficClones, TrafficPer, TrafficPeriod, TrafficViews, UserOrganization, UserProfile, UserSocialAccount,
+} from "./people";
 
 const GITHUB_API = "https://api.github.com/";
 const GRAPHQL_API = GITHUB_API + "graphql";
@@ -45,6 +54,8 @@ const SEARCH_SCOPE = /repo:|org:|user:|owner:/;
 const SEARCH_KIND_PREFIX = /(^|[^a-z0-9_])(is|type):$/;
 const SEARCH_KIND = /(^|[^a-z0-9_])(is|type):(issue|pr|pull-request)($|[^a-z0-9_-])/;
 const SEARCH_OR = /(^|[^a-z0-9_-])or($|[^a-z0-9_-])/;
+const TRAFFIC_PERMISSION =
+    "If the repository exists, reading its traffic needs push access to it (OAuth app or classic token) or the Administration: read repository permission (fine-grained token or GitHub App).";
 
 /** Identifies a repository by owner and name. */
 export interface RepositoryRef {
@@ -2460,6 +2471,42 @@ export function listForks(owner: string, repo: string, options: PageOptions = {}
     return pageFrom(response, items);
 }
 
+/** Options for a repository traffic read. */
+export interface TrafficOptions {
+    /** "day" (GitHub's default) or "week" periods. */
+    per?: TrafficPer;
+}
+
+/** Read a repository's page views over the last 14 days: totals and a per-day or per-week series.
+ * @param owner Repository owner login.
+ * @param repo Repository name.
+ * @param options `per`: "day" (default) or "week".
+ * @returns Total views and unique visitors, with one entry per period. GitHub requires push access to the repository (OAuth app or classic token) or the Administration: read permission (fine-grained token or GitHub App); without it this throws `GitHubError` with code `forbidden`, or `not_found` when the token cannot see the repository.
+ * @capability github.com/traffic.views { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
+ */
+export function getTrafficViews(owner: string, repo: string, options: TrafficOptions = {}): TrafficViews {
+    const query = trafficQuery(options);
+    const context = checkedRepository(owner, repo);
+    check("github.com/traffic.views", context);
+    const response = githubTrafficGet(repositoryPath(context.owner, context.repo) + "/traffic/views", query);
+    return trafficViewsFrom(response.json() as ApiTrafficViews);
+}
+
+/** Read a repository's git clones over the last 14 days: totals and a per-day or per-week series.
+ * @param owner Repository owner login.
+ * @param repo Repository name.
+ * @param options `per`: "day" (default) or "week".
+ * @returns Total clones and unique cloners, with one entry per period. GitHub requires push access to the repository (OAuth app or classic token) or the Administration: read permission (fine-grained token or GitHub App); without it this throws `GitHubError` with code `forbidden`, or `not_found` when the token cannot see the repository.
+ * @capability github.com/traffic.clones { owner: string, repo: string, branch: string, path: string, ref: string, treeSha: string, head: string, base: string }
+ */
+export function getTrafficClones(owner: string, repo: string, options: TrafficOptions = {}): TrafficClones {
+    const query = trafficQuery(options);
+    const context = checkedRepository(owner, repo);
+    check("github.com/traffic.clones", context);
+    const response = githubTrafficGet(repositoryPath(context.owner, context.repo) + "/traffic/clones", query);
+    return trafficClonesFrom(response.json() as ApiTrafficClones);
+}
+
 /** Retrieve an account's public GitHub profile.
  *
  * GitHub's `email` is reduced to `hasPublicEmail` and the address goes no further. Reading a
@@ -2729,6 +2776,19 @@ function githubDelete(path: string): Response {
     return requireOk(del(GITHUB_API + path.slice(1), authHeaders()));
 }
 
+// GitHub refuses a traffic read with 403 when the token lacks the permission and with 404 when it
+// cannot see the repository; both errors name the permission. A 403 with `retry-after` is GitHub's
+// secondary rate limit, not a permission refusal, so it is thrown unchanged.
+function githubTrafficGet(path: string, query: Map<string, string>): Response {
+    const response = get(GITHUB_API + path.slice(1) + querySuffix(query), authHeaders());
+    if (response.ok) return response;
+    const error = githubError(response);
+    if ((error.code === "forbidden" || error.code === "not_found") && error.retryAfterSeconds === null) {
+        error.message = error.message + " " + TRAFFIC_PERMISSION;
+    }
+    throw error;
+}
+
 function authHeaders(accept: string = "application/vnd.github+json"): Map<string, string> {
     const token = secrets.get("GITHUB_TOKEN");
     if (token === undefined) throw validationError("missing_token", "GITHUB_TOKEN is not bound");
@@ -2815,6 +2875,16 @@ function pageQuery(options: PageOptions): Map<string, string> {
     query.set("per_page", pageLimit(options.limit).toString());
     const page = pageToken(options.pageToken, true);
     if (page !== undefined) query.set("page", page);
+    return query;
+}
+
+// An omitted `per` is not sent, so GitHub's default (day) applies.
+function trafficQuery(options: TrafficOptions): Map<string, string> {
+    const query = new Map<string, string>();
+    const per = options.per;
+    if (per === undefined) return query;
+    if (per !== "day" && per !== "week") throw validationError("invalid_input", "per must be \"day\" or \"week\"");
+    query.set("per", per);
     return query;
 }
 
