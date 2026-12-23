@@ -47,12 +47,7 @@ const sections = rendered.split(/<!-- video:([a-z][a-z0-9-]*) -->/);
       {topFilms.map(film => <VideoFigure film={film} level={2} compact />)}
     </div>
   )}
-  {path === '/docs/runtime' ? (
-    <div class="reading-path">
-      <strong>Prefer to read first?</strong>
-      <slot />
-    </div>
-  ) : isLibraryPage ? <><slot /><VideoLibrary /></> : pageFilms.length ? <>
+  {isLibraryPage ? <><slot /><VideoLibrary /></> : pageFilms.length ? <>
     {!isQuickstartPage && topFilms.map(film => <VideoFigure film={film} level={2} />)}
     {sections.map((section, index) => {
       if (index % 2 === 0) return <Fragment set:html={section} />;
@@ -96,7 +91,7 @@ const sections = rendered.split(/<!-- video:([a-z][a-z0-9-]*) -->/);
 <AgentPromptBehavior />
 
 <style>
-  [data-agents-home] :global(a[href="/docs/agents/first-agent/"]) {
+  [data-agents-home] :global(p > a[href="/docs/agents/first-agent/"]) {
     position: relative;
     display: block;
     padding: var(--space-4) 3rem var(--space-4) var(--space-4);
@@ -108,11 +103,11 @@ const sections = rendered.split(/<!-- video:([a-z][a-z0-9-]*) -->/);
     font-size: .9375rem;
     line-height: 1.6;
   }
-  [data-agents-home] :global(a[href="/docs/agents/first-agent/"] strong) {
+  [data-agents-home] :global(p > a[href="/docs/agents/first-agent/"] strong) {
     font-size: 1.0625rem;
     color: var(--sl-color-white);
   }
-  [data-agents-home] :global(a[href="/docs/agents/first-agent/"])::after {
+  [data-agents-home] :global(p > a[href="/docs/agents/first-agent/"])::after {
     content: '→';
     position: absolute;
     right: var(--space-4);
@@ -121,14 +116,12 @@ const sections = rendered.split(/<!-- video:([a-z][a-z0-9-]*) -->/);
     color: var(--sub-link);
     font-size: 1.25rem;
   }
-  [data-agents-home] :global(a[href="/docs/agents/first-agent/"]:hover) {
+  [data-agents-home] :global(p > a[href="/docs/agents/first-agent/"]:hover) {
     background: color-mix(in srgb, var(--sub-accent) 20%, transparent);
   }
   .quickstart-check { border-inline-start: 2px solid var(--sub-link); padding-inline-start: 1rem; }
   .quickstart-check p { margin: .375rem 0 0; font-size: .975rem; line-height: 1.55; }
   .quickstart-check a { color: var(--sub-link); text-underline-offset: .16em; }
-  .reading-path { margin-block: 1.25rem; }
-  .reading-path :global(p) { margin-block: .25rem 0; }
   .quickstart-check dl { margin: .75rem 0 0; }
   .quickstart-check dl div { display: flex; align-items: baseline; gap: 0 1rem; flex-wrap: wrap; padding-block: .25rem; }
   .quickstart-check :is(dt, dd) { margin: 0; font-size: .9375rem; line-height: 1.5; }

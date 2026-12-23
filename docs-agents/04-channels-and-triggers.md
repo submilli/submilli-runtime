@@ -9,12 +9,29 @@ sidebar:
   order: 4
 ---
 
-An agent sits idle until an entry point opens a session for it. Attach a `Channel` (Console chat, Slack, or an embedded `useChat` app) when people talk back and forth with a `type: chat` agent. Attach a `Trigger` (cron schedule, webhook, or HTTP API) when an external event or clock starts a fresh run on a `type: autonomous` or `type: learner` agent.
+An agent starts working when something opens a session for it. People use a channel. A clock, an event or another system uses a trigger.
 
-Make sure you have these pieces in place first:
+## Choose an entry point
+
+| Entry point | Who or what starts it | Agent type |
+| --- | --- | --- |
+| [Console chat](#console-chat-channel) | Signed-in workspace users | Chat |
+| [Slack](#slack-socket-mode-channel) | Mentions, threads and direct messages | Chat |
+| [Embedded `useChat`](#embedded-usechat-channel) | Users of your own web app | Chat |
+| [Schedule](#cron-schedule-trigger) | A cron expression | Autonomous |
+| [Webhook](#webhook-triggers-linear-and-google-cloud-pubsub) | Linear or Google Cloud Pub/Sub | Autonomous |
+| [API trigger](#call-an-agent-from-your-backend-with-an-api-trigger) | Your backend, a CI job or another agent | Autonomous |
+
+Schedules, webhooks and API triggers can run a Function directly. Chat always starts with the agent's model. A Function is code an admin approved from an agent's earlier runs. See [How agents learn](/docs/agents/learning/). Triggers also start `type: learner` agents.
+
+## Before you start
+
+Make sure you have these pieces in place:
 
 - A Space with an existing valid `Agent` (`type: chat` for channels, `type: autonomous` for triggers).
-- A Space `ServiceAccount` with a `SpaceRoleBinding` granting `user` (or `admin`) so Slack channels and triggers can open sessions. For API triggers, grant `trigger_runner` to the caller (`User` or `ServiceAccount`) that calls `POST /v1/spaces/{space}/triggers/{name}/runs`. Immediate schedule runs (**Run now** / `POST .../run`) require trigger-creation authority (**Space admin**), which `trigger_runner` does not grant.
+- A Space `ServiceAccount` with a `SpaceRoleBinding` granting `user` or `admin`, so Slack channels and triggers can open sessions.
+- For API triggers, `trigger_runner` granted to the `User` or `ServiceAccount` that calls `POST /v1/spaces/{space}/triggers/{name}/runs`.
+- For immediate schedule runs (**Run now** or `POST .../run`), **Space admin**. `trigger_runner` does not grant this.
 - If using Slack, two Space secrets of types `slack_app_token` and `slack_bot_token`. If using webhooks, a global `Webhook` resource granted on `Space.spec.grants.webhooks`.
 
 ## Use your coding agent
@@ -145,7 +162,12 @@ curl -sS -X POST "https://agents.submilli.ai/w/pied-piper/v1/sessions" \
   }'
 ```
 
-The response returns `{ "id": "<session-id>", "chat_token": { "token": "sct_...", "expires_at": 1791910800 } }`. `expires_at` is an optional Unix timestamp in seconds: it is present when `chat_token_expires_in_hours` is set, and omitted when you leave `chat_token_expires_in_hours` unset (in which case the token stays valid until the session closes). Pass the `sct_` token to your browser app so the browser streams messages directly to `POST /v1/sessions/{id}/chat` without exposing your backend credential. On that SSE stream, permission approvals arrive as `data-approval` parts and explicit `submilli:human` questions arrive as `data-question` parts (see [Permissions and approvals](/docs/agents/permissions-and-approvals/#understand-how-approvals-and-questions-are-routed)). Changes to `allowed_origins` take effect live on the CORS layer without restarting the server.
+The response returns `{ "id": "<session-id>", "chat_token": { "token": "sct_...", "expires_at": 1791910800 } }`.
+
+- `expires_at` is a Unix timestamp in seconds. It is present when you set `chat_token_expires_in_hours`. If you leave that unset, it is omitted and the token stays valid until the session closes.
+- Pass the `sct_` token to your browser app. The browser then streams messages directly to `POST /v1/sessions/{id}/chat` without your backend credential.
+- On that stream, permission approvals arrive as `data-approval` parts, and `submilli:human` questions arrive as `data-question` parts. See [Permissions and approvals](/docs/agents/permissions-and-approvals/#understand-how-approvals-and-questions-are-routed).
+- Changes to `allowed_origins` take effect without a server restart.
 
 ## Cron schedule trigger
 
@@ -202,7 +224,15 @@ spec:
     prompt: Inspect the incoming Linear event, gather account context, and post next steps.
 ```
 
-Webhook deliveries queue by `(space, webhook, concurrency_key)` across subscribing triggers. For Linear, `concurrency_key` comes from the Linear thread or session key. For Google Cloud Pub/Sub, `concurrency_key` follows a three-step precedence scoped to the subscription: (1) the message's non-empty `orderingKey`, else (2) the value of the configured `concurrency_key_attribute`, else (3) the message's `message_id` (so messages with neither an ordering key nor the configured attribute do not serialize against each other). Like schedule triggers, webhook triggers cannot supply ephemeral `session` secrets.
+Webhook deliveries queue by `(space, webhook, concurrency_key)` across subscribing triggers. The source sets `concurrency_key`.
+
+- **Linear** uses the Linear thread or session key.
+- **Google Cloud Pub/Sub** uses the first of these values it finds, scoped to the subscription.
+  1. The message's non-empty `orderingKey`
+  2. The value of the configured `concurrency_key_attribute`
+  3. The message's `message_id`. Messages that reach this step do not wait for each other
+
+Like schedule triggers, webhook triggers cannot supply ephemeral `session` secrets.
 
 ## Call an agent from your backend with an API trigger
 
@@ -279,12 +309,12 @@ The server accepts `spec.api.callback` but does not deliver callbacks. Poll the 
 
 Verify that the entry point is valid and actually opens a session:
 
-1. Check resource validity in the Console under **Setup** -> **Channels** or **Triggers** (or call `get_resource` over Workspace MCP). Confirm `status.validity.state` is `valid`. If it reports `invalid`, read `status.validity.reason` (common causes are a missing `service_account` session-open role binding, an ungranted webhook, or a `session` secret on a Slack, schedule, or webhook agent).
+1. Check resource validity in the Console under **Setup** → **Channels** or **Triggers** (or call `get_resource` over Workspace MCP). Confirm `status.validity.state` is `valid`. If it reports `invalid`, read `status.validity.reason` (common causes are a missing `service_account` session-open role binding, an ungranted webhook, or a `session` secret on a Slack, schedule, or webhook agent).
 2. Trigger one live check:
-   - For Console chat, open **Agents** -> your agent -> **Chat** and send a test message.
+   - For Console chat, open **Agents** → your agent → **Chat** and send a test message.
    - For Slack, inspect `GET /v1/spaces/{space}/channels/{channel}/slack-status` (or the Console channel page) to confirm Socket Mode is connected, then mention the bot in an allowed channel.
    - For embedded `useChat`, open a session with `POST /v1/sessions` and stream a test message to `POST /v1/sessions/{id}/chat` using the returned `sct_` token from an origin listed in `allowed_origins`.
-   - For a schedule trigger, select **Run now** on the agent page (or `POST /v1/spaces/{space}/triggers/{name}/run`, which requires trigger-creation authority held by **Space admin**, not `trigger_runner`) and confirm a new session appears under **Activity** -> **Run history**.
+   - For a schedule trigger, select **Run now** on the agent page (or `POST /v1/spaces/{space}/triggers/{name}/run`, which requires trigger-creation authority held by **Space admin**, not `trigger_runner`) and confirm a new session appears under **Activity** → **Run history**.
    - For a webhook trigger, send a real or test event from Linear or Google Cloud Pub/Sub to `{public_url}/v1/webhooks/{endpoint_id}`, then check `GET /v1/webhooks/{name}/history` (or the Console webhook page) and confirm a session starts under **Activity**.
    - For an API trigger, run the `POST .../runs` and `GET .../runs/{session}` `curl` commands and confirm `state` reaches `succeeded`, pauses with a pending `submilli:human` question in `questions`, or pauses on a permission approval visible in `GET /v1/approvals?space=<space>&status=pending`.
 

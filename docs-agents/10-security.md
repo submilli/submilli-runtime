@@ -13,6 +13,19 @@ Prompt instructions guide how a model reasons, but they cannot enforce an access
 
 Submilli Agents governs agents running inside Submilli workspaces. Teams that also run coding agents or custom binaries on employee laptops and general-purpose servers use Submilli alongside fleet endpoint security tools.
 
+## Controls at a glance
+
+| Control | What it does |
+| --- | --- |
+| [Permissions](#two-layer-authority-and-session-pinning) | Checks each gated call and its arguments against your rules, outside the model |
+| [Isolation](#trust-boundaries-and-webassembly-isolation) | Runs each program in its own WebAssembly sandbox with no raw network sockets or host file access |
+| [Credentials](#credential-isolation-and-the-xchacha20-poly1305-vault) | Seals stored secrets. Code the model writes cannot read them |
+| [Uploads](#prompt-injection-and-untrusted-upload-controls) | Asks a person before outbound writes and MCP calls once a session holds a file or an image |
+| [Approvals](#approvals-and-masked-human-questions) | Pauses a call until a person decides. By default, a wait expires after 24 hours |
+| [Access](#sign-in-rbac-and-inbound-oauth-21) | Signs people in through your identity provider and gives each role a narrow job |
+| [Audit](#audit-evidence-and-session-transcripts) | Stores transcripts, usage and approval decisions |
+| [Durability](#single-node-durability-and-crash-recovery) | Does not repeat finished steps after a server restart. On by default |
+
 ## Trust boundaries and WebAssembly isolation
 
 Each TypeScript program an agent writes compiles to WebAssembly and executes inside its own sandbox with its own virtual filesystem, WebAssembly fuel cap, memory cap, and wall-clock limit. Sandboxed programs have no raw network sockets, no shell, and no host filesystem path access. By default, outbound runtime HTTP blocks private, loopback, link-local, and plain HTTP addresses (`private_network = false`, `insecure_http = false`).
@@ -114,7 +127,7 @@ Non-human callers authenticate with Space `ServiceAccount` tokens (`Authorizatio
 
 ## Single-node durability and crash recovery
 
-As each step finishes, the workspace server and embedded runtime save execution state to disk. If the process crashes or restarts, finished steps are not repeated, paused approvals and OAuth waits stay open, and an in-flight turn keeps running even when the caller disconnects.
+Durable execution is on by default in Submilli Agents. Standalone Submilli Runtime keeps it [off by default](/docs/runtime/reference/run-recovery/). As each step finishes, the workspace server and embedded runtime save execution state to disk. If the process crashes or restarts, finished steps are not repeated, paused approvals and OAuth waits stay open, and an in-flight turn keeps running even when the caller disconnects.
 
 Keep these limits in mind:
 

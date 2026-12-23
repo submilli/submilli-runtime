@@ -262,7 +262,7 @@ Masked questions work differently from ordinary prompts:
 
 ## Review and decide requests in Console or Slack
 
-Pending approvals sit under **Work** -> **Approvals** in your Space, ordered in **Waiting on you** by soonest deadline.
+Pending approvals sit under **Work** → **Approvals** in your Space, ordered in **Waiting on you** by soonest deadline.
 
 You do not need to read raw JSON to decide a request. Each card names the action in plain text and shows the agent's reason and arguments. When your account also has transcript-read access for that session, the card includes an **Open session** link. A standalone **Approver** without transcript access can decide the card without seeing the full transcript. Open **Technical details** to check the Capability, caller, rule name, filter, and raw payload.
 

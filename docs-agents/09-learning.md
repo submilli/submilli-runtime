@@ -11,8 +11,6 @@ sidebar:
 
 Suppose Pied Piper checks invoices every morning. If each check needs the same five API calls, the agent can save time and model calls by reusing the code that worked yesterday.
 
-Before learning, an agent can already reduce model calls by batching API requests in one program. AppWorld is a public benchmark for AI agents (Stony Brook, ACL 2024). On 9 November 2026, Submilli ran [AppWorld](https://github.com/submilli/submilli-appworld) on open-source Submilli Runtime, running each model once. Claude Sonnet 5.5 calling tools over MCP cost about 29 times as much as Claude Haiku 5.5 on Runtime. Haiku ran about 2 times as fast. Median run time fell from 27.0 to 12.9 seconds, with 39% fewer failures. These results compare two model and tool configurations before learning.
-
 Submilli Agents adds a learning loop. For autonomous agents, learners can write facts directly to `Memory`. They can also propose reusable TypeScript Functions. A Space Researcher can propose shared Skills. A Space admin reviews these proposed changes before they take effect.
 
 ## Four stages from proposal to active code
@@ -36,14 +34,22 @@ Submilli Agents adds a learning loop. For autonomous agents, learners can write 
 
 Once initial model runs produce a repeating pattern, work moves through four governed stages without changing the agent's permission boundaries:
 
-| Stage | What runs | Role of the agent's model | How edge cases run |
-| --- | --- | --- | --- |
-| 1. Proposal | Learner inspects finished model transcripts, commits Memory notes (autonomous agents), and opens a `Proposal` with typed `Function` code or edits | Ran the earlier exploratory sessions that supplied evidence | Handled by the agent's model during exploratory runs |
-| 2. Admin review | Space admin checks the compiled diff, permission findings, and projected savings, then approves or denies the `Proposal` | No live change applies until approved | The denial reason returns to the learner on its next pass |
-| 3. Trial runs | Bound trigger runs the newly approved `trial` `Function` first and passes its output to the agent's model to check | Reviews every `trial` run against real inputs | Model checks and corrects each `trial` run before finishing |
-| 4. Active Function | Bound schedule, webhook, or API trigger runs the `active` `Function` directly inside WebAssembly | Skipped when the Function succeeds (separate `submilli:llm` calls inside the code still incur their own cost) | Hands off to the agent's model on error, limit, or `escalate(reason)` |
+| Stage | What happens | Who checks it |
+| --- | --- | --- |
+| 1. Proposal | A Learner reviews finished runs and opens a `Proposal` with a new `Function` or an edit | The server compiles any code in it |
+| 2. Admin review | A Space admin reads the changes, the dry run result and the projected savings, then approves or denies the Proposal | The Space admin. The dry run checks that the agent's rules cover what the code needs |
+| 3. Trial runs | A trigger runs the new Function first, on real inputs | The agent's model checks and corrects each result |
+| 4. Active Function | A schedule, webhook or API trigger runs the Function directly | No model review. The session record shows each run |
+
+- Learned code does not run on live work until an admin approves it. If an admin denies a Proposal, the reason goes back to the Learner for its next pass.
+- An active Function skips the agent's model when it succeeds. Any `submilli:llm` calls inside the code keep their own cost.
+- An error, a limit or `escalate(reason)` hands the run back to the agent's model.
 
 Open-source [Submilli Runtime](/docs/runtime/) does not ship this learning loop. Teams embedding Submilli Runtime in their own framework get sandboxed code mode and Blueprint rules without Learners, Memory curation, or Function proposals.
+
+## Savings before learning
+
+Before learning, an agent can already reduce model calls by batching API requests in one program. AppWorld is a public benchmark for AI agents (Stony Brook, ACL 2024). On 9 November 2026, Submilli ran [AppWorld](https://github.com/submilli/submilli-appworld) on open-source Submilli Runtime, running each model once. Claude Sonnet 5.5 calling tools over MCP cost about 29 times as much as Claude Haiku 5.5 on Runtime. Haiku ran about 2 times as fast. Median run time fell from 27.0 to 12.9 seconds, with 39% fewer failures. These results compare two model and tool configurations before learning.
 
 ## Memory, Skills, and Functions
 
@@ -59,7 +65,7 @@ An agent declares how it may use a Memory under `spec.memories`:
 - `remember` lets a running program drop candidate observations into `inbox/` (`submilli/memory.remember`).
 - `write` lets the Memory's single named `curator` commit notes, update `overview.md`, and drain `inbox/` (`submilli/memory.manage`).
 
-When a session opens, the server injects `overview.md` and a compact `id: description` note index from each readable Memory into the agent's prompt, with separate 4 KiB budgets for overview and index text. Team members can browse, edit, stage retirements, and commit notes under **Learning** -> **Memory** in the Console. The built-in learner instructions tell learners to verify human-authored notes and flag retirements for human review. The server tracks changes in Git. [Revert run](/docs/agents/review-learned-functions/#undo-a-learner-run) permanently deletes the learner session and transcript. Only the latest closed run is eligible, and only if none of its Proposals have been approved. Other limits apply.
+When a session opens, the server injects `overview.md` and a compact `id: description` note index from each readable Memory into the agent's prompt, with separate 4 KiB budgets for overview and index text. Team members can browse, edit, stage retirements, and commit notes under **Learning** → **Memory** in the Console. The built-in learner instructions tell learners to verify human-authored notes and flag retirements for human review. The server tracks changes in Git. [Revert run](/docs/agents/review-learned-functions/#undo-a-learner-run) permanently deletes the learner session and transcript. Only the latest closed run is eligible, and only if none of its Proposals have been approved. Other limits apply.
 
 ### Skills
 
@@ -96,8 +102,8 @@ When an `active` Function returns normally, the agent’s model skips the trial-
 
 Suppose a carrier renames the tracking field in its shipment updates. You can handle that change in two ways.
 
-- **Fully deterministic agent.** Check for the expected field in the Function. If it’s missing, return a result such as `{ status: "needs_review", reason: "missing tracking_id" }` and have your application route it to a person. The Function completes normally. With no model calls in the code, this path uses no model.
-- **Self-healing software.** Call `escalate(reason)` to let the model try to recover the tracking number under the same permissions. A Learner can use a successful recovery to propose a code change. An admin reviews the change before it enters trials.
+- **Model free.** A person handles the exception. Check for the expected field in the Function. If it’s missing, return a result such as `{ status: "needs_review", reason: "missing tracking_id" }` and have your application route it to a person. The Function completes normally. With no model calls in the code, this path uses no model.
+- **Code first.** The agent’s model handles the exception. Call `escalate(reason)` to let the model try to recover the tracking number under the same permissions. A Learner can use a successful recovery to propose a code change. An admin reviews the change before it enters trials.
 
 The `escalate(reason)` helper hands work to the **model**. To escalate to a person without a model call, handle the case explicitly and return normally.
 

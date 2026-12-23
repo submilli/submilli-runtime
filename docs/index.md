@@ -27,10 +27,38 @@ hero:
       variant: secondary
 ---
 
-Submilli Runtime is open source under Apache-2.0. You run it with your own
-agent framework. The learning loop is part of [Submilli Agents](/docs/),
-which turns repeated work into reviewed Functions.
+Submilli Runtime is free and open source under Apache-2.0. You host it yourself
+and connect your own agent framework.
 
-Start with the [introduction](/docs/runtime/why/) for the argument and a first
-look at a Blueprint, then the quickstart to install the CLI and run your first
-agent-generated program.
+## What Runtime does
+
+| When | Runtime |
+| --- | --- |
+| A program starts | Gives it its own WebAssembly sandbox. By default it has no direct network or host file access |
+| The program calls a tool | Checks the call and its arguments against your [Blueprint](/docs/runtime/blueprints/), a YAML file of rules. By default, a call with no matching rule is denied |
+| A rule [asks for approval](/docs/runtime/reference/permissions/#approvals) | Pauses the call until someone decides, in HTTP sessions and in `submilli run` at a terminal. The MCP endpoint and `POST /v1/execute` deny it |
+| The server restarts | Keeps the session, but ends any run in progress. To resume runs without repeating finished steps, [turn on durable execution](/docs/runtime/reference/run-recovery/). It is off by default |
+
+## Install
+
+```sh
+curl -fsSL https://submilli.ai/install.sh | sh
+```
+
+This installs the CLI and the server on macOS or Linux. The
+[install guide](/docs/runtime/install/) has the Windows command and the next steps.
+
+## Runtime or Submilli Agents
+
+[Submilli Agents](/docs/) is the managed product that runs on this runtime.
+
+| Topic | Submilli Runtime | Submilli Agents |
+| --- | --- | --- |
+| Choose it when | You already have an agent framework and want a sandbox and rules for its code | You want chat, schedules, approvals and learning in one place |
+| Where it runs | Your own servers | Submilli's cloud by default. Bring your own cloud (BYOC) is optional on Enterprise |
+| Learning | Not included | Turns repeated work into code your team approves |
+| After a server restart | Finished steps are not repeated once you turn on durable execution | Finished steps are not repeated. Durable execution is on by default |
+| Price | Free, Apache-2.0 | Limited free workspace by request. Enterprise has a $5,000/month minimum, metered by compute |
+
+Read [why agent-written code needs rules](/docs/runtime/why/), then follow the
+[quickstart](/docs/runtime/quickstart/) to run a program and watch a rule block a call.

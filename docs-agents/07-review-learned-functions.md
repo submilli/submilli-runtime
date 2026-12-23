@@ -14,7 +14,7 @@ In Submilli Agents, chat and autonomous agents you create ship with learning tur
 Before you review a Proposal, confirm that you have:
 
 - The **Space admin** role in the target Space (Space users can read Proposals, while approving, denying, activating, deprecating, and reverting learner passes require **Space admin**).
-- An agent that has completed several runs and generated at least one pending Proposal under **Learning** -> **Proposals**. See [Let it learn](/docs/agents/quickstart/#let-it-learn) for how to get started.
+- An agent that has completed several runs and generated at least one pending Proposal under **Learning** → **Proposals**. See [Let it learn](/docs/agents/quickstart/#let-it-learn) for how to get started.
 
 ## Use your coding agent
 
@@ -38,7 +38,7 @@ Once a Proposal finishes applying, complete [Verify the live Function](#verify-t
 
 ## Inspect a pending Proposal in the Console
 
-Go to **Learning** -> **Proposals** in your Space (or click a pending Proposal in **Needs attention** on Space **Home**). The table starts on **Waiting for review**, showing the Proposal name, **Confidence** (`High`, `Medium`, `Low`), estimated monthly savings for trigger-bound Functions, **Status**, and expiry. Pending Proposals expire after 14 days.
+Go to **Learning** → **Proposals** in your Space (or click a pending Proposal in **Needs attention** on Space **Home**). The table starts on **Waiting for review**, showing the Proposal name, **Confidence** (`High`, `Medium`, `Low`), estimated monthly savings for trigger-bound Functions, **Status**, and expiry. Pending Proposals expire after 14 days.
 
 Click **Review** to open a Proposal and check four things before you decide:
 
@@ -56,7 +56,7 @@ At the bottom of the Proposal, pick one of two actions:
 
 ## Compare revisions in Track record and Side by side
 
-After the Proposal reaches **Applied**, open **Agents** -> `<your-agent>` -> **Activity** to watch real traffic.
+After the Proposal reaches **Applied**, open **Agents** → `<your-agent>` → **Activity** to watch real traffic.
 
 **Track record** groups outcomes, ratings, runtime, and cost by agent revision. Pick **Compare with revision X** under **Revisions** to check whether cost or error rate actually moved.
 
@@ -64,7 +64,7 @@ To check individual sessions, switch to **Side by side** and select one **Before
 
 ## Monitor trial runs, activation, and fallbacks
 
-New Functions and edits that change `spec.source` start in `trial`, where each bound trigger run executes the Function code first and hands the output to the agent's model to verify. Under **Learning** -> **Functions**, click the Function to check `Invocations`, `Failures`, `Fallbacks`, recent runs, and **Evidence** links (`<session-id> · #12`, which can be empty for manually authored Functions) back to cited source transcripts.
+New Functions and edits that change `spec.source` start in `trial`, where each bound trigger run executes the Function code first and hands the output to the agent's model to verify. Under **Learning** → **Functions**, click the Function to check `Invocations`, `Failures`, `Fallbacks`, recent runs, and **Evidence** links (`<session-id> · #12`, which can be empty for manually authored Functions) back to cited source transcripts.
 
 The default learner instructions require at least three successful trial runs on the same revision, no failures or fallbacks, no human assessment of failure, and no unresolved review problems. The server does not enforce that threshold. It enforces these stage transitions:
 
@@ -88,19 +88,19 @@ Realized savings appear under **Saved so far** on the Function and Proposal page
 
 Check that the approved Function handles real trigger traffic:
 
-1. Under **Learning** -> **Proposals**, check that the Proposal is **Applied** and all steps succeeded.
+1. Under **Learning** → **Proposals**, check that the Proposal is **Applied** and all steps succeeded.
 2. Start a live run (click **Run now** on a schedule trigger, or send a test event to a webhook or API trigger).
-3. Open **Learning** -> **Functions** -> `<function-name>` and check that `Invocations` went up while `Failures` stayed at zero. Open the new session under **Recent sessions**. For a `trial` run, verify that the result passed model review. For an `active` run, verify that the Function finished without falling back to the agent’s model. The Function itself can still make permitted model calls.
+3. Open **Learning** → **Functions** → `<function-name>` and check that `Invocations` went up while `Failures` stayed at zero. Open the new session under **Recent sessions**. For a `trial` run, verify that the result passed model review. For an `active` run, verify that the Function finished without falling back to the agent’s model. The Function itself can still make permitted model calls.
 
 ## Roll back a Function or revert a learner run
 
-To pause learning, turn **Learning** off under **Agents** -> `<your-agent>` -> **Learning**. This sets `spec.learning: disabled` on the subject agent and pauses its learner's triggers.
+To pause learning, turn **Learning** off under **Agents** → `<your-agent>` → **Learning**. This sets `spec.learning: disabled` on the subject agent and pauses its learner's triggers.
 
 ### Remove a Function from live traffic
 
 1. Remove `spec.run.function` from every bound trigger. Pausing a trigger leaves the binding in place and still allows manual **Run now** for schedules.
 2. Run an enabled, unbound trigger and check that the agent completes the task through its model.
-3. Under **Learning** -> **Functions** -> `<function-name>` -> **More actions**, select **Deprecate function**. Learners cannot reactivate a deprecated Function.
+3. Under **Learning** → **Functions** → `<function-name>` → **More actions**, select **Deprecate function**. Learners cannot reactivate a deprecated Function.
 4. For immediate cutoff, inspect [open sessions](/docs/agents/reference/api/#sessions-usechat-console-chat-and-executions) for pinned copies of the Function. Cancel active turns and close affected sessions. Filtering by Function alone misses sessions that have not called it.
 
 ### Undo a learner run
@@ -109,10 +109,10 @@ To pause learning, turn **Learning** off under **Agents** -> `<your-agent>` -> *
 **Revert run** permanently deletes that learner session and its transcript along with rolling back its Memory commits, unapproved Proposals, and read watermark. Export or inspect anything you need from the learner transcript before reverting.
 :::
 
-Open **Learning** -> **Learners**, select the learner, and click **Revert run** under **Recent runs** (`POST /v1/sessions/{id}/revert-learner-run`). Automatic revert succeeds only when that run is the learner's most recent closed session, no learner run is open, none of its Proposals were approved, the learner curates at most one Memory, and no conflicting Memory edits landed afterward.
+Open **Learning** → **Learners**, select the learner, and click **Revert run** under **Recent runs** (`POST /v1/sessions/{id}/revert-learner-run`). Automatic revert succeeds only when that run is the learner's most recent closed session, no learner run is open, none of its Proposals were approved, the learner curates at most one Memory, and no conflicting Memory edits landed afterward.
 
 ## Next steps
 
-- Understand the full Memory -> Skills -> Functions model and learner cursors in [How agents learn](/docs/agents/learning/).
+- Understand the full Memory → Skills → Functions model and learner cursors in [How agents learn](/docs/agents/learning/).
 - Look up the Proposal and Function MCP tools in [Workspace MCP tools](/docs/agents/reference/workspace-mcp/).
 - Check the REST endpoints for Proposals, Function activation, and learner reverts in [HTTP API](/docs/agents/reference/api/).

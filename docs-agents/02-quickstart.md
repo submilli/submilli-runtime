@@ -13,7 +13,11 @@ Already at **Ask the assistant**? [Create your first agent](/docs/agents/first-a
 
 ## Prerequisites
 
-You’ll need your workspace link, access to **Submilli assistant** in `system-assistant` and the [Space admin role](/docs/agents/reference/resources/#roles) in a [Space](/docs/agents/reference/concepts/#spaces-and-declarative-yaml) with a model. If your team already uses Agents, ask your Workspace admin for access. Otherwise, [request a workspace](https://submilli.ai/contact/).
+You need three things:
+
+- Your workspace link. If your team already uses Agents, ask your Workspace admin. Otherwise, [request a workspace](https://submilli.ai/contact/).
+- Access to **Submilli assistant** in `system-assistant`.
+- The [Space admin role](/docs/agents/reference/resources/#roles) in a [Space](/docs/agents/reference/concepts/#spaces-and-declarative-yaml) that has a model.
 
 ## Sign in to your workspace
 
@@ -32,6 +36,18 @@ When you can type in **Ask the assistant**, [create your first agent](/docs/agen
 If you can’t sign in or type a message, [match your screen to a setup fix](#troubleshoot-setup).
 
 ## Troubleshoot setup
+
+| What you see | Fix |
+| --- | --- |
+| `403 not_a_user` after sign-in | [Check your email and invitation](#sign-in-returns-not_a_user) |
+| You can sign in but can’t create an agent | [Check your Space and role](#you-can-sign-in-but-cant-create-an-agent) |
+| No workspace link | [Find your workspace](#find-your-workspace) |
+| No model or assistant is configured | [Set up your assistant](#set-up-your-assistant) |
+| The configuration needs repair | [Restore your assistant](#restore-your-assistant) |
+| No chat access | [Get access to your assistant](#get-access-to-your-assistant) |
+| You land on Home, Approvals or Agents | [Ask for assistant access](#you-land-on-home-approvals-or-agents) |
+| The assistant asks which model to use, or finds none | [Choose a model](#choose-a-model) |
+| The assistant asks for a key | [Save it as a secret](#the-assistant-asks-for-a-key) |
 
 After fixing access, return to [create the agent](/docs/agents/first-agent/#1-create-a-billing-agent).
 
@@ -55,17 +71,17 @@ https://agents.submilli.ai/w/pied-piper/
 
 ### Set up your assistant
 
-No model or assistant is configured. A Workspace admin who also has **Space admin** in `system-assistant` can connect a provider, enter its key in the masked field and choose a model. Providers include Anthropic, OpenAI, Amazon Bedrock, Google Gemini and xAI.
+You see this when no model or assistant is configured. A Workspace admin who also has **Space admin** in `system-assistant` can connect a provider, enter its key in the masked field and choose a model. Providers include Anthropic, OpenAI, Amazon Bedrock, Google Gemini and xAI.
 
 If the model exists but you lack the Space admin role during setup, select **Review assistant setup access** to see the role bindings for `system-assistant`.
 
 ### Restore your assistant
 
-The existing configuration needs repair. Ask your Workspace admin to check the model and assistant settings.
+You see this when the existing configuration needs repair. Ask your Workspace admin to check the model and assistant settings.
 
 ### Get access to your assistant
 
-You lack chat access. Select **Prepare a request for an administrator**. A Workspace admin can grant access under **Workspace settings** or through a `SpaceRoleBinding`. Once you have access, reload the Console.
+You see this when you don’t have chat access. Select **Prepare a request for an administrator**. A Workspace admin can grant access under **Workspace settings** or through a `SpaceRoleBinding`. Once you have access, reload the Console.
 
 Without chat access you can still create the agent directly under **Agents** → **Create an agent**.
 
@@ -122,19 +138,19 @@ Send the [balance prompt](/docs/agents/first-agent/#2-check-the-balance). Wait f
 
 ## Find the program results
 
-For a quick check, open **Tool calls** in chat. Turn on **Advanced** if the panel is hidden.
+For a quick check, open **Tool calls** in chat. Turn on **Advanced** if the panel is hidden. For the full record, follow these steps.
 
-For the full record, select **Inspect session**. Under **What happened**, find **Ran a program** for each turn. Messages and replies count as steps too, so use the turn labels.
+1. Select **Inspect session**. Under **What happened**, find **Ran a program** for each turn. Messages and replies count as steps too, so use the turn labels.
+2. Under **Turn 1**, select **Ran a program**. If the details cover the list, use **Previous** to move past the messages. Check that **Program** subtracts the $75.00 credit from the three charges ($420.00, $185.50 and $94.50).
+3. Read the result above **What came out**. The balance is $625.00, which can appear as dollars or as 62500 cents.
 
-**Turn 1 · Calculation.** Select **Ran a program** in the first turn. If the details cover the list, use **Previous** to move past the messages. Check that **Program** subtracts the $75.00 credit from the three charges ($420.00, $185.50, and $94.50). Read the result above **What came out**. The balance is $625.00, which the program may express as dollars or as 62500 cents.
+If you also sent the [permission test](/docs/agents/first-agent/#3-test-the-permission-rule), find **Ran a program** marked **Refused** in that turn. **Why** shows `PermissionDeniedError` and **Program** shows `hooli.example`. Your rule allows only `status.pied-piper.example`.
 
-**No calculation?** If there’s a reply but no program step, send the [balance prompt](/docs/agents/first-agent/#2-check-the-balance) again. Ask the agent to run the calculation in TypeScript and check the latest turn.
-
-**Optional · Blocked request.** If you also sent the [permission test](/docs/agents/first-agent/#3-test-the-permission-rule), look in the turn that tested the rule for **Ran a program** marked **Refused**. Check **Why** for `PermissionDeniedError` and **Program** for `hooli.example`. Your rule allows only `status.pied-piper.example`.
-
-**No refused step?** If the agent skipped the call or caught the error, the record won’t show the refusal. Send the [permission test](/docs/agents/first-agent/#3-test-the-permission-rule) again and check the new program step.
-
-**Closed the chat?** Go to **Agents** → `billing-helper` → **Activity** → **Newest sessions**. If the list is empty despite a recent start, select **Look at the last 30 days** and open your conversation.
+| Problem | Fix |
+| --- | --- |
+| A reply but no program step | Send the [balance prompt](/docs/agents/first-agent/#2-check-the-balance) again. Ask the agent to run the calculation in TypeScript, then check the latest turn |
+| No **Refused** step | The agent skipped the call or caught the error. Send the [permission test](/docs/agents/first-agent/#3-test-the-permission-rule) again and check the new program step |
+| You closed the chat | Go to **Agents** → `billing-helper` → **Activity** → **Newest sessions**. If the list is empty, select **Look at the last 30 days** and open your conversation |
 
 To confirm which model ran, open **Session details** → **Usage** → **Model**. The suffix in `claude-haiku-4-5@1` means revision 1. This identifies the agent’s model. The Console assistant may use a different model. Ask the admin who configured it in `system-assistant` to confirm.
 
@@ -142,9 +158,9 @@ While chat is open, **Outcome** reads **Not yet**. **Approvals** shows **None** 
 
 ## Let it learn
 
-Close the chat and rate the result. A learner can review completed sessions and propose changes when it finds a pattern. A single test does not guarantee a Proposal.
+Close the chat and rate the result. A Learner can review completed sessions and propose changes when it finds a pattern. A single test does not guarantee a Proposal.
 
-To see repeated work on a schedule, use an **autonomous** agent with a [schedule trigger](/docs/agents/channels-and-triggers/#cron-schedule-trigger). Let it handle several real cases with learning enabled. Check **Learning** -> **Proposals** for proposed changes. A Space admin can [review a learned Function](/docs/agents/review-learned-functions/) before it runs. See [How agents learn](/docs/agents/learning/) for what happens during trials.
+To see repeated work on a schedule, use an **autonomous** agent with a [schedule trigger](/docs/agents/channels-and-triggers/#cron-schedule-trigger). Let it handle several real cases with learning enabled. Check **Learning** → **Proposals** for proposed changes. A Space admin can [review a learned Function](/docs/agents/review-learned-functions/) before it runs. See [How agents learn](/docs/agents/learning/) for what happens during trials.
 
 ## Continue the tutorial
 

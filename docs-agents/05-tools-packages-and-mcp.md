@@ -47,7 +47,7 @@ Model-written code and attached Packages handle secrets through separate paths.
 
 Code in `main` cannot import `submilli:secrets` or call `secrets.get`. Instead, you declare `auth_proxy` rules on the agent so the server injects credentials into outbound HTTPS requests that match a lowercase `host` (first match wins). Attached Packages never get `auth_proxy` headers. A Package reads its secrets with `secrets.get`, checked against that Package's own rules under `spec.permissions["@scope/pkg"]`.
 
-Add a Space `Secret` under **Setup** -> **Secrets** in the Console, or apply a YAML document with a write-only `value` (subsequent reads return `value_set: true`):
+Add a Space `Secret` under **Setup** → **Secrets** in the Console, or apply a YAML document with a write-only `value` (subsequent reads return `value_set: true`):
 
 ```yaml
 apiVersion: agents.submilli.ai/v1
@@ -79,10 +79,15 @@ spec:
 
 Basic auth uses `auth: { basic: { username: "...", password: "SECRET_NAME" } }`. Custom `headers` and `query` maps accept `${secrets.NAME}` placeholders. Proxied hosts require HTTPS and block cross-origin redirects so credentials do not leak to another domain.
 
-For third-party OAuth (`OAuthProvider` presets `slack`, `github`, `linear`, `notion`, `google`, or `custom`), bind secrets with `{ oauth: { provider: github, scopes: [repo], binding: per_user } }` or `per_session`. If a team wants one shared admin-connected account across runs, define a `type: oauth_secret` Secret and link it under **Setup** -> **Secrets** -> **OAuth connections**. For per-run caller credentials that clear when the session ends, use `spec: { type: opaque, session: {} }`.
+For third-party OAuth (`OAuthProvider` presets `slack`, `github`, `linear`, `notion`, `google`, or `custom`), bind secrets with `{ oauth: { provider: github, scopes: [repo], binding: per_user } }` or `per_session`. If a team wants one shared admin-connected account across runs, define a `type: oauth_secret` Secret and link it under **Setup** → **Secrets** → **OAuth connections**. For per-run caller credentials that clear when the session ends, use `spec: { type: opaque, session: {} }`.
+
 ## Attach a Package
 
-A `Package` wraps an API or domain workflow in typed, reviewed TypeScript compiled from a pinned GitHub commit. Workspace admins register a Package once for the workspace and grant it to chosen Spaces:
+A `Package` wraps an API or domain workflow in typed, reviewed TypeScript compiled from a pinned GitHub commit. Submilli maintains [ready-made Packages](/docs/runtime/reference/curated-packages/) for common services, including Slack, GitHub, Linear, Notion, Gmail, Google Drive, Salesforce and Zendesk. You can also register your own.
+
+In the Console, **Granted by the workspace** → **Packages** lists the Packages your Space can use. If the one you need is missing, a Workspace admin can register and grant it by following this section. For a ready-made Package, use its listed name, such as `@submilli/gmail`, with `organization: submilli`, `repository: submilli-runtime` and a [release tag](https://github.com/submilli/submilli-runtime/releases) as `ref`. Salesforce also needs your org's URL in `spec.settings.orgUrl`, and Zendesk needs your account's URL in `spec.settings.accountUrl`.
+
+Workspace admins register a Package once for the workspace and grant it to chosen Spaces:
 
 ```yaml
 apiVersion: agents.submilli.ai/v1

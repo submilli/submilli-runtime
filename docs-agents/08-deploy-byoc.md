@@ -9,15 +9,27 @@ sidebar:
   order: 8
 ---
 
-Submilli Agents Enterprise runs in Submilli's cloud by default and includes optional bring your own cloud (BYOC) deployment in your own cloud account. [Talk to us](https://submilli.ai/contact/) about container image access before you start. Usage is metered by WebAssembly fuel with a $5,000 monthly minimum.
+Submilli Agents Enterprise runs in Submilli's cloud by default. You can also bring your own cloud (BYOC) and run it in your own account. Both have a $5,000 monthly minimum, metered by WebAssembly fuel, which counts the compute your agents' programs use. [Talk to us](https://submilli.ai/contact/) about container image access before you start.
 
-You need four components, plus S3 if you enable uploads.
+## Choose where it runs
+
+| Topic | Submilli's cloud (default) | Your cloud account (BYOC) |
+| --- | --- | --- |
+| Plans | Free workspace and Enterprise | Enterprise |
+| Who runs the server | Submilli | Your team, with our help |
+| Where rules, sealed credentials and transcripts live | Submilli's AWS account | Your cloud account |
+| What your model provider receives | Messages, tool results and supported attachments | The same |
+| Price | Limited free workspace by request. Enterprise has a $5,000 monthly minimum | The same Enterprise minimum |
+
+## What you need for BYOC
+
+To run it in your own cloud account, you need four components, plus S3 if you enable uploads.
 
 - A Linux container host (Docker, AWS ECS Fargate, or single-replica Kubernetes) with access to pull `ghcr.io/submilli/submilli-agents` (`linux/amd64` or `linux/arm64`).
 - Persistent disk mounted at `/data` for volumes, compiled Packages, Skills, and durable objects, plus either SQLite on `/data` or a PostgreSQL 17 server.
 - One random 32-byte node secret stored in AWS Secrets Manager (or another secret store) and passed in as an environment variable or read-only file.
 - An OIDC identity provider (such as Google Workspace or Okta) with `{public_url}/v1/auth/callback` added as a redirect URI.
-- **If enabling `[uploads]`:** an S3 bucket with default `SSE-S3` (`AES256`) encryption, a bucket CORS rule allowing `PUT` from your public origin (`https://agents.pied-piper.example`) with `AllowedHeaders` set to `Content-Type` and `If-None-Match`, an IAM role or policy granting `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and `s3:GetObjectTagging` on `<bucket>/<prefix>*` plus `s3:ListBucket` restricted by `s3:prefix`, and (when `malware_scan = true`) an AWS GuardDuty Malware Protection plan for S3 with object tagging enabled before objects arrive (matching `deploy/aws/uploads.tf`).
+- **If you enable `[uploads]`**, an S3 bucket with the settings listed under [Write `node.toml`](#write-nodetoml).
 
 ## Deployment architecture
 
@@ -112,7 +124,11 @@ A few configuration points matter most in production:
 
 - For SQLite, set `mode = "sqlite"` and `path = "/data/submilli.db"` under `[database]`. Omitting `[database]` writes to `$SUBMILLI_HOME/agents/db/submilli.db` (`/var/data` inside the container image), which is lost on container replacement unless mounted. To migrate an existing SQLite installation into an empty PostgreSQL 17 database, start once with `mode = "migrate_to_postgres"`, `source = "/data/submilli.db"`, and the target PostgreSQL fields under `[database.destination]`, let the transactional copy finish, then switch to `mode = "postgres"` with `[database.connection]`.
 - Vault encryption (`SingleKeyVault`, `XChaCha20-Poly1305`) uses `secret`. That same 32-byte value derives the Ed25519 signing key for inbound OAuth 2.1 (`HKDF-SHA256`) and the durable execution history key, so keep it unchanged across restarts.
-- Browser uploads go straight to S3 through single-use presigned `PUT` URLs (`If-None-Match: *`). Configure default `SSE-S3` (`AES256`) encryption on the upload bucket (KMS-encrypted buckets are not supported), bucket CORS allowing `PUT` from your workspace origin with `Content-Type` and `If-None-Match`, and prefix-scoped IAM permissions (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:GetObjectTagging`, and prefix-conditioned `s3:ListBucket`). With `malware_scan = true`, enable GuardDuty Malware Protection for S3 object tagging ahead of time so the server can poll the `GuardDutyMalwareScanStatus` tag and accept an upload only when GuardDuty writes `NO_THREATS_FOUND`.
+- Browser uploads go straight to S3 through single-use presigned `PUT` URLs (`If-None-Match: *`). The bucket needs these settings, which match `deploy/aws/uploads.tf`.
+  - Default `SSE-S3` (`AES256`) encryption. KMS-encrypted buckets are not supported.
+  - A CORS rule that allows `PUT` from your public origin, such as `https://agents.pied-piper.example`, with `AllowedHeaders` set to `Content-Type` and `If-None-Match`.
+  - An IAM role or policy that grants `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:GetObjectTagging` on `<bucket>/<prefix>*`, plus `s3:ListBucket` restricted by `s3:prefix`.
+  - With `malware_scan = true`, an AWS GuardDuty Malware Protection plan for S3 with object tagging enabled before objects arrive. The server polls the `GuardDutyMalwareScanStatus` tag and accepts an upload only when GuardDuty writes `NO_THREATS_FOUND`.
 - Agent sandboxes block loopback, link-local, RFC 1918, and plain HTTP traffic by default (`private_network = false`, `insecure_http = false`).
 
 ## Prepare bootstrap operator configuration and run as a single replica

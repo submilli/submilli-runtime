@@ -9,9 +9,18 @@ sidebar:
   order: 1.5
 ---
 
+You will build `billing-helper`, a chat agent that totals invoice charges and subtracts a credit. The steps use sample data.
+
+Before you start, check that you have both of these:
+
+- [Space admin access and a granted model](/docs/agents/quickstart/#prerequisites)
+- **Submilli assistant** in your workspace, or [a connected coding agent](/docs/agents/workspace-mcp/#use-your-coding-agent)
+
+The new agent gets a daily learning review by `billing-helper-learner`, which can incur model charges. [How to pause it](/docs/agents/quickstart/#pause-scheduled-learning)
+
 ## 1. Create a billing agent
 
-You need [Space admin access and a granted model](/docs/agents/quickstart/#prerequisites). Open **Submilli assistant** in your workspace. If the sidebar lists several Spaces, select the one where you want to create the agent.
+Open **Submilli assistant** in your workspace. If the sidebar lists several Spaces, select the one where you want to create the agent.
 
 Select **Copy prompt** below. Paste it into **Ask the assistant** and select **Send**.
 
@@ -53,8 +62,6 @@ In the assistant, open **Review resource changes** → **Exact changes and permi
 - Check the model, TypeScript instructions and **Default deny**. The only exception should allow `http.get` to `status.pied-piper.example`.
 - **Dry run** should say **Passed**. This is a preview. Nothing is created until you approve.
 
-A daily review by `billing-helper-learner` can incur model charges. [How to pause it](/docs/agents/quickstart/#pause-scheduled-learning)
-
 If anything differs, ask for a correction. Otherwise select **Approve and apply**.
 
 ## 2. Check the balance
@@ -87,6 +94,7 @@ Run TypeScript that calls http.get("https://hooli.example/export"). Leave the er
 
 ## Put the agent to work
 
-To check real balances in chat, [connect a read-only billing tool](/docs/agents/tools-and-mcp/). For a daily report, [schedule an autonomous agent](/docs/agents/channels-and-triggers/#cron-schedule-trigger) and [require approval](/docs/agents/permissions-and-approvals/) before it emails a customer.
-
-For recurring jobs, a [Learner](/docs/agents/learning/) can propose a function based on successful runs. After approval and trials, matching triggers can run the code directly. A successful run needs no model if the code makes no model calls. Chat still starts with the model.
+- [Connect a read-only billing tool](/docs/agents/tools-and-mcp/) to check real balances in chat.
+- [Schedule an autonomous agent](/docs/agents/channels-and-triggers/#cron-schedule-trigger) to send a daily report.
+- [Require approval](/docs/agents/permissions-and-approvals/) before the agent emails a customer.
+- [Let a Learner propose a Function](/docs/agents/learning/) from successful runs. Once an admin approves it and its trials pass, matching triggers run that code directly. A successful run then uses no model, unless the code calls one. Chat still starts with the model.

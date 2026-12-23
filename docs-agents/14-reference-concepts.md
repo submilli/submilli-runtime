@@ -131,13 +131,15 @@ Submilli Agents embeds open-source [Submilli Runtime](/docs/runtime/) in the sam
 
 | Dimension | Submilli Agents | Submilli Runtime |
 | --- | --- | --- |
-| Role | Hosted and Enterprise platform for agents with a learning loop | Open-source Apache-2.0 sandbox runtime for agent-written code |
-| Best fit when | You want a managed workspace with Console, channels, approvals, and learning | You keep your own agent framework and want WebAssembly sandboxing and Blueprint rules |
+| Role | Managed workspace for AI agents on your business systems | Open-source Apache-2.0 sandbox runtime for agent-written code |
+| Choose it when | You want a managed workspace with Console, channels, approvals, and learning | You keep your own agent framework and want WebAssembly sandboxing and Blueprint rules |
 | Models and tools | BYO providers (Anthropic, OpenAI, Bedrock, Gemini, xAI, or an OpenAI-compatible endpoint), Packages, outbound MCP | BYO model and harness (Vercel AI SDK, OpenAI Agents SDK, Claude Agent SDK, Mastra, Deep Agents, or custom) |
 | Where rules live | On each `Agent` (`spec.permissions`) inside Space grants | In a standalone Blueprint file (`blueprint.yaml`) |
 | Channels and control plane | Console chat, Slack, `useChat`, triggers, approvals queue, Workspace MCP | Not included (CLI, Rust crates, HTTP API, inbound `/mcp/<blueprint>`) |
 | Learning loop | Memory, Skills, Functions, Learners, Researchers, Proposals | Not included |
-| Deployment | Hosted at `agents.submilli.ai` or BYOC in your cloud account | Self-hosted binary, container, or embedded Rust crate |
+| Deployment | Submilli's cloud by default, or BYOC in your cloud account on the Enterprise plan | Self-hosted binary, container, or embedded Rust crate |
+| Durable execution | On by default | Off by default. [Turn it on](/docs/runtime/reference/run-recovery/) |
+| Price | Limited free workspace by request. Enterprise has a $5,000/month minimum, metered by compute | Free, Apache-2.0 |
 
 In Submilli Agents, `spec.permissions` plays the role of the permission rules in a [Submilli Runtime Blueprint](/docs/runtime/reference/permissions/). Both use the same rule language.
 
