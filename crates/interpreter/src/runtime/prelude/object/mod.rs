@@ -2090,12 +2090,72 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             abstract_member: false,
                         },
                     ),
-                    ("assign".into(), MethodSig { overloads: Vec::new(),
-                        optional: false, generics: crate::GenericParameters::unconstrained(vec!["T".into()]), params: assign_params(),
-                        ret: Type::TypeVar("T".into()), predicate: None,
-                        doc: doc("/** Copies own enumerable values from sources to the original target, in source order. Nullish sources are ignored. */"),
-                        private_name: false,
-                        abstract_member: false,
+                    ("assign".into(), {
+                        let assign_generics = |extras: &[&str]| crate::GenericParameters {
+                            names: std::iter::once("T")
+                                .chain(extras.iter().copied())
+                                .map(String::from)
+                                .collect(),
+                            constraints: Box::new(BTreeMap::from([(
+                                "T".to_string(),
+                                Type::empty_object(),
+                            )])),
+                            defaults: Box::default(),
+                        };
+                        let tv = |name: &str| Type::TypeVar(name.to_string());
+                        MethodSig {
+                            overloads: vec![
+                                crate::MethodOverload {
+                                    generics: assign_generics(&["U", "V"]),
+                                    params: vec![
+                                        Param::new("target", tv("T")),
+                                        Param::new("source1", tv("U")),
+                                        Param::new("source2", tv("V")),
+                                    ],
+                                    ret: Type::intersection(vec![tv("T"), tv("U"), tv("V")]),
+                                    predicate: None,
+                                },
+                                crate::MethodOverload {
+                                    generics: assign_generics(&["U", "V", "W"]),
+                                    params: vec![
+                                        Param::new("target", tv("T")),
+                                        Param::new("source1", tv("U")),
+                                        Param::new("source2", tv("V")),
+                                        Param::new("source3", tv("W")),
+                                    ],
+                                    ret: Type::intersection(vec![
+                                        tv("T"),
+                                        tv("U"),
+                                        tv("V"),
+                                        tv("W"),
+                                    ]),
+                                    predicate: None,
+                                },
+                                crate::MethodOverload {
+                                    generics: Default::default(),
+                                    params: vec![
+                                        Param::new("target", Type::NonPrimitive),
+                                        Param::rest(
+                                            "sources",
+                                            Type::Array(Box::new(Type::Unknown)),
+                                        ),
+                                    ],
+                                    ret: Type::Unknown,
+                                    predicate: None,
+                                },
+                            ],
+                            optional: false,
+                            generics: assign_generics(&["U"]),
+                            params: vec![
+                                Param::new("target", tv("T")),
+                                Param::new("source", tv("U")),
+                            ],
+                            ret: Type::intersection(vec![tv("T"), tv("U")]),
+                            predicate: None,
+                            doc: doc("/** Copies own enumerable values from sources to the original target, in source order. Nullish sources are ignored. */"),
+                            private_name: false,
+                            abstract_member: false,
+                        }
                     }),
                     ("groupBy".into(), MethodSig { overloads: Vec::new(),
                         optional: false, generics: crate::GenericParameters::unconstrained(vec!["K".into(), "T".into()]), params: group_by_params(),

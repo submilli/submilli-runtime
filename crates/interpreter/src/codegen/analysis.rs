@@ -1459,7 +1459,7 @@ impl CodegenAnalysis {
                 args,
                 ..
             } => {
-                self.note_method_call(ta, *receiver, iface, member, args.len(), &expr.ty)?;
+                self.note_method_call(ta, id, *receiver, iface, member, args.len())?;
             }
             TypedExprKind::GenericMethodCall {
                 receiver,
@@ -1470,7 +1470,7 @@ impl CodegenAnalysis {
                 ..
             } => {
                 self.note_call_type_args(type_args, expr.span)?;
-                self.note_method_call(ta, *receiver, iface, member, args.len(), &expr.ty)?;
+                self.note_method_call(ta, id, *receiver, iface, member, args.len())?;
             }
             TypedExprKind::InterfacePropertyAccess {
                 receiver,
@@ -1729,12 +1729,19 @@ impl CodegenAnalysis {
     fn note_method_call(
         &mut self,
         ta: &TypedAst,
+        call_id: ExprId,
         receiver: ExprId,
         iface: &crate::MangledName,
         member: &crate::Member,
         arity: usize,
-        ret: &Type,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        let ret = &ta
+            .try_expr(call_id)
+            .map_err(crate::codegen::arena_failure)?
+            .ty;
+        let authored_ret = ta
+            .source_type(call_id)
+            .map_err(crate::codegen::arena_failure)?;
         let receiver_ty = ta
             .source_type(receiver)
             .map_err(crate::codegen::arena_failure)?;
@@ -1759,6 +1766,14 @@ impl CodegenAnalysis {
                     self.note_cast(ret, Some(ret))?;
                 }
             }
+        }
+        if let Some(checked) = crate::codegen::function_emitter::expr::predicate_return_check_shape(
+            iface,
+            member.key(),
+            receiver_ty,
+            authored_ret,
+        ) {
+            self.note_cast(authored_ret, Some(&checked))?;
         }
         if crate::codegen::runtime_values::method_dispatches_live(receiver_ty, iface) {
             self.note_live_member_call("__value_member");
@@ -1961,6 +1976,19 @@ impl CodegenAnalysis {
                     }
                     self.dependency_usage.note_member(member.symbol(iface));
                     self.visit_type(result_ty)?;
+                    let authored_ret = source_types
+                        .and_then(|types| types.get(index + 1))
+                        .unwrap_or(result_ty);
+                    if let Some(checked) =
+                        crate::codegen::function_emitter::expr::predicate_return_check_shape(
+                            iface,
+                            member.key(),
+                            receiver_ty,
+                            authored_ret,
+                        )
+                    {
+                        self.note_cast(authored_ret, Some(&checked))?;
+                    }
                     if crate::codegen::runtime_values::method_dispatches_live(receiver_ty, iface) {
                         self.string_pool.intern_text(iface.as_str());
                         if let Some(name) = member.as_named() {

@@ -257,7 +257,19 @@ impl Inferer<'_> {
             {
                 ty.clone()
             }
-            _ if assignable(asserted, ty, self.resolver()) => asserted.clone(),
+            _ if assignable(asserted, ty, self.resolver()) => {
+                // Narrowing a `readonly T[]` member inside a union (e.g.
+                // `readonly (string | number)[] | (string | number)[]`) by a
+                // mutable `S[]` predicate must keep the readonly member readonly.
+                if ty.is_readonly_array()
+                    && matches!(asserted.peel(), Type::Array(_))
+                    && !asserted.is_readonly_array()
+                {
+                    Type::Readonly(Box::new(asserted.clone()))
+                } else {
+                    asserted.clone()
+                }
+            }
             _ => Type::Error,
         }
     }

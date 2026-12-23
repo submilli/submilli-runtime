@@ -50,6 +50,30 @@ pub(super) fn emit_argument(
     Ok(())
 }
 
+/// Materialize an omitted trailing parameter's default value directly into its
+/// Wasm slot, honoring defaults that distinguish omission from explicit
+/// `undefined` (`OmittedNumber` and `OmittedString`).
+pub(super) fn emit_omitted_default(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    slot: ValType,
+    target_is_rest: bool,
+    value: &DefaultValue,
+) -> Result<(), CompilerFailure> {
+    let ty = match value {
+        DefaultValue::OmittedNumber { omitted, .. } => {
+            emitter.instruction(Instruction::F64Const((*omitted).into()));
+            Type::Number
+        }
+        DefaultValue::OmittedString(text) => {
+            emit_inline_string_literal(emitter, ctx, text)?;
+            Type::String
+        }
+        other => emit_default(emitter, ctx, other)?,
+    };
+    cast::emit_coerce_to_wasm_slot_with_rest(emitter, ctx, &ty, slot, target_is_rest)
+}
+
 fn emit_default(
     emitter: &mut FunctionEmitter<'_>,
     ctx: &CodegenCtx<'_>,

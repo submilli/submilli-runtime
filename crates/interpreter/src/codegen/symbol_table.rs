@@ -216,6 +216,10 @@ pub struct MethodSlotAbi {
     pub rest_function_params: Vec<bool>,
     /// Whether the last entry of `params` is a packed rest `$Array`.
     pub has_rest: bool,
+    /// Whether an overloaded Direct/Static host method whose physical Wasm ABI
+    /// has a packed rest `$Array` also declares fixed-arity overloads without a
+    /// rest parameter (such as `Object.assign(target, source)`).
+    pub has_non_rest_overload: bool,
     /// `None` for a void slot.
     pub ret: Option<ValType>,
     /// Whether the originating slot's return type is a rest-parameter function

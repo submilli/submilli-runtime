@@ -167,9 +167,7 @@ impl<'a> Inferer<'a> {
                     sig = restrict_to_reads(sig, generics)?;
                 }
                 if recv_ty.is_readonly_array() {
-                    for param in &mut sig.params {
-                        param.ty = readonly_callback_receivers(&param.ty, &sym.mangled_name);
-                    }
+                    make_callback_receivers_readonly(&mut sig, &sym.mangled_name);
                 }
                 let bindings: BTreeMap<String, Type> = generics.iter().cloned().zip(args).collect();
                 Some((sig, bindings, sym.mangled_name.clone(), *dispatch))
@@ -213,9 +211,7 @@ impl<'a> Inferer<'a> {
                 }
                 let mut sig = resolved.sig;
                 if recv_ty.is_readonly_array() {
-                    for param in &mut sig.params {
-                        param.ty = readonly_callback_receivers(&param.ty, &sym.mangled_name);
-                    }
+                    make_callback_receivers_readonly(&mut sig, &sym.mangled_name);
                 }
                 Some((
                     sig,
@@ -881,17 +877,34 @@ impl<'a> Inferer<'a> {
 /// parameters). A callback's array argument is the receiver itself, so it
 /// becomes `readonly`.
 fn restrict_to_reads(mut sig: MethodSig, generics: &[String]) -> Option<MethodSig> {
-    if sig
+    let any_flows_in = sig
         .params
         .iter()
-        .any(|param| generic_flows_in(&param.ty, generics))
-    {
+        .chain(sig.overloads.iter().flat_map(|o| o.params.iter()))
+        .any(|param| generic_flows_in(&param.ty, generics));
+    if any_flows_in {
         return None;
     }
     for param in &mut sig.params {
         param.ty = readonly_callback_arrays(&param.ty, generics);
     }
+    for overload in &mut sig.overloads {
+        for param in &mut overload.params {
+            param.ty = readonly_callback_arrays(&param.ty, generics);
+        }
+    }
     Some(sig)
+}
+
+fn make_callback_receivers_readonly(sig: &mut MethodSig, receiver: &crate::MangledName) {
+    for param in &mut sig.params {
+        param.ty = readonly_callback_receivers(&param.ty, receiver);
+    }
+    for overload in &mut sig.overloads {
+        for param in &mut overload.params {
+            param.ty = readonly_callback_receivers(&param.ty, receiver);
+        }
+    }
 }
 
 /// `ty` with each array of an interface generic that a function parameter takes

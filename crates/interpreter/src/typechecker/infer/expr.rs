@@ -646,6 +646,7 @@ fn mentions_type_var_where(ty: &Type, wanted: &dyn Fn(&str) -> bool) -> bool {
             generics,
             params,
             ret,
+            predicate,
             ..
         } => {
             let free = |name: &str| !generics.names.iter().any(|own| own == name) && wanted(name);
@@ -653,6 +654,9 @@ fn mentions_type_var_where(ty: &Type, wanted: &dyn Fn(&str) -> bool) -> bool {
                 .iter()
                 .any(|param| mentions_type_var_where(param, &free))
                 || mentions_type_var_where(ret, &free)
+                || predicate
+                    .as_deref()
+                    .is_some_and(|p| mentions_type_var_where(&p.asserted_type, &free))
         }
         Type::Object {
             fields,
@@ -3164,7 +3168,7 @@ impl Inferer<'_> {
                     expected,
                     span,
                 };
-                return self.infer_found_method_call(typed_receiver, &recv_ty, method, call);
+                return self.infer_found_method_call(typed_receiver, method, call);
             }
             if matches!(recv_ty.peel(), Type::InterfaceRef { .. })
                 && self
@@ -3359,7 +3363,6 @@ impl Inferer<'_> {
         {
             return self.infer_found_method_call(
                 typed_callee,
-                &callee_ty,
                 (sig, interface_bindings, iface_mangled, _dispatch),
                 MethodCallSite {
                     member: crate::Member::CallSignature(span),
@@ -3751,65 +3754,52 @@ impl Inferer<'_> {
         Ok((kind, ret_ty))
     }
 
-    /// `filter`, `find` and `findLast` on an array, given a type guard
-    /// `(x) => x is S`, return `S[]` or `S | undefined`, as tsc's overloads do. The
-    /// call keeps its declared result type and is wrapped in the cast `as`
+    /// `filter`, `find` and `findLast` on an array declare a type-predicate
+    /// overload returning `S[]` or `S | undefined` alongside a plain fallback.
+    /// When the predicate overload narrowed the result type, keep the call's
+    /// raw receiver-element type and wrap it in the runtime-checked cast `as`
     /// would build, so a guard that lies traps instead of reading a wrong type.
-    fn narrow_by_callback_predicate(
+    fn wrap_predicate_narrowed_array_call(
         &mut self,
         method: &str,
+        elem_ty: &Type,
         (kind, ty): (TypedExprKind, Type),
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
-        let callback = match &kind {
-            TypedExprKind::MethodCall { args, .. } => args.first().copied(),
-            TypedExprKind::GenericMethodCall { args, .. } => args.first().map(|arg| arg.expr),
-            _ => None,
+        let raw_ret_ty = match method {
+            "filter" => Type::Array(Box::new(elem_ty.clone())),
+            "find" | "findLast" => Type::union(vec![elem_ty.clone(), Type::Undefined]),
+            _ => return Ok((kind, ty)),
         };
-        let Some(callback) = callback else {
-            return Ok((kind, ty));
-        };
-        let callback_ty = self
-            .typed_ast
-            .try_expr(callback)
-            .map_err(crate::typechecker::arena_failure)?
-            .ty
-            .clone();
-        let Type::Function {
-            predicate: Some(predicate),
-            ..
-        } = callback_ty.peel()
-        else {
-            return Ok((kind, ty));
-        };
-        // An assertion or `this` predicate is not a parameter guard: tsc picks
-        // the plain overload for it.
-        if !predicate.kind.is_guard()
-            || !predicate.subject.is_parameter()
-            || predicate.parameter_index != 0
+        if !matches!(
+            kind,
+            TypedExprKind::MethodCall { .. } | TypedExprKind::GenericMethodCall { .. }
+        ) || matches!(ty, Type::Error)
+            || ty == raw_ret_ty
         {
             return Ok((kind, ty));
         }
-        let guarded = predicate.asserted_type.clone();
-        let target_ty = match method {
-            "filter" => Type::Array(Box::new(guarded)),
-            "find" | "findLast" => Type::union(vec![guarded, Type::Undefined]),
-            _ => return Ok((kind, ty)),
-        };
-        let shape = self.reduce_interfaces_to_shapes(&target_ty);
-        let fits = assignable(&ty, &shape, self.resolver());
+        let shape = self.reduce_interfaces_to_shapes(&ty);
+        let fits = assignable(&raw_ret_ty, &shape, self.resolver());
+        if !fits {
+            self.record_runtime_type_test(&shape)?;
+        }
         let check = (!fits).then(|| Box::new(shape));
         let value = self
             .typed_ast
-            .try_push_expr(TypedExpr { kind, span, ty })
+            .try_push_expr(TypedExpr {
+                kind,
+                span,
+                ty: raw_ret_ty,
+            })
             .map_err(crate::typechecker::arena_failure)?;
         Ok((
             TypedExprKind::Cast {
                 value,
-                target_ty: target_ty.clone(),
+                target_ty: ty.clone(),
                 check,
             },
-            target_ty,
+            ty,
         ))
     }
 
@@ -3832,6 +3822,30 @@ impl Inferer<'_> {
         type_args: Option<Vec<TypeAnnotation>>,
         args: Vec<ExprId>,
         span: Span,
+    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
+        self.infer_method_call_inner(
+            typed_receiver,
+            iface_mangled,
+            member,
+            sig,
+            type_args,
+            args,
+            span,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn infer_method_call_inner(
+        &mut self,
+        typed_receiver: ExprId,
+        iface_mangled: crate::MangledName,
+        member: crate::Member,
+        sig: MethodSig,
+        type_args: Option<Vec<TypeAnnotation>>,
+        args: Vec<ExprId>,
+        span: Span,
+        in_trial: bool,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         if !sig.overloads.is_empty() {
             return self.infer_overloaded_method_call(
@@ -3912,6 +3926,30 @@ impl Inferer<'_> {
         };
         let any_object_shaped = sig.params.iter().any(|p| needs_box(&p.ty));
         let return_is_object_shaped = needs_box(&sig.ret);
+        let object_assign =
+            iface_mangled == crate::mangle::prelude("ObjectConstructor") && key.is_named("assign");
+        let assign_result = if object_assign && !in_trial {
+            if let [target, rest] = typed_args.as_slice()
+                && let TypedExprKind::ArrayLiteral { elements, .. } = &self
+                    .typed_ast
+                    .try_expr(*rest)
+                    .map_err(crate::typechecker::arena_failure)?
+                    .kind
+                && elements
+                    .iter()
+                    .all(|e| matches!(e, crate::TypedArrayElement::Value(_)))
+            {
+                let mut unpacked = Vec::with_capacity(1 + elements.len());
+                unpacked.push(*target);
+                unpacked.extend(elements.iter().map(crate::TypedArrayElement::expr_id));
+                Some(self.object_assign_result(&unpacked)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let result_ty = assign_result.unwrap_or(sig.ret.clone());
         if any_object_shaped || return_is_object_shaped {
             let generic_args: Vec<crate::GenericArgument> = typed_args
                 .iter()
@@ -3921,8 +3959,10 @@ impl Inferer<'_> {
                     is_generic: needs_box(&p.ty),
                 })
                 .collect();
-            let return_cast = if return_is_object_shaped {
-                Some(sig.ret.clone())
+            let return_cast = if object_assign && result_ty.is_structural_object() {
+                Some(Type::any_object())
+            } else if return_is_object_shaped {
+                Some(result_ty.clone())
             } else {
                 None
             };
@@ -3942,9 +3982,9 @@ impl Inferer<'_> {
             // `Object.values` and `Object.entries` take `obj: unknown`, so
             // they always take this branch.
             if object_enumeration && let Some(&arg) = typed_args.first() {
-                return self.type_object_enumeration(call, sig.ret, lists_entries, arg, span);
+                return self.type_object_enumeration(call, result_ty, lists_entries, arg, span);
             }
-            return Ok((call, sig.ret));
+            return Ok((call, result_ty));
         }
         Ok((
             TypedExprKind::MethodCall {
@@ -3955,7 +3995,7 @@ impl Inferer<'_> {
                 type_predicate,
                 private_name: None,
             },
-            sig.ret,
+            result_ty,
         ))
     }
 
@@ -4320,7 +4360,6 @@ impl Inferer<'_> {
         // lives in `emit_method_call`.
         self.infer_found_method_call(
             typed_callee,
-            &callee_ty,
             (sig, interface_bindings, iface_mangled, _dispatch),
             MethodCallSite {
                 member: crate::Member::ConstructSignature(span),
@@ -10157,11 +10196,10 @@ impl Inferer<'_> {
         Ok((TypedExprKind::Sequence { stmts, result }, Type::Number))
     }
 
-    /// `receiver.name(args)` for the `method` `find_method` found on `recv_ty`.
+    /// `receiver.name(args)` for the `method` `find_method` found.
     pub(super) fn infer_found_method_call(
         &mut self,
         typed_receiver: ExprId,
-        recv_ty: &Type,
         method: FoundMethod,
         call: MethodCallSite<'_>,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
@@ -10183,8 +10221,17 @@ impl Inferer<'_> {
             self.walk_rejected_call_args(&args)?;
             return Ok((TypedExprKind::Undefined, Type::Error));
         }
-        if !sig.overloads.is_empty() {
-            return self.infer_overloaded_method_call(
+        let method = member
+            .as_named()
+            .map(|name| name.name.clone())
+            .unwrap_or_default();
+        let is_set = iface_mangled == crate::mangle::prelude("Set");
+        let is_array_iface = iface_mangled == crate::mangle::prelude("Array");
+        let array_elem = is_array_iface
+            .then(|| interface_bindings.get("T").cloned())
+            .flatten();
+        let call = if !sig.overloads.is_empty() {
+            self.infer_overloaded_method_call(
                 typed_receiver,
                 iface_mangled,
                 member,
@@ -10194,15 +10241,14 @@ impl Inferer<'_> {
                 args,
                 expected,
                 span,
-            );
-        }
-        // Anything with substitution work — interface generics
-        // (`Array<T>`), method generics (`map<U>`), or both —
-        // goes through the unified pipeline. Only the no-
-        // generics-anywhere case (e.g. `console.log`,
-        // `(42).toString()`) takes the trivial path.
-        if interface_bindings.is_empty() && sig.generics.is_empty() {
-            return self.infer_method_call(
+            )?
+        } else if interface_bindings.is_empty() && sig.generics.is_empty() {
+            // Anything with substitution work — interface generics
+            // (`Array<T>`), method generics (`map<U>`), or both —
+            // goes through the unified pipeline. Only the no-
+            // generics-anywhere case (e.g. `console.log`,
+            // `(42).toString()`) takes the trivial path.
+            self.infer_method_call(
                 typed_receiver,
                 iface_mangled,
                 member,
@@ -10210,37 +10256,31 @@ impl Inferer<'_> {
                 type_args,
                 args,
                 span,
-            );
-        }
-        let is_array = matches!(recv_ty.peel(), Type::Array(_));
-        let method = member
-            .as_named()
-            .map(|name| name.name.clone())
-            .unwrap_or_default();
-        let is_set = iface_mangled == crate::mangle::prelude("Set");
-        let is_array_iface = iface_mangled == crate::mangle::prelude("Array");
-        let call = self.infer_generic_method_call(
-            typed_receiver,
-            iface_mangled,
-            member,
-            sig,
-            interface_bindings,
-            type_args,
-            args,
-            expected,
-            span,
-        )?;
+            )?
+        } else {
+            self.infer_generic_method_call(
+                typed_receiver,
+                iface_mangled,
+                member,
+                sig,
+                interface_bindings,
+                type_args,
+                args,
+                expected,
+                span,
+            )?
+        };
         if is_array_iface
             && method == "concat"
             && let Type::Array(element) = call.1.peel()
         {
             self.reject_concat_arrays_as_elements(&call.0, element)?;
         }
-        if is_array {
-            return self.narrow_by_callback_predicate(&method, call, span);
+        if let Some(elem_ty) = array_elem {
+            return self.wrap_predicate_narrowed_array_call(&method, &elem_ty, call, span);
         }
         if is_set && method == "intersection" {
-            return self.narrow_set_intersection(call);
+            return Ok((call.0, self.simplify_set_intersection_type(call.1)));
         }
         Ok(call)
     }
@@ -10308,43 +10348,171 @@ impl Inferer<'_> {
         Ok(())
     }
 
-    /// `a.intersection(b)` holds only elements of both sets, so where `b`'s
-    /// element type is the narrower one the result has it. tsc types the result
-    /// `Set<T & U>`; this matches it whenever one element type contains the
-    /// other. Sets share one representation, so only the static type changes.
-    fn narrow_set_intersection(
-        &mut self,
-        (kind, ty): (TypedExprKind, Type),
-    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
-        let set_element = |ty: &Type| match ty.peel() {
-            Type::ClassRef { mangled, args, .. }
-                if *mangled == crate::mangle::prelude("Set") && args.len() == 1 =>
-            {
-                Some(args[0].clone())
-            }
-            _ => None,
+    /// `a.intersection(b)` is declared `Set<T & U>`. Simplify the instantiated
+    /// element intersection so unions distribute, subtypes collapse, and
+    /// provably disjoint types become `never`, matching tsc's reduction of
+    /// `T & U`.
+    fn simplify_set_intersection_type(&self, ty: Type) -> Type {
+        let Type::ClassRef { mangled, args, .. } = ty.peel() else {
+            return ty;
         };
-        let TypedExprKind::MethodCall { args, .. } = &kind else {
-            return Ok((kind, ty));
-        };
-        let Some(&other) = args.first() else {
-            return Ok((kind, ty));
-        };
-        let other_ty = self
-            .typed_ast
-            .try_expr(other)
-            .map_err(crate::typechecker::arena_failure)?
-            .ty
-            .clone();
-        let (Some(own), Some(theirs)) = (set_element(&ty), set_element(&other_ty)) else {
-            return Ok((kind, ty));
-        };
-        if own == theirs || !assignable(&theirs, &own, self.resolver()) {
-            return Ok((kind, ty));
+        if *mangled != crate::mangle::prelude("Set") || args.len() != 1 {
+            return ty;
         }
-        Ok((kind, Type::prelude_class("Set", vec![theirs])))
+        // Peel only transparent wrappers, not `Type::peel()`, which collapses a
+        // primitive-bearing `Type::Intersection` to its primitive member and
+        // would hide `string & (number | boolean)` or `string & number[]`.
+        let Type::Intersection(members) = unwrap_to_intersection(&args[0]) else {
+            return ty;
+        };
+        let Some((first, rest)) = members.split_first() else {
+            return ty;
+        };
+        let simplified = rest.iter().fold(first.clone(), |acc, next| {
+            self.simplify_set_intersection_pair(&acc, next, 0)
+        });
+        Type::prelude_class("Set", vec![simplified])
     }
 
+    fn simplify_set_intersection_pair(&self, left: &Type, right: &Type, depth: u32) -> Type {
+        if depth > 16 || !self.type_limits.spend_work(1) {
+            return Type::intersection(vec![left.clone(), right.clone()]);
+        }
+        let left_unwrapped = unwrap_to_intersection(left);
+        let right_unwrapped = unwrap_to_intersection(right);
+        if left_unwrapped == &Type::Never || right_unwrapped == &Type::Never {
+            return Type::Never;
+        }
+        if left_unwrapped == &Type::Unknown {
+            return right.clone();
+        }
+        if right_unwrapped == &Type::Unknown {
+            return left.clone();
+        }
+        if let Type::Union(members) = left_unwrapped {
+            let mut out = Vec::with_capacity(members.len());
+            for m in members {
+                if !self.type_limits.spend_work(1) {
+                    return Type::intersection(vec![left.clone(), right.clone()]);
+                }
+                out.push(self.simplify_set_intersection_pair(m, right, depth + 1));
+            }
+            return Type::union(out);
+        }
+        if let Type::Union(members) = right_unwrapped {
+            let mut out = Vec::with_capacity(members.len());
+            for m in members {
+                if !self.type_limits.spend_work(1) {
+                    return Type::intersection(vec![left.clone(), right.clone()]);
+                }
+                out.push(self.simplify_set_intersection_pair(left, m, depth + 1));
+            }
+            return Type::union(out);
+        }
+        if assignable(left, right, self.resolver()) {
+            return left.clone();
+        }
+        if assignable(right, left, self.resolver()) {
+            return right.clone();
+        }
+        if is_disjoint_intersection_pair(left, right, 0) {
+            return Type::Never;
+        }
+        Type::intersection(vec![left.clone(), right.clone()])
+    }
+}
+
+/// Peel aliases, refinements, and `readonly` without collapsing
+/// `Type::Intersection` to a primitive member (unlike `Type::peel`).
+fn unwrap_to_intersection(mut ty: &Type) -> &Type {
+    for _ in 0..32 {
+        match ty {
+            Type::Alias { ty: inner, .. }
+            | Type::Refined { ty: inner, .. }
+            | Type::Readonly(inner) => ty = inner,
+            _ => break,
+        }
+    }
+    ty
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConcreteRuntimeDomain {
+    Number,
+    BigInt,
+    String,
+    Boolean,
+    Null,
+    Undefined,
+    ObjectRef,
+}
+
+fn concrete_runtime_domain(ty: &Type) -> Option<ConcreteRuntimeDomain> {
+    match ty {
+        Type::Number | Type::NumberLiteral(_) | Type::NumberEnum { .. } => {
+            Some(ConcreteRuntimeDomain::Number)
+        }
+        Type::BigInt | Type::BigIntLiteral(_) => Some(ConcreteRuntimeDomain::BigInt),
+        Type::String
+        | Type::StringLiteral(_)
+        | Type::TemplateLiteral { .. }
+        | Type::StringEnum { .. } => Some(ConcreteRuntimeDomain::String),
+        Type::Boolean | Type::BooleanLiteral(_) => Some(ConcreteRuntimeDomain::Boolean),
+        Type::Null => Some(ConcreteRuntimeDomain::Null),
+        Type::Undefined | Type::Void => Some(ConcreteRuntimeDomain::Undefined),
+        Type::Array(_)
+        | Type::Tuple(_)
+        | Type::Uint8Array
+        | Type::Function { .. }
+        | Type::ClassRef { .. }
+        | Type::NonPrimitive => Some(ConcreteRuntimeDomain::ObjectRef),
+        // Structural objects/interfaces can brand primitives (`string & { _brand: true }`);
+        // deferred type operators (`IndexedAccess`, `Conditional`, `KeyOf`, `Mapped`),
+        // `AliasRef`, `GenericParam`, `TypeVar`, `Unknown`, and `Error` stay opaque.
+        _ => None,
+    }
+}
+
+/// Whether two types that failed mutual assignability cannot inhabit the same
+/// value at runtime. Preserves overlapping template literals, branded
+/// primitives of the same primitive family, and deferred type operators.
+fn is_disjoint_intersection_pair(left: &Type, right: &Type, depth: u32) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let left = unwrap_to_intersection(left);
+    let right = unwrap_to_intersection(right);
+    if let Type::Intersection(members) = left {
+        return members
+            .iter()
+            .any(|m| is_disjoint_intersection_pair(m, right, depth + 1));
+    }
+    if let Type::Intersection(members) = right {
+        return members
+            .iter()
+            .any(|m| is_disjoint_intersection_pair(left, m, depth + 1));
+    }
+    if let (Some(d1), Some(d2)) = (
+        concrete_runtime_domain(left),
+        concrete_runtime_domain(right),
+    ) {
+        if d1 != d2 {
+            return true;
+        }
+        return match (left, right) {
+            (Type::StringLiteral(a), Type::StringLiteral(b)) => a != b,
+            (Type::NumberLiteral(a), Type::NumberLiteral(b)) => a != b,
+            (Type::BigIntLiteral(a), Type::BigIntLiteral(b)) => a != b,
+            (Type::BooleanLiteral(a), Type::BooleanLiteral(b)) => a != b,
+            _ => false,
+        };
+    }
+    let is_nullish = |ty: &Type| matches!(ty, Type::Null | Type::Undefined | Type::Void);
+    let is_object_shape = |ty: &Type| matches!(ty, Type::Object { .. } | Type::InterfaceRef { .. });
+    (is_nullish(left) && is_object_shape(right)) || (is_nullish(right) && is_object_shape(left))
+}
+
+impl Inferer<'_> {
     /// `u.name(args)` where `u` is a union of strings with arrays or tuples,
     /// and both declare `name`: as tsc calls a union's method, each argument
     /// must fit both signatures. The two have no shared representation, so
@@ -10464,7 +10632,7 @@ impl Inferer<'_> {
             narrowed.clone(),
             span,
         )?;
-        let (kind, ty) = self.infer_found_method_call(receiver, &narrowed, method, call)?;
+        let (kind, ty) = self.infer_found_method_call(receiver, method, call)?;
         Ok((self.push_synthetic_expr(kind, ty.clone(), span)?, ty))
     }
 

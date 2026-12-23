@@ -567,11 +567,66 @@ impl<'a> Discovery<'a> {
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
         for i in ta.expr_ids().map_err(crate::codegen::arena_failure)? {
             let expr = ta.try_expr(i).map_err(crate::codegen::arena_failure)?;
-            if let TypedExprKind::Cast {
-                check: Some(shape), ..
-            } = &expr.kind
-            {
-                self.walk(shape)?;
+            match &expr.kind {
+                TypedExprKind::Cast {
+                    check: Some(shape), ..
+                } => {
+                    self.walk(shape)?;
+                }
+                TypedExprKind::MethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    ..
+                }
+                | TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    ..
+                } => {
+                    let receiver_ty = ta
+                        .source_type(*receiver)
+                        .map_err(crate::codegen::arena_failure)?;
+                    let authored_ret = ta.source_type(i).map_err(crate::codegen::arena_failure)?;
+                    if let Some(checked) =
+                        crate::codegen::function_emitter::expr::predicate_return_check_shape(
+                            iface,
+                            member.key(),
+                            receiver_ty,
+                            authored_ret,
+                        )
+                    {
+                        self.walk(&checked)?;
+                    }
+                }
+                TypedExprKind::OptionalChain { base, parts } => {
+                    let source_types = ta.runtime_chain_types.get(&i);
+                    let mut receiver_ty = match source_types.and_then(|types| types.first()) {
+                        Some(ty) => ty,
+                        None => ta
+                            .source_type(*base)
+                            .map_err(crate::codegen::arena_failure)?,
+                    };
+                    for (index, part) in parts.iter().enumerate() {
+                        let authored_ret = source_types
+                            .and_then(|types| types.get(index + 1))
+                            .unwrap_or_else(|| part.result_ty());
+                        if let crate::TypedChainPart::MethodCall { iface, member, .. } = part
+                            && let Some(checked) =
+                                crate::codegen::function_emitter::expr::predicate_return_check_shape(
+                                    iface,
+                                    member.key(),
+                                    receiver_ty,
+                                    authored_ret,
+                                )
+                        {
+                            self.walk(&checked)?;
+                        }
+                        receiver_ty = authored_ret;
+                    }
+                }
+                _ => {}
             }
         }
         if let Some(argument) = &ta.finalizer_argument {

@@ -57,6 +57,7 @@ impl Inferer<'_> {
                     args.clone(),
                     expected,
                     span,
+                    true,
                 )?;
                 Ok(this.error_count() == errors)
             })?;
@@ -103,6 +104,7 @@ impl Inferer<'_> {
             args,
             expected,
             span,
+            false,
         )
     }
 
@@ -118,16 +120,19 @@ impl Inferer<'_> {
         args: Vec<ExprId>,
         expected: Option<&Type>,
         span: Span,
+        in_trial: bool,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         let bindings: BTreeMap<_, _> = bindings
             .into_iter()
             .filter(|(name, _)| !sig.generics.names.contains(name))
             .collect();
         if bindings.is_empty() && sig.generics.is_empty() {
-            self.infer_method_call(receiver, iface, member, sig, type_args, args, span)
+            self.infer_method_call_inner(
+                receiver, iface, member, sig, type_args, args, span, in_trial,
+            )
         } else {
-            self.infer_generic_method_call(
-                receiver, iface, member, sig, bindings, type_args, args, expected, span,
+            self.infer_generic_method_call_inner(
+                receiver, iface, member, sig, bindings, type_args, args, expected, span, in_trial,
             )
         }
     }

@@ -466,7 +466,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         (
             "intersection".to_string(),
             algebra(
-                set(t()),
+                set(Type::intersection(vec![t(), u()])),
                 "/**\n * Returns a new set with the elements present in both this set and `other`.\n * Neither input is modified.\n */",
             ),
         ),

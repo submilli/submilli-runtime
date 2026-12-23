@@ -841,8 +841,17 @@ pub(super) fn holds_error_type(ty: &Type) -> bool {
         }
         Type::Tuple(tuple) => tuple.all_types().any(holds_error_type),
         Type::Union(members) => members.iter().any(holds_error_type),
-        Type::Function { params, ret, .. } => {
-            params.iter().any(holds_error_type) || holds_error_type(ret)
+        Type::Function {
+            params,
+            ret,
+            predicate,
+            ..
+        } => {
+            params.iter().any(holds_error_type)
+                || holds_error_type(ret)
+                || predicate
+                    .as_deref()
+                    .is_some_and(|p| holds_error_type(&p.asserted_type))
         }
         Type::Object {
             fields,

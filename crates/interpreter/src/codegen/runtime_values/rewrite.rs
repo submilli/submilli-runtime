@@ -641,9 +641,50 @@ fn rewrite_member_call(
         .map_err(crate::codegen::arena_failure)?
         .ty
         .clone();
-    ast.try_expr_mut(id)
+    let receiver_ty = ast
+        .source_type(method.receiver)
         .map_err(crate::codegen::arena_failure)?
-        .kind = if matches!(target_ty, Type::Unknown | Type::Void) {
+        .clone();
+    let authored_ret = ast
+        .source_type(id)
+        .map_err(crate::codegen::arena_failure)?
+        .clone();
+    let predicate_check = crate::codegen::function_emitter::expr::predicate_return_check_shape(
+        method.iface,
+        crate::MemberKey::Named(method.name),
+        &receiver_ty,
+        &authored_ret,
+    );
+    let rewritten = if let Some(checked) = predicate_check {
+        let value = ast
+            .try_push_expr(crate::TypedExpr {
+                kind,
+                ty: Type::Unknown,
+                span,
+            })
+            .map_err(crate::codegen::arena_failure)?;
+        let checked_cast = TypedExprKind::Cast {
+            value,
+            target_ty: authored_ret.clone(),
+            check: Some(Box::new(checked)),
+        };
+        if matches!(target_ty, Type::Unknown | Type::Void) {
+            let checked_id = ast
+                .try_push_expr(crate::TypedExpr {
+                    kind: checked_cast,
+                    ty: authored_ret,
+                    span,
+                })
+                .map_err(crate::codegen::arena_failure)?;
+            TypedExprKind::Cast {
+                value: checked_id,
+                target_ty,
+                check: None,
+            }
+        } else {
+            checked_cast
+        }
+    } else if matches!(target_ty, Type::Unknown | Type::Void) {
         kind
     } else {
         let value = ast
@@ -659,6 +700,9 @@ fn rewrite_member_call(
             check: None,
         }
     };
+    ast.try_expr_mut(id)
+        .map_err(crate::codegen::arena_failure)?
+        .kind = rewritten;
     Ok(())
 }
 

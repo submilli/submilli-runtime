@@ -437,6 +437,10 @@ fn emit_expr_value(
             type_predicate: _,
             private_name: _,
         } => {
+            let authored_ret = ctx
+                .ta
+                .source_type(id)
+                .map_err(crate::codegen::arena_failure)?;
             emit_method_call_at(
                 emitter,
                 ctx,
@@ -448,6 +452,7 @@ fn emit_expr_value(
                 &[],
                 None,
                 &expr.ty,
+                authored_ret,
                 Some(expr.span),
             )?;
         }
@@ -462,6 +467,10 @@ fn emit_expr_value(
             private_name: _,
         } => {
             let plain_args: Vec<ExprId> = args.iter().map(|a| a.expr).collect();
+            let authored_ret = ctx
+                .ta
+                .source_type(id)
+                .map_err(crate::codegen::arena_failure)?;
             emit_method_call_at(
                 emitter,
                 ctx,
@@ -473,6 +482,7 @@ fn emit_expr_value(
                 type_args,
                 return_cast.as_ref(),
                 &expr.ty,
+                authored_ret,
                 Some(expr.span),
             )?;
         }
@@ -3630,7 +3640,23 @@ fn emit_chain_operation(
                     .authored_call_arguments(*span)
                     .map_or(CallArguments::Typed(args), CallArguments::Authored);
                 emit_live_method_call(emitter, ctx, iface, &name.name, args, type_args)?;
-                emit_live_member_return_cast(emitter, ctx, result_ty)?;
+                let authored_ret = check_ty.unwrap_or(result_ty);
+                if let Some(checked) = predicate_return_check_shape(
+                    iface,
+                    crate::MemberKey::Named(&name.name),
+                    source_ty.unwrap_or(receiver_ty),
+                    authored_ret,
+                ) {
+                    crate::codegen::cast_check::emit_shape_cast_on_stack_as(
+                        emitter,
+                        ctx,
+                        result_ty,
+                        authored_ret,
+                        &checked,
+                    )?;
+                } else {
+                    emit_live_member_return_cast(emitter, ctx, result_ty)?;
+                }
                 return Ok(());
             }
             crate::TypedChainPart::Field {
@@ -4481,6 +4507,7 @@ fn emit_chain_access(
                 type_args,
                 (!type_args.is_empty()).then_some(result_ty),
                 result_ty,
+                check_ty,
                 Some(*span),
             )?;
         }
@@ -7029,6 +7056,7 @@ fn emit_method_call_at(
     type_args: &[Type],
     return_cast: Option<&Type>,
     call_ret_ty: &Type,
+    authored_ret: &Type,
     call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     if member == crate::MemberKey::Construct
@@ -7094,6 +7122,7 @@ fn emit_method_call_at(
         type_args,
         return_cast,
         call_ret_ty,
+        authored_ret,
         call_span,
     )?;
     Ok(())
@@ -7145,6 +7174,7 @@ fn emit_method_call_with_receiver_on_stack(
     type_args: &[Type],
     return_cast: Option<&Type>,
     call_ret_ty: &Type,
+    authored_ret: &Type,
     call_span: Option<crate::Span>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let concrete_receiver = crate::typechecker::infer::narrowing::strip_nullish(recv_ty);
@@ -7156,6 +7186,15 @@ fn emit_method_call_with_receiver_on_stack(
             .map_or(CallArguments::Typed(args), CallArguments::Authored);
         cast::emit_box(emitter, ctx, recv_ty)?;
         emit_live_member_call(emitter, ctx, iface, member, live_args, type_args)?;
+        if let Some(checked) = predicate_return_check_shape(iface, member, recv_ty, authored_ret) {
+            return crate::codegen::cast_check::emit_shape_cast_on_stack_as(
+                emitter,
+                ctx,
+                call_ret_ty,
+                authored_ret,
+                &checked,
+            );
+        }
         return cast::emit_cast_to(emitter, ctx, call_ret_ty);
     }
     let direct_key = member.symbol(iface);
@@ -7223,11 +7262,12 @@ fn emit_method_call_with_receiver_on_stack(
             // refactor) so existing behaviour is preserved.
             None | Some(crate::Dispatch::VTable) => {}
         }
-        // note: variadic methods (`Array#concat(...others)`)
-        // arrive here with a synthesized `ArrayLiteral` already
-        // occupying the rest slot — the typechecker pre-packs. So
-        // `args.len()` matches the wrapper sig's user-arg count and
-        // no codegen branching is needed.
+        // Variadic calls routed through a rest overload arrive pre-packed in
+        // `rest_packed_calls`; calls matching a fixed-arity overload of a rest
+        // host import (such as `Object.assign(target, source)`) arrive unpacked
+        // and pack their tail into the trailing `$Array` slot here. Alternate
+        // front ends may also omit trailing defaulted arguments, which we
+        // materialize from the host import's declared defaults.
         //
         // An optional-chain `MethodCall` reaches codegen with the signature
         // already substituted to concrete types, so the ABI is its only
@@ -7240,15 +7280,39 @@ fn emit_method_call_with_receiver_on_stack(
             return_cast,
             call_ret_ty,
         )?;
-        let defaults = ctx.symbols.host_call_defaults(func_idx, args.len());
-        emit_args_into_slots_with_defaults(
-            emitter,
-            ctx,
-            args,
-            Some(&abi.params),
-            |i| abi.param_is_rest_function(i),
-            defaults,
-        )?;
+        let defaults = ctx.symbols.host_call_defaults(func_idx, abi.params.len());
+        let already_rest_packed = call_span.is_some_and(|span| ctx.ta.is_rest_packed_call(span));
+        let needs_rest_pack = abi.has_rest
+            && !already_rest_packed
+            && (abi.has_non_rest_overload || args.len() != abi.params.len());
+        if needs_rest_pack {
+            emit_args_packing_rest_slot(
+                emitter,
+                ctx,
+                args,
+                &abi.params,
+                |i| abi.param_is_rest_function(i),
+                defaults,
+            )?;
+        } else if !abi.has_rest && args.len() < abi.params.len() {
+            emit_args_into_slots_with_omitted_defaults(
+                emitter,
+                ctx,
+                args,
+                &abi.params,
+                |i| abi.param_is_rest_function(i),
+                defaults,
+            )?;
+        } else {
+            emit_args_into_slots_with_defaults(
+                emitter,
+                ctx,
+                args,
+                Some(&abi.params),
+                |i| abi.param_is_rest_function(i),
+                defaults,
+            )?;
+        }
         // A runtime-generic host method (`Response#json<T>`) takes its type
         // arguments' descriptors after the declared arguments, as a generic
         // function does.
@@ -7256,7 +7320,19 @@ fn emit_method_call_with_receiver_on_stack(
             crate::codegen::runtime_descriptors::environment(emitter, ctx, type_args)?;
         }
         emitter.instruction(Instruction::Call(func_idx));
-        emit_slot_return_cast(emitter, ctx, call_ret_ty, Some(&abi))?;
+        let predicate_shape = predicate_return_check_shape(iface, member, recv_ty, authored_ret);
+        emit_slot_return_cast_checked(
+            emitter,
+            ctx,
+            call_ret_ty,
+            Some(&abi),
+            predicate_shape
+                .as_ref()
+                .map(|check_shape| ReturnShapeCheck {
+                    diagnostic_ty: authored_ret,
+                    check_shape,
+                }),
+        )?;
         return Ok(());
     }
     let crate::MemberKey::Named(method) = member else {
@@ -7841,6 +7917,7 @@ fn emit_super_prototype_to_string(
     let abi = MethodSlotAbi {
         types: false,
         has_rest: false,
+        has_non_rest_overload: false,
         params: Vec::new(),
         rest_function_params: Vec::new(),
         ret: Some(ctx.symbols.value_type(&Type::String)?),
@@ -7898,6 +7975,127 @@ fn emit_args_into_slots_with_defaults(
     Ok(())
 }
 
+/// Emits arguments for an overloaded direct/static host method whose physical
+/// Wasm ABI takes leading fixed slots followed by a single packed `$Array`
+/// rest slot (such as `Object.assign(target, source1, source2)` matching a
+/// fixed-arity overload while the host expects `(target, sources)`). Evaluates
+/// every argument left-to-right into locals before packing the tail into `$Array`.
+fn emit_args_packing_rest_slot(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    args: &[ExprId],
+    slots: &[ValType],
+    param_is_rest_function: impl Fn(usize) -> bool,
+    defaults: &[Option<crate::DefaultValue>],
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let Some((_, fixed_slots)) = slots.split_last() else {
+        return Err(crate::codegen::internal_failure(
+            "call ABI argument count mismatch",
+        ));
+    };
+    if args.len() < fixed_slots.len() {
+        return Err(crate::codegen::internal_failure(
+            "call ABI argument count mismatch",
+        ));
+    }
+    let locals: Vec<_> = args
+        .iter()
+        .map(|&arg| {
+            emit_expr(emitter, ctx, arg)?;
+            let ty = ctx
+                .ta
+                .try_expr(arg)
+                .map_err(crate::codegen::arena_failure)?
+                .ty
+                .clone();
+            let local = emitter.add_anonymous_local(ctx.symbols.value_type(&ty)?)?;
+            emitter.instruction(Instruction::LocalSet(local));
+            Ok::<_, crate::compiler_error::CompilerFailure>((local, ty))
+        })
+        .collect::<Result<_, _>>()?;
+    for (i, ((local, ty), &slot)) in locals.iter().zip(fixed_slots).enumerate() {
+        emitter.instruction(Instruction::LocalGet(*local));
+        crate::codegen::argument_defaults::emit_argument(
+            emitter,
+            ctx,
+            ty,
+            slot,
+            param_is_rest_function(i),
+            defaults.get(i).and_then(Option::as_ref),
+        )?;
+    }
+    let array_idx = ctx.symbols.array_type_idx().ok_or_else(|| {
+        crate::codegen::internal_failure("Type::Array requires intrinsic types declared")
+    })?;
+    let raw_array_idx = ctx.symbols.raw_array_type_idx().ok_or_else(|| {
+        crate::codegen::internal_failure("Type::Array requires intrinsic types declared")
+    })?;
+    let array_vtable_global = ctx
+        .symbols
+        .prelude_global_idx("array_vtable")
+        .ok_or_else(|| crate::codegen::internal_failure("array_vtable imported from prelude"))?;
+    let tail = &locals[fixed_slots.len()..];
+    emitter.instruction(Instruction::GlobalGet(array_vtable_global));
+    for (local, ty) in tail {
+        emitter.instruction(Instruction::LocalGet(*local));
+        cast::emit_box(emitter, ctx, ty)?;
+    }
+    emitter.instruction(Instruction::ArrayNewFixed {
+        array_type_index: raw_array_idx,
+        array_size: crate::codegen::wasm_u32(tail.len())?,
+    });
+    emitter.instruction(Instruction::I32Const(i32::try_from(tail.len()).map_err(
+        |_| crate::codegen::internal_failure("rest argument list too large"),
+    )?));
+    emitter.instruction(Instruction::StructNew(array_idx));
+    Ok(())
+}
+
+/// Emits arguments for a direct/static host method when a shorter overload or
+/// alternate front end omits trailing defaulted parameters that the Wasm host
+/// import still accepts (such as `Array.from(iterable)` omitting `mapFn`).
+/// Refuses with an internal failure if any omitted slot has no declared default.
+fn emit_args_into_slots_with_omitted_defaults(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    args: &[ExprId],
+    slots: &[ValType],
+    param_is_rest_function: impl Fn(usize) -> bool,
+    defaults: &[Option<crate::DefaultValue>],
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let omitted_defaults: Vec<&crate::DefaultValue> = (args.len()..slots.len())
+        .map(|i| {
+            defaults
+                .get(i)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| crate::codegen::internal_failure("call ABI argument count mismatch"))
+        })
+        .collect::<Result<_, _>>()?;
+    emit_args_into_slots_with_defaults(
+        emitter,
+        ctx,
+        args,
+        slots.get(..args.len()),
+        &param_is_rest_function,
+        defaults,
+    )?;
+    for ((i, &slot), default) in slots
+        .iter()
+        .enumerate()
+        .skip(args.len())
+        .zip(omitted_defaults)
+    {
+        crate::codegen::argument_defaults::emit_omitted_default(
+            emitter,
+            ctx,
+            slot,
+            param_is_rest_function(i),
+            default,
+        )?;
+    }
+    Ok(())
+}
+
 /// The physical signature a Direct/Static-dispatch wrapper call must be
 /// coerced into: the recorded one, or the same shape rebuilt from a
 /// [`GenericMethodCall`](TypedExprKind::GenericMethodCall)'s typecheck-time
@@ -7929,6 +8127,7 @@ fn wrapper_abi_for_call(
     Ok(MethodSlotAbi {
         types: false,
         has_rest: false,
+        has_non_rest_overload: false,
         params: args
             .iter()
             .enumerate()
@@ -7957,6 +8156,65 @@ fn wrapper_abi_for_call(
     })
 }
 
+/// If an `Array#filter`, `find`, or `findLast` call narrowed its return type
+/// via a type-predicate overload without an outer `Cast` wrapper (for example
+/// in an optional chain or from an alternate front end), returns the runtime
+/// check shape codegen must validate against a lying predicate. Shared with
+/// `analysis` and `recursive_validators` so every checked shape has its field
+/// names, accessor signatures, and recursive validators prepared before emit.
+pub(in crate::codegen) fn predicate_return_check_shape(
+    iface: &crate::MangledName,
+    member: crate::MemberKey<'_>,
+    receiver_ty: &Type,
+    authored_ret: &Type,
+) -> Option<Type> {
+    if *iface != crate::mangle::prelude("Array")
+        || matches!(
+            authored_ret.lowered(),
+            Type::Void | Type::Unknown | Type::Never
+        )
+    {
+        return None;
+    }
+    let crate::MemberKey::Named(name) = member else {
+        return None;
+    };
+    if !matches!(name, "filter" | "find" | "findLast") {
+        return None;
+    }
+    let concrete_receiver = crate::typechecker::infer::narrowing::strip_nullish(receiver_ty);
+    if let Some(elem) = array_receiver_element_type(&concrete_receiver) {
+        let raw_ret = match name {
+            "filter" => Type::Array(Box::new(elem)),
+            "find" | "findLast" => Type::union(vec![elem, Type::Undefined]),
+            _ => return None,
+        };
+        if raw_ret == *authored_ret {
+            return None;
+        }
+    }
+    Some(authored_ret.clone())
+}
+
+#[derive(Clone, Copy)]
+struct ReturnShapeCheck<'a> {
+    diagnostic_ty: &'a Type,
+    check_shape: &'a Type,
+}
+
+fn array_receiver_element_type(ty: &Type) -> Option<Type> {
+    match ty.peel() {
+        Type::Array(elem) => Some((**elem).clone()),
+        Type::Tuple(tuple) => Some(tuple.element_union()),
+        Type::Union(members) => {
+            let elems: Option<Vec<Type>> =
+                members.iter().map(array_receiver_element_type).collect();
+            elems.map(Type::union)
+        }
+        _ => None,
+    }
+}
+
 /// Cast an erased slot result back to the call-site type. A slot whose result
 /// already matches needs nothing.
 fn emit_slot_return_cast(
@@ -7964,6 +8222,16 @@ fn emit_slot_return_cast(
     ctx: &CodegenCtx,
     call_ret_ty: &Type,
     abi: Option<&MethodSlotAbi>,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_slot_return_cast_checked(emitter, ctx, call_ret_ty, abi, None)
+}
+
+fn emit_slot_return_cast_checked(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    call_ret_ty: &Type,
+    abi: Option<&MethodSlotAbi>,
+    predicate_check: Option<ReturnShapeCheck<'_>>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     if matches!(call_ret_ty.lowered(), Type::Never) {
         emitter.instruction(Instruction::Unreachable);
@@ -7979,6 +8247,7 @@ fn emit_slot_return_cast(
     let call_ret_is_rest = crate::codegen::closure_coercions::is_rest_function(call_ret_ty);
     let rest_convention_differs = abi.is_some_and(|abi| abi.ret_rest_function != call_ret_is_rest);
     if target_is_untyped
+        || predicate_check.is_some()
         || slot_ret != Some(ctx.symbols.value_type(call_ret_ty)?)
         || rest_convention_differs
     {
@@ -7987,19 +8256,30 @@ fn emit_slot_return_cast(
             Some(ValType::I32) => cast::emit_box(emitter, ctx, &Type::Boolean)?,
             _ => {}
         }
-        if target_is_untyped {
-            return Ok(());
+        if let Some(ReturnShapeCheck {
+            diagnostic_ty,
+            check_shape,
+        }) = predicate_check
+        {
+            crate::codegen::cast_check::emit_shape_cast_on_stack_as(
+                emitter,
+                ctx,
+                call_ret_ty,
+                diagnostic_ty,
+                check_shape,
+            )?;
+        } else if !target_is_untyped {
+            // A method's `Map<K, V>` or `Set<T>` result has the entries the call's
+            // types say: testing the class alone spares a walk of every entry on
+            // each `map.set(…)`.
+            let checked = crate::codegen::cast_check::erase_builtin_collection_args(call_ret_ty);
+            crate::codegen::cast_check::emit_checked_cast_on_stack(
+                emitter,
+                ctx,
+                &Type::Unknown,
+                checked.as_ref().unwrap_or(call_ret_ty),
+            )?;
         }
-        // A method's `Map<K, V>` or `Set<T>` result has the entries the call's
-        // types say: testing the class alone spares a walk of every entry on
-        // each `map.set(…)`.
-        let checked = crate::codegen::cast_check::erase_builtin_collection_args(call_ret_ty);
-        crate::codegen::cast_check::emit_checked_cast_on_stack(
-            emitter,
-            ctx,
-            &Type::Unknown,
-            checked.as_ref().unwrap_or(call_ret_ty),
-        )?;
     }
     crate::codegen::field_guards::attach(emitter, ctx, call_ret_ty)?;
     Ok(())
@@ -9468,6 +9748,7 @@ mod tests {
                     None,
                     &[],
                     None,
+                    &Type::Number,
                     &Type::Number,
                     None,
                 )
