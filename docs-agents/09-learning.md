@@ -102,10 +102,10 @@ When an `active` Function returns normally, the agent’s model skips the trial-
 
 Suppose a carrier renames the tracking field in its shipment updates. You can handle that change in two ways.
 
-- **Model free.** A person handles the exception. Check for the expected field in the Function. If it’s missing, return a result such as `{ status: "needs_review", reason: "missing tracking_id" }` and have your application route it to a person. The Function completes normally. With no model calls in the code, this path uses no model.
+- **Model free.** A person handles the exception. Check for the expected field in the Function. If it’s missing, return a result such as `{ status: "needs_review", reason: "missing tracking_id" }` and have your application route it to a person. The Function completes normally. If the code makes no call to the agent's model, this path uses no model.
 - **Code first.** The agent’s model handles the exception. Call `escalate(reason)` to let the model try to recover the tracking number under the same permissions. A Learner can use a successful recovery to propose a code change. An admin reviews the change before it enters trials.
 
-The `escalate(reason)` helper hands work to the **model**. To escalate to a person without a model call, handle the case explicitly and return normally.
+The `escalate(reason)` helper hands work to the **model**. To escalate to a person without a call to the agent's model, handle the case explicitly and return normally.
 
 ### What triggers automatic fallback?
 

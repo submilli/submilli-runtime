@@ -57,7 +57,7 @@ Approved code can take over the repeated part of a task in four steps.
 3. The Function runs on live work while the agent’s model checks the results. These are trial runs.
 4. When the trials pass, the Learner can make the Function active without a second approval. The schedule linked to it then runs the code without calling the agent’s model.
 
-Grouping changes by an existing product label needs no model. If a change has no label, you choose who handles it. Code first means the agent’s model takes the cases the code can’t handle. Model free means a person takes them.
+Grouping changes by an existing product label needs no model. Code first means the agent’s model takes the cases the code can’t handle. Model free means a person takes them.
 
 | Topic | Code first | Model free |
 | --- | --- | --- |
