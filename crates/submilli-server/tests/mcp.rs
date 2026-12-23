@@ -1890,7 +1890,7 @@ async fn packages_search_by_symbol_and_list_all() {
     // Empty query lists every module the blueprint permits (security excluded).
     let (_, _, all) = h.post(EPH, search(2, ""), Some(&session)).await;
     let count = output(&all)["results"].as_array().unwrap().len();
-    assert_eq!(count, 5, "expected 5 permitted stdlib modules: {all}");
+    assert_eq!(count, 6, "expected 6 permitted stdlib modules: {all}");
     let listed = |name: &str| {
         output(&all)["results"]
             .as_array()
@@ -1899,6 +1899,7 @@ async fn packages_search_by_symbol_and_list_all() {
             .any(|entry| entry["name"] == name)
     };
     assert!(listed("submilli:code"));
+    assert!(listed("submilli:csv"));
     // Package-only modules: the runtime refuses their reads to programs.
     assert!(!listed("submilli:secrets"));
     assert!(!listed("submilli:variables"));

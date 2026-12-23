@@ -27,6 +27,7 @@ async fn run_with_data_timed(
     let initial_fuel = cfg.fuel;
     let engine = cfg.engine().expect("engine");
     let mut store = cfg.store_async(&engine, data).expect("store");
+    crate::runtime::limits::install_tenant_limits(&mut store);
     let module = wasmtime::Module::new(&engine, &compiled.wasm).expect("module");
     let mut linker = wasmtime::Linker::<StoreData>::new(&engine);
     install_runtime_async(&mut linker, &mut store)
@@ -354,8 +355,7 @@ async fn invalid_options_throw_catchable_type_or_range_errors() {
 #[tokio::test]
 async fn read_rows_and_records_streaming_chunks_and_utf8_boundary() {
     let dir = tempfile::tempdir().unwrap();
-    // Place a multi-byte UTF-8 character (`€`, 3 bytes) right across the 256 KiB chunk boundary
-    // and also test a CRLF `skipRows` line split across the boundary.
+    // Place a multi-byte UTF-8 character (`€`, 3 bytes) right across the 256 KiB chunk boundary.
     let mut file_bytes: Vec<u8> = Vec::new();
     file_bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]); // UTF-8 BOM
     file_bytes.extend_from_slice(b"Preamble \"unclosed\r\n");
@@ -794,4 +794,378 @@ async fn large_45k_rows_11_cols_fits_default_50mb_cap_and_is_fast() {
             "release readRecords 45K×11 took {records_ms}ms (expected < 500ms)"
         );
     }
+}
+
+#[tokio::test]
+async fn bom_on_slice_boundaries_double_bom_and_partial_bom_prefixes() {
+    // 1. P1 regression: `\uFEFF` landing on or right before the 64 KiB in-memory slice boundary
+    // after `skipRows` must NEVER trigger `csv_core`'s hidden `strip_utf8_bom` / silent `[]`.
+    let in_mem_src = r#"
+        import { parseRows, parseRecords } from "submilli:csv";
+        function main(): void {
+            for (const padLen of [65532, 65533, 65534, 65535, 65536]) {
+                const input = "x".repeat(padLen) + "\n\uFEFFa,b\n1,2\n";
+                const rows = parseRows(input, { skipRows: 1 });
+                assert(rows.length === 2, "padLen=" + padLen.toString() + " must not truncate to []");
+                assert(rows[0][0] === "\uFEFFa" && rows[0][1] === "b", "BOM after skipRows preserved");
+                assert(rows[1][0] === "1" && rows[1][1] === "2", "data row intact");
+            }
+
+            // Double BOM: only the first leading BOM is stripped; the second is preserved.
+            const dbl = parseRows("\uFEFF\uFEFFa,b\n1,2\n");
+            assert(dbl.length === 2 && dbl[0][0] === "\uFEFFa" && dbl[1][1] === "2", "double BOM strips once");
+            const dblRec = parseRecords("\uFEFF\uFEFFa,b\n1,2\n");
+            assert(dblRec.length === 1 && dblRec[0]["\uFEFFa"] === "1" && dblRec[0]["b"] === "2", "double BOM records");
+
+            // Standalone BOM is empty CSV.
+            assert(parseRows("\uFEFF").length === 0, "standalone BOM parseRows");
+            assert(parseRecords("\uFEFF").length === 0, "standalone BOM parseRecords");
+        }
+    "#;
+    run(in_mem_src).await;
+
+    // 2. VFS 256 KiB boundary: `\n\uFEFF` landing right at 262,144 AND partial BOM byte files.
+    let dir = tempfile::tempdir().unwrap();
+    // Case A: 262,140 'x' + '\n' + 3-byte BOM ends at 262,144 (exact chunk boundary after BOM!).
+    let mut b_end = vec![b'x'; 262_140];
+    b_end.push(b'\n');
+    b_end.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    b_end.extend_from_slice(b"a,b\n1,2\n");
+    std::fs::write(dir.path().join("bom_end_256k.csv"), &b_end).unwrap();
+
+    // Case B: 262,143 'x' + '\n' = 262,144, so BOM starts at byte 0 of chunk 2!
+    let mut b_start = vec![b'x'; 262_143];
+    b_start.push(b'\n');
+    b_start.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    b_start.extend_from_slice(b"a,b\n3,4\n");
+    std::fs::write(dir.path().join("bom_start_256k.csv"), &b_start).unwrap();
+
+    // Partial BOM prefixes (< 3 bytes or mismatched 2nd/3rd byte) must flush lossily, not vanish.
+    std::fs::write(dir.path().join("partial1.csv"), b"\xEFa,b\n").unwrap();
+    std::fs::write(dir.path().join("partial2.csv"), b"\xEF\xBBa,b\n").unwrap();
+    std::fs::write(dir.path().join("only1.csv"), b"\xEF").unwrap();
+    std::fs::write(dir.path().join("only2.csv"), b"\xEF\xBB").unwrap();
+    std::fs::write(dir.path().join("only_bom.csv"), b"\xEF\xBB\xBF").unwrap();
+
+    let vfs_src = r#"
+        import { readRows } from "submilli:csv";
+        function main(): void {
+            const r1 = readRows("/bom_end_256k.csv", { skipRows: 1 });
+            assert(r1.length === 2 && r1[0][0] === "\uFEFFa" && r1[1][1] === "2", "bom_end_256k");
+            const r2 = readRows("/bom_start_256k.csv", { skipRows: 1 });
+            assert(r2.length === 2 && r2[0][0] === "\uFEFFa" && r2[1][1] === "4", "bom_start_256k");
+
+            const p1 = readRows("/partial1.csv");
+            assert(p1.length === 1 && p1[0][0] === "\uFFFDa" && p1[0][1] === "b", "partial 1-byte BOM mismatch");
+            const p2 = readRows("/partial2.csv");
+            assert(p2.length === 1 && p2[0][0] === "\uFFFDa" && p2[0][1] === "b", "partial 2-byte BOM mismatch");
+            const o1 = readRows("/only1.csv");
+            assert(o1.length === 1 && o1[0][0] === "\uFFFD", "1-byte 0xEF EOF");
+            const o2 = readRows("/only2.csv");
+            assert(o2.length === 1 && o2[0][0] === "\uFFFD", "2-byte 0xEF 0xBB EOF");
+            assert(readRows("/only_bom.csv").length === 0, "standalone BOM file");
+        }
+    "#;
+    let (_, _, live) = run_with_data(
+        vfs_src,
+        StoreData::with_vfs(
+            "csv-bom".into(),
+            Vfs::external(dir.path().to_path_buf()).unwrap(),
+        ),
+    )
+    .await
+    .expect("bom vfs tests");
+    assert_eq!(live, 0);
+}
+
+#[tokio::test]
+async fn skip_rows_crlf_and_4byte_utf8_split_across_chunk_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Genuine CRLF split across byte 262,143 (`\r`) and 262,144 (`\n`) during `skipRows: 1`.
+    let mut crlf_split = vec![b'p'; 262_143];
+    crlf_split.push(b'\r'); // byte 262,143 (last byte of chunk 1)
+    crlf_split.push(b'\n'); // byte 262,144 (first byte of chunk 2)
+    crlf_split.extend_from_slice(b"h1,h2\nval1,val2\n");
+    std::fs::write(dir.path().join("crlf_split.csv"), &crlf_split).unwrap();
+
+    // 2. 4-byte UTF-8 (`😀`, F0 9F 98 80) straddling byte 262,144 (2 bytes in chunk 1, 2 in chunk 2).
+    let mut emoji_256k = Vec::new();
+    emoji_256k.extend_from_slice(b"id,mood\n1,");
+    let pad = 262_142usize.saturating_sub(emoji_256k.len());
+    emoji_256k.extend(std::iter::repeat_n(b'a', pad));
+    emoji_256k.extend_from_slice("😀ok\n".as_bytes());
+    std::fs::write(dir.path().join("emoji_256k.csv"), &emoji_256k).unwrap();
+
+    let source = r#"
+        import { parseRows, readRows, readRecords } from "submilli:csv";
+        function main(): void {
+            const crlfRows = readRows("/crlf_split.csv", { skipRows: 1 });
+            assert(crlfRows.length === 2, "CRLF split across 256 KiB skipRows");
+            assert(crlfRows[0][0] === "h1" && crlfRows[1][1] === "val2", "CRLF split fields intact");
+            const crlfRecs = readRecords("/crlf_split.csv", { skipRows: 1 });
+            assert(crlfRecs.length === 1 && crlfRecs[0]["h1"] === "val1" && crlfRecs[0]["h2"] === "val2", "CRLF split records");
+
+            const e256 = readRecords("/emoji_256k.csv");
+            assert(e256.length === 1 && e256[0]["mood"].endsWith("😀ok"), "4-byte emoji across 256 KiB boundary");
+
+            // 4-byte UTF-8 (`😀`) straddling the 64 KiB in-memory parse slice boundary.
+            const inMemEmoji = "id,mood\n1," + "a".repeat(65536 - 12) + "😀ok\n";
+            const e64 = parseRows(inMemEmoji);
+            assert(e64.length === 2 && e64[1][1].endsWith("😀ok"), "4-byte emoji across 64 KiB boundary");
+        }
+    "#;
+    let (_, _, live) = run_with_data(
+        source,
+        StoreData::with_vfs(
+            "csv-split".into(),
+            Vfs::external(dir.path().to_path_buf()).unwrap(),
+        ),
+    )
+    .await
+    .expect("split boundary tests");
+    assert_eq!(live, 0);
+}
+
+#[tokio::test]
+async fn edge_cases_quotes_bare_cr_nul_surrogates_safe_int_columns_and_traversal() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ok.csv"), "a,b,a\n1,2,3\n4,5,6\n").unwrap();
+
+    let source = r#"
+        import { parseRows, parseRecords, readRows, readRecords, stringify } from "submilli:csv";
+        function expectRange(fn: () => void, label: string): void {
+            let ok = false;
+            try { fn(); } catch (e: RangeError) { ok = true; }
+            assert(ok, "expected RangeError: " + label);
+        }
+        function expectType(fn: () => void, label: string): void {
+            let ok = false;
+            try { fn(); } catch (e: TypeError) { ok = true; }
+            assert(ok, "expected TypeError: " + label);
+        }
+        function expectError(fn: () => void, label: string): void {
+            let ok = false;
+            try { fn(); } catch (e) { ok = true; }
+            assert(ok, "expected Error: " + label);
+        }
+        function main(): void {
+            // Trailing commas preserve empty trailing field
+            const trailing = parseRows("a,b,\n1,2,\n");
+            assert(trailing[0].length === 3 && trailing[0][2] === "", "trailing comma header");
+            assert(trailing[1].length === 3 && trailing[1][2] === "", "trailing comma row");
+
+            // Bare CR line endings (Terminator::CRLF handles \r, \n, and \r\n)
+            const bareCr = parseRows("a,b\r1,2\r3,4\r");
+            assert(bareCr.length === 3 && bareCr[2][1] === "4", "bare CR endings");
+
+            // Unclosed quote at EOF is tolerated without panicking (RFC 4180 lenient csv_core)
+            const unclosed = parseRows("a,b\n\"hello,world");
+            assert(unclosed.length === 2 && unclosed[1][0] === "hello,world", "unclosed quote at EOF");
+
+            // Embedded NUL byte survives roundtrip
+            const nulCsv = stringify([["k", "v"], ["x", "a\0b"]]);
+            const nulBack = parseRows(nulCsv);
+            assert(nulBack[1][1] === "a\0b", "NUL byte roundtrip");
+
+            // Lone UTF-16 surrogate does not panic (replaced with U+FFFD when transcoded to UTF-8)
+            const lone = String.fromCharCode(0xD800);
+            const loneRows = parseRows("a\n" + lone + "\n");
+            assert(loneRows.length === 2 && loneRows[1][0] === "\uFFFD", "lone surrogate safe");
+
+            // MAX_SAFE_INTEGER accepted; MAX_SAFE_INTEGER + 1 rejected with RangeError
+            assert(parseRows("a\n1\n", { offset: 9007199254740991 }).length === 0, "MAX_SAFE_INTEGER offset");
+            assert(parseRows("a\n1\n", { limit: 9007199254740991 }).length === 2, "MAX_SAFE_INTEGER limit");
+            expectRange(() => { parseRows("a\n1\n", { offset: 9007199254740992 }); }, "MAX_SAFE_INTEGER + 1 offset");
+            expectRange(() => { parseRows("a\n1\n", { limit: 9007199254740992 }); }, "MAX_SAFE_INTEGER + 1 limit");
+
+            // columns option cap (> 16,384 throws RangeError)
+            const tooManyCols: string[] = [];
+            for (let i = 0; i < 16385; i++) { tooManyCols.push("c" + i.toString()); }
+            expectRange(() => { parseRecords("c0\n1\n", { columns: tooManyCols }); }, "columns > 16384");
+
+            // Duplicate headers + columns projection picks last-column-wins
+            const dupProj = readRecords("/ok.csv", { columns: ["a"] });
+            assert(dupProj.length === 2 && dupProj[0]["a"] === "3" && dupProj[1]["a"] === "6", "dup header + columns");
+
+            // readRows / readRecords with limit: 0
+            assert(readRows("/ok.csv", { limit: 0 }).length === 0, "readRows limit 0");
+            assert(readRecords("/ok.csv", { limit: 0, columns: ["a"] }).length === 0, "readRecords limit 0 valid col");
+            expectType(() => { readRecords("/ok.csv", { limit: 0, columns: ["missing"] }); }, "readRecords limit 0 missing col");
+
+            // Path traversal `../` refused
+            expectError(() => { readRows("/../etc/passwd"); }, "readRows traversal");
+            expectError(() => { readRecords("/../etc/passwd"); }, "readRecords traversal");
+        }
+    "#;
+    let (_, _, live) = run_with_data(
+        source,
+        StoreData::with_vfs(
+            "csv-edges".into(),
+            Vfs::external(dir.path().to_path_buf()).unwrap(),
+        ),
+    )
+    .await
+    .expect("edge cases");
+    assert_eq!(live, 0);
+}
+
+#[tokio::test]
+async fn stringify_cumulative_ceiling_quote_expansion_and_tenant_limits_recovery() {
+    // 1. Cumulative ceiling + quote-doubling expansion throw catchable RangeError (NOT MemoryExhausted).
+    let mut cap_data = StoreData::with_vfs("csv-str-cap".into(), Vfs::tempdir().expect("tempdir"));
+    cap_data.fs_max_read_size = 512;
+    let str_cap_src = r#"
+        import { stringify } from "submilli:csv";
+        function expectRange(fn: () => void, label: string): void {
+            let ok = false;
+            try { fn(); } catch (e: RangeError) { ok = true; }
+            assert(ok, "expected RangeError: " + label);
+        }
+        function main(): void {
+            // Single cell of 300 double-quotes: raw 300 < 512, but quote-doubling expands to 603 > 512!
+            const quotes = "\"".repeat(300);
+            expectRange(() => { stringify([[quotes]]); }, "quote-doubling expansion RangeError");
+
+            // Multi-row cumulative output exceeds 512 even though every row is < 100 bytes
+            const rows: string[][] = [];
+            for (let i = 0; i < 10; i++) { rows.push(["x".repeat(60)]); }
+            expectRange(() => { stringify(rows); }, "cumulative multi-row RangeError");
+        }
+    "#;
+    let (_, _, live) = run_with_data(str_cap_src, cap_data)
+        .await
+        .expect("stringify cumulative cap");
+    assert_eq!(live, 0);
+
+    // 2. Tight TenantLimits triggers uncatchable MemoryExhausted mid-parse and mid-stringify,
+    // refunds all HostBytes (0 leaked), and a subsequent normal run stays healthy.
+    let oom_cases = [
+        (
+            "parseRows OOM",
+            r#"
+                import { parseRows } from "submilli:csv";
+                function main(): number {
+                    let text = "a,b\n";
+                    const chunk = "12345678901234567890,abcdefghijabcdefghij\n".repeat(400);
+                    for (let i = 0; i < 160; i++) { text += chunk; }
+                    try {
+                        return parseRows(text).length;
+                    } catch (e) {
+                        return -1; // MemoryExhausted must NOT be catchable
+                    }
+                }
+            "#,
+        ),
+        (
+            "stringify quote-expansion OOM",
+            r#"
+                import { stringify } from "submilli:csv";
+                function main(): number {
+                    const cell = "\"".repeat(20000);
+                    const rows: string[][] = [];
+                    for (let i = 0; i < 120; i++) { rows.push([cell]); }
+                    try {
+                        return stringify(rows).length;
+                    } catch (e) {
+                        return -1; // MemoryExhausted must NOT be catchable
+                    }
+                }
+            "#,
+        ),
+    ];
+    for (label, src) in oom_cases {
+        let compiled = compile_script(src, "csv_oom.ts", crate::FileId(0), &[], &[])
+            .expect("compile oom case");
+        let cap = 3 * 1024 * 1024;
+        let cfg = RuntimeConfig {
+            max_store_bytes: cap,
+            ..RuntimeConfig::default()
+        };
+        let engine = cfg.engine().expect("engine");
+        let mut store = cfg
+            .store_async(
+                &engine,
+                StoreData::with_vfs_and_cap(
+                    "csv-oom".into(),
+                    Vfs::tempdir().expect("tempdir"),
+                    cap,
+                ),
+            )
+            .expect("store");
+        crate::runtime::limits::install_tenant_limits(&mut store);
+        let module = wasmtime::Module::new(&engine, &compiled.wasm).expect("module");
+        let mut linker = wasmtime::Linker::<StoreData>::new(&engine);
+        install_runtime_async(&mut linker, &mut store)
+            .await
+            .expect("install");
+        let inst = linker
+            .instantiate_async(&mut store, &module)
+            .await
+            .expect("instantiate");
+        let err = dispatch_main_async(&mut store, &inst)
+            .await
+            .expect_err("tight TenantLimits must fail with MemoryExhausted");
+        assert!(
+            crate::runtime::limits::is_memory_exhausted(&err),
+            "{label}: expected MemoryExhausted, got: {err:#}"
+        );
+        assert_eq!(
+            store.data().tenant_limits.host_attached_bytes(),
+            0,
+            "{label}: HostBytes must be fully refunded after MemoryExhausted trap"
+        );
+    }
+
+    // Subsequent healthy run after OOM recovery
+    let ok_out = run(r#"
+        import { parseRows } from "submilli:csv";
+        function main(): string { return parseRows("a,b\n1,2\n")[1][1]; }
+    "#)
+    .await;
+    assert_eq!(ok_out.as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn durable_replay_preserves_recorded_error_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = Arc::new(MemoryHistory::default());
+
+    let source = r#"
+        import { readRows } from "submilli:csv";
+        function main(): string {
+            try {
+                readRows("/will_appear_later.csv");
+                return "unexpected_ok";
+            } catch (e: Error) {
+                return "caught_err";
+            }
+        }
+    "#;
+
+    // Live run: file does not exist -> error outcome recorded.
+    let mut live_data = StoreData::with_vfs(
+        "csv-err-live".into(),
+        Vfs::external(dir.path().to_path_buf()).unwrap(),
+    );
+    live_data.effects = Some(history.clone());
+    let (live_out, _, live_bytes) = run_with_data(source, live_data).await.expect("live err");
+    assert_eq!(live_bytes, 0);
+    assert_eq!(live_out.as_deref(), Some("caught_err"));
+    assert_eq!(history.recorded_len(), 1);
+
+    // Create the file on disk before replay; replay MUST still return the recorded error!
+    std::fs::write(dir.path().join("will_appear_later.csv"), "a,b\n1,2\n").unwrap();
+    history.replay();
+
+    let mut replay_data = StoreData::with_vfs(
+        "csv-err-replay".into(),
+        Vfs::external(dir.path().to_path_buf()).unwrap(),
+    );
+    replay_data.effects = Some(history.clone());
+    let (replay_out, _, replay_bytes) = run_with_data(source, replay_data)
+        .await
+        .expect("replay err");
+    assert_eq!(replay_bytes, 0);
+    assert_eq!(replay_out.as_deref(), Some("caught_err"));
 }
