@@ -139,7 +139,7 @@ Submilli Agents embeds open-source [Submilli Runtime](/docs/runtime/) in the sam
 | Learning loop | Memory, Skills, Functions, Learners, Researchers, Proposals | Not included |
 | Deployment | Submilli's cloud by default, or BYOC in your cloud account on the Enterprise plan | Self-hosted binary, container, or embedded Rust crate |
 | Durable execution | On by default | Off by default. [Turn it on](/docs/runtime/reference/run-recovery/) |
-| Price | Limited free workspace by request. Enterprise has a $5,000/month minimum, metered by compute | Free, Apache-2.0 |
+| Price | Pay as you go, free to try with 100 trillion CPU operations. Enterprise adds optional BYOC, self-hosted code execution and model-free (deterministic) agents. [See pricing](https://submilli.ai/pricing/) | Free, Apache-2.0 |
 
 In Submilli Agents, `spec.permissions` plays the role of the permission rules in a [Submilli Runtime Blueprint](/docs/runtime/reference/permissions/). Both use the same rule language.
 

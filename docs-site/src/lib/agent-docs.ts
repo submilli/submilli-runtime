@@ -119,7 +119,7 @@ export function createAgentDocs(chapters: Chapter[]): Map<string, string> {
 
 	if (agentsChapters.length > 0 && runtimeChapters.length > 0) {
 		const descriptions = {
-			agents: 'Run business agents that learn from completed work under your permission rules. Submilli hosts your workspace by default. Enterprise has a $5,000/month minimum and can also run in your own cloud account (BYOC).',
+			agents: 'Run business agents that learn from completed work under your permission rules. Submilli hosts your workspace by default. Pay as you go (free to try), with Enterprise optional BYOC, self-hosted code execution and model-free agents (see https://submilli.ai/pricing/).',
 			runtime: 'Self-host the open-source Apache-2.0 runtime with your own agent framework. It does not include the learning loop.',
 		};
 		for (const product of ['agents', 'runtime'] as const) {

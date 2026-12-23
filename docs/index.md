@@ -58,7 +58,7 @@ This installs the CLI and the server on macOS or Linux. The
 | Where it runs | Your own servers | Submilli's cloud by default. Bring your own cloud (BYOC) is optional on Enterprise |
 | Learning | Not included | Turns repeated work into code your team approves |
 | After a server restart | Finished steps are not repeated once you turn on durable execution | Finished steps are not repeated. Durable execution is on by default |
-| Price | Free, Apache-2.0 | Limited free workspace by request. Enterprise has a $5,000/month minimum, metered by compute |
+| Price | Free, Apache-2.0 | Pay as you go, free to try with 100 trillion CPU operations. Enterprise adds optional BYOC, self-hosted code execution and model-free (deterministic) agents. [See pricing](https://submilli.ai/pricing/) |
 
 Read [why agent-written code needs rules](/docs/runtime/why/), then follow the
 [quickstart](/docs/runtime/quickstart/) to run a program and watch a rule block a call.

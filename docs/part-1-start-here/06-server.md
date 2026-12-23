@@ -95,7 +95,9 @@ A session lives on one server. Its record and files are on that server's
 disk, so the server needs no database beside it. Run
 several servers for capacity, and route each session to the server that
 opened it. A restart keeps every session. While a server is down, its
-sessions wait for it, and the others keep serving.
+sessions wait for it, and the others keep serving. To resume interrupted runs
+without repeating finished steps after a restart, turn on
+[durable execution](/docs/runtime/reference/run-recovery/) (off by default).
 
 ## In production
 

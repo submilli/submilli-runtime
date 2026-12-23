@@ -12,7 +12,7 @@ In this chapter you will:
 * Install Submilli Runtime
 * Write your first Submilli Package
 * Define a Submilli Blueprint
-* Use submilli to fend off an otherwise successful prompt injection attempt.
+* Watch a rule block a prompt injection attempt
 
 ## Installing Submilli
 

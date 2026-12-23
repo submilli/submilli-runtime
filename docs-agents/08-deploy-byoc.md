@@ -9,17 +9,17 @@ sidebar:
   order: 8
 ---
 
-Submilli Agents Enterprise runs in Submilli's cloud by default. You can also bring your own cloud (BYOC) and run it in your own account. Both have a $5,000 monthly minimum, metered by WebAssembly fuel, which counts the compute your agents' programs use. [Talk to us](https://submilli.ai/contact/) about container image access before you start.
+Submilli Agents Enterprise runs in Submilli's cloud by default. You can also bring your own cloud (BYOC) and run it in your own account. Both are metered by WebAssembly fuel, which counts the compute your agents' programs use. See [pricing](https://submilli.ai/pricing/) for Enterprise terms, and [talk to us](https://submilli.ai/contact/) about container image access before you start.
 
 ## Choose where it runs
 
 | Topic | Submilli's cloud (default) | Your cloud account (BYOC) |
 | --- | --- | --- |
-| Plans | Free workspace and Enterprise | Enterprise |
+| Plans | Pay as you go (free to try) and Enterprise | Enterprise |
 | Who runs the server | Submilli | Your team, with our help |
 | Where rules, sealed credentials and transcripts live | Submilli's AWS account | Your cloud account |
 | What your model provider receives | Messages, tool results and supported attachments | The same |
-| Price | Limited free workspace by request. Enterprise has a $5,000 monthly minimum | The same Enterprise minimum |
+| Price | Pay as you go, free to try with 100 trillion CPU operations. [See pricing](https://submilli.ai/pricing/) for Enterprise | Enterprise ([see pricing](https://submilli.ai/pricing/)) |
 
 ## What you need for BYOC
 
