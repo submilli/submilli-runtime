@@ -1141,6 +1141,7 @@ fn module_description(name: &str) -> &'static str {
         }
         "submilli:cost" => "Packages report what their calls cost, so the run's cost includes it.",
         "submilli:crypto" => "Hashing, HMAC, and random bytes.",
+        "submilli:csv" => "RFC 4180 CSV parsing, file reading, and serialization.",
         "submilli:code" => {
             "Workspace tools: numbered reads, search, glob, tree, anchored edits and unified diffs."
         }

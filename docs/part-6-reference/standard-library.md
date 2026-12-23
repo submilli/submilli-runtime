@@ -24,6 +24,7 @@ and `Temporal`, are on [Built-ins](/docs/reference/built-ins).
 | `submilli:human` | `ask`: put one or more questions to a person and wait for text or choice answers | `human.ask` |
 | `submilli:git` | Repositories in the filesystem: history, commits, branches, clone, fetch, pull, push | `git.open`, `git.read`, `git.write`, `git.init`, `git.clone`, `git.fetch`, `git.push`, `git.commit` |
 | `submilli:code` | Numbered reads, search, glob, tree, anchored edits, and diffs over the program's files | `fs.read`, `fs.list`, `fs.stat`, `fs.write` |
+| `submilli:csv` | RFC 4180 CSV parsing, streaming file reading, and serialization | `fs.read` for `readRows` and `readRecords`; nothing for `parseRows`, `parseRecords`, and `stringify` |
 | `submilli:crypto` | SHA-256, SHA-512, HMAC-SHA-256, random bytes | Nothing |
 | `submilli:url` | URL and query-string parsing and building | Nothing |
 | `submilli:uuid` | UUID v4 and v7 | Nothing |
@@ -399,6 +400,50 @@ Hashing, HMAC, and random bytes.
 | `sha256(input: string \| Uint8Array): Uint8Array` |  | SHA-256 digest of `input`. |
 | `sha512(input: string \| Uint8Array): Uint8Array` |  | SHA-512 digest of `input`. |
 | `timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean` |  | Constant-time byte-array equality, suitable for comparing HMAC tags. |
+
+## `submilli:csv`
+
+RFC 4180 CSV parsing, file reading, and serialization.
+
+| Function | Capability | Description |
+| --- | --- | --- |
+| `parseRecords(text: string, options?: RecordOptions): { [key: string]: string }[]` |  | Parse RFC 4180 CSV `text` using the first row after `skipRows` as column headers and return each following row as a `Record<string, string>`. |
+| `parseRows(text: string, options?: ParseOptions): string[][]` |  | Parse RFC 4180 CSV `text` into an array of string rows (`string[][]`). |
+| `readRecords(path: string, options?: RecordOptions): { [key: string]: string }[]` | `fs.read { path }` | Stream and parse an RFC 4180 CSV file under the VFS root using the first row after `skipRows` as headers, returning `Record<string, string>[]`. |
+| `readRows(path: string, options?: ParseOptions): string[][]` | `fs.read { path }` | Stream and parse an RFC 4180 CSV file under the VFS root into `string[][]`. |
+| `stringify(rows: string[][], options?: StringifyOptions): string` |  | Serialize `rows` (`string[][]`) to RFC 4180 CSV text. |
+
+### `ParseOptions`
+
+Options for `parseRows` and `readRows`.
+
+| Member | Description |
+| --- | --- |
+| `delimiter?: string` | Single ASCII delimiter byte. |
+| `limit?: number` | Maximum number of rows to return. |
+| `offset?: number` | Parsed data rows to skip before returning results. |
+| `skipRows?: number` | Physical lines to skip after UTF-8 BOM stripping and before CSV parsing. |
+
+### `RecordOptions`
+
+Options for `parseRecords` and `readRecords`.
+
+| Member | Description |
+| --- | --- |
+| `columns?: string[]` | Project only the named columns during parsing. |
+| `delimiter?: string` | Single ASCII delimiter byte. |
+| `limit?: number` | Maximum number of records to return. |
+| `offset?: number` | Data rows (after the header row) to skip before returning results. |
+| `skipRows?: number` | Physical lines to skip after UTF-8 BOM stripping and before reading the header row. |
+
+### `StringifyOptions`
+
+Options for `stringify`.
+
+| Member | Description |
+| --- | --- |
+| `delimiter?: string` | Single ASCII delimiter byte. |
+| `lineEnding?: "\n" \| "\r\n"` | Record terminator to emit: `"\n"` (default) or `"\r\n"`. |
 
 ## `submilli:embedding`
 

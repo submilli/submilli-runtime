@@ -232,6 +232,18 @@ refused, and the session keeps what it held.
 | --- | --- | --- |
 | `randomBytes` length | 1,048,576 bytes | `RangeError` |
 
+### `submilli:csv`
+
+| Limit | Value | When passed |
+| --- | --- | --- |
+| Retained parsed output (`parseRows`, `parseRecords`, `readRows`, `readRecords`) | `min(fs.maxReadSize(), 50,331,648)` bytes (48 MiB) | `RangeError` |
+| Serialized output (`stringify`) | `min(fs.maxReadSize(), 33,554,432)` bytes (32 MiB) | `RangeError` |
+| `columns` option entries | 16,384 | `RangeError` |
+| Invalid `skipRows`, `offset`, or `limit` | Must be a non-negative safe integer | `RangeError` |
+| Invalid `delimiter`, `lineEnding`, missing projected column, or non-plain options object | Single ASCII byte (excluding CR, LF, `"`); `"\n"` or `"\r\n"` | `TypeError` |
+
+`readRows` and `readRecords` stream files in 256 KiB chunks, drop unselected columns and skipped rows before retaining strings, and stop reading once `limit` rows are collected, so paginated reads work on files larger than the retained output limit.
+
 ### `submilli:code`
 
 | Limit | Value | When passed |
