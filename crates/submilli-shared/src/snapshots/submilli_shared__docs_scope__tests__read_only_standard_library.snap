@@ -2,7 +2,7 @@
 source: crates/submilli-shared/src/docs_scope.rs
 expression: "format!(\"modules: {}\\n\\n# submilli:fs\\n\\n{}\\n\\n# submilli:session\\n\\n{}\\n\",\nmodules.join(\", \"), declarations(&scope, \"submilli:fs\"),\ndeclarations(&scope, \"submilli:session\"))"
 ---
-modules: submilli:code, submilli:crypto, submilli:fs, submilli:session, submilli:url, submilli:uuid
+modules: submilli:code, submilli:crypto, submilli:csv, submilli:fs, submilli:session, submilli:url, submilli:uuid
 
 # submilli:fs
 

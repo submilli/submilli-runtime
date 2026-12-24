@@ -15,6 +15,7 @@ pub(crate) mod checked_call;
 pub mod code;
 pub mod cost;
 pub mod crypto;
+pub mod csv;
 pub(crate) mod dot_segments;
 pub mod embedding;
 pub mod fs;
@@ -229,6 +230,7 @@ fn core_package_declarations() -> Vec<PackageDeclaration> {
         code::package_declaration(),
         cost::package_declaration(),
         crypto::package_declaration(),
+        csv::package_declaration(),
         embedding::package_declaration(),
         fs::package_declaration(),
         git::package_declaration(),
@@ -249,6 +251,7 @@ fn install_core_host_functions(linker: &mut Linker<StoreData>) -> wasmtime::Resu
     code::install(linker)?;
     cost::install(linker)?;
     crypto::install(linker)?;
+    csv::install(linker)?;
     embedding::install(linker)?;
     fs::install(linker)?;
     git::install(linker)?;
