@@ -16440,3 +16440,89 @@ fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls(
         unwrap_array_predicate,
     );
 }
+
+/// Replaces each `utc(Number, ...fields)` marker call with the call a front end
+/// writes for `Date.UTC(...fields)`, and each other `Number` value with `Date`.
+fn replace_date_utc_calls(ast: &mut TypedAst) -> usize {
+    let prelude = submilli_engine::mangle::prelude;
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        match expr.kind {
+            TypedExprKind::GlobalRef { mangled, mut name } if mangled == prelude("Number") => {
+                name.name = "Date".into();
+                let expr = ast.try_expr_mut(id).unwrap();
+                expr.kind = TypedExprKind::GlobalRef {
+                    mangled: prelude("Date"),
+                    name,
+                };
+                expr.ty = Type::prelude_interface("DateConstructor", Vec::new());
+            }
+            TypedExprKind::Call { mangled, args, .. } if mangled.as_str() == "main#utc" => {
+                let TypedExprKind::ArrayLiteral { elements, .. } =
+                    ast.try_expr(args[1]).unwrap().kind.clone()
+                else {
+                    panic!("expected the packed rest array");
+                };
+                let span = expr.span;
+                assert!(
+                    ast.rest_packed_calls
+                        .remove(&(span.file.0, span.start, span.end))
+                );
+                ast.try_expr_mut(id).unwrap().kind = TypedExprKind::MethodCall {
+                    receiver: args[0],
+                    iface: prelude("DateConstructor"),
+                    member: submilli_engine::Member::Named(Ident {
+                        name: "UTC".into(),
+                        span,
+                    }),
+                    args: elements.iter().map(TypedArrayElement::expr_id).collect(),
+                    type_predicate: None,
+                    private_name: None,
+                };
+                replaced += 1;
+            }
+            _ => {}
+        }
+    }
+    replaced
+}
+
+/// The expected values are Node's for the same program.
+#[test]
+fn date_utc_gives_the_milliseconds_from_the_epoch() {
+    // The engine front end rejects `Date`, so `Number` stands for it.
+    let source = include_str!("typed_value_sources/date-utc.ts")
+        .replace("Date.UTC(", "utc(Number, ")
+        .replace("Date", "Number");
+    let source = format!(
+        "function utc(date: unknown, ...fields: (number | undefined)[]): number {{ return 0; }}
+         {source}"
+    );
+    assert_eq!(
+        run(&source, |ast| assert_eq!(replace_date_utc_calls(ast), 38)),
+        [
+            "1705321800000,1709251199999",
+            "1704067200000,1719792000000,0,-86400000",
+            "-2208988800000,915148800000,915148800000,-2208988800000",
+            "-59011459200000,-62198755200000",
+            "1735689600000,1703980800000,1703980800000",
+            "1677628800000,1704068971500",
+            "1706749261001",
+            "8640000000000000,NaN",
+            "-8640000000000000,NaN",
+            "0,-12681705600000",
+            "NaN,NaN,NaN",
+            "45184694400000,NaN",
+            "31859740800000,NaN",
+            "Infinity",
+            "NaN,NaN,NaN",
+            "NaN,NaN",
+            "1704153600000",
+            "year,month,date",
+            "function:function Date() { [native code] }:true",
+            "7,1706745600000,NaN",
+        ]
+        .join("|")
+    );
+}
