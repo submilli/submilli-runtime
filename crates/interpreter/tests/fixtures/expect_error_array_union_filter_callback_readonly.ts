@@ -1,5 +1,6 @@
-// expect-error: no overload of method `filter` accepts these arguments
+// expect-error: cannot call `push` on `readonly (number | string)[]`
 // expect-error: cannot call `push` on `string[] | readonly string[]`
+// expect-error-count: 2
 // SUB-2694: Moving Array#filter/find/findLast/every's plain callback to an
 // overload must keep callback array parameters readonly on array unions, and
 // narrowing a union containing a readonly array via `every` must preserve readonly.

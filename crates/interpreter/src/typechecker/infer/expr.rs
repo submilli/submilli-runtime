@@ -12668,7 +12668,8 @@ impl Inferer<'_> {
                 if let Some(declared) = &annotated_ret {
                     self.absorb_missing_into(id, declared)?;
                 }
-                let id = self.check_type_guard_return(id, span)?;
+                let body_span = self.ast.try_expr(e).map_err(super::arena_failure)?.span;
+                let id = self.check_type_guard_return(id, body_span)?;
                 // Re-emit the seeded regions inside the body, over a fresh read
                 // of the `const` — the closure then captures the ordinary
                 // binding and re-checks the cast per call.
