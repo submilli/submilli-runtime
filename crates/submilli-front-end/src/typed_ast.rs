@@ -1235,7 +1235,11 @@ pub struct TypedAst {
     /// Every read that may find no value and reaches a check or a place
     /// that holds `undefined`, with its written type: the type tsc reports,
     /// before the typechecker widened it with `undefined` (unchanged where it
-    /// already held `undefined`). Tools show the written type (see
+    /// already held `undefined`). A [`TypedExprKind::Undefined`] that initializes
+    /// a binding of `maybe_missing_locals` may be listed too, with the written
+    /// type `undefined`: the binding is then missing, as after a read that
+    /// found no value. A front end writes one where it lowers `vs[i]?.v` to a
+    /// branch of its own. Tools show the written type (see
     /// [`TypedAst::written_type`]); codegen takes a read listed here as a
     /// check of a maybe-missing local, and as a value that may clear a
     /// present flag. A use not listed tests the value, except a use of a

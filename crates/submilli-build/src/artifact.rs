@@ -845,6 +845,7 @@ mod tests {
                 doc: doc(file, "/** Rename. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         );
         defs.types.insert(

@@ -463,6 +463,7 @@ mod tests {
                 mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
                 declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -482,6 +483,7 @@ mod tests {
                             }),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]),

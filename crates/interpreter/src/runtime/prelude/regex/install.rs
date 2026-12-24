@@ -529,6 +529,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         abstract_property: false,
         doc: doc(doc_text),
         private_name: false,
+        inherited_from: None,
     };
     let mut fields = BTreeMap::from([
         (
@@ -591,6 +592,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         doc: doc(doc_text),
         private_name: false,
         abstract_member: false,
+        inherited_from: None,
     };
     defs.types.insert(
         "RegExp".to_string(),
@@ -599,6 +601,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("RegExp"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 fields,
                 narrowing_checks: BTreeMap::new(),
@@ -695,6 +698,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -709,6 +713,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     }),
                 construct: Some(MethodSig { overloads: Vec::new(),
                         optional: false,
@@ -721,6 +726,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     }),
                 dispatch: Dispatch::Static,
                 doc: doc(

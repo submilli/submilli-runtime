@@ -1038,6 +1038,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("Error"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 fields: BTreeMap::from([
                     (
@@ -1054,6 +1055,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** The error that led to this one, passed as `new Error(message, { cause })`; `undefined` when none was. */",
                             ),
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1070,6 +1072,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** The human-readable message passed to `new Error(message)`. */",
                             ),
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1086,6 +1089,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** The error class name. Defaults to `\"Error\"`; subclasses conventionally set `this.name` in their constructor. */",
                             ),
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -1115,6 +1119,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     },
                 )]),
                 static_visibility: BTreeMap::new(),
@@ -1169,6 +1174,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("RangeError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
@@ -1199,6 +1205,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("QuotaExceededError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
@@ -1229,6 +1236,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("TimeoutError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
@@ -1259,6 +1267,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("MissingValueError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
@@ -1289,6 +1298,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("TypeError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
@@ -1319,6 +1329,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("PermissionDeniedError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // Own fields beyond the inherited `cause`/`message`/`name`. BTreeMap
                 // (name) order fixes the payload slots — keep
@@ -1338,6 +1349,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** The Package the denied call was attributed to (e.g. `\"main\"`). */",
                             ),
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1354,6 +1366,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 "/** The denied capability name (e.g. `\"fs.read\"`, `\"http.get\"`). */",
                             ),
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1368,6 +1381,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             abstract_property: false,
                             doc: doc("/** The policy-supplied denial reason. */"),
                             private_name: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -1403,6 +1417,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("NoAnswerError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // Own field beyond the inherited `cause`/`message`/`name`. Keep
                 // `BuiltinErrorClass::NoAnswer.own_fields()` in sync.
@@ -1420,6 +1435,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             "/** Why there is no answer: `\"declined\"` (the person said no; `message` holds what they said, if anything), `\"expired\"` (nobody answered before the deadline), or `\"unanswerable\"` (this run cannot ask anyone). */",
                         ),
                         private_name: false,
+                        inherited_from: None,
                     },
                 )]),
                 narrowing_checks: BTreeMap::new(),
@@ -1452,6 +1468,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("SyntaxError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
@@ -1482,6 +1499,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("URIError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),
@@ -1512,6 +1530,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             mangled_name: crate::mangle::prelude("ReferenceError"),
             declaration_span: Span::at(crate::FileId::PRELUDE),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 // No own fields — `cause`/`message`/`name` are inherited from `Error`.
                 fields: BTreeMap::new(),

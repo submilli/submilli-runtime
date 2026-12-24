@@ -2274,6 +2274,7 @@ mod tests {
                 doc: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             }),
             BTreeMap::new(),
         );

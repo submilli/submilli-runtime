@@ -502,6 +502,7 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
             doc: _,
         } => visit(ty),
         TypeKind::Class {
+            abstract_class: _,
             generics: _,
             fields,
             narrowing_checks,
@@ -659,6 +660,7 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
         predicate,
         private_name: _,
         abstract_member: _,
+        inherited_from: _,
         doc: _,
     } = method;
     params.iter().for_each(|param| visit(&param.ty));
@@ -1260,7 +1262,18 @@ pub enum TypeKind {
     /// Methods are always vtable-dispatched (overrides slot into the inherited index),
     /// so there is no per-class `dispatch` — unlike `Interface`, where the prelude opts
     /// into direct/static dispatch.
+    ///
+    /// A front end may list a static the class inherits as one of its own, so
+    /// that a use through the class (`Sub.create()`) names an entry of the
+    /// class's own. Such a static carries [`MethodSig::inherited_from`] or its
+    /// counterpart on a field or an accessor.
     Class {
+        /// Declared `abstract`, whatever its members: a consumer's `new C()` is
+        /// an error (TS2511). A declaration written before this field marks
+        /// only the abstract members, so read
+        /// [`TypeKind::is_abstract_class`] instead. Codegen reads neither.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        abstract_class: bool,
         /// Class-level type parameters, erased at codegen (every `T`-typed slot
         /// is a boxed value slot). Substituted at use sites from the
         /// `ClassRef`'s args.
@@ -1342,6 +1355,25 @@ impl TypeKind {
                 .iter()
                 .chain(static_accessors.iter().map(|entry| &entry.accessor))
                 .any(AccessorSig::private_name)
+    }
+
+    /// Whether a class is abstract: declared so, or with an abstract member of
+    /// its own.
+    pub fn is_abstract_class(&self) -> bool {
+        let TypeKind::Class {
+            abstract_class,
+            fields,
+            methods,
+            accessors,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        *abstract_class
+            || fields.values().any(|field| field.abstract_property)
+            || methods.values().any(|method| method.abstract_member)
+            || accessors.iter().any(AccessorSig::abstract_member)
     }
 
     /// Whether an interface declares a call or construct signature.
@@ -1450,6 +1482,15 @@ pub struct MethodSig {
     /// [`crate::TypedClassDecl`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub abstract_member: bool,
+    /// For a static the class lists though it inherits it, the class that
+    /// declares it. A declaration written for a type checker leaves the static
+    /// out, so the checker finds it up the `extends` chain, with the declaring
+    /// class's visibility and optionality. So a front end sets it only where
+    /// the class's parent declares the static or lists it too. A use through
+    /// the listing class still names that class's own entry, which codegen
+    /// imports as any static's. Never set on an instance or interface method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_from: Option<crate::MangledName>,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -1481,6 +1522,7 @@ impl MethodSig {
             predicate: signature.predicate,
             private_name: self.private_name,
             abstract_member: self.abstract_member,
+            inherited_from: self.inherited_from.clone(),
             doc: self.doc.clone(),
         })
     }
@@ -1527,6 +1569,7 @@ impl MethodSig {
             doc: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
         })
     }
 
@@ -1669,6 +1712,12 @@ pub struct StaticAccessorSig {
     pub accessor: AccessorSig,
     pub function: crate::MangledName,
     pub visibility: crate::Visibility,
+    /// The class that declares this getter or setter, when the class lists it
+    /// though it inherits it. An inherited static field may be listed as a
+    /// getter and a setter, and this is then the class that declares the field.
+    /// See [`MethodSig::inherited_from`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_from: Option<crate::MangledName>,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -1741,6 +1790,11 @@ pub struct FieldSig {
     /// of a private accessor (`get #x()`). See [`crate::TypedClassDecl`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private_name: bool,
+    /// The class that declares this static field, when the class lists it
+    /// though it inherits it. See [`MethodSig::inherited_from`]. Never set on
+    /// an instance field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_from: Option<crate::MangledName>,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -2024,6 +2078,7 @@ mod non_finite_artifact_roundtrip {
             abstract_property: false,
             doc: None,
             private_name: false,
+            inherited_from: None,
         };
         let plain_json = serde_json::to_string(&plain).unwrap();
         assert!(
@@ -2068,6 +2123,7 @@ mod field_sig_tests {
             abstract_property: false,
             doc: None,
             private_name: false,
+            inherited_from: None,
         };
         let concrete_json = serde_json::to_string(&concrete).unwrap();
         assert!(
@@ -2108,6 +2164,7 @@ mod field_sig_tests {
             predicate: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
             doc: None,
         };
         let getter = AccessorSig::Getter {
@@ -2182,6 +2239,7 @@ mod field_sig_tests {
             abstract_property: false,
             doc: None,
             private_name: false,
+            inherited_from: None,
         };
         let public = FieldSig {
             visibility: Visibility::Public,
@@ -2262,6 +2320,7 @@ mod field_sig_tests {
             predicate: None,
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
             doc: None,
         };
         method
@@ -2354,6 +2413,7 @@ mod field_sig_tests {
                             predicate: None,
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]),
@@ -2394,6 +2454,7 @@ mod field_sig_tests {
             }),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
             doc: None,
         };
         let mut defs = PackageDeclaration::with_package("@test/tree");
@@ -2404,6 +2465,7 @@ mod field_sig_tests {
                 mangled_name: crate::mangle::package_symbol("@test/tree", "Node"),
                 declaration_span: crate::Span::new(crate::FileId(0), 0, 0).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::from([(
                         "propFn".into(),
@@ -2428,6 +2490,7 @@ mod field_sig_tests {
                             over_prototype: false,
                             abstract_property: false,
                             private_name: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]),
@@ -2460,6 +2523,58 @@ mod field_sig_tests {
         }
     }
 
+    /// SUB-2683, SUB-2684: an older declaration without `abstract_class` or
+    /// `inherited_from` reads as a concrete class of its own statics, an unset
+    /// field isn't written, and a set one round trips.
+    #[test]
+    fn abstract_class_and_inherited_from_default_and_round_trip() {
+        let concrete = r#"{"Class":{
+            "generics":{"names":[],"constraints":{}},"fields":{},"methods":{},
+            "method_visibility":{},"accessors":[],"constructor":[],
+            "statics":{"make":{"generics":{"names":[],"constraints":{}},"params":[],
+                "ret":"Number","predicate":null,"doc":null}},
+            "static_fields":{"label":{"ty":"String","visibility":"Public",
+                "readonly":false,"optional":true,"doc":null}},
+            "static_accessors":[{"accessor":{"Getter":{"name":"size","ret_ty":"Number"}},
+                "function":"@test/base#Sub#static#size#<get>","visibility":"Public",
+                "doc":null}],
+            "extends":null,"implements":[],"doc":null}}"#;
+        let mut kind: super::TypeKind = serde_json::from_str(concrete).unwrap();
+        assert!(!kind.is_abstract_class());
+        let json = serde_json::to_string(&kind).unwrap();
+        assert!(!json.contains("abstract_class"), "{json}");
+        assert!(!json.contains("inherited_from"), "{json}");
+
+        let super::TypeKind::Class {
+            abstract_class,
+            statics,
+            static_fields,
+            static_accessors,
+            ..
+        } = &mut kind
+        else {
+            panic!("a class");
+        };
+        let base = Some(crate::mangle::package_symbol("@test/base", "Base"));
+        *abstract_class = true;
+        statics.get_mut("make").unwrap().inherited_from = base.clone();
+        static_fields.get_mut("label").unwrap().inherited_from = base.clone();
+        static_accessors[0].inherited_from = base;
+        assert!(kind.is_abstract_class());
+        let json = serde_json::to_string(&kind).unwrap();
+        assert!(json.contains(r#""abstract_class":true"#), "{json}");
+        assert_eq!(
+            json.matches(r##""inherited_from":"@test/base#Base""##)
+                .count(),
+            3,
+            "{json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<super::TypeKind>(&json).unwrap(),
+            kind
+        );
+    }
+
     /// SUB-2643: `TypeKind::Class.static_accessors` omits itself when empty,
     /// deserializes from older payloads without the field, round-trips with
     /// visibility/doc/function/private_name, participates in `has_private_names`,
@@ -2478,6 +2593,7 @@ mod field_sig_tests {
 
         let span = Span::at(FileId(0));
         let empty_class = TypeKind::Class {
+            abstract_class: false,
             generics: GenericParameters::default(),
             fields: BTreeMap::new(),
             narrowing_checks: BTreeMap::new(),
@@ -2523,6 +2639,7 @@ mod field_sig_tests {
             more_indexes: Vec::new(),
         };
         let with_static_accessors = TypeKind::Class {
+            abstract_class: false,
             generics: GenericParameters::default(),
             fields: BTreeMap::new(),
             narrowing_checks: BTreeMap::new(),
@@ -2544,6 +2661,7 @@ mod field_sig_tests {
                     },
                     function: getter_fn.clone(),
                     visibility: Visibility::Public,
+                    inherited_from: None,
                     doc: crate::doc_comment::doc(FileId(0), "/** Current size. */"),
                 },
                 StaticAccessorSig {
@@ -2555,6 +2673,7 @@ mod field_sig_tests {
                     },
                     function: setter_fn.clone(),
                     visibility: Visibility::Protected,
+                    inherited_from: None,
                     doc: None,
                 },
             ],
@@ -2594,6 +2713,7 @@ mod field_sig_tests {
 
         // A private-name static accessor alone flips `has_private_names`.
         let private_only = TypeKind::Class {
+            abstract_class: false,
             generics: GenericParameters::default(),
             fields: BTreeMap::new(),
             narrowing_checks: BTreeMap::new(),
@@ -2614,6 +2734,7 @@ mod field_sig_tests {
                 },
                 function: private_fn,
                 visibility: Visibility::Private,
+                inherited_from: None,
                 doc: None,
             }],
             extends: None,
@@ -2647,6 +2768,7 @@ mod field_sig_tests {
                     mangled_name: mangle::package_symbol("@test/deep", "Box"),
                     declaration_span: span,
                     kind: TypeKind::Class {
+                        abstract_class: false,
                         generics: GenericParameters::default(),
                         fields: BTreeMap::new(),
                         narrowing_checks: BTreeMap::new(),
@@ -2662,6 +2784,7 @@ mod field_sig_tests {
                             accessor,
                             function: getter_fn.clone(),
                             visibility: Visibility::Public,
+                            inherited_from: None,
                             doc: None,
                         }],
                         extends: None,
@@ -2691,6 +2814,7 @@ mod field_sig_tests {
             mangled_name: mangle::package_symbol("@test/pkg", "C"),
             declaration_span: span,
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),

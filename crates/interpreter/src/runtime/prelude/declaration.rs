@@ -59,6 +59,7 @@ pub(crate) fn insert_temporal_plain_type(
                 doc: doc("/** The ISO 8601 string form. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         ),
         (
@@ -73,6 +74,7 @@ pub(crate) fn insert_temporal_plain_type(
                 doc: doc("/** Returns the ISO string form used by JSON.stringify. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         ),
         (
@@ -87,6 +89,7 @@ pub(crate) fn insert_temporal_plain_type(
                 doc: doc("/** `true` if `this` and `other` denote the same value. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         ),
     ]);
@@ -153,6 +156,7 @@ pub(crate) fn insert_temporal_plain_type(
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
         },
     )]);
     if has_compare {
@@ -173,6 +177,7 @@ pub(crate) fn insert_temporal_plain_type(
                 ),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         );
     }
@@ -304,6 +309,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -335,6 +341,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -964,10 +971,34 @@ mod tests {
             Some(&Type::NumberLiteral(crate::types::LiteralF64(1.0)))
         );
 
-        // ArrayConstructor#from and #isArray.
-        let TypeKind::Interface { methods, .. } = &defs.types["ArrayConstructor"].kind else {
-            panic!("ArrayConstructor is an interface");
+        // ArrayConstructor: `new <T>(arrayLength: number): T[]`, then
+        // `new <T>(...items: T[]): T[]`.
+        let TypeKind::Interface {
+            methods,
+            construct: Some(construct),
+            ..
+        } = &defs.types["ArrayConstructor"].kind
+        else {
+            panic!("ArrayConstructor is an interface with a construct signature");
         };
+        let signatures = construct.signatures().collect::<Vec<_>>();
+        let t_array = Type::Array(Box::new(t.clone()));
+        assert_eq!(
+            signatures
+                .iter()
+                .map(|signature| signature.params.as_slice())
+                .collect::<Vec<_>>(),
+            [
+                &[Param::new("arrayLength", Type::Number)][..],
+                &[Param::rest("items", t_array.clone())][..],
+            ]
+        );
+        for signature in &signatures {
+            assert_eq!(signature.generics.names, vec!["T"]);
+            assert_eq!(signature.ret, t_array);
+        }
+
+        // ArrayConstructor#from and #isArray.
         let from = &methods["from"];
         assert_eq!(from.generics.names, vec!["T"]);
         assert_eq!(from.ret, Type::Array(Box::new(t.clone())));

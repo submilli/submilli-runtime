@@ -521,6 +521,7 @@ mod tests {
                 mangled_name: class_mangled.clone(),
                 declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: Default::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -545,6 +546,7 @@ mod tests {
                                 "<get>",
                             ),
                             visibility: Visibility::Public,
+                            inherited_from: None,
                             doc: doc(
                                 FileId(0),
                                 "/** Read current.\n * @capability store.read\n */",
@@ -562,6 +564,7 @@ mod tests {
                                 "<set>",
                             ),
                             visibility: Visibility::Protected,
+                            inherited_from: None,
                             doc: doc(
                                 FileId(0),
                                 "/** Set target.\n * @capability store.write { target }\n */",
@@ -579,6 +582,7 @@ mod tests {
                                 "<get>",
                             ),
                             visibility: Visibility::Private,
+                            inherited_from: None,
                             doc: doc(FileId(0), "/** Private.\n * @capability store.secret\n */"),
                         },
                     ],
@@ -613,6 +617,7 @@ mod tests {
                 mangled_name: handle_mangled.clone(),
                 declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -627,6 +632,7 @@ mod tests {
                             predicate: None,
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                             doc: doc(FileId(0), "/** @capability acme.test/instance_read */"),
                         },
                     )]),
@@ -645,6 +651,7 @@ mod tests {
                             predicate: None,
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                             doc: doc(FileId(0), "/** @capability acme.test/static_only */"),
                         },
                     )]),
@@ -663,6 +670,7 @@ mod tests {
                                 "<get>",
                             ),
                             visibility: Visibility::Public,
+                            inherited_from: None,
                             doc: doc(FileId(0), "/** @capability acme.test/static_accessor */"),
                         },
                         interpreter::StaticAccessorSig {
@@ -677,6 +685,7 @@ mod tests {
                                 "<set>",
                             ),
                             visibility: Visibility::Protected,
+                            inherited_from: None,
                             doc: doc(FileId(0), "/** @capability acme.test/static_protected */"),
                         },
                         interpreter::StaticAccessorSig {
@@ -691,6 +700,7 @@ mod tests {
                                 "<get>",
                             ),
                             visibility: Visibility::Private,
+                            inherited_from: None,
                             doc: doc(FileId(0), "/** @capability acme.test/static_private */"),
                         },
                     ],
@@ -720,6 +730,7 @@ mod tests {
                 mangled_name: sub_mangled,
                 declaration_span: Span::new(FileId(0), 0, 1).unwrap(),
                 kind: TypeKind::Class {
+                    abstract_class: false,
                     generics: GenericParameters::default(),
                     fields: BTreeMap::new(),
                     narrowing_checks: BTreeMap::new(),
@@ -739,6 +750,7 @@ mod tests {
                             predicate: None,
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]),
@@ -788,6 +800,7 @@ mod tests {
                     "<get>",
                 ),
                 visibility: Visibility::Public,
+                inherited_from: None,
                 doc: None,
             });
         }

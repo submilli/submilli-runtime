@@ -591,6 +591,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
         },
     );
     methods.insert(
@@ -606,6 +607,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
         },
     );
     methods.insert(
@@ -621,6 +623,7 @@ fn insert_file_writer_interface(defs: &mut PackageDeclaration) {
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
         },
     );
     defs.types.insert(

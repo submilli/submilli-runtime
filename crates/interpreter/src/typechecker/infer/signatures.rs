@@ -235,6 +235,7 @@ impl<'a> Inferer<'a> {
                             mangled_name: mangled,
                             declaration_span: name.span,
                             kind: TypeKind::Class {
+                                abstract_class: false,
                                 generics: generic_names,
                                 fields: BTreeMap::new(),
                                 narrowing_checks: BTreeMap::new(),
@@ -476,6 +477,7 @@ impl<'a> Inferer<'a> {
                         doc: s_doc,
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     });
                 }
                 InterfaceMember::ConstructSignature {
@@ -517,6 +519,7 @@ impl<'a> Inferer<'a> {
                         doc: s_doc,
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     });
                 }
                 InterfaceMember::Method {
@@ -576,6 +579,7 @@ impl<'a> Inferer<'a> {
                             doc: m_doc,
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     );
                 }

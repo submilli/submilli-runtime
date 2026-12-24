@@ -1002,6 +1002,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1017,6 +1018,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1032,6 +1034,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1051,6 +1054,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1066,6 +1070,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1083,6 +1088,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Converts `value` to a byte and writes it to every position in `[start, end)`. Returns `this`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1100,6 +1106,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Copies `bytes[start..end)` to `bytes[target..]` in place. Returns `this`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1116,6 +1123,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a fresh copy of the bytes in `[start, end)`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1132,6 +1140,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Deep-copy alias for `slice` under v1 (no `ArrayBuffer` view sharing). */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1148,6 +1157,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a clone of this array with `value` converted to a byte and written at `index`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1164,6 +1174,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Copies `values` into this array starting at `offset`. Throws on out-of-bounds. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1183,6 +1194,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Invokes `callback(byte, index, array)` for every byte in order. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1202,6 +1214,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a new `Uint8Array` with each `callback(this[i], i, this)` result converted to a byte. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1221,6 +1234,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a new `Uint8Array` containing every byte for which `predicate(byte, index, array)` returns a truthy value. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1240,6 +1254,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns `true` if `predicate` returns a truthy value for any byte. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1259,6 +1274,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns `true` iff `predicate(byte, index, array)` returns a truthy value for every byte. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1281,6 +1297,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Folds bytes left-to-right with `callback(acc, byte, index, array)`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1303,6 +1320,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Folds bytes right-to-left with `callback(acc, byte, index, array)`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1316,6 +1334,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a live `Iterator<number>` of the indices. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1329,6 +1348,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a live `Iterator<number>` of the bytes; writes during iteration are seen. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1342,6 +1362,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a live `Iterator<number>` of the bytes, which `for-of` and spread use. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1355,6 +1376,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a live `Iterator<[number, number]>` of index/byte pairs. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1368,6 +1390,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the byte at `index`, or `undefined` if out of range. Negative indices count from the end. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1384,6 +1407,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the first index of `target`, or `-1`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1400,6 +1424,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the last index of `target`, or `-1`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1416,6 +1441,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns `true` if `target` appears at or after `fromIndex`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1435,6 +1461,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the first byte for which `predicate(byte, index, array)` returns `true`, or `undefined`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1454,6 +1481,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the last byte for which `predicate(byte, index, array)` returns a truthy value, or `undefined`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1473,6 +1501,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the index of the first matching byte, or `-1`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1492,6 +1521,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the index of the last matching byte, or `-1`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1518,6 +1548,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Sorts bytes in place via `compareFn(a, b)`. With no `compareFn`, sorts numerically ascending. Returns `this`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1531,6 +1562,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a fresh copy with bytes reversed. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1557,6 +1589,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a fresh copy sorted via `compareFn`. With no `compareFn`, sorts numerically ascending. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1577,6 +1610,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the bytes as a base64 string. `options` selects alphabet and padding. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1590,6 +1624,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the bytes as a lowercase hex string. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -1658,6 +1693,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1676,6 +1712,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1691,6 +1728,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1709,6 +1747,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1734,6 +1773,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1749,6 +1789,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -1781,6 +1822,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         }),
                 dispatch: Dispatch::Static,
                 doc: doc(

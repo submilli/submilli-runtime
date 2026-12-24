@@ -2573,6 +2573,7 @@ fn into_class(symbol: crate::TypeSymbol, constructor: Vec<Param>) -> crate::Type
         abstract_property: false,
         doc,
         private_name: false,
+        inherited_from: None,
     };
     let mut fields = BTreeMap::from([(
         TEMPORAL_STATE.to_string(),
@@ -2598,6 +2599,7 @@ fn into_class(symbol: crate::TypeSymbol, constructor: Vec<Param>) -> crate::Type
     }
     crate::TypeSymbol {
         kind: TypeKind::Class {
+            abstract_class: false,
             generics: Default::default(),
             fields,
             narrowing_checks: BTreeMap::new(),
@@ -2657,6 +2659,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         doc: doc("/** Returns the ISO string form used by JSON.stringify. */"),
         private_name: false,
         abstract_member: false,
+        inherited_from: None,
     };
     let temporal_plain_date_ref = || temporal_ref("PlainDate");
     // `relativeTo` anchors calendar-aware Duration operations.
@@ -2705,6 +2708,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a new Instant `d` later. Only time-unit components contribute. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2718,6 +2722,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a new Instant `d` earlier. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2738,6 +2743,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the Duration from `this` to `other` (positive if `other` is later). `options` controls unit balancing and rounding. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2758,6 +2764,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the Duration from `other` to `this` (positive if `this` is later). `options` controls unit balancing and rounding. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2779,6 +2786,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2792,6 +2800,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Project this Instant onto the IANA time zone `tz`. Throws on unknown zone id. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2807,6 +2816,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
@@ -2821,6 +2831,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** `true` if `this` and `other` refer to the same instant. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -2878,6 +2889,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2891,6 +2903,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Construct an Instant from milliseconds since the Unix epoch. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2906,6 +2919,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2924,6 +2938,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -3357,6 +3372,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns `this + d` as a new Duration. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3370,6 +3386,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns `this - d` as a new Duration. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3383,6 +3400,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a Duration with every field's sign flipped. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3401,6 +3419,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3422,6 +3441,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3439,6 +3459,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the ISO 8601 duration form (e.g. `\"PT1H30M\"`), optionally rounded/formatted. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
@@ -3455,6 +3476,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3470,6 +3492,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -3542,6 +3565,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3565,6 +3589,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -3621,6 +3646,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3634,6 +3660,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns a new ZonedDateTime `d` earlier. `d` may be a `Temporal.Duration` or a DurationLike bag (`{ hours: 1, minutes: 30 }`). */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3654,6 +3681,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the calendar-aware Duration from `this` to `other`. `options` controls unit balancing and rounding. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3674,6 +3702,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the calendar-aware Duration from `other` to `this`. `options` controls unit balancing and rounding. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3689,6 +3718,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3707,6 +3737,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3728,6 +3759,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3743,6 +3775,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3756,6 +3789,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Drops the time-zone, returns the underlying Instant. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3771,6 +3805,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3786,6 +3821,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3801,6 +3837,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3816,6 +3853,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     ("toJSON".to_string(), temporal_to_json_sig()),
@@ -3832,6 +3870,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -3959,6 +3998,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -3977,6 +4017,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -4023,6 +4064,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     doc: doc("/** Returns a new value with `duration` added. */"),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ),
             (
@@ -4037,6 +4079,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     doc: doc("/** Returns a new value with `duration` subtracted. */"),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ),
             (
@@ -4060,6 +4103,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ),
             (
@@ -4083,6 +4127,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ),
         ]
@@ -4105,6 +4150,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         )
     };
@@ -4123,6 +4169,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 doc: doc("/** The year-and-month part as a `PlainYearMonth`. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         )
     };
@@ -4139,6 +4186,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 doc: doc("/** The month-and-day part as a `PlainMonthDay`. */"),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         )
     };
@@ -4190,6 +4238,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ));
             m.push((
@@ -4211,6 +4260,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ));
             m
@@ -4301,6 +4351,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     doc: doc("/** The calendar-date part as a `PlainDate`. */"),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ));
             m.push((
@@ -4315,6 +4366,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     doc: doc("/** The wall-clock-time part as a `PlainTime`. */"),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ));
             m.push(to_year_month_method());
@@ -4332,6 +4384,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ));
             m.push(with_method(
@@ -4381,6 +4434,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ));
             m
@@ -4416,6 +4470,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     private_name: false,
                     abstract_member: false,
+                    inherited_from: None,
                 },
             ),
         ],
@@ -4595,6 +4650,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 ),
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             });
         }
     }

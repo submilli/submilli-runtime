@@ -60,6 +60,16 @@ fn modules<'a>(entries: &[(&str, &'a str)]) -> Vec<PackageSourceModule<'a>> {
 }
 
 fn compile(entries: &[(&str, &str)], surface: PackageSurface) -> CompiledPackage {
+    compile_as(&EngineFrontEnd, PACKAGE, entries, surface, &[])
+}
+
+fn compile_as(
+    front_end: &dyn FrontEnd,
+    name: &str,
+    entries: &[(&str, &str)],
+    surface: PackageSurface,
+    dependencies: &[&PackageDeclaration],
+) -> CompiledPackage {
     let stdlib = Stdlib::core().package_declarations();
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
     let sources = package_sources(&modules(entries)).expect("sources");
@@ -67,16 +77,16 @@ fn compile(entries: &[(&str, &str)], surface: PackageSurface) -> CompiledPackage
     let runtime = runtime_declarations();
     let config = BTreeMap::new();
     compile_package_request(
-        &EngineFrontEnd,
+        front_end,
         &PackageRequest {
-            name: PACKAGE,
+            name,
             root_module: &ModulePath::from("lib"),
             modules: &package_modules,
             sources: &sources,
             prelude: runtime.prelude,
             host: runtime.host,
             stdlib: &stdlib,
-            dependencies: &[],
+            dependencies,
             transitive: &[],
             config: Some(&config),
             surface,
@@ -106,6 +116,21 @@ fn compile_test(
     importer: &str,
     source: &str,
 ) -> Result<submilli_engine::CompiledScript, Vec<String>> {
+    compile_test_with(&[], package, importer, source)
+}
+
+/// Compile a test of `package`, which depends on `dependencies`.
+fn compile_test_with(
+    dependencies: &[&CompiledPackage],
+    package: &CompiledPackage,
+    importer: &str,
+    source: &str,
+) -> Result<submilli_engine::CompiledScript, Vec<String>> {
+    let declarations: Vec<&PackageDeclaration> = dependencies
+        .iter()
+        .chain([&package])
+        .map(|package| &package.declaration)
+        .collect();
     let no_modules = PackageTestSurface::default();
     let stdlib = Stdlib::core().package_declarations();
     let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
@@ -116,7 +141,7 @@ fn compile_test(
             surface: package.test_surface.as_ref().unwrap_or(&no_modules),
             importer: &importer,
         }),
-        dependencies: &[&package.declaration],
+        dependencies: &declarations,
         ..script_request(&stdlib)
     };
     compile_parsed_script(
@@ -135,19 +160,36 @@ fn compile_test(
 }
 
 fn run_test(package: &CompiledPackage, source: &str) -> String {
-    let compiled = compile_test(package, "tests/paths.test", source).expect("test compiles");
+    run_test_with(&[], package, source)
+}
+
+fn run_test_with(
+    dependencies: &[&CompiledPackage],
+    package: &CompiledPackage,
+    source: &str,
+) -> String {
+    let compiled = compile_test_with(dependencies, package, "tests/paths.test", source)
+        .expect("test compiles");
     let config = RuntimeConfig::default();
     let engine = config.engine_async().unwrap();
     let data = StoreData::with_vfs("test-run".into(), Vfs::tempdir().unwrap());
     let mut store = config.store_async(&engine, data).unwrap();
     install_tenant_limits(&mut store);
     let mut linker = Linker::new(&engine);
-    let package_module = Module::new(&engine, &package.wasm).unwrap();
-    let linked = [LinkedPackageModule {
-        module: &package_module,
-        declaration: &package.declaration,
-        type_info: &package.type_info,
-    }];
+    let packages: Vec<(&CompiledPackage, Module)> = dependencies
+        .iter()
+        .copied()
+        .chain([package])
+        .map(|package| (package, Module::new(&engine, &package.wasm).unwrap()))
+        .collect();
+    let linked: Vec<LinkedPackageModule> = packages
+        .iter()
+        .map(|(package, module)| LinkedPackageModule {
+            module,
+            declaration: &package.declaration,
+            type_info: &package.type_info,
+        })
+        .collect();
     let module = Module::new(&engine, &compiled.wasm).unwrap();
     pollster::block_on(async {
         install_runtime_async(&mut linker, &mut store)
@@ -271,6 +313,113 @@ function main(): string {
         result,
         "/v1/customers/42 /v1 15 3 /v1/customers/x 2 3 a a/b z/ hid /v1/customers/n"
     );
+}
+
+/// A front end whose module `more` re-exports everything the package's
+/// dependencies declare (`export * from "@test/base"`), each under its
+/// declaring package's mangled name, and `double` again as `twice`. The
+/// engine's own front end leaves such a re-export out of the module's exports.
+struct ReexportingFrontEnd;
+
+impl FrontEnd for ReexportingFrontEnd {
+    fn parse_script(&self, source: String, file: FileId) -> Box<dyn submilli_engine::ParsedScript> {
+        EngineFrontEnd.parse_script(source, file)
+    }
+
+    fn check_package(
+        &self,
+        request: &PackageRequest<'_>,
+    ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+        let mut checked = EngineFrontEnd.check_package(request)?;
+        let more = checked
+            .typed_ast
+            .internal_modules
+            .get_mut(&ModulePath::from("more"))
+            .expect("module `more`");
+        for dependency in request.dependencies {
+            more.values.extend(dependency.values.clone());
+            more.types.extend(dependency.types.clone());
+        }
+        let double = more.values["double"].clone();
+        more.values.insert("twice".into(), double);
+        Ok(checked)
+    }
+}
+
+/// SUB-2673: a test imports what a non-entry module re-exports from another
+/// package. It is the other package's declaration, which this package's Wasm
+/// doesn't export.
+#[test]
+fn a_test_reaches_what_a_module_reexports_from_another_package() {
+    let base = compile_as(
+        &EngineFrontEnd,
+        "@test/base",
+        &[(
+            "lib",
+            r#"
+export function double(n: number): number { return n * 2; }
+export function first<T>(items: T[]): T { return items[0]; }
+export const three: number = 3;
+export let count: number = 0;
+export function bump(): void { count = count + 1; }
+export class Box {
+  static made: number = 0;
+  static make(): Box { Box.made = Box.made + 1; return new Box(); }
+  value: number = 1;
+  get(): number { return this.value; }
+}
+export enum Color { Red, Green }
+export interface Point { x: number }
+"#,
+        )],
+        PackageSurface::Public,
+        &[],
+    );
+    let geo = compile_as(
+        &ReexportingFrontEnd,
+        "@test/geo",
+        &[
+            (
+                "lib",
+                "import { own } from \"./more\";\n\
+                 export function start(): number { return own() + 3; }\n",
+            ),
+            ("more", "export function own(): number { return 1; }\n"),
+        ],
+        PackageSurface::WithTestModules,
+        &[&base.declaration],
+    );
+    let exports = export_names(&geo.wasm);
+    assert!(exports.contains("mod:@test/geo#more#own"), "{exports:?}");
+    assert!(
+        !exports.iter().any(|name| name.contains("@test/base")),
+        "{exports:?}"
+    );
+
+    let result = run_test_with(
+        &[&base],
+        &geo,
+        r#"
+import { double, twice, first, three, count, bump, Box, Color, Point, own } from "../src/more";
+import * as more from "../src/more";
+import { start } from "@test/geo";
+import { double as declared, Box as DeclaredBox } from "@test/base";
+class Wide extends Box { get(): number { return this.value + 10; } }
+function main(): string {
+  bump();
+  const point: Point = { x: 5 };
+  const value = double;
+  const box: DeclaredBox = Box.make();
+  return [
+    `${double(4)} ${three} ${own()} ${start()}`,
+    `${twice(3)} ${more.double(2)} ${[1, 2].map(value).join("")} ${value === declared}`,
+    `${count} ${first([7])} ${point.x} ${Color.Green}`,
+    `${box.get()} ${Box.made} ${DeclaredBox.made} ${new Wide().get()} ${box instanceof Box}`,
+  ].join(" | ");
+}
+"#,
+    );
+    assert_eq!(result, "8 3 1 4 | 6 4 24 true | 1 7 5 1 | 1 1 1 11 true");
 }
 
 #[test]

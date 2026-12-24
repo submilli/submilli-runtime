@@ -143,6 +143,7 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
         },
     );
     methods.insert(
@@ -159,6 +160,7 @@ fn insert_embeddings_interface(defs: &mut PackageDeclaration) {
             ),
             private_name: false,
             abstract_member: false,
+            inherited_from: None,
         },
     );
     insert_interface(
