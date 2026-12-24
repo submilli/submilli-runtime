@@ -1169,3 +1169,172 @@ async fn durable_replay_preserves_recorded_error_outcome() {
     assert_eq!(replay_bytes, 0);
     assert_eq!(replay_out.as_deref(), Some("caught_err"));
 }
+
+#[tokio::test]
+async fn string_interner_reader_started_header_cap_and_single_row_stringify_cap() {
+    // 1. StringInterner threshold (31 vs 32 rows), >4,096 distinct keys (bucket collisions/evictions),
+    // exact 64-byte vs 65-byte UTF-8 strings, empty strings, and 4-byte emoji surrogate pairs.
+    let interner_src = r#"
+        import { parseRows, parseRecords } from "submilli:csv";
+        function main(): void {
+            const s64 = "a".repeat(64);
+            const s65 = "b".repeat(65);
+            const emoji64 = "😀".repeat(16); // 64 UTF-8 bytes, 32 UTF-16 code units
+
+            // Below threshold (31 rows) and at threshold (32 rows)
+            for (const count of [31, 32]) {
+                let text = "";
+                for (let i = 0; i < count; i++) {
+                    text += s64 + "," + s65 + ",," + emoji64 + ",k" + i.toString() + "\n";
+                }
+                const rows = parseRows(text);
+                assert(rows.length === count, "interner threshold count");
+                for (let i = 0; i < count; i++) {
+                    assert(rows[i][0] === s64, "64B exact");
+                    assert(rows[i][1] === s65, "65B uninterned");
+                    assert(rows[i][2] === "", "empty string");
+                    assert(rows[i][3] === emoji64, "4-byte emoji 64B");
+                    assert(rows[i][4] === "k" + i.toString(), "unique key");
+                }
+            }
+
+            // >4,096 distinct keys forcing direct-mapped slot collisions and evictions
+            let big = "k,v,tag\n";
+            for (let i = 0; i < 5000; i++) {
+                const key = "key_" + i.toString();
+                const val = (i % 2 === 0) ? s64 : (i % 3 === 0 ? s65 : emoji64);
+                const tag = (i % 5 === 0) ? "" : "cat_" + (i % 17).toString();
+                big += key + "," + val + "," + tag + "\n";
+            }
+            const recs = parseRecords(big);
+            assert(recs.length === 5000, "5000 records");
+            for (let i = 0; i < 5000; i++) {
+                assert(recs[i]["k"] === "key_" + i.toString(), "evicted/collided key exact");
+                const expectedVal = (i % 2 === 0) ? s64 : (i % 3 === 0 ? s65 : emoji64);
+                assert(recs[i]["v"] === expectedVal, "val exact at " + i.toString());
+                const expectedTag = (i % 5 === 0) ? "" : "cat_" + (i % 17).toString();
+                assert(recs[i]["tag"] === expectedTag, "tag exact at " + i.toString());
+            }
+
+            // 2. reader_started byte-0 edge cases: quote, comma, bare comma, CRLF/LF, double BOM alone
+            const q0 = parseRows("\"hello,world\",b\n1,2\n");
+            assert(q0.length === 2 && q0[0][0] === "hello,world" && q0[0][1] === "b", "quote at byte 0");
+
+            const c0 = parseRows(",b\n1,2\n");
+            assert(c0.length === 2 && c0[0].length === 2 && c0[0][0] === "" && c0[0][1] === "b", "comma at byte 0");
+
+            const bareComma = parseRows(",");
+            assert(bareComma.length === 1 && bareComma[0].length === 2 && bareComma[0][0] === "" && bareComma[0][1] === "", "bare comma");
+
+            const crlf0 = parseRows("\r\na,b\r\n1,2\r\n");
+            assert(crlf0.length === 2 && crlf0[0][0] === "a" && crlf0[1][1] === "2", "leading CRLF skipped");
+
+            const lf0 = parseRows("\na,b\n1,2\n");
+            assert(lf0.length === 2 && lf0[0][0] === "a" && lf0[1][1] === "2", "leading LF skipped");
+
+            const dblBomAlone = parseRows("\uFEFF\uFEFF");
+            assert(dblBomAlone.length === 1 && dblBomAlone[0].length === 1 && dblBomAlone[0][0] === "\uFEFF", "standalone double BOM preserves second BOM");
+        }
+    "#;
+    run(interner_src).await;
+
+    // 3. Header column cap: 16,384 columns accepted vs 16,385 columns rejected with RangeError.
+    let dir = tempfile::tempdir().unwrap();
+    let header_16384 = (0..16_384usize)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>()
+        .join(",")
+        + "\n";
+    let header_16385 = format!("{},c16384\n", header_16384.trim_end());
+    std::fs::write(dir.path().join("h16384.csv"), &header_16384).unwrap();
+    std::fs::write(dir.path().join("h16385.csv"), &header_16385).unwrap();
+
+    let header_cap_src = r#"
+        import { readRecords } from "submilli:csv";
+        function main(): void {
+            // 16,384 header columns (header-only) accepted
+            const ok = readRecords("/h16384.csv");
+            assert(ok.length === 0, "16,384 header columns accepted");
+
+            // 16,385 header columns throws catchable RangeError
+            let caught = false;
+            try {
+                readRecords("/h16385.csv");
+            } catch (e: RangeError) {
+                caught = true;
+            }
+            assert(caught, "16,385 header columns must throw RangeError");
+        }
+    "#;
+    let (_, _, live) = run_with_data(
+        header_cap_src,
+        StoreData::with_vfs(
+            "csv-header-cap".into(),
+            Vfs::external(dir.path().to_path_buf()).unwrap(),
+        ),
+    )
+    .await
+    .expect("header cap test");
+    assert_eq!(live, 0);
+
+    // 4. stringify single-row > 8 KiB under tight TenantLimits verifies BoundedVecWriter
+    // respects admitted_cap and refunds all HostBytes cleanly on MemoryExhausted.
+    let single_row_oom_src = r#"
+        import { stringify } from "submilli:csv";
+        function main(): number {
+            // Single 700 KB quoted row (> 8 KiB csv::Writer internal buffer) expands to ~1.4 MB
+            const huge = "\"".repeat(700000);
+            try {
+                return stringify([[huge]]).length;
+            } catch (e) {
+                return -1;
+            }
+        }
+    "#;
+    let compiled = compile_script(
+        single_row_oom_src,
+        "csv_str_row_oom.ts",
+        crate::FileId(0),
+        &[],
+        &[],
+    )
+    .expect("compile");
+    let cap = 3 * 1024 * 1024;
+    let cfg = RuntimeConfig {
+        max_store_bytes: cap,
+        ..RuntimeConfig::default()
+    };
+    let engine = cfg.engine().expect("engine");
+    let mut store = cfg
+        .store_async(
+            &engine,
+            StoreData::with_vfs_and_cap(
+                "csv-str-row-oom".into(),
+                Vfs::tempdir().expect("tempdir"),
+                cap,
+            ),
+        )
+        .expect("store");
+    crate::runtime::limits::install_tenant_limits(&mut store);
+    let module = wasmtime::Module::new(&engine, &compiled.wasm).expect("module");
+    let mut linker = wasmtime::Linker::<StoreData>::new(&engine);
+    install_runtime_async(&mut linker, &mut store)
+        .await
+        .expect("install");
+    let inst = linker
+        .instantiate_async(&mut store, &module)
+        .await
+        .expect("instantiate");
+    let err = dispatch_main_async(&mut store, &inst)
+        .await
+        .expect_err("single-row >8 KiB stringify under tight cap must fail with MemoryExhausted");
+    assert!(
+        crate::runtime::limits::is_memory_exhausted(&err),
+        "expected MemoryExhausted, got: {err:#}"
+    );
+    assert_eq!(
+        store.data().tenant_limits.host_attached_bytes(),
+        0,
+        "HostBytes refunded after single-row stringify OOM"
+    );
+}

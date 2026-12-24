@@ -624,6 +624,15 @@ impl CsvStreamParser {
         caller: &mut Caller<'_, StoreData>,
         record_end: bool,
     ) -> wasmtime::Result<()> {
+        if let ParseMode::RecordsHeader { raw_headers, .. } = &self.mode
+            && raw_headers.len() >= MAX_COLUMNS_OPTION
+        {
+            return Err(range_error(format!(
+                "{}: header exceeds maximum of {MAX_COLUMNS_OPTION} columns",
+                self.op
+            )));
+        }
+
         let limits = &caller.data().tenant_limits;
         let field_text = decode_utf8_borrowed(
             &self.current_field,
@@ -653,12 +662,6 @@ impl CsvStreamParser {
         self.current_field.clear();
 
         if let ParseMode::RecordsHeader { raw_headers, .. } = &mut self.mode {
-            if raw_headers.len() >= MAX_COLUMNS_OPTION {
-                return Err(range_error(format!(
-                    "{}: header exceeds maximum of {MAX_COLUMNS_OPTION} columns",
-                    self.op
-                )));
-            }
             reserve_tracked_vec(raw_headers, 1, &mut self.header_memory, limits)?;
             raw_headers.push(header);
         }
@@ -698,28 +701,10 @@ impl CsvStreamParser {
         for (idx, name) in raw.into_iter().enumerate() {
             indexed.push((name, idx));
         }
-        indexed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-        // Deduplicate in-place using last-column-wins (highest `src_idx` per name).
-        let _dedup_mem = HostBytes::new(
-            limits,
-            (indexed
-                .len()
-                .saturating_mul(std::mem::size_of::<(String, usize)>())) as u64,
-        )?;
-        let mut deduped: Vec<(String, usize)> = Vec::new();
-        deduped
-            .try_reserve_exact(indexed.len())
-            .map_err(fatal_host_error)?;
-        for entry in indexed {
-            if let Some(last) = deduped.last_mut()
-                && last.0 == entry.0
-            {
-                *last = entry;
-            } else {
-                deduped.push(entry);
-            }
-        }
+        // Sort `(header_name, src_idx)` by name ascending and `src_idx` descending so
+        // in-place `dedup_by` keeps the highest `src_idx` per name (last-column-wins).
+        indexed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        indexed.dedup_by(|a, b| a.0 == b.0);
 
         // Project requested columns (fail-loud TypeError if missing); otherwise keep every
         // deduplicated header in canonical sorted order.
@@ -736,7 +721,7 @@ impl CsvStreamParser {
                     .try_reserve_exact(requested.len())
                     .map_err(fatal_host_error)?;
                 for name in requested {
-                    let Ok(pos) = deduped.binary_search_by(|(h, _)| h.as_str().cmp(name.as_str()))
+                    let Ok(pos) = indexed.binary_search_by(|(h, _)| h.as_str().cmp(name.as_str()))
                     else {
                         return Err(type_error(format!(
                             "{}: column \"{}\" not found in header",
@@ -744,16 +729,16 @@ impl CsvStreamParser {
                             truncated(&name)
                         )));
                     };
-                    let Some((_, src_idx)) = deduped.get(pos) else {
+                    let Some((_, src_idx)) = indexed.get(pos) else {
                         return Err(fatal_host_error("csv header lookup out of bounds"));
                     };
                     projected.push((name, *src_idx));
                 }
-                projected.sort_by(|a, b| a.0.cmp(&b.0));
+                projected.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 projected.dedup_by(|a, b| a.0 == b.0);
                 projected
             }
-            None => deduped,
+            None => indexed,
         };
 
         let limits = &caller.data().tenant_limits;

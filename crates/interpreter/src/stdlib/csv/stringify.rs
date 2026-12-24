@@ -1,6 +1,7 @@
 //! RFC 4180 CSV serialization (`stringify`) using `csv::WriterBuilder` with
 //! cumulative output ceilings and pre-allocation `HostBytes` admission.
 
+use std::cell::Cell;
 use std::io::{self, Write};
 
 use wasmtime::{Caller, Val};
@@ -124,6 +125,7 @@ pub(super) fn stringify_rows(
                 .min(ceiling.saturating_sub(charged_out_cap));
             out_memory.grow(&caller.data().tenant_limits, growth as u64)?;
             charged_out_cap = charged_out_cap.saturating_add(growth);
+            writer.get_ref().set_admitted_cap(charged_out_cap);
         }
 
         fuel::charge(&mut *caller, fuel::PARSE, row_text_bytes as u64)?;
@@ -139,6 +141,7 @@ pub(super) fn stringify_rows(
                 (current_cap - charged_out_cap) as u64,
             )?;
             charged_out_cap = current_cap;
+            writer.get_ref().set_admitted_cap(charged_out_cap);
         }
     }
 
@@ -210,6 +213,7 @@ enum BoundedWriteFailure {
 struct BoundedVecWriter {
     buf: Vec<u8>,
     max_bytes: usize,
+    admitted_cap: Cell<usize>,
     failure: Option<BoundedWriteFailure>,
 }
 
@@ -218,8 +222,13 @@ impl BoundedVecWriter {
         Self {
             buf: Vec::new(),
             max_bytes,
+            admitted_cap: Cell::new(0),
             failure: None,
         }
+    }
+
+    fn set_admitted_cap(&self, cap: usize) {
+        self.admitted_cap.set(cap);
     }
 }
 
@@ -235,9 +244,11 @@ impl Write for BoundedVecWriter {
         }
         let old_cap = self.buf.capacity();
         if next_len > old_cap {
+            let cap_limit = self.admitted_cap.get().min(self.max_bytes);
             let target_cap = old_cap
                 .saturating_add(next_capacity_delta(old_cap, next_len))
-                .min(self.max_bytes);
+                .min(cap_limit)
+                .max(next_len);
             let extra = target_cap.saturating_sub(self.buf.len());
             if let Err(err) = self.buf.try_reserve_exact(extra) {
                 self.failure = Some(BoundedWriteFailure::Allocation(err));

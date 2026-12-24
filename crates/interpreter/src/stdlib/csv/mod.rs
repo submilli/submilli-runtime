@@ -190,18 +190,26 @@ async fn read_records_file(
         serde_json::json!({ "path": &path }),
     )
     .await?;
-    let options = read_record_options(caller, options_val, OP)?;
+    let RecordOptions {
+        parse,
+        columns,
+        columns_memory,
+    } = read_record_options(caller, options_val, OP)?;
     let request = ReadCsvRequest {
         path,
-        delimiter: options.parse.delimiter,
-        skip_rows: options.parse.skip_rows,
-        offset: options.parse.offset,
-        limit: options.parse.limit,
-        columns: options.columns.clone(),
+        delimiter: parse.delimiter,
+        skip_rows: parse.skip_rows,
+        offset: parse.offset,
+        limit: parse.limit,
+        columns,
     };
-    let mode = CsvReadMode::Records(options);
     let table = runtime_effects::execute(caller, OP, request, move |caller, effect_id, request| {
         Box::pin(async move {
+            let mode = CsvReadMode::Records(RecordOptions {
+                parse,
+                columns: request.columns,
+                columns_memory,
+            });
             stream_csv_file(caller, &effect_id, ticket, OP, &request.path, mode).await
         })
     })

@@ -16,7 +16,7 @@ use crate::runtime::limits::HostBytes;
 use crate::stdlib::abi;
 
 use super::parser::CsvTable;
-use super::{next_capacity_delta, reserve_tracked_vec};
+use super::reserve_tracked_vec;
 
 const INTERN_SLOTS: usize = 4096;
 const INTERN_MAX_LEN: usize = 64;
@@ -426,16 +426,12 @@ impl StringMarshaler {
         };
 
         self.utf16_scratch.clear();
-        let needed = text.len();
-        let old_cap = self.utf16_scratch.capacity();
-        if needed > old_cap {
-            let delta = next_capacity_delta(old_cap, needed).saturating_mul(2);
-            self.scratch_memory
-                .grow(&ctx.as_context().data().tenant_limits, delta as u64)?;
-            self.utf16_scratch
-                .try_reserve(needed)
-                .map_err(fatal_host_error)?;
-        }
+        reserve_tracked_vec(
+            &mut self.utf16_scratch,
+            text.len(),
+            &mut self.scratch_memory,
+            &ctx.as_context().data().tenant_limits,
+        )?;
         if text.is_ascii() {
             self.utf16_scratch.extend(text.bytes().map(u16::from));
         } else {
