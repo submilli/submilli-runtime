@@ -26,7 +26,7 @@ Submilli has two products. Submilli Agents is the managed one. It runs on [Submi
 | Where it runs | Submilli’s cloud by default. [Bring your own cloud (BYOC)](/docs/agents/deploy-byoc/) is optional on Enterprise | Your own servers |
 | Learning | Turns repeated work into code your team approves | Not included |
 | After a server restart | Finished steps are not repeated. [Durable execution](/docs/agents/security/#single-node-durability-and-crash-recovery) is on by default | Finished steps are not repeated once you [turn on durable execution](/docs/runtime/reference/run-recovery/) |
-| Price | Pay as you go, free to try with 100 trillion CPU operations. Enterprise adds optional BYOC, self-hosted code execution and model-free (deterministic) agents. [See pricing](https://submilli.ai/pricing/) | Free, Apache-2.0 |
+| Price | Pay as you go, free to try with 100 trillion CPU operations. Enterprise has a $5,000/month minimum, metered by compute, and adds optional BYOC, self-hosted code execution and model-free (deterministic) agents. [See pricing](https://submilli.ai/pricing/) | Free, Apache-2.0 |
 
 ## What can an agent do?
 
