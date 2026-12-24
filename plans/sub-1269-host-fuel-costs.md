@@ -930,6 +930,12 @@ Formatting outputs are bounded by the argument checks, so each formatter could e
 | `submilli:prelude#Math#tanh` | `f64::tanh` (`prelude/math.rs:53`) | `CALL` | before | |
 | `submilli:prelude#Math#trunc` | `f64::trunc` (`prelude/math.rs:32`) | `CALL` | before | |
 
+### `DateConstructor` (prelude)
+
+| Function | What the host does | Formula | Charge point | Notes |
+|---|---|---|---|---|
+| `submilli:prelude#DateConstructor#UTC` | A fixed number of f64 operations on seven fields (`prelude/date.rs`) | `CALL` | before | |
+
 ### `Number` / `NumberConstructor` (prelude)
 
 | Function | What the host does | Formula | Charge point | Notes |

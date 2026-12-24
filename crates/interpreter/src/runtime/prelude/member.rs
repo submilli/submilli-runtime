@@ -677,6 +677,7 @@ fn native_method_length(interface: &str, name: &str, parameters: &Parameters) ->
     match (interface, name) {
         ("StringConstructor", "fromCharCode" | "fromCodePoint") => 1,
         ("NumberConstructor", "parseInt") => 2,
+        ("DateConstructor", "UTC") => 7,
         (
             "Array",
             "at" | "concat" | "every" | "fill" | "filter" | "find" | "findIndex" | "findLast"

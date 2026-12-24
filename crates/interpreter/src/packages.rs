@@ -1100,6 +1100,10 @@ fn indent_block(body: &str, pad: &str) -> String {
 
 fn builtin_package_declaration() -> PackageDeclaration {
     let mut defs = prelude_package_declaration();
+    // Declared for front ends. The checker rejects `Date`, so agents and
+    // editors are not offered it.
+    defs.values.remove("Date");
+    defs.types.remove("DateConstructor");
     let prelude_decl = crate::runtime::prelude::package_declaration();
     for (name, namespace) in prelude_decl.namespaces {
         defs.namespaces.entry(name).or_insert(namespace);
@@ -4523,6 +4527,7 @@ mod tests {
         // distance alone sends the model to arithmetic.
         assert_eq!(suggest("Date", &[]).as_deref(), Some("Temporal"));
         assert_eq!(suggest("date", &[]).as_deref(), Some("Temporal"));
+        assert_eq!(builtin_lookup("Date"), BuiltinLookup::Unknown);
     }
 
     #[test]
@@ -6326,6 +6331,7 @@ mod tests {
         assert!(docs.contains("declare class Error {"));
         assert!(docs.contains("static isError(value?: unknown): value is Error;"));
         assert!(!docs.contains("ErrorConstructor"));
+        assert!(!docs.contains("declare const Date:"));
         assert!(!docs.contains("declare module"));
         assert!(!docs.contains("function string_concat"));
     }

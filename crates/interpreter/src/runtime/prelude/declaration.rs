@@ -219,6 +219,7 @@ pub fn prelude_package_declaration() -> PackageDeclaration {
     super::string::declare_types(&mut defs);
     super::number::declare_types(&mut defs);
     super::bigint::declare_types(&mut defs);
+    super::date::declare_types(&mut defs);
     super::boolean::declare_types(&mut defs);
     super::array::declare_types(&mut defs);
     super::object::declare_types(&mut defs);
@@ -529,6 +530,7 @@ mod tests {
                 "BooleanConstructor",
                 "Capitalize",
                 "Console",
+                "DateConstructor",
                 "Error",
                 "ErrorOptions",
                 "Exclude",
@@ -691,6 +693,7 @@ mod tests {
                 "Array",
                 "BigInt",
                 "Boolean",
+                "Date",
                 "Infinity",
                 "JSON",
                 "NaN",

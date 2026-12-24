@@ -18,6 +18,7 @@ pub mod boolean;
 pub(crate) mod closure;
 pub(crate) mod collection;
 pub(crate) mod console;
+mod date;
 pub mod declaration;
 pub(crate) mod error;
 pub(crate) mod index;
@@ -72,6 +73,7 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     textcodec::install(linker)?;
     bigint::install(linker)?;
     math::install(linker)?;
+    date::install(linker)?;
     temporal::install(linker)?;
     uri::install(linker)?;
     closure::install(linker)?;
@@ -112,6 +114,7 @@ pub fn package_declaration() -> PackageDeclaration {
     object::declare(&mut defs);
     boolean::declare(&mut defs);
     math::declare(&mut defs);
+    date::declare(&mut defs);
     uint8array::declare(&mut defs);
     textcodec::declare(&mut defs);
     bigint::declare(&mut defs);
