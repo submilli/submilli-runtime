@@ -1009,7 +1009,6 @@ impl<'a> Unifier<'a> {
                 Type::Function {
                     params: pa,
                     ret: ra,
-                    predicate: pred_a,
                     has_rest: rest_a,
                     optional: optional_a,
                     ..
@@ -1017,7 +1016,6 @@ impl<'a> Unifier<'a> {
                 Type::Function {
                     params: pb,
                     ret: rb,
-                    predicate: pred_b,
                     has_rest: rest_b,
                     optional: optional_b,
                     ..
@@ -1041,16 +1039,6 @@ impl<'a> Unifier<'a> {
                     for (p, a) in pa.iter().zip(pb.iter()) {
                         self.unify_callback_parameter(p, a)?;
                     }
-                }
-                if let (Some(pa_pred), Some(pb_pred)) = (pred_a, pred_b)
-                    && pa_pred.kind == pb_pred.kind
-                    && pa_pred.subject == pb_pred.subject
-                    && (pa_pred.subject.is_this()
-                        || pa_pred.parameter_index == pb_pred.parameter_index)
-                {
-                    self.in_function_result(|u| {
-                        u.unify(&pa_pred.asserted_type, &pb_pred.asserted_type)
-                    })?;
                 }
                 self.in_function_result(|u| u.unify(ra, rb))
             }

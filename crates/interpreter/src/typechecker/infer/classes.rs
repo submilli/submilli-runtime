@@ -2668,14 +2668,6 @@ impl<'a> Inferer<'a> {
             subtree.merge(child);
             Ok::<(), CompilerFailure>(())
         };
-        // Match intersections before `ty.peel()`, which collapses primitive-bearing
-        // intersections (such as branded enums) to their primitive member.
-        if let Type::Intersection(members) = ty.without_aliases() {
-            for member in members {
-                record(member, subtree)?;
-            }
-            return Ok(());
-        }
         match ty.peel() {
             Type::Array(element) => record(element, subtree)?,
             Type::Tuple(elements) => {

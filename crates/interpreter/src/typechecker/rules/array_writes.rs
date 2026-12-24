@@ -172,9 +172,7 @@ impl ArrayWrites<'_> {
             self.check_authored_assign_sources(authored)?;
             return Ok(());
         }
-        if let [sources] = rest
-            && self.ast.is_rest_packed_call(call_span)
-        {
+        if let [sources] = rest {
             self.check_packed_sources(*sources)?;
         } else {
             for &source in rest {

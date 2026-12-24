@@ -460,6 +460,16 @@ impl<'a> Inferer<'a> {
                     None => (narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()),
                 }
             }
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member,
+                args,
+                type_predicate: None,
+                private_name: _,
+            } if member.is_named("every") && iface == crate::mangle::prelude("Array") => {
+                self.every_guard_envs(receiver, &args, cond_expr_id)?
+            }
             TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
             | TypedExprKind::GlobalRef { .. }
@@ -655,9 +665,9 @@ impl<'a> Inferer<'a> {
         )
     }
 
-    /// A user-defined guard's narrowing of its argument (or receiver for `this is T`),
-    /// without what a later argument writes. An assertion narrows nothing here: its
-    /// call returns `void`, which no condition accepts.
+    /// A user-defined guard's narrowing of its argument, without what a later
+    /// argument writes. An assertion narrows nothing here: its call returns
+    /// `void`, which no condition accepts.
     fn guard_envs(
         &mut self,
         predicate: &crate::TypePredicate,
@@ -668,48 +678,73 @@ impl<'a> Inferer<'a> {
         if predicate.kind.is_assertion() {
             return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
         }
-        if predicate.subject.is_this() {
-            let (crate::TypedExprKind::MethodCall { receiver, .. }
-            | crate::TypedExprKind::GenericMethodCall { receiver, .. }) = self
-                .typed_ast
-                .try_expr(call)
-                .map_err(crate::typechecker::arena_failure)?
-                .kind
-            else {
-                return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
-            };
-            let receiver_ty = &self
-                .typed_ast
-                .try_expr(receiver)
-                .map_err(crate::typechecker::arena_failure)?
-                .ty;
-            // tsc's `ReadonlyArray#every` asserts `this is readonly S[]`.
-            let asserted = if receiver_ty.is_readonly_array()
-                && matches!(predicate.asserted_type.peel(), Type::Array(_))
-                && !predicate.asserted_type.is_readonly_array()
-            {
-                Type::Readonly(Box::new(predicate.asserted_type.clone()))
-            } else {
-                predicate.asserted_type.clone()
-            };
-            let Some((mut true_env, mut false_env)) =
-                self.narrow_path_to_asserted(receiver, &asserted)?
-            else {
-                return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
-            };
-            self.forget_later_writes(&mut true_env, receiver, call)?;
-            self.forget_later_writes(&mut false_env, receiver, call)?;
-            return Ok((true_env, false_env));
-        }
         let Some((mut true_env, mut false_env)) =
             self.predicate_envs_user_guard(predicate, args)?
         else {
             return Ok((narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new()));
         };
-        if let Some(&arg) = args.get(predicate.parameter_index as usize) {
+        if predicate.subject.is_parameter()
+            && let Some(&arg) = args.get(predicate.parameter_index as usize)
+        {
             self.forget_later_writes(&mut true_env, arg, call)?;
             self.forget_later_writes(&mut false_env, arg, call)?;
         }
+        Ok((true_env, false_env))
+    }
+
+    /// `xs.every(guard)` with a guard `(x) => x is S` narrows `xs` to `S[]`, or
+    /// `readonly S[]` for a readonly `xs`, as tsc's `this is S[]` overloads do.
+    fn every_guard_envs(
+        &mut self,
+        receiver: ExprId,
+        args: &[ExprId],
+        call: ExprId,
+    ) -> Result<(narrowing::NarrowEnv, narrowing::NarrowEnv), crate::compiler_error::CompilerFailure>
+    {
+        let empty = || (narrowing::NarrowEnv::new(), narrowing::NarrowEnv::new());
+        let Some(&callback) = args.first() else {
+            return Ok(empty());
+        };
+        let Type::Function {
+            predicate: Some(predicate),
+            ..
+        } = self
+            .typed_ast
+            .try_expr(callback)
+            .map_err(crate::typechecker::arena_failure)?
+            .ty
+            .peel()
+            .clone()
+        else {
+            return Ok(empty());
+        };
+        // An assertion or `this` predicate is not a parameter guard: tsc picks
+        // the plain overload for it.
+        if !predicate.kind.is_guard()
+            || !predicate.subject.is_parameter()
+            || predicate.parameter_index != 0
+        {
+            return Ok(empty());
+        }
+        let asserted = Type::Array(Box::new(predicate.asserted_type));
+        let receiver_ty = &self
+            .typed_ast
+            .try_expr(receiver)
+            .map_err(crate::typechecker::arena_failure)?
+            .ty;
+        // tsc's `ReadonlyArray#every` asserts `this is readonly S[]`.
+        let asserted = if receiver_ty.is_readonly_array() {
+            Type::Readonly(Box::new(asserted))
+        } else {
+            asserted
+        };
+        let Some((mut true_env, mut false_env)) =
+            self.narrow_path_to_asserted(receiver, &asserted)?
+        else {
+            return Ok(empty());
+        };
+        self.forget_later_writes(&mut true_env, receiver, call)?;
+        self.forget_later_writes(&mut false_env, receiver, call)?;
         Ok((true_env, false_env))
     }
 

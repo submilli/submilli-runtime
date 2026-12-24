@@ -750,34 +750,6 @@ impl Inferer<'_> {
         expected: Option<&Type>,
         span: Span,
     ) -> Result<(TypedExprKind, Type), CompilerFailure> {
-        self.infer_generic_method_call_inner(
-            typed_receiver,
-            iface_mangled,
-            member,
-            sig,
-            interface_bindings,
-            type_args,
-            args,
-            expected,
-            span,
-            false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn infer_generic_method_call_inner(
-        &mut self,
-        typed_receiver: ExprId,
-        iface_mangled: crate::MangledName,
-        member: crate::Member,
-        sig: MethodSig,
-        interface_bindings: BTreeMap<String, Type>,
-        type_args: Option<Vec<TypeAnnotation>>,
-        args: Vec<ExprId>,
-        expected: Option<&Type>,
-        span: Span,
-        in_trial: bool,
-    ) -> Result<(TypedExprKind, Type), CompilerFailure> {
         if !sig.overloads.is_empty() {
             return self.infer_overloaded_method_call(
                 typed_receiver,
@@ -794,6 +766,20 @@ impl Inferer<'_> {
         let key = member.key();
         let method_symbol = member.symbol(&iface_mangled);
         let runtime_generic = self.is_runtime_generic_host(&method_symbol);
+        // The no-mapper form preserves the source type; the mapped form has
+        // an independent result parameter, like TypeScript's two overloads.
+        let mut sig = sig;
+        if iface_mangled == crate::mangle::prelude("ArrayConstructor")
+            && key.is_named("from")
+            && args.len() == 1
+        {
+            sig.generics = crate::GenericParameters::unconstrained(vec!["T".into()]);
+            sig.ret = Type::Array(Box::new(Type::TypeVar("T".into())));
+            sig.params
+                .get_mut(1)
+                .ok_or_else(|| super::inference_failure("missing Array.from map parameter"))?
+                .ty = Type::Undefined;
+        }
 
         let receiver_ty = self
             .typed_ast
@@ -803,10 +789,10 @@ impl Inferer<'_> {
             .clone();
         let array_flat = iface_mangled == crate::mangle::prelude("Array") && key.is_named("flat");
         let mut sub = TypeParamSubstitution::new();
-        // `flat<A, D extends number = 1>(this: A, depth?: D)` has a receiver
-        // parameter (`this: A`) that `MethodSig` cannot store. Its return
-        // remains an ordinary `FlatArray` application, evaluated by the shared
-        // utility machinery after these bindings are inferred.
+        // `flat<A, D extends number = 1>(this: A, depth?: D)` has a
+        // receiver parameter and a type default that MethodSig cannot store.
+        // Its return remains an ordinary FlatArray application, evaluated by
+        // the shared utility machinery after these bindings are inferred.
         if array_flat && type_args.is_none() {
             sub.insert("A".into(), receiver_ty.clone());
         }
@@ -841,7 +827,9 @@ impl Inferer<'_> {
 
         if let Some(targs) = &type_args {
             let required = required_type_argument_count(&sig.generics);
-            if targs.len() < required || targs.len() > sig.generics.len() {
+            if (targs.len() < required || targs.len() > sig.generics.len())
+                && !(array_flat && targs.len() == 1)
+            {
                 let help = self.format_signature(SignatureKind::Method {
                     receiver_ty: &receiver_ty,
                     member: key,
@@ -868,7 +856,12 @@ impl Inferer<'_> {
                 let resolved = self.resolve_call_type_argument(annot, &subject)?;
                 sub.insert(gname.clone(), resolved);
             }
-            if targs.len() >= required && targs.len() < sig.generics.len() {
+            if array_flat && targs.len() == 1 {
+                sub.insert(
+                    "D".into(),
+                    Type::NumberLiteral(crate::types::LiteralF64(1.0)),
+                );
+            } else if targs.len() >= required && targs.len() < sig.generics.len() {
                 self.fill_default_type_arguments(&sig.generics, targs.len(), &mut sub, span)?;
             }
         }
@@ -997,7 +990,7 @@ impl Inferer<'_> {
             sub.insert("D".into(), depth);
         }
 
-        let assign_result = if object_assign && !in_trial {
+        let assign_result = if object_assign {
             Some(self.object_assign_result(&typed_args)?)
         } else {
             None
@@ -1034,13 +1027,23 @@ impl Inferer<'_> {
         {
             sub.insert(element.clone(), Type::Unknown);
         }
-        let array_like = if array_from && !in_trial {
+        let array_like = if array_from {
             self.array_like_source(&typed_args)?
         } else {
             None
         };
         if array_from_mapper && array_like.is_some() {
             self.reject_array_like_element_annotation(&typed_args, mapper_type.as_ref())?;
+        }
+        if array_from_mapper
+            && mapper_type
+                .as_ref()
+                .is_some_and(|ty| ty.peel() == &Type::Undefined)
+        {
+            let element = sub
+                .apply(&Type::TypeVar("T".into()), &self.type_limits)
+                .map_err(type_limit_at(span))?;
+            sub.insert("U".into(), element);
         }
 
         bind_unconstrained_union_fallbacks(&mut sub, &sig.generics);
@@ -1127,10 +1130,18 @@ impl Inferer<'_> {
             let element = self.instantiate(&sub, &Type::TypeVar("T".into()), span)?;
             self.reject_array_like_element_type(&element, span);
         }
-        let result_ty = match assign_result {
+        let mut result_ty = match assign_result {
             Some(ty) => ty,
             None => self.instantiate(&sub, &sig.ret, span)?,
         };
+        if array_from_mapper && mapper_type.as_ref().is_some_and(|ty| {
+            matches!(ty.peel(), Type::Union(members) if members.iter().any(|member| member.peel() == &Type::Undefined))
+        }) {
+            result_ty = Type::Array(Box::new(Type::union(vec![
+                self.instantiate(&sub, &Type::TypeVar("T".into()), span)?,
+                self.instantiate(&sub, &Type::TypeVar("U".into()), span)?,
+            ])));
+        }
         let type_predicate = match &sig.predicate {
             Some(p) => Some(Box::new(crate::TypePredicate {
                 parameter_index: p.parameter_index,

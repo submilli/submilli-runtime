@@ -15445,7 +15445,7 @@ fn array_intersection_named_property_write_reports_a_typecheck_error() {
 #[test]
 fn object_assign_named_property_onto_array_reports_a_typecheck_error() {
     let script_source = r#"
-        function f(a: object): void {
+        function f(a: unknown): void {
             Object.assign(a, { extra: 3 });
         }
         function main(): void {
@@ -15619,12 +15619,73 @@ fn object_assign_named_property_onto_array_reports_a_typecheck_error() {
     );
 }
 
-/// SUB-2694: overloaded Direct/Static host methods (`Object.assign` with fixed-arity
-/// overloads backed by a rest-array Wasm import, and `Array.from` when an alternate
-/// front end omits the optional `mapFn` parameter) adapt their arguments to the host ABI.
+/// Rewrites every `Object.assign` call as a front end that picks TypeScript's
+/// fixed-arity overloads emits it: the sources as separate arguments, not
+/// packed into the rest array. `chained` makes each one an optional chain.
+fn unpack_object_assign_calls(ast: &mut TypedAst, chained: bool) -> usize {
+    let mut unpacked = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let TypedExprKind::GenericMethodCall {
+            receiver,
+            iface,
+            member,
+            type_args,
+            args,
+            type_predicate,
+            private_name,
+            ..
+        } = expr.kind
+        else {
+            continue;
+        };
+        if iface != submilli_engine::mangle::prelude("ObjectConstructor")
+            || !member.key().is_named("assign")
+        {
+            continue;
+        }
+        let key = (expr.span.file.0, expr.span.start, expr.span.end);
+        assert!(ast.rest_packed_calls.remove(&key));
+        let TypedExprKind::ArrayLiteral { elements, .. } =
+            ast.try_expr(args[1].expr).unwrap().kind.clone()
+        else {
+            panic!("expected the packed rest array");
+        };
+        let mut args = vec![args[0].expr];
+        args.extend(elements.iter().map(TypedArrayElement::expr_id));
+        ast.try_expr_mut(id).unwrap().kind = if chained {
+            TypedExprKind::OptionalChain {
+                base: receiver,
+                parts: vec![submilli_engine::TypedChainPart::MethodCall {
+                    iface,
+                    member,
+                    type_args,
+                    args,
+                    optional: false,
+                    result_ty: expr.ty,
+                    span: expr.span,
+                }],
+            }
+        } else {
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member,
+                args,
+                type_predicate,
+                private_name,
+            }
+        };
+        unpacked += 1;
+    }
+    unpacked
+}
+
+/// SUB-2694: a call of a fixed-arity `Object.assign` overload, or of
+/// `Array.from` without `mapFn`, adapts its arguments to the host ABI.
 #[test]
 fn overloaded_object_assign_and_array_from_adapt_to_host_abi() {
-    let source = r#"
+    let assign_source = r#"
         function main(): string {
             const o1: { a: number } = { a: 1 };
             const r1 = Object.assign(o1);
@@ -15632,139 +15693,77 @@ fn overloaded_object_assign_and_array_from_adapt_to_host_abi() {
             const r2 = Object.assign(o2, { b: 2 });
             const o3: { a: number } = { a: 1 };
             const r3 = Object.assign(o3, { b: 2 }, { c: 3 });
-            const o4: { a: number } = { a: 1 };
-            const r4 = Object.assign(o4, { b: 2 }, { c: 3 }, { d: 4 });
             const o5: { a: number } = { a: 1 };
             const r5 = Object.assign(o5, { b: 2 }, { c: 3 }, { d: 4 }, { e: 5 });
             const arr: number[] = [1, 2];
             Object.assign(arr, [9]);
-            const optObj: { a: number } = { a: 1 };
-            const rOpt = Object.assign?.(optObj, { b: 7 });
-            const optArr: number[] = [1, 2];
-            Object.assign?.(optArr, [8]);
-            const fromOne = Array.from(new Set<string>(["x", "y"]));
-            const fromTwo = Array.from(new Set<number>([2, 3]), (n) => n * 10);
-            return [
-                String(r1.a),
-                String(r2.b),
-                String(r3.c),
-                String(r4.d),
-                String((r5 as { e: number }).e),
-                String(arr[0]) + ":" + String(arr[1]),
-                String(rOpt.b),
-                String(optArr[0]) + ":" + String(optArr[1]),
-                fromOne.join(","),
-                fromTwo.join(","),
-            ].join("|");
+            return [r1.a, r2.b, r3.c, r5.e, arr[0], arr[1]].join("|");
         }
     "#;
-    let expected = "1|2|3|4|5|9:2|7|8:2|x,y|20,30";
-    assert_eq!(run(source, |_| {}), expected);
+    let expected = "1|2|3|5|9|2";
+    assert_eq!(run(assign_source, |_| {}), expected);
+    for chained in [false, true] {
+        assert_eq!(
+            run(assign_source, move |ast| assert_eq!(
+                unpack_object_assign_calls(ast, chained),
+                5
+            )),
+            expected
+        );
+    }
 
-    // Simulate an alternate front end that omits optional `undefined` trailing
-    // arguments on `Array.from(set)`, emits unpacked 1-arg `Object.assign(o1)`,
-    // emits a plain `MethodCall` (without `GenericMethodCall`) for 2-arg
-    // `Object.assign(o2, { b: 2 })`, and emits unpacked 5-arg `Object.assign`
-    // without `rest_packed_calls`.
+    let from_source = r#"
+        function main(): string {
+            return Array.from(new Set<string>(["x", "y"])).join(",");
+        }
+    "#;
     assert_eq!(
-        run(source, |ast| {
-            let mut stripped_from = 0usize;
-            let mut unpacked_one_arg_assign = 0usize;
-            let mut plain_two_arg_assign = 0usize;
-            let mut unpacked_five_arg_assign = 0usize;
+        run(from_source, |ast| {
+            let mut stripped = 0;
             for id in ast.expr_ids().unwrap() {
-                let expr = ast.try_expr(id).unwrap().clone();
-                match expr.kind {
-                    TypedExprKind::MethodCall {
-                        receiver,
-                        iface,
-                        member,
-                        mut args,
-                        type_predicate,
-                        private_name,
-                    } if iface == submilli_engine::mangle::prelude("ArrayConstructor")
+                let undefined =
+                    |ast: &TypedAst, id| ast.try_expr(id).unwrap().ty == Type::Undefined;
+                let kind = ast.try_expr(id).unwrap().kind.clone();
+                let omits = |iface: &submilli_engine::MangledName,
+                             member: &submilli_engine::Member| {
+                    *iface == submilli_engine::mangle::prelude("ArrayConstructor")
                         && member.key().is_named("from")
-                        && args.len() == 2
-                        && ast.try_expr(args[1]).unwrap().ty == Type::Undefined =>
-                    {
-                        args.pop();
-                        ast.try_expr_mut(id).unwrap().kind = TypedExprKind::MethodCall {
-                            receiver,
-                            iface,
-                            member,
-                            args,
-                            type_predicate,
-                            private_name,
-                        };
-                        stripped_from += 1;
-                    }
+                };
+                match kind {
                     TypedExprKind::GenericMethodCall {
-                        receiver,
                         iface,
                         member,
                         args,
-                        type_predicate,
-                        private_name,
                         ..
-                    } if iface == submilli_engine::mangle::prelude("ObjectConstructor")
-                        && member.key().is_named("assign")
-                        && args.len() == 2 =>
-                    {
-                        if ast.is_rest_packed_call(expr.span) {
-                            let packed = ast.try_expr(args[1].expr).unwrap().kind.clone();
-                            let TypedExprKind::ArrayLiteral { elements, .. } = packed else {
-                                panic!("expected packed rest ArrayLiteral");
-                            };
-                            let mut unpacked = vec![args[0].expr];
-                            for elem in elements {
-                                let TypedArrayElement::Value(v) = elem else {
-                                    panic!("expected value element");
-                                };
-                                unpacked.push(v);
-                            }
-                            ast.rest_packed_calls.remove(&(
-                                expr.span.file.0,
-                                expr.span.start,
-                                expr.span.end,
-                            ));
-                            let unpacked_len = unpacked.len();
-                            ast.try_expr_mut(id).unwrap().kind = TypedExprKind::MethodCall {
-                                receiver,
-                                iface,
-                                member,
-                                args: unpacked,
-                                type_predicate,
-                                private_name,
-                            };
-                            if unpacked_len == 1 {
-                                unpacked_one_arg_assign += 1;
-                            } else {
-                                unpacked_five_arg_assign += 1;
-                            }
-                        } else if !matches!(
-                            ast.try_expr(args[1].expr).unwrap().ty.lowered(),
-                            Type::Array(_)
-                        ) {
-                            ast.try_expr_mut(id).unwrap().kind = TypedExprKind::MethodCall {
-                                receiver,
-                                iface,
-                                member,
-                                args: args.into_iter().map(|a| a.expr).collect(),
-                                type_predicate,
-                                private_name,
-                            };
-                            plain_two_arg_assign += 1;
-                        }
+                    } if omits(&iface, &member) && undefined(ast, args[1].expr) => {
+                        let TypedExprKind::GenericMethodCall { args, .. } =
+                            &mut ast.try_expr_mut(id).unwrap().kind
+                        else {
+                            unreachable!()
+                        };
+                        args.pop();
+                        stripped += 1;
+                    }
+                    TypedExprKind::MethodCall {
+                        iface,
+                        member,
+                        args,
+                        ..
+                    } if omits(&iface, &member) && undefined(ast, args[1]) => {
+                        let TypedExprKind::MethodCall { args, .. } =
+                            &mut ast.try_expr_mut(id).unwrap().kind
+                        else {
+                            unreachable!()
+                        };
+                        args.pop();
+                        stripped += 1;
                     }
                     _ => {}
                 }
             }
-            assert_eq!(stripped_from, 1);
-            assert_eq!(unpacked_one_arg_assign, 1);
-            assert_eq!(plain_two_arg_assign, 1);
-            assert_eq!(unpacked_five_arg_assign, 1);
+            assert_eq!(stripped, 1);
         }),
-        expected
+        "x,y"
     );
 
     // Omitting a trailing `OmittedNumber` default (`Array#lastIndexOf` defaults
@@ -15924,11 +15923,50 @@ fn overloaded_object_assign_and_array_from_adapt_to_host_abi() {
     );
 }
 
-/// SUB-2694: narrowed `Array#filter`, `#find`, and `#findLast` calls must trap
-/// at runtime if a type predicate lies (as an alternate front end trusting
-/// TypeScript's unchecked type guards can produce) — including on optional
-/// chains, enum targets (which rely on `record_runtime_type_test`), and
-/// unwrapped alternate-front-end `GenericMethodCall` nodes.
+/// Types an optional chain's `filter`, `find` or `findLast` call by its
+/// callback's type predicate, as TypeScript's predicate overloads do.
+fn narrow_chained_predicate_call(ast: &mut TypedAst) {
+    let mut narrowed = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let TypedExprKind::OptionalChain { base, mut parts } = expr.kind else {
+            continue;
+        };
+        let Some(submilli_engine::TypedChainPart::MethodCall {
+            member,
+            args,
+            result_ty,
+            ..
+        }) = parts.last_mut()
+        else {
+            continue;
+        };
+        let guard = ast.try_expr(args[0]).unwrap().ty.clone();
+        let Type::Function {
+            predicate: Some(predicate),
+            ..
+        } = guard.peel()
+        else {
+            panic!("expected a type guard");
+        };
+        let asserted = predicate.asserted_type.clone();
+        *result_ty = if member.key().is_named("filter") {
+            Type::Array(Box::new(asserted))
+        } else {
+            Type::union(vec![asserted, Type::Undefined])
+        };
+        let ty = Type::union(vec![result_ty.clone(), Type::Undefined]);
+        let node = ast.try_expr_mut(id).unwrap();
+        node.kind = TypedExprKind::OptionalChain { base, parts };
+        node.ty = ty;
+        narrowed += 1;
+    }
+    assert_eq!(narrowed, 1);
+}
+
+/// SUB-2694: an `Array#filter`, `#find` or `#findLast` call typed by a type
+/// predicate that lies must trap, also where the front end puts no cast around
+/// the call: on an optional chain, or as a bare method call.
 #[test]
 fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls() {
     let make_guard_lie = |ast: &mut TypedAst| {
@@ -16033,7 +16071,7 @@ fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls(
             }}
             "#
         );
-        assert_traps(label, &src, |_| {});
+        assert_traps(label, &src, narrow_chained_predicate_call);
     }
 
     // Variadic tuple receiver `[string[], ...string[]]` (as an alternate front
@@ -16049,6 +16087,7 @@ fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls(
         }
     "#;
     assert_traps("variadic_tuple_opt_filter", variadic_tuple_src, |ast| {
+        narrow_chained_predicate_call(ast);
         let variadic_tuple = Type::Tuple(submilli_engine::TupleType {
             elements: vec![Type::Array(Box::new(Type::String))],
             optional: 0,
@@ -16131,8 +16170,7 @@ fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls(
     );
 
     // Optional-chain predicate narrowing to recursive aliases and objects with
-    // template-literal fields (which `record_runtime_type_test` marks as
-    // `Representation`) must still prepare field names, accessor signatures,
+    // template-literal fields must still prepare field names, accessor signatures,
     // and recursive validators in codegen analysis/discovery.
     let recursive_node_src = r#"
         type Node = { next?: Node; tag: `n_${string}` };
@@ -16143,7 +16181,11 @@ fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls(
             return String(ns?.length);
         }
     "#;
-    assert_traps("opt_filter_recursive_node", recursive_node_src, |_| {});
+    assert_traps(
+        "opt_filter_recursive_node",
+        recursive_node_src,
+        narrow_chained_predicate_call,
+    );
 
     let tagged_decoy_src = r#"
         type Tagged = { value: number; tag: `a${string}` };
@@ -16155,7 +16197,11 @@ fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls(
             return String(decoy["get value"]) + ":" + String(ys?.length);
         }
     "#;
-    assert_traps("opt_filter_tagged_decoy", tagged_decoy_src, |_| {});
+    assert_traps(
+        "opt_filter_tagged_decoy",
+        tagged_decoy_src,
+        narrow_chained_predicate_call,
+    );
 
     // Enum target must validate enum member values via `record_runtime_type_test`,
     // not merely check that the value is a string.

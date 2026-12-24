@@ -316,7 +316,7 @@ impl Inferer<'_> {
         })?;
         let span = call.span;
         let (kind, ty) = self.with_held_arguments(held, |this| {
-            this.infer_found_method_call(receiver, method, call)
+            this.infer_found_method_call(receiver, &after, method, call)
         })?;
         let result = self.push_synthetic_expr(kind, ty.clone(), span)?;
         if current_element.is_some() {

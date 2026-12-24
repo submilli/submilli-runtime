@@ -162,12 +162,14 @@ impl<'a> Inferer<'a> {
                     };
                     return self.undeclared_interface_to_string(sym, name, *dispatch);
                 };
-                let mut sig = sig.clone();
+                let mut sig = without_typescript_overloads(sig, &sym.mangled_name, key);
                 if array_view.is_some() {
                     sig = restrict_to_reads(sig, generics)?;
                 }
                 if recv_ty.is_readonly_array() {
-                    make_callback_receivers_readonly(&mut sig, &sym.mangled_name);
+                    for param in &mut sig.params {
+                        param.ty = readonly_callback_receivers(&param.ty, &sym.mangled_name);
+                    }
                 }
                 let bindings: BTreeMap<String, Type> = generics.iter().cloned().zip(args).collect();
                 Some((sig, bindings, sym.mangled_name.clone(), *dispatch))
@@ -211,7 +213,9 @@ impl<'a> Inferer<'a> {
                 }
                 let mut sig = resolved.sig;
                 if recv_ty.is_readonly_array() {
-                    make_callback_receivers_readonly(&mut sig, &sym.mangled_name);
+                    for param in &mut sig.params {
+                        param.ty = readonly_callback_receivers(&param.ty, &sym.mangled_name);
+                    }
                 }
                 Some((
                     sig,
@@ -871,40 +875,63 @@ impl<'a> Inferer<'a> {
     }
 }
 
+/// The prelude declares these members with TypeScript's signatures, for a front
+/// end that checks as TypeScript does. This checker has its own rules for them,
+/// so it reads each one as the single plain signature those rules expect.
+fn without_typescript_overloads(
+    sig: &MethodSig,
+    iface: &crate::MangledName,
+    key: crate::MemberKey<'_>,
+) -> MethodSig {
+    let crate::MemberKey::Named(name) = key else {
+        return sig.clone();
+    };
+    let is = |interface: &str| *iface == crate::mangle::prelude(interface);
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    // The prelude lists each member's plain signature last.
+    let mut plain = sig.signatures().last().unwrap_or_else(|| sig.clone());
+    match name {
+        "filter" | "find" | "findLast" | "every" if is("Array") => plain,
+        "from" if is("ArrayConstructor") => {
+            for (param, declared) in plain.params.iter_mut().zip(&sig.params) {
+                param.default = declared.default.clone();
+            }
+            plain.ret = Type::Array(Box::new(var("U")));
+            plain
+        }
+        "assign" if is("ObjectConstructor") => {
+            plain.generics = crate::GenericParameters::unconstrained(vec!["T".into()]);
+            if let Some(target) = plain.params.first_mut() {
+                target.ty = var("T");
+            }
+            plain.ret = var("T");
+            plain
+        }
+        "intersection" if is("Set") => {
+            plain.ret = Type::prelude_class("Set", vec![var("T")]);
+            plain
+        }
+        _ => sig.clone(),
+    }
+}
+
 /// `sig` as a union of arrays offers it through its joined element type, which
 /// is sound only where elements flow out: `None` for a method taking an element,
 /// which would have to suit every member at once (tsc intersects the members'
 /// parameters). A callback's array argument is the receiver itself, so it
 /// becomes `readonly`.
 fn restrict_to_reads(mut sig: MethodSig, generics: &[String]) -> Option<MethodSig> {
-    let any_flows_in = sig
+    if sig
         .params
         .iter()
-        .chain(sig.overloads.iter().flat_map(|o| o.params.iter()))
-        .any(|param| generic_flows_in(&param.ty, generics));
-    if any_flows_in {
+        .any(|param| generic_flows_in(&param.ty, generics))
+    {
         return None;
     }
     for param in &mut sig.params {
         param.ty = readonly_callback_arrays(&param.ty, generics);
     }
-    for overload in &mut sig.overloads {
-        for param in &mut overload.params {
-            param.ty = readonly_callback_arrays(&param.ty, generics);
-        }
-    }
     Some(sig)
-}
-
-fn make_callback_receivers_readonly(sig: &mut MethodSig, receiver: &crate::MangledName) {
-    for param in &mut sig.params {
-        param.ty = readonly_callback_receivers(&param.ty, receiver);
-    }
-    for overload in &mut sig.overloads {
-        for param in &mut overload.params {
-            param.ty = readonly_callback_receivers(&param.ty, receiver);
-        }
-    }
 }
 
 /// `ty` with each array of an interface generic that a function parameter takes
