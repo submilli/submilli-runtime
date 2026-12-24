@@ -7,6 +7,17 @@ use submilli_engine::{
 };
 
 fn run(source: &str, prepare: impl FnOnce(&mut TypedAst) + Send + 'static) -> String {
+    try_run(source, RuntimeConfig::default(), prepare)
+        .expect("valid typed program loads and runs")
+        .expect("main returns a value")
+}
+
+/// [`run`] under `config`, giving `main`'s value or the error that ended it.
+fn try_run(
+    source: &str,
+    config: RuntimeConfig,
+    prepare: impl FnOnce(&mut TypedAst) + Send + 'static,
+) -> wasmtime::Result<Option<String>> {
     let source = source.to_owned();
     std::thread::Builder::new()
         .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
@@ -38,10 +49,7 @@ fn run(source: &str, prepare: impl FnOnce(&mut TypedAst) + Send + 'static) -> St
                 warnings: vec![],
                 timings: Default::default(),
             };
-            pollster::block_on(RuntimeConfig::default().run_compiled(&compiled))
-                .expect("valid typed program loads and runs")
-                .value
-                .expect("main returns a value")
+            pollster::block_on(config.run_compiled(&compiled)).map(|outcome| outcome.value)
         })
         .unwrap()
         .join()
@@ -886,6 +894,112 @@ fn replace_template_sites(ast: &mut TypedAst, sites: &[(Vec<Option<&str>>, Vec<&
         replaced += 1;
     }
     replaced
+}
+
+/// Replaces each `newArray(n)` marker call with the call a front end writes for
+/// the `new Array(n)` of `new Array(n).fill(v)`.
+fn replace_new_arrays(ast: &mut TypedAst) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr_mut(id).unwrap();
+        let TypedExprKind::GenericCall { mangled, args, .. } = &expr.kind else {
+            continue;
+        };
+        if mangled.as_str() != "main#newArray" {
+            continue;
+        }
+        expr.kind = TypedExprKind::Call {
+            mangled: submilli_engine::mangle::extend(
+                &submilli_engine::mangle::prelude("ArrayConstructor"),
+                "withLength",
+            ),
+            args: args.iter().map(|arg| arg.expr).collect(),
+            type_predicate: None,
+        };
+        replaced += 1;
+    }
+    replaced
+}
+
+/// The expected values are Node's for the same program, with `newArray<T>(n)`
+/// written as `new Array<T>(n)`.
+#[test]
+fn new_array_fill_makes_copies_of_one_value() {
+    let source = include_str!("typed_value_sources/new-array-fill.ts");
+    assert_eq!(
+        run(source, |ast| assert_eq!(replace_new_arrays(ast), 11)),
+        [
+            "[0,0,0,1,0,0,0,0,0,0,0,0]",
+            "n,v:[[7],[7],[7]]:true",
+            "[]",
+            "[]",
+            "[true,true]",
+            "[null,null]",
+            "2",
+            r#"[{"a":1},{"a":1}]"#,
+            "x,x,y:3:true",
+            "0,2,4",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+            "RangeError:Invalid array length:n",
+        ]
+        .join("|")
+    );
+}
+
+/// Runs `new Array(length).fill(value())` where `value` throws, and catches
+/// everything a program can: it returns `"caught"` once the array is built.
+fn run_huge_new_array(length: &str, config: RuntimeConfig) -> wasmtime::Result<Option<String>> {
+    let source = format!(
+        r#"
+        function newArray<T>(length: number): T[] {{ return []; }}
+        function value(): number {{ throw new Error("the array is built"); }}
+        function main(): string {{
+            try {{
+                return String(newArray<number>({length}).fill(value()).length);
+            }} catch (e) {{
+                return "caught";
+            }}
+        }}
+        "#
+    );
+    try_run(&source, config, |ast| {
+        assert_eq!(replace_new_arrays(ast), 1);
+    })
+}
+
+#[test]
+fn a_huge_new_array_ends_the_run_at_the_memory_cap() {
+    // The largest valid lengths, on both sides of what the engine can index.
+    for length in ["2 ** 28", "2 ** 31 - 1", "2 ** 31", "2 ** 32 - 1"] {
+        let error = run_huge_new_array(length, RuntimeConfig::default()).unwrap_err();
+        assert!(
+            submilli_engine::runtime::is_memory_exhausted(&error),
+            "{length}: {error:?}"
+        );
+    }
+}
+
+/// The fill value throws, so only building the array can spend this fuel.
+#[test]
+fn a_huge_new_array_pays_for_its_length() {
+    let run = |fuel| {
+        let config = RuntimeConfig {
+            fuel,
+            ..RuntimeConfig::default()
+        };
+        run_huge_new_array("1_000_000", config)
+    };
+    let error = run(5_000_000).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<wasmtime::Trap>(),
+        Some(&wasmtime::Trap::OutOfFuel),
+        "{error:?}"
+    );
+    assert_eq!(run(15_000_000).unwrap().as_deref(), Some("caught"));
 }
 
 #[test]
