@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: explanation
 title: "The server"
 description: "What submilli-server is and why it is built the way it is: an isolated WebAssembly instance per run instead of a microVM, and what it does with a program."
 slug: server
@@ -11,20 +13,10 @@ long-lived service that holds your Blueprints, Packages, and secrets. For
 each run it builds the environment a Blueprint describes, runs the program
 inside, and answers every check from that Blueprint.
 
-Consider the alternative, a large machine running a microVM per agent with
-Firecracker or the like. Each microVM takes half a gigabyte to a gigabyte
-of memory, so a machine with 64 GB holds a few dozen. You keep them warm
-between invocations, because starting one costs about 100 ms you don't
-want to pay on every turn, and you pay for the time they are up, most of
-which an agent spends waiting on an HTTP call. Memory sets your density,
-and the machine idles on your bill.
-
-Submilli runs each program as a WebAssembly instance inside the server
-process. An instance costs a few megabytes, and no CPU while it
-waits on a request. Agent work is mostly waiting, so one server carries hundreds of runs at once and thousands of sessions between runs.
-WebAssembly isolates one program from another, and the server puts
-limits around it, on memory and on compute among others. It is a microVM's
-isolation at a fraction of the cost.
+Submilli Runtime gives each program its own WebAssembly instance and
+virtual filesystem. Sandboxes share one server process, so the server
+does not boot a VM or container for each run. You can limit the memory
+and compute each instance uses.
 
 In the quickstart you started the server, registered a Blueprint, and sent
 it two programs. This chapter covers what happened in between.
@@ -44,7 +36,6 @@ Blueprint's variables. The server then does four things.
 2. **Create an instance.** Each run gets its own instance and memory, the
    environment the Blueprint describes, and sees nothing left by an earlier
    run, apart from the file area or session state a Blueprint can grant.
-   Creating one takes less than a millisecond.
 3. **Run `main`.** The program runs inside the server process. Whenever it
    calls an operation that touches the outside world, the runtime consults
    the Blueprint first.
@@ -104,7 +95,9 @@ A session lives on one server. Its record and files are on that server's
 disk, so the server needs no database beside it. Run
 several servers for capacity, and route each session to the server that
 opened it. A restart keeps every session. While a server is down, its
-sessions wait for it, and the others keep serving.
+sessions wait for it, and the others keep serving. To resume interrupted runs
+without repeating finished steps after a restart, turn on
+[durable execution](/docs/runtime/reference/run-recovery/) (off by default).
 
 ## In production
 

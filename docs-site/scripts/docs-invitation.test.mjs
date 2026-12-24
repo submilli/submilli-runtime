@@ -364,13 +364,13 @@ test('navigation aborts the old request without cancelling a later request', asy
 
 test('integration tutorials name their integration; other pages keep the generic invitation', () => {
   for (const [slug, integration, headline] of [
-    ['tutorials/connect-openai-agents', 'openai_agents', 'Building with OpenAI Agents?'],
-    ['tutorials/connect-mastra', 'mastra', 'Building with Mastra?'],
-    ['tutorials/connect-deepagents', 'deep_agents', 'Building with Deep Agents?'],
-    ['tutorials/connect-claude-agent-sdk', 'claude_agent_sdk', 'Building with the Claude Agent SDK?'],
-    ['tutorials/connect-vercel-ai-sdk', 'vercel_ai_sdk', 'Building with the Vercel AI SDK?'],
+    ['runtime/tutorials/connect-openai-agents', 'openai_agents', 'Building with OpenAI Agents?'],
+    ['runtime/tutorials/connect-mastra', 'mastra', 'Building with Mastra?'],
+    ['runtime/tutorials/connect-deepagents', 'deep_agents', 'Building with Deep Agents?'],
+    ['runtime/tutorials/connect-claude-agent-sdk', 'claude_agent_sdk', 'Building with the Claude Agent SDK?'],
+    ['runtime/tutorials/connect-vercel-ai-sdk', 'vercel_ai_sdk', 'Building with the Vercel AI SDK?'],
   ]) assert.deepEqual(invitationFor(slug), { integration, headline });
-  for (const slug of ['index', 'quickstart', 'tutorials/connect-a-harness', 'tutorials/connect-openai-agents/', 'constructor', '__proto__'])
+  for (const slug of ['index', 'runtime', 'runtime/quickstart', 'agents/quickstart', 'runtime/tutorials/connect-a-harness', 'runtime/tutorials/connect-openai-agents/', 'constructor', '__proto__'])
     assert.deepEqual(invitationFor(slug), { integration: 'none', headline: 'Building with Submilli?' });
 });
 

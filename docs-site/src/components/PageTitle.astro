@@ -1,4 +1,5 @@
 ---
+import { productForPathname, productLabel } from '../lib/product-routing';
 import PageActions from './PageActions.astro';
 
 /**
@@ -17,18 +18,23 @@ function containsCurrent(entries: Entries): boolean {
 }
 
 const group = sidebar.find((item) => item.type === 'group' && containsCurrent(item.entries));
-const eyebrow = group?.label;
+const product = productForPathname(Astro.url.pathname);
+const eyebrow = group?.label || (entry.id === '404' ? 'Documentation' : '');
 const slug = entry.id === 'index' ? '' : entry.id;
 const showActions = entry.id !== '404' && !entry.data.sidebar.hidden;
 
 ---
 
 <div class="page-title">
-	{eyebrow && <p class="page-title__eyebrow">{eyebrow}</p>}
 	<div class="page-title__heading">
-		<h1 id="_top">{entry.data.title}</h1>
+		<p class="page-title__eyebrow" data-pagefind-ignore>
+			{entry.id !== '404' && <a href={product === 'runtime' ? '/docs/runtime/' : '/docs/'}>{productLabel(product)}</a>}
+			{eyebrow && entry.id !== '404' && <span aria-hidden="true">/</span>}
+			{eyebrow}
+		</p>
 		{showActions && <PageActions slug={slug} />}
 	</div>
+	<h1 id="_top" data-page-title>{entry.data.title}</h1>
 	{entry.data.description && <p class="page-title__description">{entry.data.description}</p>}
 </div>
 
@@ -37,34 +43,40 @@ const showActions = entry.id !== '404' && !entry.data.sidebar.hidden;
 		display: flex;
 		flex-direction: column;
 		gap: 0;
-		margin-bottom: -1.5rem;
+		margin-bottom: -0.25rem;
 	}
 	.page-title__eyebrow {
-		margin: 0 0 0.875rem;
-		font: 500 0.75rem/1 var(--sl-font-mono);
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		margin: 0;
+		font: 550 0.875rem/1.4 var(--sl-font);
 		color: var(--sl-color-gray-3);
 	}
+	.page-title__eyebrow a { color: var(--sub-link); text-decoration: none; }
+	.page-title__eyebrow a:hover { text-decoration: underline; }
+	.page-title__eyebrow span { color: var(--sub-fg3); }
 	h1 {
 		margin: 0;
 		font-size: var(--sl-text-h1);
-		font-weight: 800;
-		line-height: 1.1;
-		letter-spacing: -0.02em;
+		font-weight: 600;
+		line-height: 1.15;
+		letter-spacing: -0.042em;
 		color: var(--sl-color-white);
 		text-wrap: balance;
 	}
 	.page-title__heading {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-columns: minmax(0, 1fr) fit-content(60%);
+		margin-block: -0.875rem 0.75rem;
 		align-items: center;
 		gap: 0.8rem;
 	}
 	.page-title__description {
 		max-width: 44rem;
-		margin: 1.5rem 0 0;
-		font-size: 1.03125rem;
+		margin: 1rem 0 0;
+		font-size: 1.0625rem;
 		line-height: 1.55;
 		color: var(--sl-color-gray-2);
 		text-wrap: pretty;
@@ -72,8 +84,7 @@ const showActions = entry.id !== '404' && !entry.data.sidebar.hidden;
 
 	@media (max-width: 49.99rem) {
 		.page-title__eyebrow {
-			margin-bottom: 0.75rem;
-			font-size: 0.6875rem;
+			font-size: 0.8125rem;
 		}
 	}
 </style>

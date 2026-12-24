@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: how-to
 title: "Allow model calls"
 description: "How to let a program call a model through submilli:llm: declare the provider's key, list the models, grant the capability, run a program, and register it on a server."
 slug: blueprints/allow-model-calls
@@ -15,8 +17,9 @@ the provider's key so the program never sees it. It also names the models
 a program may use, gates each call, and bounds what each prompt may spend.
 
 This guide shows you how to let a program call a model through
-`submilli:llm`. The example uses two Anthropic models. Substitute your
-provider and models.
+`submilli:llm`. The example uses two Anthropic models. Use the [model IDs available to your account](https://platform.claude.com/docs/en/models/overview)
+in the Blueprint, its permission filters and the program. The recorded run
+below uses Claude Haiku 4.5 and Claude Sonnet 5.
 
 ## Start from an empty Blueprint
 

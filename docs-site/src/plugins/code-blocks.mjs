@@ -1,4 +1,6 @@
+import { select } from '@expressive-code/core/hast';
 import { agentPromptAst } from '../lib/agent-prompts.mjs';
+import { rewriteRuntimeUrlsInPrompt } from '../lib/product-routing.ts';
 
 /**
  * Shared code-block affordances for the docs site.
@@ -49,14 +51,68 @@ function addClass(element, className) {
 	element.properties = { ...element.properties, className: classes };
 }
 
+// The generated CLI help aligns descriptions with spaces and sometimes
+// hard-wraps them onto a second line. Keep those spaces in the DOM and let
+// CSS reflow each option and its description together. The copy button uses
+// Expressive Code's original payload.
+function layoutHelp(frame, source) {
+	const pre = frame.children.find(child => child.tagName === 'pre');
+	const code = pre?.children.find(child => child.tagName === 'code');
+	if (!code) return;
+	addClass(pre, 'cli-help');
+	const text = value => ({ type: 'text', value });
+	const span = (name, ...children) => ({
+		type: 'element', tagName: 'span', properties: { className: [name] }, children,
+	});
+	const lines = source.split('\n');
+	const content = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (i) content.push(text('\n'));
+		const option = /^ {2,6}\S/.test(lines[i]);
+		if (!option) {
+			content.push(text(lines[i]));
+			continue;
+		}
+		// A flag or command starts in the first six columns. Its help can
+		// follow a gap on the same line or begin on the next, indented line.
+		const split = lines[i].search(/(?<=\S) {2,}/);
+		const label = split < 0 ? lines[i] : lines[i].slice(0, split);
+		let description = lines[i].slice(label.length);
+		while (/^ {7,}\S/.test(lines[i + 1] ?? '')) description += '\n' + lines[++i];
+		content.push(span('cli-option', span('cli-name', text(label)), span('cli-description', text(description))));
+	}
+	code.children = content;
+}
+
 export function codeBlocks() {
 	return {
 		name: 'Submilli code-block affordances',
 		hooks: {
 			postprocessRenderedBlock({ codeBlock, renderData }) {
-				if (codeBlock.metaOptions.getBoolean('agent-prompt') === true) {
-					renderData.blockAst = agentPromptAst(codeBlock.code);
+				const destination = codeBlock.metaOptions.getString('console');
+				if (destination) {
+					renderData.blockAst = agentPromptAst(codeBlock.code, destination, codeBlock.metaOptions.getString('summary'));
 					return;
+				}
+				if (codeBlock.metaOptions.getBoolean('agent-prompt') === true) {
+					renderData.blockAst = agentPromptAst(rewriteRuntimeUrlsInPrompt(codeBlock.code));
+					return;
+				}
+				if (codeBlock.language === 'text' && /^Usage: submilli\b/m.test(codeBlock.code)
+					&& codeBlock.metaOptions.getBoolean('wrap') === undefined) {
+					layoutHelp(renderData.blockAst, codeBlock.code);
+					return;
+				}
+				// Wrap a standalone URL at a path boundary. A workspace name like
+				// pied-piper must stay together even where the hyphen would fit.
+				if (codeBlock.language === 'text' && /^https?:\/\/\S+$/.test(codeBlock.code)) {
+					const line = select('.code', renderData.blockAst);
+					if (line) {
+						line.children = codeBlock.code.split(/(?<=\/)(?!\/)/).map(value => ({
+							type: 'element', tagName: 'span', properties: { className: ['url-segment'] },
+							children: [{ type: 'text', value }],
+						}));
+					}
 				}
 				const role = classifyCodeBlock(codeBlock.code, codeBlock.language, codeBlock.metaOptions);
 				if (!role) return;

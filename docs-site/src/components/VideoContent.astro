@@ -2,47 +2,306 @@
 import AgentPromptBehavior from './AgentPromptBehavior.astro';
 import '../styles/agent-prompts.css';
 import DefaultContent from '@astrojs/starlight/components/MarkdownContent.astro';
+import AnchorHeading from '@astrojs/starlight/components/AnchorHeading.astro';
 import AgentSetup from './AgentSetup.astro';
 import { films } from '../lib/videos';
 import VideoFigure from './VideoFigure.astro';
 import VideoLibrary from './VideoLibrary.astro';
 import SectionLinks from './SectionLinks.astro';
+import { productForPathname, productLabel } from '../lib/product-routing';
+
 const path = Astro.url.pathname.replace(/\/$/, '');
+const product = productForPathname(path);
+const pagefindProduct = productLabel(product);
 const isLibraryPage = path === '/docs/videos';
-const isQuickstartPage = path === '/docs/quickstart';
-const isInstallPage = path === '/docs/install';
+const isQuickstartPage = path === '/docs/runtime/quickstart';
+const isAgentSetup = path === '/docs/agents/quickstart';
+const isInstallPage = path === '/docs/runtime/install';
 const destinations = (film: (typeof films)[number]) => [film.canonicalPath, ...(film.contextualPaths ?? [])];
 const pageFilms = films.filter(film => destinations(film).some(destination => destination?.split('#')[0].replace(/\/$/, '') === path));
 const topFilms = pageFilms.filter(film => destinations(film).some(destination => destination?.replace(/\/$/, '') === path));
 const rendered = pageFilms.length ? await Astro.slots.render('default') : '';
 const sections = rendered.split(/<!-- video:([a-z][a-z0-9-]*) -->/);
 ---
+<div
+	class="docs-product-content"
+	data-agent-setup={isAgentSetup || undefined}
+	data-agents-home={path === '/docs' || undefined}
+	data-pagefind-filter={`product:${pagefindProduct}`}
+	data-pagefind-meta={`product:${pagefindProduct}`}
+>
 <DefaultContent>
-  {(isQuickstartPage || isInstallPage) && <AgentSetup />}
+  {isInstallPage && <AgentSetup />}
+  {isQuickstartPage && (
+    <div class="quickstart-check not-content" data-pagefind-ignore>
+      <strong>Run locally without a model key</strong>
+      <p>Use Bash or Zsh with Node.js 22 or later. On Windows, use WSL.</p>
+      <p><a href="#installing-submilli">Start with installation</a></p>
+      <dl>
+        <div><dt><a href="#the-job-it-was-asked-to-do">Allowed call</a></dt><dd>2 charges, 6150 cents</dd></div>
+        <div><dt><a href="#the-job-someone-else-asked-it-to-do">Blocked call</a></dt><dd><code>PermissionDeniedError</code></dd></div>
+      </dl>
+    </div>
+    <div class="quickstart-options not-content">
+      <AgentSetup />
+      {topFilms.map(film => <VideoFigure film={film} level={2} compact />)}
+    </div>
+  )}
   {isLibraryPage ? <><slot /><VideoLibrary /></> : pageFilms.length ? <>
-    {topFilms.map(film => <VideoFigure film={film} />)}
+    {!isQuickstartPage && topFilms.map(film => <VideoFigure film={film} level={2} />)}
     {sections.map((section, index) => {
       if (index % 2 === 0) return <Fragment set:html={section} />;
       const film = pageFilms.find(film => film.id === section);
       return film ? <VideoFigure film={film} /> : null;
     })}
   </> : <slot />}
+  {path === '/docs/runtime' && (
+    <section class="runtime-reference" aria-labelledby="reference">
+      <AnchorHeading level={2} id="reference">Runtime reference</AnchorHeading>
+      <ul>
+        <li><a href="/docs/runtime/reference/cli/">CLI commands</a> to run and inspect a program</li>
+        <li><a href="/docs/runtime/reference/permissions/">Permission rules</a> for tool calls</li>
+        <li><a href="/docs/runtime/reference/http-api/">HTTP API</a> for sessions and one-off runs</li>
+      </ul>
+    </section>
+  )}
 </DefaultContent>
+</div>
 <SectionLinks />
+{/* Preserve bookmarks from the original five-step guide after splitting setup help from the tutorial. */}
+{isAgentSetup && (
+  <script is:inline>
+    const setupBookmarks = new Map([
+      ['troubleshooting-sign-in', 'troubleshoot-setup'],
+      ['step-1-sign-in-to-your-workspace', 'sign-in-to-your-workspace'],
+      ['step-2-check-that-the-assistant-has-a-model', 'find-the-assistant'],
+      ['step-3-create-billing-helper-with-submilli-assistant', 'check-the-proposed-changes'],
+      ['step-4-test-a-calculation-and-a-blocked-request', 'reopen-the-chat'],
+      ['step-5-verify-the-evidence-in-the-session-view', 'find-the-program-results'],
+      ['what-you-built-and-where-to-go-next', 'continue-the-tutorial'],
+    ]);
+    function followSetupBookmark() {
+      const section = setupBookmarks.get(location.hash.slice(1));
+      if (section) location.replace('#' + section);
+    }
+    followSetupBookmark();
+    window.addEventListener('hashchange', followSetupBookmark);
+  </script>
+)}
 <AgentPromptBehavior />
 
+<style>
+  [data-agents-home] :global(p > a[href="/docs/agents/first-agent/"]) {
+    position: relative;
+    display: block;
+    padding: var(--space-4) 3rem var(--space-4) var(--space-4);
+    border: 1px solid var(--sub-line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--sub-current);
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+    font-size: .9375rem;
+    line-height: 1.6;
+  }
+  [data-agents-home] :global(p > a[href="/docs/agents/first-agent/"] strong) {
+    font-size: 1.0625rem;
+    color: var(--sl-color-white);
+  }
+  [data-agents-home] :global(p > a[href="/docs/agents/first-agent/"])::after {
+    content: '→';
+    position: absolute;
+    right: var(--space-4);
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--sub-link);
+    font-size: 1.25rem;
+  }
+  [data-agents-home] :global(p > a[href="/docs/agents/first-agent/"]:hover) {
+    background: color-mix(in srgb, var(--sub-accent) 20%, transparent);
+  }
+  .quickstart-check { border-inline-start: 2px solid var(--sub-link); padding-inline-start: 1rem; }
+  .quickstart-check p { margin: .375rem 0 0; font-size: .975rem; line-height: 1.55; }
+  .quickstart-check a { color: var(--sub-link); text-underline-offset: .16em; }
+  .quickstart-check dl { margin: .75rem 0 0; }
+  .quickstart-check dl div { display: flex; align-items: baseline; gap: 0 1rem; flex-wrap: wrap; padding-block: .25rem; }
+  .quickstart-check :is(dt, dd) { margin: 0; font-size: .9375rem; line-height: 1.5; }
+  .quickstart-check dt { min-width: 6rem; }
+  .quickstart-check code { font-size: .875rem; overflow-wrap: anywhere; }
+  /* Keep the workspace URL and prompts readable at phone widths.
+     The copy control still holds the original line breaks. */
+  [data-agent-setup] :global(.expressive-code pre[data-language="text"] > code) {
+    min-width: 0;
+    width: 100%;
+  }
+  [data-agent-setup] :global(.expressive-code pre[data-language="text"] .code) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .quickstart-options {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: .5rem;
+    container-type: inline-size;
+  }
+  .quickstart-options :global(:is(.agent-setup, .video-frame, figure)) { margin: 0; }
+  .quickstart-options :global(summary) { min-height: 2.875rem; font-size: .875rem; }
+  .quickstart-options :global(.trace) { display: none; }
+  @media (min-width: 38rem) {
+    .quickstart-options:not(:has(details[open])) {
+      grid-template-columns: auto minmax(12.5rem, 1fr);
+    }
+  }
+  .runtime-reference { margin-top: 2rem; }
+  .docs-product-content {
+    display: contents;
+  }
+</style>
+
 <script>
-  // Preserve native table semantics while making overflow keyboard-scrollable.
+  // Preserve native table semantics while making horizontal overflow keyboard-scrollable and visibly discoverable.
   const tables = document.querySelectorAll<HTMLTableElement>('.sl-markdown-content table');
-  const updateTable = (table: HTMLTableElement) => {
-    if (table.scrollWidth > table.clientWidth + 1) table.tabIndex = 0;
-    else table.removeAttribute('tabindex');
+  const tableHints = new WeakMap<HTMLTableElement, HTMLParagraphElement>();
+  const syncScrollEdge = (table: HTMLTableElement) => {
+    const atEnd = table.scrollLeft + table.clientWidth >= table.scrollWidth - 2;
+    if (atEnd) table.dataset.scrolledEnd = 'true';
+    else delete table.dataset.scrolledEnd;
   };
+  const updateTable = (table: HTMLTableElement) => {
+    const scrollable = table.scrollWidth > table.clientWidth + 1;
+    let hint = tableHints.get(table);
+    if (scrollable) {
+      table.tabIndex = 0;
+      table.dataset.scrollable = 'true';
+      syncScrollEdge(table);
+      if (!hint) {
+        hint = document.createElement('p');
+        hint.className = 'doc-table-scroll-hint';
+        hint.setAttribute('aria-hidden', 'true');
+        hint.textContent = 'Scroll sideways to see all columns →';
+        table.insertAdjacentElement('afterend', hint);
+        tableHints.set(table, hint);
+      }
+      hint.hidden = false;
+    } else {
+      table.removeAttribute('tabindex');
+      delete table.dataset.scrollable;
+      delete table.dataset.scrolledEnd;
+      if (hint) hint.hidden = true;
+    }
+  };
+  // Adding a scroll hint changes the observed column's height. Write after
+  // the observer cycle to avoid a resize loop when a table starts overflowing.
   const observer = new ResizeObserver((entries) => {
-    for (const { target } of entries) if (target instanceof HTMLTableElement) updateTable(target);
+    requestAnimationFrame(() => {
+      for (const { target } of entries) if (target instanceof HTMLTableElement) updateTable(target);
+    });
   });
   for (const table of tables) {
+    table.addEventListener('scroll', () => syncScrollEdge(table), { passive: true });
     updateTable(table);
     observer.observe(table);
+  }
+
+  // Observe the reading column once for all blocks, including rotations.
+  // Measure the blocks in one pass before updating any keyboard stops.
+  const readingColumn = document.querySelector('.sl-markdown-content');
+  const codeBlocks = Array.from(document.querySelectorAll<HTMLElement>('.expressive-code pre'));
+  if (readingColumn && codeBlocks.length) {
+    // WebKit can leave a focused, newly scrollable block at its left edge
+    // after a viewport change. Handle only bare horizontal arrows on the block.
+    for (const block of codeBlocks) {
+      block.addEventListener('keydown', event => {
+        if (event.target !== block || event.defaultPrevented || event.isComposing ||
+            event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        if (block.scrollWidth <= block.clientWidth) return;
+        event.preventDefault();
+        block.scrollLeft += event.key === 'ArrowRight' ? 40 : -40;
+      });
+    }
+    let width = -1;
+    const syncCode = () => {
+      const overflow = codeBlocks.map(block => block.scrollWidth > block.clientWidth);
+      codeBlocks.forEach((block, i) => {
+        if (overflow[i]) {
+          const role = block.parentElement?.querySelector('.sub-code-role')?.textContent || 'Code sample';
+          block.tabIndex = 0;
+          block.setAttribute('role', 'group');
+          block.setAttribute('aria-label', role + ' ' + (i + 1) + ', scroll horizontally');
+        } else {
+          block.removeAttribute('tabindex');
+          block.removeAttribute('role');
+          block.removeAttribute('aria-label');
+        }
+      });
+    };
+    const codeObserver = new ResizeObserver(([entry]) => {
+      if (width === entry.contentRect.width) return;
+      width = entry.contentRect.width;
+      syncCode();
+    });
+    codeObserver.observe(readingColumn);
+    void document.fonts.ready.then(syncCode);
+  }
+
+  // The CLI comparison matrix has a blank corner in the source book.
+  for (const corner of document.querySelectorAll('.sl-markdown-content thead tr th:first-child:empty')) {
+    corner.textContent = 'Feature';
+  }
+
+  // On phone viewports, open diagram summaries by default so labels stay legible inline alongside zoom-to-pan.
+  const phoneMedia = window.matchMedia('(max-width: 40rem)');
+  if (phoneMedia.matches) {
+    for (const summary of document.querySelectorAll<HTMLDetailsElement>('.doc-diagram-summary')) {
+      summary.open = true;
+    }
+  }
+
+  // Keyboard-accessible full-size lightbox for architecture diagrams.
+  const triggers = document.querySelectorAll<HTMLButtonElement>('.doc-diagram-trigger');
+  if (triggers.length > 0) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'doc-diagram-dialog';
+    dialog.setAttribute('aria-label', 'Full-size architecture diagram');
+    dialog.innerHTML =
+      '<div class="doc-diagram-dialog__bar">' +
+        '<span class="doc-diagram-dialog__caption"></span>' +
+        '<button type="button" class="doc-diagram-dialog__close" aria-label="Close full-size diagram">Close</button>' +
+      '</div>' +
+      '<div class="doc-diagram-dialog__stage" tabindex="0" role="group" aria-label="Full diagram, scroll to explore"><img alt="" /></div>';
+    document.body.appendChild(dialog);
+
+    const dialogImg = dialog.querySelector('img')!;
+    const dialogCaption = dialog.querySelector('.doc-diagram-dialog__caption')!;
+    const closeBtn = dialog.querySelector<HTMLButtonElement>('.doc-diagram-dialog__close')!;
+    let lastTrigger: HTMLButtonElement | null = null;
+
+    const closeDialog = () => {
+      if (dialog.open) dialog.close();
+    };
+    closeBtn.addEventListener('click', closeDialog);
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) closeDialog();
+    });
+    dialog.addEventListener('close', () => {
+      lastTrigger?.focus();
+    });
+
+    for (const trigger of triggers) {
+      trigger.addEventListener('click', () => {
+        const isLight = document.documentElement.dataset.theme === 'light';
+        const img = trigger.querySelector<HTMLImageElement>(
+          isLight ? '.doc-diagram-light' : '.doc-diagram-dark',
+        ) ?? trigger.querySelector<HTMLImageElement>('img');
+        if (!img) return;
+        lastTrigger = trigger;
+        dialogImg.src = img.src;
+        dialogImg.alt = img.alt;
+        dialogCaption.textContent = trigger.getAttribute('aria-label')?.replace(/^Expand diagram of /, '') ?? 'Diagram';
+        dialog.showModal();
+        closeBtn.focus();
+      });
+    }
   }
 </script>

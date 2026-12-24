@@ -1,4 +1,5 @@
 ---
+product: runtime
 title: "How Submilli works with harnesses"
 description: "Harnesses can integrate Submilli through MCP, HTTP, or a dedicated package."
 slug: tutorials/connect-a-harness

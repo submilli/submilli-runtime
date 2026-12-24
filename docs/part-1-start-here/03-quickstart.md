@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: tutorial
 title: "Quickstart"
 description: "Write a Blueprint, the Package it governs, and an application that runs an agent's program on the server, and watch one rule refuse one call."
 slug: quickstart
@@ -7,10 +9,10 @@ sidebar:
 ---
 
 In this chapter you will:
-* Install Submilli
+* Install Submilli Runtime
 * Write your first Submilli Package
 * Define a Submilli Blueprint
-* Use submilli to fend off an otherwise successful prompt injection attempt.
+* Watch a rule block a prompt injection attempt
 
 ## Installing Submilli
 

@@ -1,4 +1,6 @@
 ---
+product: runtime
+docType: reference
 title: "Package configuration"
 description: "The src/config.ts build configuration contract, accepted declarations, command inputs, upgrade behavior, dependency errors, and server API fields."
 slug: reference/package-configuration

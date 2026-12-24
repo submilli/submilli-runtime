@@ -1,7 +1,8 @@
 # Documentation website
 
-The user book is Markdown in `../docs/`. This Astro/Starlight application reads
-those files directly; no private repository or runtime build is needed.
+Submilli Agents lives in `../docs-agents/` and opens at `/docs/`. Open-source
+Submilli Runtime lives in `../docs/` and opens at `/docs/runtime/`. Astro and
+Starlight read both Markdown trees without a private repository or runtime build.
 `../crates/submilli-shared/llm-prompt.md` is a runtime build input and is not part of the book.
 
 ## Build and preview
@@ -72,8 +73,9 @@ is the `$web_vitals` event in PostHog (Web analytics, Web vitals tab).
 Use the [writing framework](../docs/WRITING.md) to define a chapter's purpose and reader
 outcomes before drafting, then review the draft against those outcomes.
 
-Edit pages in `docs/`. Frontmatter `slug` controls the path below `/docs/`;
-the index has an empty slug. `sidebar.hidden: true` keeps unfinished chapters
+Edit the source folder for the product. Each overview has an empty `slug`.
+Agents chapters include `agents/` in the slug. The build adds `runtime/` to
+Runtime slugs except for the shared `videos` route. `sidebar.hidden: true` keeps unfinished chapters
 out of navigation. Sidebar groups are configured in `astro.config.mjs`; their
 directories are relative to this application because the book lives outside it.
 
@@ -175,6 +177,21 @@ The static build emits redirect documents at those paths, so the docs origin
 can replace old content with a link and browser redirect. These documents do
 not configure HTTP status codes on the hosting service.
 
+Deploy the docs first. Check the new Agents and Runtime destinations before
+publishing the marketing site. From `docs-site/`, print the permanent redirect
+rules from the same maps used by the build. Review these paths against the
+marketing host before applying them. The command does not change the host.
+
+```sh
+node --input-type=module -e '
+  import { legacyDocsRoutes, legacyRedirectRoutes } from "./src/lib/legacy-docs.ts";
+  for (const [path, target] of Object.entries({ ...legacyDocsRoutes, ...legacyRedirectRoutes })) {
+    console.log("/docs" + path + "/", target, 301);
+  }
+  console.log("/agents/ / 301");
+'
+```
+
 For permanent HTTP redirects on `submilli.ai`, configure matching 301 rules on
 the marketing service before its `/docs/*` proxy rewrite. Remove obsolete docs
 files from that service's published output first: Render serves an existing
@@ -201,7 +218,7 @@ headers) and confirm the chapter HTML has no `noindex` or `nofollow` directive:
 
 ```sh
 curl --fail --include https://submilli.ai/robots.txt
-curl --fail --include https://submilli.ai/docs/why/
+curl --fail --include https://submilli.ai/docs/runtime/why/
 curl --fail https://submilli.ai/docs/sitemap-index.xml
 curl --fail https://submilli.ai/docs/sitemap-0.xml
 ```
@@ -219,8 +236,8 @@ and follow a result for each. Results and search assets must stay under
 ## Documentation for agents
 
 The build generates `/docs/llms.txt` (chapter index), `/docs/llms-full.txt` (the complete
-visible book), and `/docs/<slug>.md` from the same `docs/` sources. The docs
-home exports as `/docs/index.md`. Every visible page needs a title, description,
+visible book), and `/docs/<slug>.md` from both source folders. The docs
+home exports as `/docs/index.md` and Runtime as `/docs/runtime.md`. Every visible page needs a title, description,
 and explicit slug; `sidebar.hidden: true` excludes a page from all exports.
 The index follows the book's directory groups and sidebar order.
 
@@ -247,7 +264,7 @@ After publishing, verify the public paths:
 ```sh
 curl --fail https://submilli.ai/docs/llms.txt
 curl --fail https://submilli.ai/docs/llms-full.txt
-curl --fail https://submilli.ai/docs/blueprints.md
+curl --fail https://submilli.ai/docs/runtime/blueprints.md
 ```
 
 ## Analytics

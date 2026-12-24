@@ -16,10 +16,12 @@
 	const template = document.querySelector<HTMLTemplateElement>('[data-section-link-template]');
 	const status = document.querySelector<HTMLElement>('[data-section-link-status]');
 	const headings = document.querySelectorAll<HTMLElement>(
-		'.sl-heading-wrapper > :is(h1, h2, h3, h4, h5, h6)[id], .page-title__heading h1[id], .home-hero__title h1[id]',
+		'.sl-heading-wrapper > :is(h1, h2, h3, h4, h5, h6)[id], main h1#_top',
 	);
 	if (template && status) for (const heading of headings) {
-		const wrapper = heading.parentElement;
+		const wrapper = heading.id === '_top'
+			? heading.closest('main')?.querySelector('.page-actions')
+			: heading.parentElement;
 		if (!wrapper || wrapper.querySelector('.section-link-copy')) continue;
 		const button = template.content.querySelector('button')?.cloneNode(true);
 		if (!(button instanceof HTMLButtonElement)) continue;
@@ -65,6 +67,36 @@
 			nativeLink.hidden = true;
 		} else heading.after(button);
 	}
+
+	// Starlight tracks the current heading. On long references, keep that
+	// link in view without scrolling the article or moving keyboard focus.
+	function revealSection(panel: HTMLElement, links: Element = panel) {
+		if (panel.scrollHeight <= panel.clientHeight || panel.matches(':focus-within')) return;
+		const link = links.querySelector<HTMLElement>('a[aria-current="true"]');
+		if (!link) return;
+		const bounds = panel.getBoundingClientRect();
+		const row = link.getBoundingClientRect();
+		if (row.top < bounds.top || row.bottom > bounds.bottom) {
+			panel.scrollTop += row.top - bounds.top - (panel.clientHeight - row.height) / 2;
+		}
+	}
+
+	const outline = document.querySelector('starlight-toc');
+	const rail = outline?.closest<HTMLElement>('.right-sidebar');
+	if (outline && rail) {
+		const follow = () => {
+			if (outline.getClientRects().length) revealSection(rail, outline);
+		};
+		new MutationObserver(follow).observe(outline, {
+			attributes: true, attributeFilter: ['aria-current'], subtree: true,
+		});
+		new ResizeObserver(follow).observe(rail);
+	}
+	const menu = document.querySelector<HTMLDetailsElement>('mobile-starlight-toc details');
+	const list = menu?.querySelector<HTMLElement>('.dropdown');
+	if (menu && list) menu.addEventListener('toggle', () => {
+		if (menu.open) revealSection(list);
+	});
 </script>
 
 <style is:global>
@@ -87,7 +119,30 @@
 		opacity: 1;
 	}
 	.section-link-copy .sl-anchor-icon > svg { width: 1rem; height: 1rem; }
-	:is(.section-link-copy, .section-link-native, .home-hero__steps a.sl-anchor-link)::after { content: ''; position: absolute; inset: -0.5rem; }
+	/* Give a real hit target to the link without extending outside the column. */
+	.sl-markdown-content .sl-heading-wrapper {
+		display: flex;
+		align-items: baseline;
+		gap: 0.375rem;
+	}
+	.sl-markdown-content .sl-heading-wrapper > :first-child {
+		min-width: 0;
+		padding-inline-end: 0;
+		overflow-wrap: anywhere;
+	}
+	.sl-heading-wrapper > .sl-anchor-link:not([hidden]) {
+		flex: none;
+		width: 1.75rem;
+		min-height: 1.75rem;
+		margin-inline: 0;
+	}
+	.sl-heading-wrapper > .sl-anchor-link::after { inset: 0; }
+	.section-link-copy__feedback { max-width: min(65vw, 12rem); }
+	.sl-heading-wrapper > .section-link-copy .section-link-copy__feedback,
+	.page-actions .section-link-copy__feedback {
+		inset-inline: auto 0;
+		transform: none;
+	}
 	.section-link-copy:hover { color: var(--sl-color-white); }
 	.section-link-copy:focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: 4px; border-radius: 2px; }
 	.section-link-copy__feedback {
