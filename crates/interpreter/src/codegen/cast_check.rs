@@ -125,6 +125,20 @@ pub(crate) fn emit_shape_cast_on_stack(
     target_ty: &Type,
     check_shape: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_shape_cast_on_stack_as(emitter, ctx, target_ty, target_ty, check_shape)
+}
+
+/// Like [`emit_shape_cast_on_stack`], but keeps the Wasm output coercion on
+/// `slot_ty` while reporting `diagnostic_ty` in the thrown `TypeError` (used
+/// when `runtime_values` widened `slot_ty` to `Type::Unknown` while the
+/// authored check target remained concrete).
+pub(crate) fn emit_shape_cast_on_stack_as(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    slot_ty: &Type,
+    diagnostic_ty: &Type,
+    check_shape: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
     let object_idx = ctx
         .symbols
         .intrinsic_type_indices()
@@ -138,15 +152,15 @@ pub(crate) fn emit_shape_cast_on_stack(
     emitter.instruction(Instruction::LocalSet(scratch));
     let previous_diagnostic = diagnostic::begin(emitter, ctx);
 
-    emit_structural_test(emitter, ctx, scratch, check_shape, target_ty)?;
+    emit_structural_test(emitter, ctx, scratch, check_shape, diagnostic_ty)?;
 
-    let target_val = ctx.symbols.value_type(target_ty)?;
+    let target_val = ctx.symbols.value_type(slot_ty)?;
     let block_ty = BlockType::Result(target_val);
     emitter.emit_if(block_ty);
     emitter.instruction(Instruction::LocalGet(scratch));
-    cast::emit_cast_to(emitter, ctx, target_ty)?;
+    cast::emit_cast_to(emitter, ctx, slot_ty)?;
     emitter.emit_else();
-    emit_cast_throw(emitter, ctx, scratch, target_ty);
+    emit_cast_throw(emitter, ctx, scratch, diagnostic_ty);
     emitter.emit_end();
     emitter.cast_diagnostic = previous_diagnostic;
     Ok(())

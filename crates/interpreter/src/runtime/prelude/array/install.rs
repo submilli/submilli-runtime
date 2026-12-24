@@ -1000,7 +1000,7 @@ pub fn declare(defs: &mut PackageDeclaration) {
         defs,
         "isArray",
         ctor_key("isArray"),
-        vec![Param::new("value", t())],
+        vec![Param::new("value", Type::Unknown)],
         Type::Boolean,
     );
 
@@ -1231,57 +1231,23 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "find".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new(
-                                "callback",
-                                Type::Function { generics: Default::default(),
-                                    optional: 0,
-                                    params: element_callback_params(Vec::new()),
-                                    ret: Box::new(Type::Unknown),
-                                    predicate: None,
-                                    has_rest: false,
-                                },
-                            )],
-                            ret: Type::Union(vec![
-                                Type::TypeVar("T".to_string()),
-                                Type::Undefined,
-                            ]),
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Returns the first element for which `callback` returns a truthy value, or `undefined` if none match.\n * Short-circuits on the first match.\n * @param callback Function called with `(value, index, array)` for each element until it returns a truthy value.\n */",
-                            ),
-                            private_name: false,
-                            abstract_member: false,
-                        },
+                        predicate_overloaded_method(
+                            "callback",
+                            Type::union(vec![Type::TypeVar("S".to_string()), Type::Undefined]),
+                            Type::union(vec![Type::TypeVar("T".to_string()), Type::Undefined]),
+                            None,
+                            "/**\n * Returns the first element for which `callback` returns a truthy value, or `undefined` if none match.\n * Short-circuits on the first match.\n * @param callback Function called with `(value, index, array)` for each element until it returns a truthy value.\n */",
+                        ),
                     ),
                     (
                         "findLast".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new(
-                                "callback",
-                                Type::Function { generics: Default::default(),
-                                    optional: 0,
-                                    params: element_callback_params(Vec::new()),
-                                    ret: Box::new(Type::Unknown),
-                                    predicate: None,
-                                    has_rest: false,
-                                },
-                            )],
-                            ret: Type::Union(vec![
-                                Type::TypeVar("T".to_string()),
-                                Type::Undefined,
-                            ]),
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Returns the last element for which `callback` returns a truthy value, or `undefined` if none match.\n * Scans from the end; short-circuits on the first match.\n * @param callback Function called with `(value, index, array)` for each element until it returns a truthy value.\n */",
-                            ),
-                            private_name: false,
-                            abstract_member: false,
-                        },
+                        predicate_overloaded_method(
+                            "callback",
+                            Type::union(vec![Type::TypeVar("S".to_string()), Type::Undefined]),
+                            Type::union(vec![Type::TypeVar("T".to_string()), Type::Undefined]),
+                            None,
+                            "/**\n * Returns the last element for which `callback` returns a truthy value, or `undefined` if none match.\n * Scans from the end; short-circuits on the first match.\n * @param callback Function called with `(value, index, array)` for each element until it returns a truthy value.\n */",
+                        ),
                     ),
                     (
                         "findIndex".to_string(),
@@ -1340,7 +1306,10 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                                 constraints: Box::new(std::collections::BTreeMap::from([
                                     ("D".into(), Type::Number),
                                 ])),
-                                defaults: Box::default(),
+                                defaults: Box::new(std::collections::BTreeMap::from([(
+                                    "D".into(),
+                                    Type::NumberLiteral(crate::types::LiteralF64(1.0)),
+                                )])),
                             },
                             params: vec![Param::with_default(
                                 "depth",
@@ -1513,27 +1482,13 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     // `T | undefined` unions).
                     (
                         "filter".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new(
-                                "predicate",
-                                Type::Function { generics: Default::default(),
-                                    optional: 0,
-                                    params: element_callback_params(Vec::new()),
-                                    ret: Box::new(Type::Unknown),
-                                    predicate: None,
-                                    has_rest: false,
-                                },
-                            )],
-                            ret: Type::Array(Box::new(Type::TypeVar("T".to_string()))),
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Returns a new array of the elements for which `predicate` returned a truthy value.\n * Order is preserved; the receiver is not modified.\n * @param predicate Function called with `(value, index, array)` for each element.\n */",
-                            ),
-                            private_name: false,
-                            abstract_member: false,
-                        },
+                        predicate_overloaded_method(
+                            "predicate",
+                            Type::Array(Box::new(Type::TypeVar("S".to_string()))),
+                            Type::Array(Box::new(Type::TypeVar("T".to_string()))),
+                            None,
+                            "/**\n * Returns a new array of the elements for which `predicate` returned a truthy value.\n * Order is preserved; the receiver is not modified.\n * @param predicate Function called with `(value, index, array)` for each element.\n */",
+                        ),
                     ),
                     (
                         "reduce".to_string(),
@@ -1612,27 +1567,18 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     ),
                     (
                         "every".to_string(),
-                        MethodSig { overloads: Vec::new(),
-                            optional: false,
-                            generics: Default::default(),
-                            params: vec![Param::new(
-                                "predicate",
-                                Type::Function { generics: Default::default(),
-                                    optional: 0,
-                                    params: element_callback_params(Vec::new()),
-                                    ret: Box::new(Type::Unknown),
-                                    predicate: None,
-                                    has_rest: false,
-                                },
-                            )],
-                            ret: Type::Boolean,
-                            predicate: None,
-                            doc: doc(
-                                "/**\n * Returns `true` if `predicate` returned a truthy value for every element.\n * Short-circuits on the first falsy one. An empty array returns `true`.\n * @param predicate Function called with `(value, index, array)` for each element until it returns a falsy value.\n */",
-                            ),
-                            private_name: false,
-                            abstract_member: false,
-                        },
+                        predicate_overloaded_method(
+                            "predicate",
+                            Type::Boolean,
+                            Type::Boolean,
+                            Some(crate::TypePredicate {
+                                parameter_index: 0,
+                                asserted_type: Type::Array(Box::new(Type::TypeVar("S".to_string()))),
+                                kind: crate::PredicateKind::Guard,
+                                subject: crate::PredicateSubject::This,
+                            }),
+                            "/**\n * Returns `true` if `predicate` returned a truthy value for every element.\n * Short-circuits on the first falsy one. An empty array returns `true`.\n * @param predicate Function called with `(value, index, array)` for each element until it returns a falsy value.\n */",
+                        ),
                     ),
                     (
                         "sort".to_string(),
@@ -1958,47 +1904,82 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                 generics: Default::default(),
                 methods: BTreeMap::from([(
                     "from".to_string(),
-                    MethodSig { overloads: Vec::new(),
-                        optional: false,
-                        generics: crate::GenericParameters::unconstrained(vec!["T".to_string(), "U".to_string()]),
-                        params: vec![
-                            Param::new(
-                                "src",
-                                Type::union(vec![
-                                    Type::Readonly(Box::new(Type::Array(Box::new(Type::TypeVar("T".to_string()))))),
-                                    Type::prelude_interface(
-                                        "Iterator".to_string(),
-                                        vec![Type::TypeVar("T".to_string())],
-                                    ),
-                                    Type::prelude_interface(
-                                        "Iterable".to_string(),
-                                        vec![Type::TypeVar("T".to_string())],
-                                    ),
-                                    array_like_type(),
-                                ]),
-                            ),
-                            Param::with_default(
-                                "mapFn",
-                                Type::union(vec![
-                                    Type::Function { generics: Default::default(),
-                                        optional: 0,
-                                        params: vec![Type::TypeVar("T".to_string()), Type::Number],
-                                        ret: Box::new(Type::TypeVar("U".to_string())),
-                                        predicate: None,
-                                        has_rest: false,
-                                    },
+                    {
+                        let from_src = || {
+                            Type::union(vec![
+                                Type::Readonly(Box::new(Type::Array(Box::new(Type::TypeVar(
+                                    "T".to_string(),
+                                ))))),
+                                Type::prelude_interface(
+                                    "Iterator".to_string(),
+                                    vec![Type::TypeVar("T".to_string())],
+                                ),
+                                Type::prelude_interface(
+                                    "Iterable".to_string(),
+                                    vec![Type::TypeVar("T".to_string())],
+                                ),
+                                array_like_type(),
+                            ])
+                        };
+                        let map_fn = || Type::Function {
+                            generics: Default::default(),
+                            optional: 0,
+                            params: vec![Type::TypeVar("T".to_string()), Type::Number],
+                            ret: Box::new(Type::TypeVar("U".to_string())),
+                            predicate: None,
+                            has_rest: false,
+                        };
+                        MethodSig {
+                            overloads: vec![
+                                crate::MethodOverload {
+                                    generics: crate::GenericParameters::unconstrained(vec![
+                                        "T".to_string(),
+                                        "U".to_string(),
+                                    ]),
+                                    params: vec![
+                                        Param::new("src", from_src()),
+                                        Param::new("mapFn", map_fn()),
+                                    ],
+                                    ret: Type::Array(Box::new(Type::TypeVar("U".to_string()))),
+                                    predicate: None,
+                                },
+                                crate::MethodOverload {
+                                    generics: crate::GenericParameters::unconstrained(vec![
+                                        "T".to_string(),
+                                        "U".to_string(),
+                                    ]),
+                                    params: vec![
+                                        Param::new("src", from_src()),
+                                        Param::new(
+                                            "mapFn",
+                                            Type::union(vec![map_fn(), Type::Undefined]),
+                                        ),
+                                    ],
+                                    ret: Type::Array(Box::new(Type::union(vec![
+                                        Type::TypeVar("T".to_string()),
+                                        Type::TypeVar("U".to_string()),
+                                    ]))),
+                                    predicate: None,
+                                },
+                            ],
+                            optional: false,
+                            generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
+                            params: vec![
+                                Param::new("src", from_src()),
+                                Param::with_default(
+                                    "mapFn",
                                     Type::Undefined,
-                                ]),
-                                crate::DefaultValue::Undefined,
+                                    crate::DefaultValue::Undefined,
+                                ),
+                            ],
+                            ret: Type::Array(Box::new(Type::TypeVar("T".to_string()))),
+                            predicate: None,
+                            doc: doc(
+                                "/**\n * Materializes any iterable — an array, string (code points), `Iterator<T>`, or `Iterable<T>` — into a fresh array.\n * @param src The iterable source.\n * @param mapFn Optional per-element transform applied while collecting.\n */",
                             ),
-                        ],
-                        ret: Type::Array(Box::new(Type::TypeVar("U".to_string()))),
-                        predicate: None,
-                        doc: doc(
-                            "/**\n * Materializes any iterable — an array, string (code points), `Iterator<T>`, or `Iterable<T>` — into a fresh array.\n * @param src The iterable source.\n * @param mapFn Optional per-element transform applied while collecting.\n */",
-                        ),
-                        private_name: false,
-                        abstract_member: false,
+                            private_name: false,
+                            abstract_member: false,
+                        }
                     },
                 ), (
                     "of".to_string(),
@@ -2021,8 +2002,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     "isArray".to_string(),
                     MethodSig { overloads: Vec::new(),
                         optional: false,
-                        generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
-                        params: vec![Param::new("value", Type::TypeVar("T".to_string()))],
+                        generics: Default::default(),
+                        params: vec![Param::new("value", Type::Unknown)],
                         ret: Type::Boolean,
                         predicate: Some(crate::TypePredicate {
                             parameter_index: 0,
@@ -2063,4 +2044,61 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
             },
         },
     );
+}
+
+fn predicate_overloaded_method(
+    param_name: &str,
+    narrow_ret: Type,
+    plain_ret: Type,
+    method_predicate: Option<crate::TypePredicate>,
+    doc_text: &str,
+) -> crate::MethodSig {
+    crate::MethodSig {
+        overloads: vec![crate::MethodOverload {
+            generics: Default::default(),
+            params: vec![Param::new(
+                param_name,
+                Type::Function {
+                    generics: Default::default(),
+                    optional: 0,
+                    params: element_callback_params(Vec::new()),
+                    ret: Box::new(Type::Unknown),
+                    predicate: None,
+                    has_rest: false,
+                },
+            )],
+            ret: plain_ret,
+            predicate: None,
+        }],
+        optional: false,
+        generics: crate::GenericParameters {
+            names: vec!["S".to_string()],
+            constraints: Box::new(std::collections::BTreeMap::from([(
+                "S".to_string(),
+                Type::TypeVar("T".to_string()),
+            )])),
+            defaults: Box::default(),
+        },
+        params: vec![Param::new(
+            param_name,
+            Type::Function {
+                generics: Default::default(),
+                optional: 0,
+                params: element_callback_params(Vec::new()),
+                ret: Box::new(Type::Boolean),
+                predicate: Some(Box::new(crate::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: Type::TypeVar("S".to_string()),
+                    kind: crate::PredicateKind::Guard,
+                    subject: crate::PredicateSubject::Parameter,
+                })),
+                has_rest: false,
+            },
+        )],
+        ret: narrow_ret,
+        predicate: method_predicate,
+        doc: crate::runtime::prelude::declaration::doc(doc_text),
+        private_name: false,
+        abstract_member: false,
+    }
 }

@@ -15618,3 +15618,711 @@ fn object_assign_named_property_onto_array_reports_a_typecheck_error() {
         err.diagnostics
     );
 }
+
+/// Rewrites every `Object.assign` call as a front end that picks TypeScript's
+/// fixed-arity overloads emits it: the sources as separate arguments, not
+/// packed into the rest array. `chained` makes each one an optional chain.
+fn unpack_object_assign_calls(ast: &mut TypedAst, chained: bool) -> usize {
+    let mut unpacked = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let TypedExprKind::GenericMethodCall {
+            receiver,
+            iface,
+            member,
+            type_args,
+            args,
+            type_predicate,
+            private_name,
+            ..
+        } = expr.kind
+        else {
+            continue;
+        };
+        if iface != submilli_engine::mangle::prelude("ObjectConstructor")
+            || !member.key().is_named("assign")
+        {
+            continue;
+        }
+        let key = (expr.span.file.0, expr.span.start, expr.span.end);
+        assert!(ast.rest_packed_calls.remove(&key));
+        let TypedExprKind::ArrayLiteral { elements, .. } =
+            ast.try_expr(args[1].expr).unwrap().kind.clone()
+        else {
+            panic!("expected the packed rest array");
+        };
+        let mut args = vec![args[0].expr];
+        args.extend(elements.iter().map(TypedArrayElement::expr_id));
+        ast.try_expr_mut(id).unwrap().kind = if chained {
+            TypedExprKind::OptionalChain {
+                base: receiver,
+                parts: vec![submilli_engine::TypedChainPart::MethodCall {
+                    iface,
+                    member,
+                    type_args,
+                    args,
+                    optional: false,
+                    result_ty: expr.ty,
+                    span: expr.span,
+                }],
+            }
+        } else {
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member,
+                args,
+                type_predicate,
+                private_name,
+            }
+        };
+        unpacked += 1;
+    }
+    unpacked
+}
+
+/// SUB-2694: a call of a fixed-arity `Object.assign` overload, or of
+/// `Array.from` without `mapFn`, adapts its arguments to the host ABI.
+#[test]
+fn overloaded_object_assign_and_array_from_adapt_to_host_abi() {
+    let assign_source = r#"
+        function main(): string {
+            const o1: { a: number } = { a: 1 };
+            const r1 = Object.assign(o1);
+            const o2: { a: number } = { a: 1 };
+            const r2 = Object.assign(o2, { b: 2 });
+            const o3: { a: number } = { a: 1 };
+            const r3 = Object.assign(o3, { b: 2 }, { c: 3 });
+            const o5: { a: number } = { a: 1 };
+            const r5 = Object.assign(o5, { b: 2 }, { c: 3 }, { d: 4 }, { e: 5 });
+            const arr: number[] = [1, 2];
+            Object.assign(arr, [9]);
+            return [r1.a, r2.b, r3.c, r5.e, arr[0], arr[1]].join("|");
+        }
+    "#;
+    let expected = "1|2|3|5|9|2";
+    assert_eq!(run(assign_source, |_| {}), expected);
+    for chained in [false, true] {
+        assert_eq!(
+            run(assign_source, move |ast| assert_eq!(
+                unpack_object_assign_calls(ast, chained),
+                5
+            )),
+            expected
+        );
+    }
+
+    let from_source = r#"
+        function main(): string {
+            return Array.from(new Set<string>(["x", "y"])).join(",");
+        }
+    "#;
+    assert_eq!(
+        run(from_source, |ast| {
+            let mut stripped = 0;
+            for id in ast.expr_ids().unwrap() {
+                let undefined =
+                    |ast: &TypedAst, id| ast.try_expr(id).unwrap().ty == Type::Undefined;
+                let kind = ast.try_expr(id).unwrap().kind.clone();
+                let omits = |iface: &submilli_engine::MangledName,
+                             member: &submilli_engine::Member| {
+                    *iface == submilli_engine::mangle::prelude("ArrayConstructor")
+                        && member.key().is_named("from")
+                };
+                match kind {
+                    TypedExprKind::GenericMethodCall {
+                        iface,
+                        member,
+                        args,
+                        ..
+                    } if omits(&iface, &member) && undefined(ast, args[1].expr) => {
+                        let TypedExprKind::GenericMethodCall { args, .. } =
+                            &mut ast.try_expr_mut(id).unwrap().kind
+                        else {
+                            unreachable!()
+                        };
+                        args.pop();
+                        stripped += 1;
+                    }
+                    TypedExprKind::MethodCall {
+                        iface,
+                        member,
+                        args,
+                        ..
+                    } if omits(&iface, &member) && undefined(ast, args[1]) => {
+                        let TypedExprKind::MethodCall { args, .. } =
+                            &mut ast.try_expr_mut(id).unwrap().kind
+                        else {
+                            unreachable!()
+                        };
+                        args.pop();
+                        stripped += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(stripped, 1);
+        }),
+        "x,y"
+    );
+
+    // Omitting a trailing `OmittedNumber` default (`Array#lastIndexOf` defaults
+    // to `Infinity` when omitted vs `0` when passed `undefined`) must emit the
+    // omitted value, and omitting a required non-defaulted parameter must fail
+    // codegen cleanly rather than fabricating `undefined`.
+    let omitted_default_source = r#"
+        function main(): string {
+            const xs: number[] = [1, 2, 1];
+            return String(xs.lastIndexOf(1));
+        }
+    "#;
+    assert_eq!(
+        run(omitted_default_source, |ast| {
+            let mut stripped = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr(id).unwrap().clone();
+                if let TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    type_args,
+                    mut args,
+                    return_cast,
+                    type_predicate,
+                    private_name,
+                } = expr.kind
+                    && iface == submilli_engine::mangle::prelude("Array")
+                    && member.key().is_named("lastIndexOf")
+                    && args.len() == 2
+                {
+                    args.pop();
+                    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::GenericMethodCall {
+                        receiver,
+                        iface,
+                        member,
+                        type_args,
+                        args,
+                        return_cast,
+                        type_predicate,
+                        private_name,
+                    };
+                    stripped += 1;
+                }
+            }
+            assert_eq!(stripped, 1);
+        }),
+        "2"
+    );
+
+    let missing_required_source = r#"
+        function main(): string {
+            return String(Object.hasOwn({ a: 1 }, "a"));
+        }
+    "#;
+    submilli_engine::compiler_thread::run(|| {
+        let (mut ast, diagnostics) =
+            submilli_engine::compile::typecheck_to_typed_ast(missing_required_source, FileId(0));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let mut stripped = 0usize;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr(id).unwrap().clone();
+            if let TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                member,
+                type_args,
+                mut args,
+                return_cast,
+                type_predicate,
+                private_name,
+            } = expr.kind
+                && iface == submilli_engine::mangle::prelude("ObjectConstructor")
+                && member.key().is_named("hasOwn")
+                && args.len() == 2
+            {
+                args.pop();
+                ast.try_expr_mut(id).unwrap().kind = TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    type_args,
+                    args,
+                    return_cast,
+                    type_predicate,
+                    private_name,
+                };
+                stripped += 1;
+            }
+        }
+        assert_eq!(stripped, 1);
+        let ast =
+            submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0)).unwrap();
+        let (prelude, host, internal) =
+            submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+        let dependencies: Vec<_> = prelude.iter().chain(host).chain(internal).collect();
+        let err = submilli_engine::codegen::codegen_with_type_info(
+            missing_required_source,
+            "missing-required.ts",
+            FileId(0),
+            &ast,
+            &dependencies,
+        )
+        .expect_err("omitting a required host parameter must fail codegen, not emit a trap");
+        assert!(
+            err.to_string().contains("call ABI argument count mismatch"),
+            "unexpected error: {err}"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // Omitting a trailing `OmittedString` default (`String()` defaults to `""`
+    // when omitted vs `"undefined"` when passed explicit `undefined`) must emit
+    // the empty string, not `"undefined"`.
+    let omitted_string_source = r#"
+        function main(): string {
+            return "[" + String() + "]";
+        }
+    "#;
+    assert_eq!(
+        run(omitted_string_source, |ast| {
+            let mut stripped = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                let expr = ast.try_expr(id).unwrap().clone();
+                if let TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    type_args,
+                    mut args,
+                    return_cast,
+                    type_predicate,
+                    private_name,
+                } = expr.kind
+                    && iface == submilli_engine::mangle::prelude("StringConstructor")
+                    && member.is_call_signature()
+                    && args.len() == 1
+                {
+                    args.pop();
+                    ast.try_expr_mut(id).unwrap().kind = TypedExprKind::GenericMethodCall {
+                        receiver,
+                        iface,
+                        member,
+                        type_args,
+                        args,
+                        return_cast,
+                        type_predicate,
+                        private_name,
+                    };
+                    stripped += 1;
+                }
+            }
+            assert_eq!(stripped, 1);
+        }),
+        "[]"
+    );
+}
+
+/// Types an optional chain's `filter`, `find` or `findLast` call by its
+/// callback's type predicate, as TypeScript's predicate overloads do.
+fn narrow_chained_predicate_call(ast: &mut TypedAst) {
+    let mut narrowed = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let TypedExprKind::OptionalChain { base, mut parts } = expr.kind else {
+            continue;
+        };
+        let Some(submilli_engine::TypedChainPart::MethodCall {
+            member,
+            args,
+            result_ty,
+            ..
+        }) = parts.last_mut()
+        else {
+            continue;
+        };
+        let guard = ast.try_expr(args[0]).unwrap().ty.clone();
+        let Type::Function {
+            predicate: Some(predicate),
+            ..
+        } = guard.peel()
+        else {
+            panic!("expected a type guard");
+        };
+        let asserted = predicate.asserted_type.clone();
+        *result_ty = if member.key().is_named("filter") {
+            Type::Array(Box::new(asserted))
+        } else {
+            Type::union(vec![asserted, Type::Undefined])
+        };
+        let ty = Type::union(vec![result_ty.clone(), Type::Undefined]);
+        let node = ast.try_expr_mut(id).unwrap();
+        node.kind = TypedExprKind::OptionalChain { base, parts };
+        node.ty = ty;
+        narrowed += 1;
+    }
+    assert_eq!(narrowed, 1);
+}
+
+/// SUB-2694: an `Array#filter`, `#find` or `#findLast` call typed by a type
+/// predicate that lies must trap, also where the front end puts no cast around
+/// the call: on an optional chain, or as a bare method call.
+#[test]
+fn lying_array_predicate_traps_across_optional_chains_enums_and_unwrapped_calls() {
+    let make_guard_lie = |ast: &mut TypedAst| {
+        let mut rewritten = 0usize;
+        let bodies: Vec<_> = ast
+            .functions
+            .iter()
+            .filter(|func| func.name.name.starts_with("lie"))
+            .map(|func| func.body)
+            .collect();
+        for body_id in bodies {
+            let body = ast.try_stmt(body_id).unwrap().clone();
+            let TypedStmtKind::Block(stmts) = body.kind else {
+                continue;
+            };
+            for stmt_id in stmts {
+                if let TypedStmtKind::Return(Some(ret_expr)) = ast.try_stmt(stmt_id).unwrap().kind {
+                    ast.try_expr_mut(ret_expr).unwrap().kind = TypedExprKind::Boolean(true);
+                    rewritten += 1;
+                }
+            }
+        }
+        assert_eq!(rewritten, 1);
+    };
+
+    let assert_traps = |label: &str, source: &str, prepare: fn(&mut TypedAst)| {
+        let source = source.to_owned();
+        let Err(err) = std::thread::Builder::new()
+            .stack_size(submilli_engine::compiler_limits::COMPILER_STACK_BYTES)
+            .spawn(move || {
+                let (mut ast, diagnostics) =
+                    submilli_engine::compile::typecheck_to_typed_ast(&source, FileId(0));
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                make_guard_lie(&mut ast);
+                prepare(&mut ast);
+                let ast =
+                    submilli_engine::desugar(submilli_engine::capture(ast).unwrap(), FileId(0))
+                        .unwrap();
+                let (prelude, host, internal) =
+                    submilli_engine::runtime::prelude::cached_runtime_package_declarations();
+                let dependencies: Vec<_> = prelude.iter().chain(host).chain(internal).collect();
+                let generated = submilli_engine::codegen::codegen_with_type_info(
+                    &source,
+                    "lying-guard.ts",
+                    FileId(0),
+                    &ast,
+                    &dependencies,
+                )
+                .unwrap();
+                let compiled = submilli_engine::CompiledScript {
+                    wasm: generated.wasm,
+                    type_info: generated.type_info,
+                    warnings: vec![],
+                    timings: Default::default(),
+                };
+                pollster::block_on(RuntimeConfig::default().run_compiled(&compiled))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+        else {
+            panic!("{label}: lying predicate must trap at runtime");
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("expected") || msg.contains("TypeError") || msg.contains("cast"),
+            "{label}: unexpected runtime error: {msg}"
+        );
+        if label == "box_filter" {
+            assert!(
+                !msg.contains("expected unknown"),
+                "{label}: error should name narrowed type, not unknown: {msg}"
+            );
+        }
+    };
+
+    for (label, call) in [
+        (
+            "opt_filter",
+            "const ys = getArr()?.filter(lie); return String(ys?.length);",
+        ),
+        (
+            "opt_find",
+            "const y = getArr()?.find(lie); return String(y);",
+        ),
+        (
+            "opt_findLast",
+            "const z = getArr()?.findLast(lie); return String(z);",
+        ),
+        (
+            "box_filter",
+            "const ws = getBox()?.xs.filter(lie); return String(ws?.length);",
+        ),
+    ] {
+        let src = format!(
+            r#"
+            function lie(x: unknown): x is string {{ return typeof x === "string"; }}
+            function getArr(): (string | number)[] | undefined {{ return [1, 2]; }}
+            function getBox(): {{ xs: (string | number)[] }} | undefined {{ return {{ xs: [1, 2] }}; }}
+            function main(): string {{
+                {call}
+            }}
+            "#
+        );
+        assert_traps(label, &src, narrow_chained_predicate_call);
+    }
+
+    // Variadic tuple receiver `[string[], ...string[]]` (as an alternate front
+    // end emits) has element union `string[] | string`, so narrowing to
+    // `string[][]` must validate elements (rather than confusing `...string[]`'s
+    // array type with an element of type `string[]`).
+    let variadic_tuple_src = r#"
+        function lieArr(x: unknown): x is string[] { return false; }
+        function getTuple(): (string[] | string)[] | undefined { return [["ok"], "not-an-array"]; }
+        function main(): string {
+            const ys = getTuple()?.filter(lieArr);
+            return String(ys?.length);
+        }
+    "#;
+    assert_traps("variadic_tuple_opt_filter", variadic_tuple_src, |ast| {
+        narrow_chained_predicate_call(ast);
+        let variadic_tuple = Type::Tuple(submilli_engine::TupleType {
+            elements: vec![Type::Array(Box::new(Type::String))],
+            optional: 0,
+            variadic: Some(submilli_engine::Variadic {
+                at: 1,
+                ty: Box::new(Type::Array(Box::new(Type::String))),
+            }),
+        });
+        let variadic_opt = Type::union(vec![variadic_tuple, Type::Undefined]);
+        let mut rewritten = 0usize;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if matches!(
+                &expr.kind,
+                TypedExprKind::Call { mangled, .. } if mangled.as_str() == "main#getTuple"
+            ) {
+                expr.ty = variadic_opt.clone();
+                rewritten += 1;
+            }
+        }
+        assert_eq!(rewritten, 1);
+    });
+
+    // Plain non-predicate `filter` over a variadic tuple `[Box, ...Box[]]`
+    // computes element union `Box` (not `Box | Box[]`), so it compiles cleanly
+    // without spuriously forcing a predicate return check.
+    let plain_variadic_src = r#"
+        type Box = { unusedField: number };
+        function main(): string {
+            const xs: Box[] = [{ unusedField: 1 }, { unusedField: 2 }];
+            const ys: Box[] = xs.filter(() => true);
+            return String(ys.length);
+        }
+    "#;
+    assert_eq!(
+        run(plain_variadic_src, |ast| {
+            let mut box_ty = None;
+            for id in ast.expr_ids().unwrap() {
+                if let Type::Array(elem) = &ast.try_expr(id).unwrap().ty
+                    && matches!(elem.peel(), Type::Object { fields, .. } if fields.contains_key("unusedField"))
+                {
+                    box_ty = Some((**elem).clone());
+                    break;
+                }
+            }
+            let box_ty = box_ty.expect("Box element type");
+            let variadic_tuple = Type::Tuple(submilli_engine::TupleType {
+                elements: vec![box_ty.clone()],
+                optional: 0,
+                variadic: Some(submilli_engine::Variadic {
+                    at: 1,
+                    ty: Box::new(Type::Array(Box::new(box_ty))),
+                }),
+            });
+            let mut rewritten = 0usize;
+            for id in ast.expr_ids().unwrap() {
+                if let TypedExprKind::MethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    ..
+                }
+                | TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface,
+                    member,
+                    ..
+                } = &ast.try_expr(id).unwrap().kind
+                    && *iface == submilli_engine::mangle::prelude("Array")
+                    && member.key().is_named("filter")
+                {
+                    let receiver = *receiver;
+                    ast.try_expr_mut(receiver).unwrap().ty = variadic_tuple.clone();
+                    rewritten += 1;
+                }
+            }
+            assert_eq!(rewritten, 1);
+        }),
+        "2"
+    );
+
+    // Optional-chain predicate narrowing to recursive aliases and objects with
+    // template-literal fields must still prepare field names, accessor signatures,
+    // and recursive validators in codegen analysis/discovery.
+    let recursive_node_src = r#"
+        type Node = { next?: Node; tag: `n_${string}` };
+        function lieNode(x: unknown): x is Node { return false; }
+        function getArr(): (string | Node)[] | undefined { return ["not-a-node"]; }
+        function main(): string {
+            const ns = getArr()?.filter(lieNode);
+            return String(ns?.length);
+        }
+    "#;
+    assert_traps(
+        "opt_filter_recursive_node",
+        recursive_node_src,
+        narrow_chained_predicate_call,
+    );
+
+    let tagged_decoy_src = r#"
+        type Tagged = { value: number; tag: `a${string}` };
+        function lieTagged(x: unknown): x is Tagged { return false; }
+        function getArr(): (string | Tagged)[] | undefined { return ["not-tagged"]; }
+        function main(): string {
+            const decoy = { "get value": 1 };
+            const ys = getArr()?.filter(lieTagged);
+            return String(decoy["get value"]) + ":" + String(ys?.length);
+        }
+    "#;
+    assert_traps(
+        "opt_filter_tagged_decoy",
+        tagged_decoy_src,
+        narrow_chained_predicate_call,
+    );
+
+    // Enum target must validate enum member values via `record_runtime_type_test`,
+    // not merely check that the value is a string.
+    let enum_src = r#"
+        enum Color { Red = "r", Blue = "b" }
+        function lieColor(x: unknown): x is Color { return x === Color.Red || x === Color.Blue; }
+        function main(): string {
+            const xs: (Color | string)[] = ["not-a-color"];
+            const cs = xs.filter(lieColor);
+            return String(cs.length);
+        }
+    "#;
+    assert_traps("enum_filter", enum_src, |_| {});
+
+    // Alternate front end emitting an unwrapped `GenericMethodCall` for `filter`
+    // (without Submilli's outer `TypedExprKind::Cast`), including object and
+    // recursive-alias targets whose shapes have no `TypedExprKind::Cast` entry.
+    let unwrap_array_predicate = |ast: &mut TypedAst| {
+        let mut unwrapped = 0usize;
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr(id).unwrap().clone();
+            if let TypedExprKind::Cast {
+                value, target_ty, ..
+            } = expr.kind
+            {
+                let inner = ast.try_expr(value).unwrap().clone();
+                if matches!(
+                    &inner.kind,
+                    TypedExprKind::MethodCall { iface, member, .. }
+                    | TypedExprKind::GenericMethodCall { iface, member, .. }
+                        if *iface == submilli_engine::mangle::prelude("Array")
+                            && matches!(
+                                member.key(),
+                                submilli_engine::MemberKey::Named("filter" | "find" | "findLast")
+                            )
+                ) {
+                    let node = ast.try_expr_mut(id).unwrap();
+                    node.kind = inner.kind;
+                    node.ty = target_ty;
+                    unwrapped += 1;
+                }
+            }
+        }
+        assert_eq!(unwrapped, 1);
+    };
+
+    let unwrapped_src = r#"
+        function lie(x: unknown): x is string { return typeof x === "string"; }
+        function main(): string {
+            const xs: (string | number)[] = [1, 2];
+            const ys = xs.filter(lie);
+            return String(ys.length);
+        }
+    "#;
+    assert_traps("unwrapped_filter", unwrapped_src, unwrap_array_predicate);
+
+    let unwrapped_find_src = r#"
+        function lie(x: unknown): x is string { return typeof x === "string"; }
+        function main(): string {
+            const xs: (string | number)[] = [1, 2];
+            const y = xs.find(lie);
+            return String(y);
+        }
+    "#;
+    assert_traps("unwrapped_find", unwrapped_find_src, unwrap_array_predicate);
+
+    let unwrapped_find_last_src = r#"
+        function lie(x: unknown): x is string { return typeof x === "string"; }
+        function main(): string {
+            const xs: (string | number)[] = [1, 2];
+            const z = xs.findLast(lie);
+            return String(z);
+        }
+    "#;
+    assert_traps(
+        "unwrapped_find_last",
+        unwrapped_find_last_src,
+        unwrap_array_predicate,
+    );
+
+    let unwrapped_wide_receiver_src = r#"
+        function lie(x: unknown): x is string { return typeof x === "string"; }
+        function main(): string {
+            const box: { xs: (string | number)[] } = { xs: [1, 2] };
+            const ys = box.xs.filter(lie);
+            return String(ys.length);
+        }
+    "#;
+    assert_traps(
+        "unwrapped_wide_receiver_filter",
+        unwrapped_wide_receiver_src,
+        unwrap_array_predicate,
+    );
+
+    let unwrapped_obj_src = r#"
+        type GuardOnly = { onlyInGuard: number };
+        function lieObj(x: unknown): x is GuardOnly { return false; }
+        function main(): string {
+            const xs: (string | GuardOnly)[] = ["nope"];
+            const ys = xs.filter(lieObj);
+            return String(ys.length);
+        }
+    "#;
+    assert_traps(
+        "unwrapped_filter_object",
+        unwrapped_obj_src,
+        unwrap_array_predicate,
+    );
+
+    let unwrapped_recursive_src = r#"
+        type Node = { next?: Node; val: number };
+        function lieRec(x: unknown): x is Node { return false; }
+        function main(): string {
+            const xs: (string | Node)[] = ["nope"];
+            const ys = xs.filter(lieRec);
+            return String(ys.length);
+        }
+    "#;
+    assert_traps(
+        "unwrapped_filter_recursive",
+        unwrapped_recursive_src,
+        unwrap_array_predicate,
+    );
+}
