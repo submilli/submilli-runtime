@@ -13,8 +13,8 @@ use submilli_engine::{
     CheckedPackage, CheckedScript, CompileError, CompiledScript, Diagnostic, EngineFrontEnd,
     FileId, FrontEnd, ModulePath, PackageDeclaration, PackageRequest, PackageSourceModule,
     PackageSurface, ParsedScript, RuntimeConfig, ScriptRequest, Severity, Stdlib, TypeKind,
-    TypedTypeDecl, Visibility, classify_imports, dispatch_main_async, runtime_declarations,
-    script_request,
+    TypedExprKind, TypedTypeDecl, Visibility, classify_imports, dispatch_main_async, mangle,
+    runtime_declarations, script_request,
 };
 use wasmtime::{Linker, Module};
 
@@ -285,6 +285,53 @@ fn submilli_rules_run_whichever_front_end_built_the_tree() {
             package.warnings
         );
     }
+}
+
+/// `new Array(n).fill(v)` makes a value no caller holds, so filling it before
+/// `check()` changes nothing the caller can see. A body that may change such a
+/// value has every caller-supplied value examined, and then a second read of
+/// `input.other` is reported though it never reaches `check()`. The engine's
+/// front end doesn't accept the form, so `newArray(n)` stands for `new Array(n)`.
+#[test]
+fn filling_a_new_array_before_a_check_is_no_change_to_the_callers_values() {
+    let source = r#"
+        import { check } from "submilli:security";
+        function newArray(length: number): number[] { return []; }
+        function send(text: string): number { return text.length; }
+        /** Sends. @returns a count @capability test/run - Send. */
+        export function run(input: { id: string; other: string; n: number }): number {
+            const flags = newArray(input.n).fill(0);
+            check("test/run", { id: input.id });
+            return send(input.other) + send(input.other) + flags.length;
+        }
+    "#;
+    let front_end = Relay {
+        edit_package: |package| {
+            let ast = &mut package.typed_ast;
+            for id in ast.expr_ids().unwrap() {
+                if let TypedExprKind::Call { mangled, .. } = &mut ast.try_expr_mut(id).unwrap().kind
+                    && mangled.as_str().ends_with("#newArray")
+                {
+                    *mangled = mangle::extend(&mangle::prelude("ArrayConstructor"), "withLength");
+                    return;
+                }
+            }
+            panic!("the package calls `newArray`");
+        },
+    };
+    let warns_of_second_read = |package: CompiledPackage| {
+        package.warnings.iter().any(|warning| {
+            warning
+                .message
+                .contains("`input.other` is read more than once")
+        })
+    };
+    // An array some other function returned may be the caller's.
+    assert!(warns_of_second_read(compile_package(
+        &EngineFrontEnd,
+        source
+    )));
+    assert!(!warns_of_second_read(compile_package(&front_end, source)));
 }
 
 #[test]

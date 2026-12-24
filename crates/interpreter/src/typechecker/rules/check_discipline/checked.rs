@@ -2140,13 +2140,15 @@ fn is_fresh(ta: &crate::TypedAst, expr: &TypedExpr) -> Result<bool, CompilerFail
             ta.try_expr(*value)
                 .map_err(crate::typechecker::arena_failure)?,
         )?,
-        // `new Map()`, `new Set()`: a built-in class's constructor builds one.
+        // `new Map()`, `new Set()`: a built-in class's constructor builds one,
+        // as does the `new Array(n)` of `new Array(n).fill(v)`.
         TypedExprKind::Call { mangled, .. } | TypedExprKind::GenericCall { mangled, .. } => {
             matches!(
                 mangled.as_str(),
                 "submilli:prelude#Map#constructor"
                     | "submilli:prelude#Set#constructor"
                     | "submilli:prelude#RegExp#constructor"
+                    | "submilli:prelude#ArrayConstructor#withLength"
             )
         }
         TypedExprKind::MethodCall {

@@ -770,6 +770,17 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
             Ok(())
         },
     )?;
+    // `new Array(length)`, as the receiver of `.fill(value)`; see `with_length`.
+    register_host_fn(
+        linker,
+        MODULE_NAME,
+        ctor_key("withLength"),
+        ft(vec![num.clone()], vec![array.clone()]),
+        |caller, params, results| {
+            *abi_result(results, 0)? = super::with_length(caller, f64v(abi_arg(params, 0)?))?;
+            Ok(())
+        },
+    )?;
     // `Array.from(src, mapFn?)`: consumes any iterable, re-entering the guest
     // for the iterator protocol and the per-element `mapFn`.
     register_host_fn_async(
@@ -1009,6 +1020,15 @@ pub fn declare(defs: &mut PackageDeclaration) {
         "of",
         ctor_key("of"),
         vec![Param::new("items", arr_ty())],
+        arr_ty(),
+    );
+    // Only a front end's lowering calls it: `ArrayConstructor` does not list
+    // it, so a script cannot name it.
+    declare_method(
+        defs,
+        "withLength",
+        ctor_key("withLength"),
+        vec![n("length")],
         arr_ty(),
     );
     declare_method(
