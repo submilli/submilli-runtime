@@ -519,6 +519,9 @@ pub(super) fn has(
             &key,
         );
     }
+    if let Some(present) = has_without_shape(caller, object, &key)? {
+        return Ok(present);
+    }
     if let Some(property) = find(caller, object, &key, false, Visibility::IncludePrivate)?
         && field_is_present(caller, &property.name, &property.value)?
     {
@@ -540,6 +543,39 @@ pub(super) fn has(
             Visibility::IncludePrivate,
         )?
         .is_some())
+}
+
+/// `key in object` for the objects that have no object shape: a `Uint8Array`,
+/// a built-in constructor and a function. `None` for any other value, and for
+/// a class read as a value, whose static members its value doesn't record.
+fn has_without_shape(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    key: &[u16],
+) -> wasmtime::Result<Option<bool>> {
+    if shape_arrays(caller, object)?.is_some() {
+        return Ok(None);
+    }
+    if let Some(len) = super::byte_len(caller, object)? {
+        if let Some(index) = super::integer_key(key) {
+            return Ok(Some(index < len));
+        }
+        let interface = crate::mangle::prelude("Uint8Array");
+        return super::super::member::has_builtin_member(caller, interface.as_str(), key).map(Some);
+    }
+    if !super::super::value::is_callable(caller, object)?
+        || super::static_value::class_value_constructor(caller, object)?.is_some()
+    {
+        return Ok(None);
+    }
+    let function = super::super::iterator::as_struct(caller, object, "function")?;
+    match super::static_interface(caller, &function)? {
+        Some(interface) => {
+            super::super::member::has_builtin_member(caller, &interface, key).map(Some)
+        }
+        // A function has no other property a program can read.
+        None => Ok(Some(false)),
+    }
 }
 
 /// How a slot appears among a record's values; `None` when it has no entry

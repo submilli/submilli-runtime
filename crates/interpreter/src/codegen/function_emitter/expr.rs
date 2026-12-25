@@ -1421,7 +1421,7 @@ fn emit_index_access(
             &checked_ty,
             KeyOperand::Local(key),
             probe,
-            &receiver_name(ctx.ta, *receiver)?,
+            &receiver_name(ctx.ta, ctx.held_values, *receiver)?,
         )?;
         cast::emit_coerce_to_slot(emitter, ctx, &checked_ty, result_ty)?;
     } else if recv_ty.lowered() == &Type::Uint8Array {
@@ -1431,7 +1431,7 @@ fn emit_index_access(
             ctx,
             *index,
             missing_gives_undefined.then_some(result_ty),
-            &receiver_name(ctx.ta, *receiver)?,
+            &receiver_name(ctx.ta, ctx.held_values, *receiver)?,
         )?;
         if let Some(flag) = present_flag {
             set_present_flag_from_value(emitter, ctx, flag, result_ty)?;
@@ -1443,7 +1443,7 @@ fn emit_index_access(
             ctx,
             *index,
             missing_gives_undefined.then_some(result_ty),
-            &receiver_name(ctx.ta, *receiver)?,
+            &receiver_name(ctx.ta, ctx.held_values, *receiver)?,
         )?;
         if let Some(flag) = present_flag {
             set_present_flag_from_value(emitter, ctx, flag, result_ty)?;
@@ -1462,7 +1462,7 @@ fn emit_index_access(
                 throws_on_absent_group: recv_ty.is_regexp_match_array() && !missing_gives_undefined,
                 present_flag,
             },
-            &receiver_name(ctx.ta, *receiver)?,
+            &receiver_name(ctx.ta, ctx.held_values, *receiver)?,
         )?;
     }
 
@@ -2092,7 +2092,7 @@ fn emit_field_access(
             checked_ty,
             key,
             probe,
-            &receiver_name(ctx.ta, *receiver)?,
+            &receiver_name(ctx.ta, ctx.held_values, *receiver)?,
         )?;
         cast::emit_coerce_to_slot(emitter, ctx, checked_ty, result_ty)?;
         return Ok(());
@@ -3151,7 +3151,7 @@ fn emit_index_postfix(
             .map_err(crate::codegen::arena_failure)?
             .ty,
         is_uint8,
-        &receiver_name(ctx.ta, receiver)?,
+        &receiver_name(ctx.ta, ctx.held_values, receiver)?,
         IndexAccess::Read,
     )?;
     emitter.instruction(Instruction::LocalGet(backing));
@@ -3223,7 +3223,7 @@ fn emit_index_postfix(
             key,
             key_ty,
             false,
-            &receiver_name(ctx.ta, receiver)?,
+            &receiver_name(ctx.ta, ctx.held_values, receiver)?,
             IndexAccess::Write,
         )?;
         emitter.instruction(Instruction::LocalGet(backing));
@@ -3474,7 +3474,7 @@ fn emit_chain_parts(
         crate::codegen::internal_failure("optional-chain part index is out of bounds")
     })?;
     let receiver_name = if matches!(part, crate::TypedChainPart::Index { .. }) {
-        crate::codegen::bounds::chain_receiver_name(ctx.ta, base, &parts[..idx])?
+        crate::codegen::bounds::chain_receiver_name(ctx.ta, ctx.held_values, base, &parts[..idx])?
     } else {
         String::new()
     };
@@ -9691,7 +9691,7 @@ fn emit_record_postfix_on_stack(
         return Ok(());
     };
     emitter.instruction(Instruction::Call(symbol));
-    let label = crate::codegen::bounds::receiver_name(ctx.ta, receiver)?;
+    let label = crate::codegen::bounds::receiver_name(ctx.ta, ctx.held_values, receiver)?;
     emit_checked_record_read(
         emitter,
         ctx,

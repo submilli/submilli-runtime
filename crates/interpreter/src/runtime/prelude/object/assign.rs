@@ -2,7 +2,8 @@
 use wasmtime::{Caller, Val};
 
 use crate::runtime::host::{
-    fatal_host_error, type_error, write_submilli_string_struct, write_submilli_string_struct_units,
+    fatal_host_error, read_uint8, type_error, uint8_array_backing, write_boxed_number_struct,
+    write_submilli_string_struct, write_submilli_string_struct_units,
 };
 use crate::runtime::intrinsic_types::intrinsic_types;
 use crate::runtime::prelude::{
@@ -168,6 +169,9 @@ fn own_keys(caller: &mut Caller<'_, StoreData>, source: &Val) -> wasmtime::Resul
         let length = super::field_array(caller, &source, 1)?.len(&mut *caller)?;
         return index_keys(caller, length);
     }
+    if let Some(length) = super::byte_len(caller, source)? {
+        return index_keys(caller, length);
+    }
     let Some((names, values)) = super::shape_arrays(caller, source)? else {
         return OwnKeys::new(caller, 0);
     };
@@ -280,6 +284,16 @@ async fn source_value(
         // The intrinsic string backing stores packed i16 code units.
         let value = write_submilli_string_struct_units(caller, &[unit as u16])?;
         return Ok(Some(Val::AnyRef(Some(value.to_anyref()))));
+    }
+    if let Some(length) = super::byte_len(caller, source)? {
+        let units = read_string_units(caller, key, "Uint8Array source key")?;
+        let Some(index) = super::integer_key(&units).filter(|index| *index < length) else {
+            return Ok(None);
+        };
+        let bytes = uint8_array_backing(caller, source, "Uint8Array source")?;
+        let byte = read_uint8(caller, bytes, index as usize)?;
+        let number = write_boxed_number_struct(caller, f64::from(byte))?;
+        return Ok(Some(Val::AnyRef(Some(number.to_anyref()))));
     }
     if !super::dynamic::has(caller, source, key)? {
         return Ok(None);

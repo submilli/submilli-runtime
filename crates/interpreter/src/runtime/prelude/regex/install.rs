@@ -507,8 +507,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         TypeSymbol, ValueKind, ValueSymbol, Visibility,
     };
     use std::collections::BTreeMap;
-    let regex_string_prop_doc =
-        "/** The original JS-source pattern (without the leading/trailing `/`). */";
+    let regex_string_prop_doc = "/** The pattern as a regex literal writes it between its `/`s: a `/` or a line break in it is escaped, and an empty pattern is `(?:)`. */";
     let regex_flags_doc = "/** The flag string in source order — any subset of `gimsuy`. */";
     let regex_last_index_doc = "/** Where the next `g` or `y` match starts; matching advances it, and a failed match resets it to 0. Writable, as in JavaScript; it holds an integer, so a fractional write reads back truncated. */";
     let regex_global_doc = "/** `true` if the regex was constructed with the `g` flag. */";

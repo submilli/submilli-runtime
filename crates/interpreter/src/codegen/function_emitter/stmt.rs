@@ -1010,7 +1010,7 @@ fn emit_array_index_store(
         ctx,
         length,
         idx_f64_local,
-        &receiver_name(ctx.ta, receiver)?,
+        &receiver_name(ctx.ta, ctx.held_values, receiver)?,
         IndexAccess::Write,
     )?;
     emitter.instruction(Instruction::LocalGet(raw_arr_local));

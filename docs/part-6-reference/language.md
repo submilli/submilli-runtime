@@ -209,6 +209,8 @@ for (const word of words) {
 | Runtime APIs | The standard library and Submilli Packages, in place of Node.js APIs, browser globals, and npm |
 | Dates and times | `Temporal`, in place of `Date` |
 | `Symbol`, `Proxy`, prototype reflection | Not available |
+| A function's text | `String(f)` gives `[object Function]`: a compiled program holds no source text |
+| `groups` of a regex match, and the result of `Object.groupBy` | Plain objects, where JavaScript's have no prototype: `String(groups)` gives `[object Object]` where JavaScript throws `TypeError` |
 
 ## Migrating from null-only missing values
 

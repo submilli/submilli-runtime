@@ -425,14 +425,24 @@ fn emit_structural_test_inner(
                 emitter.instruction(Instruction::LocalGet(value_local));
                 emitter.instruction(Instruction::RefTestNonNull(HeapType::Concrete(boxed)));
                 emitter.emit_if(i32_block);
-                emitter.instruction(Instruction::LocalGet(value_local));
-                emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(boxed)));
-                emitter.instruction(Instruction::StructGet {
-                    struct_type_index: boxed,
-                    field_index: 1,
-                });
-                emitter.instruction(Instruction::F64Const(n.0.into()));
-                emitter.instruction(Instruction::F64Eq);
+                let read_number = |emitter: &mut FunctionEmitter| {
+                    emitter.instruction(Instruction::LocalGet(value_local));
+                    emitter.instruction(Instruction::RefCastNonNull(HeapType::Concrete(boxed)));
+                    emitter.instruction(Instruction::StructGet {
+                        struct_type_index: boxed,
+                        field_index: 1,
+                    });
+                };
+                read_number(emitter);
+                if n.0.is_nan() {
+                    // An enum member may hold `NaN`, the one number that is
+                    // not equal to itself.
+                    read_number(emitter);
+                    emitter.instruction(Instruction::F64Ne);
+                } else {
+                    emitter.instruction(Instruction::F64Const(n.0.into()));
+                    emitter.instruction(Instruction::F64Eq);
+                }
                 emitter.emit_else();
                 emitter.instruction(Instruction::I32Const(0));
                 emitter.emit_end();

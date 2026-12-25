@@ -22,6 +22,7 @@ pub struct CodegenAnalysis {
     /// [`crate::codegen::closures`] for how this fits the other sources.
     pub mentioned_closure_sigs: Vec<ClosureSig>,
     pub extra_field_names: Vec<String>,
+    pub(crate) held_values: bounds::HeldValues,
     adapter_seen: BTreeSet<crate::MangledName>,
     static_value_bindings: BTreeSet<crate::MangledName>,
     /// Each class's constructor parameter types, local and imported: a class
@@ -59,6 +60,7 @@ impl CodegenAnalysis {
             adapter_metas: Vec::new(),
             mentioned_closure_sigs: Vec::new(),
             extra_field_names: Vec::new(),
+            held_values: bounds::HeldValues::collect(ta)?,
             adapter_seen: BTreeSet::new(),
             static_value_bindings: collect_static_value_bindings(dependencies),
             class_constructors: collect_class_constructors(ta, dependencies)?,
@@ -1559,7 +1561,11 @@ impl CodegenAnalysis {
                     .source_type(*receiver)
                     .map_err(crate::codegen::arena_failure)?;
                 if ta.has_string_index(receiver_ty) {
-                    self.note_missing_key(&bounds::receiver_name(ta, *receiver)?);
+                    self.note_missing_key(&bounds::receiver_name(
+                        ta,
+                        &self.held_values,
+                        *receiver,
+                    )?);
                 }
                 self.note_shaped_property_access(receiver_ty, &name.name, AccessorKind::Get);
                 if !expr.ty.is_void() && !matches!(expr.ty.lowered(), Type::Unknown) {
@@ -1568,11 +1574,11 @@ impl CodegenAnalysis {
             }
             TypedExprKind::IndexAccess { receiver, .. } => {
                 self.note_index_check(ta, Some(*receiver))?;
-                self.note_missing_key(&bounds::receiver_name(ta, *receiver)?);
+                self.note_missing_key(&bounds::receiver_name(ta, &self.held_values, *receiver)?);
                 self.note_string_index(
                     ta.source_type(*receiver)
                         .map_err(crate::codegen::arena_failure)?,
-                    bounds::receiver_name(ta, *receiver)?,
+                    bounds::receiver_name(ta, &self.held_values, *receiver)?,
                 );
             }
             TypedExprKind::Closure {
@@ -1625,7 +1631,11 @@ impl CodegenAnalysis {
                     if !target_ty.is_void() && !matches!(target_ty.lowered(), Type::Unknown) {
                         self.note_cast(target_ty, Some(target_ty))?;
                     }
-                    self.note_missing_key(&bounds::receiver_name(ta, *receiver)?);
+                    self.note_missing_key(&bounds::receiver_name(
+                        ta,
+                        &self.held_values,
+                        *receiver,
+                    )?);
                     self.string_pool.intern_text(&name.name);
                     self.extra_field_names.push(name.name.clone());
                     let receiver_ty = ta
@@ -1652,7 +1662,11 @@ impl CodegenAnalysis {
                     self.string_pool
                         .intern_text(crate::runtime::array_storage::FROZEN_ARRAY_WRITE);
                     self.note_index_check(ta, Some(*receiver))?;
-                    self.note_missing_key(&bounds::receiver_name(ta, *receiver)?);
+                    self.note_missing_key(&bounds::receiver_name(
+                        ta,
+                        &self.held_values,
+                        *receiver,
+                    )?);
                 }
             },
             TypedExprKind::NonNullAssert { .. } => {
@@ -1884,6 +1898,7 @@ impl CodegenAnalysis {
                     if ta.has_string_index(receiver_ty) {
                         self.note_missing_key(&bounds::chain_receiver_name(
                             ta,
+                            &self.held_values,
                             base,
                             &parts[..index],
                         )?);
@@ -1924,7 +1939,8 @@ impl CodegenAnalysis {
                     // A chain index is bounds-checked like any other, so it
                     // needs the same message in the pool.
                     self.note_index_check(ta, None)?;
-                    let name = bounds::chain_receiver_name(ta, base, &parts[..index])?;
+                    let name =
+                        bounds::chain_receiver_name(ta, &self.held_values, base, &parts[..index])?;
                     self.string_pool.intern_text(&name);
                     self.note_missing_key(&name);
                     self.note_string_index(receiver_ty, name);
@@ -2089,7 +2105,7 @@ impl CodegenAnalysis {
         receiver: Option<ExprId>,
     ) -> Result<(), crate::compiler_error::CompilerFailure> {
         let name = receiver
-            .map(|id| bounds::receiver_name(ta, id))
+            .map(|id| bounds::receiver_name(ta, &self.held_values, id))
             .transpose()?
             .unwrap_or_default();
         self.string_pool.intern_text(&name);

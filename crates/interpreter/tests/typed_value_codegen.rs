@@ -16779,3 +16779,110 @@ fn a_written_missing_value_leaves_its_local_missing() {
         "undefined|undefined|missing"
     );
 }
+
+/// Give each `const` named `held…` the name of a front end's temporary, and
+/// every read of it, plain or narrowed. Returns how many it renamed.
+fn hold_in_temporaries(ast: &mut TypedAst) -> usize {
+    fn hidden(name: &str) -> Option<String> {
+        name.strip_prefix("held")
+            .map(|rest| format!("#chain_{rest}"))
+    }
+    fn rename_root(path: &mut submilli_front_end::narrowing::ReferencePath) {
+        if let submilli_front_end::narrowing::BindingId::Local { name, .. } = &mut path.root
+            && let Some(renamed) = hidden(name)
+        {
+            *name = renamed;
+        }
+    }
+    let mut renamed = 0;
+    for id in ast.stmt_ids().unwrap() {
+        match &mut ast.try_stmt_mut(id).unwrap().kind {
+            TypedStmtKind::Const { name, .. } => {
+                if let Some(temporary) = hidden(&name.name) {
+                    name.name = temporary;
+                    renamed += 1;
+                }
+            }
+            TypedStmtKind::NarrowRegion { path, .. } => rename_root(path),
+            _ => {}
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        match &mut ast.try_expr_mut(id).unwrap().kind {
+            TypedExprKind::LocalRef { ident, .. } => {
+                if let Some(temporary) = hidden(&ident.name) {
+                    ident.name = temporary;
+                }
+            }
+            TypedExprKind::LocalNarrowRef { path, .. } | TypedExprKind::Narrowed { path, .. } => {
+                rename_root(path);
+            }
+            _ => {}
+        }
+    }
+    renamed
+}
+
+/// ts-rust reads `b.maybe?.[4]` through a temporary, so a getter runs once. The
+/// error of a read that finds no value names what the temporary holds.
+#[test]
+fn an_index_read_names_the_value_a_temporary_holds() {
+    let source = r#"
+        interface Box { maybe?: number[]; inner: { maybe?: number[] }; }
+        function outcome(read: () => string): string {
+            try { return read(); } catch (e) { return e instanceof Error ? e.message : "?"; }
+        }
+        function member(b: Box): string {
+            const held0 = b.maybe;
+            return held0 === undefined ? "u" : held0[4].toFixed(0);
+        }
+        function nested(b: Box): string {
+            const held1 = b.inner;
+            return held1.maybe === undefined ? "u" : held1.maybe[4].toFixed(0);
+        }
+        function twice(b: Box): string {
+            const held2 = b.inner;
+            const held3 = held2.maybe;
+            return held3 === undefined ? "u" : held3[4].toFixed(0);
+        }
+        function called(b: Box): string {
+            const held4 = [b.inner][0].maybe;
+            return held4 === undefined ? "u" : held4[4].toFixed(0);
+        }
+        function shared(b: Box): string {
+            const held5 = b.maybe;
+            return held5 === undefined ? "u" : held5[4].toFixed(0);
+        }
+        function sharedToo(b: Box): string {
+            const held5 = b.inner.maybe;
+            return held5 === undefined ? "u" : held5[4].toFixed(0);
+        }
+        function main(): string {
+            const b: Box = { maybe: [1], inner: { maybe: [1] } };
+            return [member, nested, twice, called, shared, sharedToo]
+                .map((read) => outcome(() => read(b)))
+                .join("\n");
+        }
+    "#;
+    let named = |name: &str| {
+        format!(
+            "index 4 is out of range for `{name}` (length 1); \
+             use `{name}[4] ?? …` or `{name}.at(4)`"
+        )
+    };
+    let output = run(source, |ast| assert_eq!(hold_in_temporaries(ast), 7));
+    let messages: Vec<&str> = output.lines().collect();
+    assert_eq!(messages.len(), 6, "{output}");
+    assert_eq!(messages[0], named("b.maybe"));
+    assert_eq!(messages[1], named("b.inner.maybe"));
+    assert_eq!(messages[2], named("b.inner.maybe"));
+    // No source name says what these hold: an element of a literal, and two
+    // temporaries of one name.
+    for message in &messages[3..] {
+        assert!(
+            message.starts_with("index 4 is out of range") && !message.contains('#'),
+            "{message}"
+        );
+        assert!(!message.contains(" for "), "{message}");
+    }
+}
