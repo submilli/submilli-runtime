@@ -4,7 +4,7 @@ description = "The contract between a Submilli front end and the engine: typed t
 # Versioned and released independently from the runtime (`front-end-release`):
 # while 0.x, any public shape change bumps minor; fixes with no shape change
 # bump patch.
-version = "0.7.0"
+version = "0.8.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
