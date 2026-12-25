@@ -27,7 +27,7 @@ told otherwise. The published Linux binaries require x86-64. For a
 service, put them where all users find them:
 
 ```sh
-curl -fsSL https://submilli.ai/install.sh | sudo sh -s -- --version v0.6.6 --install-dir /usr/local/bin
+curl -fsSL https://submilli.ai/install.sh | sudo sh -s -- --version v0.6.7 --install-dir /usr/local/bin
 ```
 
 Pin the tag to the release you approved. The installer verifies each binary
@@ -257,14 +257,14 @@ reference covers the block and its settings.
 ## Upgrade and back up
 
 To upgrade, choose a release after reading its migration instructions. Replace
-`v0.6.6` with that approved tag, run the installer, and restart the service:
+`v0.6.7` with that approved tag, run the installer, and restart the service:
 
 ```sh
 sudo systemctl stop submilli
-sudo tar czf /var/backups/submilli-pre-0.6.6.tgz -C /var/lib submilli
+sudo tar czf /var/backups/submilli-pre-0.6.7.tgz -C /var/lib submilli
 # Retain /etc/submilli's store key and tokens in your secrets manager.
 # The 0.5.0 SQLite migrations are forward-only. Rollback needs this backup.
-curl -fsSL https://submilli.ai/install.sh | sudo sh -s -- --version v0.6.6 --install-dir /usr/local/bin
+curl -fsSL https://submilli.ai/install.sh | sudo sh -s -- --version v0.6.7 --install-dir /usr/local/bin
 sudo systemctl restart submilli
 ```
 

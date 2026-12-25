@@ -43,7 +43,8 @@ use crate::CapabilitySchema;
 // does not understand instead of decoding it with the wrong types.
 // v21: closure property state and deletable match-array metadata change Wasm layouts.
 // v24: package declarations carry private names, abstract members, type parameter defaults, `this` predicates, static accessors, type-only exports, and escaped mangled segments.
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 24;
+// v25: package declarations carry declared-abstract classes, inherited statics, and whether a static reads `this`.
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 25;
 
 const WASM_FILE: &str = "pkg.wasm";
 const CAPABILITIES_FILE: &str = "capabilities.yaml";

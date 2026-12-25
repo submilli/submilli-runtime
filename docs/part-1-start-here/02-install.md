@@ -51,7 +51,7 @@ submilli --version
 ```
 
 ```text
-submilli 0.6.6
+submilli 0.6.7
 ```
 
 ```
@@ -108,7 +108,7 @@ Pass a release tag to choose the binary version. Keep the tag with the
 deployment record, and use the same option when upgrading a pinned deployment:
 
 ```sh
-curl -fsSL https://submilli.ai/install.sh | sh -s -- --version v0.6.6
+curl -fsSL https://submilli.ai/install.sh | sh -s -- --version v0.6.7
 ```
 
 For native Windows, save and run the installer with its `-Version` parameter:
@@ -116,7 +116,7 @@ For native Windows, save and run the installer with its `-Version` parameter:
 ```powershell
 $installer = Join-Path $env:TEMP ('submilli-install-' + [guid]::NewGuid() + '.ps1')
 Invoke-WebRequest -UseBasicParsing https://submilli.ai/install.ps1 -OutFile $installer
-& $installer -Version v0.6.6
+& $installer -Version v0.6.7
 Remove-Item $installer
 ```
 
