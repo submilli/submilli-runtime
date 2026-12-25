@@ -927,6 +927,27 @@ fn entries(caller: &mut Caller<'_, StoreData>, array: &Val) -> wasmtime::Result<
 // `ArrayConstructor` statics
 // ---------------------------------------------------------------------------
 
+/// `new Array(...args)`: an array of `args`, unless `args` is a single number,
+/// which JavaScript takes as a length. That makes holes, which an array here
+/// can't hold, so any length but 0 throws. A front end rejects such a call
+/// where the types show it; through a value's own construct signature
+/// (`new (...items: number[]) => number[]`) they don't.
+fn construct(caller: &mut Caller<'_, StoreData>, args: &[Val]) -> wasmtime::Result<Val> {
+    let number = intrinsic_types(&mut *caller)?.boxed_number.clone();
+    if let [length] = args
+        && super::collection::is_a(caller, length, &number)?
+    {
+        let length = crate::runtime::host::read_boxed_number(caller, length, "new Array")?;
+        if valid_length(length)? != 0 {
+            return Err(crate::runtime::host::type_error(format!(
+                "`new Array({length})` makes an array of holes, which arrays cannot have"
+            )));
+        }
+        return build_array(caller, &[]);
+    }
+    build_array(caller, args)
+}
+
 /// The `new Array(length)` of `new Array(length).fill(value)`: `length` slots
 /// holding `undefined`, where JavaScript leaves holes. The array's element type
 /// need not admit `undefined`, so a front end calls this only as the receiver

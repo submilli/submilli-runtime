@@ -2002,6 +2002,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns `\"[object Object]\"`. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2017,6 +2018,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -2055,6 +2057,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2070,6 +2073,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2088,6 +2092,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     ("assign".into(), {
@@ -2155,6 +2160,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Copies own enumerable values from sources to the original target, in source order. Nullish sources are ignored. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         }
                     }),
                     ("groupBy".into(), MethodSig { overloads: Vec::new(),
@@ -2163,6 +2169,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         doc: doc("/** Groups iterable elements by the callback's property key. The callback receives the element and its index; missing groups read as undefined. */"),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     }),
                     (
                         "fromEntries".to_string(),
@@ -2177,6 +2184,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2195,6 +2203,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -2213,6 +2222,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),

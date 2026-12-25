@@ -1274,6 +1274,7 @@ pub mod tests {
                 doc: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             };
             limits.compare_methods(&signature, &signature, || nested(depth + 1, limits))
         }
@@ -1290,6 +1291,7 @@ pub mod tests {
                 doc: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             };
             assert_eq!(
                 limits.compare_methods(&signature, &signature, || Ok(true)),

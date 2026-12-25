@@ -770,6 +770,18 @@ pub fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
             Ok(())
         },
     )?;
+    // `new Array(…)`: the variadic arguments arrive packed, as for `of`.
+    register_host_fn(
+        linker,
+        MODULE_NAME,
+        crate::mangle::construct_signature(&crate::mangle::prelude("ArrayConstructor")),
+        ft(vec![array.clone()], vec![array.clone()]),
+        |caller, params, results| {
+            let args = super::read_array(caller, abi_arg(params, 0)?, "new Array")?;
+            *abi_result(results, 0)? = super::construct(caller, &args)?;
+            Ok(())
+        },
+    )?;
     // `new Array(length)`, as the receiver of `.fill(value)`; see `with_length`.
     register_host_fn(
         linker,
@@ -1022,6 +1034,13 @@ pub fn declare(defs: &mut PackageDeclaration) {
         vec![Param::new("items", arr_ty())],
         arr_ty(),
     );
+    declare_method(
+        defs,
+        "Array",
+        crate::mangle::construct_signature(&crate::mangle::prelude("ArrayConstructor")),
+        vec![Param::new("args", arr_ty())],
+        arr_ty(),
+    );
     // Only a front end's lowering calls it: `ArrayConstructor` does not list
     // it, so a script cannot name it.
     declare_method(
@@ -1084,6 +1103,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             doc: doc("/** Returns the elements joined with commas. */"),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1099,6 +1119,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1118,6 +1139,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1133,6 +1155,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1148,6 +1171,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1166,6 +1190,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
 
@@ -1191,6 +1216,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1209,6 +1235,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     // pop / at / find — each returns `T | undefined`
@@ -1229,6 +1256,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1247,6 +1275,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1291,6 +1320,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1315,6 +1345,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1348,6 +1379,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1374,6 +1406,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1406,6 +1439,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1428,6 +1462,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1450,6 +1485,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1476,6 +1512,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1491,6 +1528,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     // higher-order methods. Each takes a
@@ -1535,6 +1573,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1559,6 +1598,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1583,6 +1623,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1629,6 +1670,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1654,6 +1696,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1681,6 +1724,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1708,6 +1752,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1735,6 +1780,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1750,6 +1796,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1781,6 +1828,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1810,6 +1858,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1828,6 +1877,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1846,6 +1896,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1864,6 +1915,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                     (
@@ -1893,6 +1945,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     ),
                 ]),
@@ -1999,6 +2052,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         }
                     },
                 ), (
@@ -2017,6 +2071,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     },
                 ), (
                     "isArray".to_string(),
@@ -2036,11 +2091,36 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         ),
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     },
                 )]),
                 properties: BTreeMap::new(),
                 call: None,
-                construct: None,
+                // TypeScript's, without `new (arrayLength?: number): any[]`, as
+                // there is no `any`: `new Array()` and `new Array(3)` give a
+                // `T[]` instead.
+                construct: Some(MethodSig {
+                    overloads: vec![crate::MethodOverload {
+                        generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
+                        params: vec![Param::rest(
+                            "items",
+                            Type::Array(Box::new(Type::TypeVar("T".to_string()))),
+                        )],
+                        ret: Type::Array(Box::new(Type::TypeVar("T".to_string()))),
+                        predicate: None,
+                    }],
+                    optional: false,
+                    generics: crate::GenericParameters::unconstrained(vec!["T".to_string()]),
+                    params: vec![Param::new("arrayLength", Type::Number)],
+                    ret: Type::Array(Box::new(Type::TypeVar("T".to_string()))),
+                    predicate: None,
+                    doc: doc(
+                        "/** Builds an array from its arguments: `new Array(1, 2)` is `[1, 2]`. A single number is a length, which only `new Array(n).fill(value)` accepts: arrays have no holes. */",
+                    ),
+                    private_name: false,
+                    abstract_member: false,
+                    inherited_from: None,
+                }),
                 dispatch: Dispatch::Static,
                 doc: doc(
                     "/** Constructor object for `Array`. Accessed via the global `Array` binding. */",
@@ -2120,5 +2200,6 @@ fn predicate_overloaded_method(
         doc: crate::runtime::prelude::declaration::doc(doc_text),
         private_name: false,
         abstract_member: false,
+        inherited_from: None,
     }
 }

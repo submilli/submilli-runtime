@@ -263,6 +263,7 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         doc: crate::runtime::prelude::declaration::doc(doc),
         private_name: false,
         abstract_member: false,
+        inherited_from: None,
     }
 }
 
@@ -270,6 +271,7 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
 fn class_kind(member: &str, sig: crate::MethodSig, doc: &str) -> crate::TypeKind {
     use std::collections::BTreeMap;
     crate::TypeKind::Class {
+        abstract_class: false,
         generics: Default::default(),
         fields: BTreeMap::new(),
         narrowing_checks: BTreeMap::new(),

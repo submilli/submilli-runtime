@@ -223,7 +223,8 @@ pub enum PackageSurface {
     /// The entry module's exports: what programs and other packages link against.
     Public,
     /// Also every function, global and class static that a non-entry module
-    /// exports, for the package's own tests under `submilli build test`. Never
+    /// exports and this package declares, for the package's own tests under
+    /// `submilli build test`. Never
     /// publish such a build: Wasm compiled elsewhere could import an internal
     /// helper and skip the checks the public functions run. A public build
     /// still exports every class's constructor and methods, internal classes'
@@ -236,6 +237,10 @@ pub enum PackageSurface {
 /// The exports of a package's non-entry modules, by path under `src/`, which a
 /// [`PackageTest`] binds a test's relative imports to. The declaration,
 /// capabilities, docs and authority map never include them.
+///
+/// What a module re-exports from another package keeps that package's mangled
+/// name. This package's Wasm doesn't export it: a test links the declaring
+/// package too, and imports it from there.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PackageTestSurface {
     pub modules: BTreeMap<ModulePath, InternalModuleExports>,

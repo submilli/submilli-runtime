@@ -206,7 +206,7 @@ fn cut_script_limit_span(error: CompileError, source: &str, file: FileId) -> Com
 /// `runtime_types`. It replaces the owner in codegen only, which must import
 /// what the typechecker bound to the package's modules; the typechecker keeps
 /// the public declaration, so `from "<owner>"` still reaches only the entry
-/// module.
+/// module. Another package's declarations stay out: that package holds them.
 fn test_codegen_owner(
     owner: &PackageDeclaration,
     surface: &PackageTestSurface,
@@ -224,7 +224,9 @@ fn test_codegen_owner(
         .collect();
     for exports in surface.modules.values() {
         for value in exports.values.values() {
-            if !public_values.contains(&value.mangled_name) {
+            if is_declared_by(&owner.package_name, &value.mangled_name)
+                && !public_values.contains(&value.mangled_name)
+            {
                 declaration
                     .values
                     .entry(value.mangled_name.to_string())
@@ -233,6 +235,7 @@ fn test_codegen_owner(
         }
         for symbol in exports.types.values() {
             if matches!(symbol.kind, crate::TypeKind::Class { .. })
+                && is_declared_by(&owner.package_name, &symbol.mangled_name)
                 && !public_types.contains(&symbol.mangled_name)
             {
                 declaration
@@ -346,7 +349,9 @@ fn compile_checked_package(
     let internal_modules = std::mem::take(&mut ta.internal_modules);
     let test_surface = match request.surface {
         PackageSurface::Public => None,
-        PackageSurface::WithTestModules => Some(own_test_surface(&ta, internal_modules)),
+        PackageSurface::WithTestModules => Some(PackageTestSurface {
+            modules: internal_modules,
+        }),
     };
     let (required_capabilities, capability_warnings) =
         compile_capabilities::derive_package_requirements(
@@ -389,7 +394,7 @@ fn compile_checked_package(
         })?;
     ta = desugar(ta, root_file).map_err(with_diagnostics)?;
     if let Some(surface) = &test_surface {
-        ta.test_exports = test_exports(surface, &ta.exports);
+        ta.test_exports = test_exports(request.name, surface, &ta.exports);
     }
 
     let runtime = runtime_declarations();
@@ -427,47 +432,13 @@ fn compile_checked_package(
     ))
 }
 
-/// The modules' exports minus values and classes another package declares,
-/// which a module can re-export but this package's Wasm cannot export.
-fn own_test_surface(
-    ta: &TypedAst,
-    modules: BTreeMap<ModulePath, crate::InternalModuleExports>,
-) -> PackageTestSurface {
-    let own_values: BTreeSet<&crate::MangledName> = ta
-        .functions
-        .iter()
-        .map(|function| &function.mangled_name)
-        .chain(ta.globals.iter().map(|global| &global.mangled_name))
-        .collect();
-    let own_classes: BTreeSet<&crate::MangledName> = ta
-        .types
-        .iter()
-        .filter_map(|declaration| match declaration {
-            crate::TypedTypeDecl::Class(class) => Some(&class.mangled_name),
-            _ => None,
-        })
-        .collect();
-    let modules = modules
-        .into_iter()
-        .map(|(path, mut exports)| {
-            exports
-                .values
-                .retain(|_, value| own_values.contains(&value.mangled_name));
-            exports.types.retain(|_, symbol| {
-                !matches!(symbol.kind, crate::TypeKind::Class { .. })
-                    || own_classes.contains(&symbol.mangled_name)
-            });
-            (path, exports)
-        })
-        .collect();
-    PackageTestSurface { modules }
-}
-
 /// The Wasm exports that let a test call into `surface`: each value under its
 /// mangled name, and the public statics of each class, each once and none
 /// already among the package's `public` exports. Two modules can export one
 /// declaration, and a re-exported one is public under the same mangled name.
+/// Another package's declarations have no export here ([`PackageTestSurface`]).
 fn test_exports(
+    package: &str,
     surface: &PackageTestSurface,
     public: &[crate::ExportEntry],
 ) -> Vec<crate::ExportEntry> {
@@ -478,6 +449,9 @@ fn test_exports(
     let mut exports = Vec::new();
     for module in surface.modules.values() {
         for value in module.values.values() {
+            if !is_declared_by(package, &value.mangled_name) {
+                continue;
+            }
             exports.push(crate::ExportEntry {
                 public_name: value.mangled_name.clone(),
                 target: value.mangled_name.clone(),
@@ -491,6 +465,9 @@ fn test_exports(
             });
         }
         for symbol in module.types.values() {
+            if !is_declared_by(package, &symbol.mangled_name) {
+                continue;
+            }
             exports.extend(crate::typechecker::infer::static_export_entries(
                 &symbol.kind,
                 &symbol.mangled_name,
@@ -500,6 +477,10 @@ fn test_exports(
     }
     exports.retain(|entry| seen.insert(entry.public_name.clone()));
     exports
+}
+
+fn is_declared_by(package: &str, symbol: &crate::MangledName) -> bool {
+    crate::mangle::package_of(symbol).as_deref() == Some(package)
 }
 
 // ---------------------------------------------------------------------------
@@ -1022,6 +1003,7 @@ mod importless_library_tests {
                 doc: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
             },
         );
         defs.types.insert(

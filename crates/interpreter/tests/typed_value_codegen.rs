@@ -950,6 +950,177 @@ fn new_array_fill_makes_copies_of_one_value() {
     );
 }
 
+/// Replaces each `newArray(…)` marker call with the construct a front end
+/// writes for `new Array(…)`, and each `construct(C, …)` with a dynamic one of
+/// the value `C`. With `packed` false the first keep their arguments unpacked,
+/// as a front end passes those of a signature without a rest parameter.
+fn replace_array_constructs(ast: &mut TypedAst, packed: bool) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        let expr = ast.try_expr(id).unwrap().clone();
+        let (mangled, args) = match &expr.kind {
+            TypedExprKind::GenericCall { mangled, args, .. } => {
+                (mangled, args.iter().map(|arg| arg.expr).collect())
+            }
+            TypedExprKind::Call { mangled, args, .. } => (mangled, args.clone()),
+            _ => continue,
+        };
+        let dynamic = match mangled.as_str() {
+            "main#newArray" => false,
+            "main#construct" => true,
+            _ => continue,
+        };
+        let rest = *args.last().unwrap();
+        let TypedExprKind::ArrayLiteral { elements, .. } = &ast.try_expr(rest).unwrap().kind else {
+            panic!("a marker's rest arguments are packed");
+        };
+        let elements = elements.clone();
+        let values = elements
+            .iter()
+            .map(|element| match element {
+                TypedArrayElement::Value(value) => *value,
+                other => panic!("a marker takes no spread: {other:?}"),
+            })
+            .collect();
+        let construct = if dynamic {
+            ast.record_authored_arguments(expr.span, elements);
+            construct_call(args[0], "Object", values, expr.span)
+        } else if packed {
+            construct_call(
+                array_global(ast, expr.span),
+                "ArrayConstructor",
+                vec![rest],
+                expr.span,
+            )
+        } else {
+            let span = expr.span;
+            ast.rest_packed_calls
+                .remove(&(span.file.0, span.start, span.end));
+            construct_call(array_global(ast, span), "ArrayConstructor", values, span)
+        };
+        ast.try_expr_mut(id).unwrap().kind = construct;
+        replaced += 1;
+    }
+    replaced
+}
+
+/// A read of the global `Array`.
+fn array_global(ast: &mut TypedAst, span: submilli_engine::Span) -> submilli_engine::ExprId {
+    ast.try_push_expr(TypedExpr {
+        kind: TypedExprKind::GlobalRef {
+            mangled: submilli_engine::mangle::prelude("Array"),
+            name: Ident {
+                name: "Array".into(),
+                span,
+            },
+        },
+        ty: Type::prelude_interface("ArrayConstructor", Vec::new()),
+        span,
+    })
+    .unwrap()
+}
+
+/// `new receiver(…args)` through the construct signature of the prelude's
+/// `interface`.
+fn construct_call(
+    receiver: submilli_engine::ExprId,
+    interface: &str,
+    args: Vec<submilli_engine::ExprId>,
+    span: submilli_engine::Span,
+) -> TypedExprKind {
+    TypedExprKind::MethodCall {
+        receiver,
+        iface: submilli_engine::mangle::prelude(interface),
+        member: submilli_engine::Member::ConstructSignature(span),
+        args,
+        type_predicate: None,
+        private_name: None,
+    }
+}
+
+/// SUB-2628: the expected values are Node's for the same program, with
+/// `newArray(…)` written as `new Array(…)` and `construct(C, …)` as
+/// `new C(…)`.
+#[test]
+fn new_array_builds_an_array_of_its_arguments() {
+    let source = include_str!("typed_value_sources/new-array-elements.ts");
+    for packed in [true, false] {
+        assert_eq!(
+            run(source, move |ast| {
+                assert_eq!(replace_array_constructs(ast, packed), 14);
+            }),
+            [
+                "[1,2,3]",
+                r#"["a"]"#,
+                "[]",
+                r#"["a",1]"#,
+                "[[7]]",
+                "[null]",
+                "1",
+                "[true]",
+                "x,y,z:3:true",
+                r#"[1,"b"]"#,
+                r#"["b"]"#,
+                "[]",
+                "[]",
+                "RangeError:Invalid array length",
+                "RangeError:Invalid array length",
+                "RangeError:Invalid array length",
+            ]
+            .join("|"),
+            "packed: {packed}"
+        );
+    }
+}
+
+/// Node makes an array of three holes. An array here has none, so the
+/// construct throws where the program can catch it.
+#[test]
+fn constructing_an_array_of_holes_throws() {
+    let source = r#"
+        function newArray<T>(...items: T[]): T[] { return []; }
+        function construct(C: typeof Array, ...items: unknown[]): unknown[] { return []; }
+        function outcome(make: () => unknown[]): string {
+            try {
+                return String(make().length);
+            } catch (e) {
+                return e.name + ":" + e.message;
+            }
+        }
+        function main(): string {
+            const C = Array;
+            return outcome(() => newArray(3)) + "|" + outcome(() => construct(C, 3));
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            assert_eq!(replace_array_constructs(ast, true), 2);
+        }),
+        ["TypeError:`new Array(3)` makes an array of holes, which arrays cannot have"; 2].join("|")
+    );
+}
+
+/// A call through a value's own type binds the arguments to the host function
+/// of an overloaded member, whichever overload they match.
+#[test]
+fn a_live_call_of_object_assign_takes_every_source() {
+    let source = r#"
+        interface Assigner { assign(target: object, a: object, b: object): unknown; }
+        interface Held { assign: (target: object, source: object) => unknown; }
+        interface One { assign(target: object, a: object): unknown; }
+        function main(): string {
+            const all: Assigner = Object;
+            const one: One = Object;
+            const held: Held = Object;
+            const assign = held.assign;
+            return JSON.stringify(all.assign({ x: 1 }, { y: 2 }, { z: 3 }))
+                + JSON.stringify(one.assign({ x: 1 }, { y: 2 }))
+                + String(assign.length);
+        }
+    "#;
+    assert_eq!(run(source, |_| {}), r#"{"x":1,"y":2,"z":3}{"x":1,"y":2}2"#);
+}
+
 /// Runs `new Array(length).fill(value())` where `value` throws, and catches
 /// everything a program can: it returns `"caught"` once the array is built.
 fn run_huge_new_array(length: &str, config: RuntimeConfig) -> wasmtime::Result<Option<String>> {
@@ -7660,6 +7831,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                         doc: None,
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -7713,6 +7885,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                         doc: None,
                         private_name: false,
                         abstract_member: false,
+                        inherited_from: None,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -9586,6 +9759,7 @@ impl submilli_engine::FrontEnd for StaticAccessorsFrontEnd {
                     accessor,
                     function,
                     visibility,
+                    inherited_from: None,
                     doc: sig.doc,
                 });
             }
@@ -9952,6 +10126,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
             mangled_name: store_mangled.clone(),
             declaration_span: submilli_engine::Span::at(FileId(0)),
             kind: submilli_engine::TypeKind::Class {
+                abstract_class: false,
                 generics: Default::default(),
                 fields: std::collections::BTreeMap::new(),
                 narrowing_checks: std::collections::BTreeMap::new(),
@@ -9973,6 +10148,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                         },
                         function: get_fn.clone(),
                         visibility: submilli_engine::Visibility::Public,
+                        inherited_from: None,
                         doc: submilli_engine::doc_comment::doc(
                             FileId(0),
                             "/** @capability store.read */",
@@ -9990,6 +10166,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                         },
                         function: set_fn.clone(),
                         visibility: submilli_engine::Visibility::Public,
+                        inherited_from: None,
                         doc: submilli_engine::doc_comment::doc(
                             FileId(0),
                             "/** @capability store.write { target } */",
@@ -10022,6 +10199,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                 predicate: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
                 doc: None,
             },
         );
@@ -10040,6 +10218,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                 predicate: None,
                 private_name: false,
                 abstract_member: false,
+                inherited_from: None,
                 doc: None,
             },
         );
@@ -16524,5 +16703,79 @@ fn date_utc_gives_the_milliseconds_from_the_epoch() {
             "7,1706745600000,NaN",
         ]
         .join("|")
+    );
+}
+
+/// SUB-2690: a front end may write the `undefined` a read found no value for
+/// as the initializer of a maybe-missing local, and list it in
+/// `widened_missing_reads`. The local is then missing, so a use at `T` throws
+/// where a check takes `undefined`. An initializer it doesn't list is a value
+/// that is there, even an `undefined` one.
+#[test]
+fn a_written_missing_value_leaves_its_local_missing() {
+    // The engine's front end can't write the initializer, so each `vs[i]`
+    // stands for it.
+    let source = r#"
+        function use<T extends string | undefined>(vs: T[], i: number): T {
+            const held = vs[i];
+            return held;
+        }
+        function copy<T extends string | undefined>(vs: T[], i: number): T {
+            const held = vs[i];
+            const other = held;
+            return other;
+        }
+        function check<T extends string>(vs: T[], i: number): string {
+            const held = vs[i];
+            return held === undefined ? "missing" : held;
+        }
+        function outcome(read: () => string | undefined): string {
+            try {
+                return String(read());
+            } catch (e) {
+                return e.name;
+            }
+        }
+        function main(): string {
+            return [
+                outcome(() => use<string | undefined>(["a"], 0)),
+                outcome(() => copy<string | undefined>(["a"], 0)),
+                check(["a"], 0),
+            ].join("|");
+        }
+    "#;
+    let write_undefined = |ast: &mut TypedAst, listed: bool| {
+        let mut count = 0;
+        for stmt in ast.stmt_ids().unwrap() {
+            let TypedStmtKind::Const { name, value, .. } = ast.try_stmt(stmt).unwrap().kind.clone()
+            else {
+                continue;
+            };
+            if name.name != "held" {
+                continue;
+            }
+            assert!(ast.maybe_missing_locals.contains_key(&name.span));
+            let expr = ast.try_expr_mut(value).unwrap();
+            assert!(matches!(expr.kind, TypedExprKind::IndexAccess { .. }));
+            expr.kind = TypedExprKind::Undefined;
+            expr.ty = Type::Undefined;
+            if listed {
+                ast.widened_missing_reads.insert(value, Type::Undefined);
+                assert_eq!(ast.written_type(value).unwrap(), &Type::Undefined);
+            } else {
+                ast.widened_missing_reads.remove(&value);
+            }
+            count += 1;
+        }
+        assert_eq!(count, 3);
+    };
+    assert_eq!(run(source, |_| {}), "a|a|a");
+    assert_eq!(
+        run(source, move |ast| write_undefined(ast, true)),
+        "MissingValueError|MissingValueError|missing"
+    );
+    assert_eq!(
+        run(source, move |ast| write_undefined(ast, false)),
+        "undefined|undefined|missing"
     );
 }

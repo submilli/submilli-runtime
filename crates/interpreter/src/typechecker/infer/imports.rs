@@ -40,6 +40,13 @@ pub(in crate::typechecker) fn checker_view(sym: &crate::TypeSymbol) -> Option<cr
         }
         return Some(stripped);
     }
+    if sym.mangled_name == crate::mangle::prelude("ArrayConstructor") {
+        let mut stripped = sym.clone();
+        if let TypeKind::Interface { construct, .. } = &mut stripped.kind {
+            *construct = None;
+        }
+        return Some(stripped);
+    }
     None
 }
 

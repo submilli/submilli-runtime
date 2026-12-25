@@ -69,5 +69,6 @@ pub(super) fn signature(ret: Type) -> MethodSig {
         doc: super::declaration::doc("/** Returns this primitive value unchanged. */"),
         private_name: false,
         abstract_member: false,
+        inherited_from: None,
     }
 }

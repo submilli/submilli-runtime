@@ -264,6 +264,7 @@ impl<'a> Inferer<'a> {
                             abstract_property: false,
                             doc: f_doc.clone(),
                             private_name: false,
+                            inherited_from: None,
                         },
                     );
                 }
@@ -302,6 +303,7 @@ impl<'a> Inferer<'a> {
                             doc: m_doc.clone(),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     );
                     static_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -331,6 +333,7 @@ impl<'a> Inferer<'a> {
                             abstract_property: false,
                             doc: f_doc.clone(),
                             private_name: false,
+                            inherited_from: None,
                         },
                     );
                 }
@@ -368,6 +371,7 @@ impl<'a> Inferer<'a> {
                             doc: m_doc.clone(),
                             private_name: false,
                             abstract_member: false,
+                            inherited_from: None,
                         },
                     );
                     method_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -430,6 +434,7 @@ impl<'a> Inferer<'a> {
                                 abstract_property: false,
                                 doc: None,
                                 private_name: false,
+                                inherited_from: None,
                             },
                         );
                     }
@@ -486,6 +491,7 @@ impl<'a> Inferer<'a> {
                                     abstract_property: false,
                                     doc: None,
                                     private_name: false,
+                                    inherited_from: None,
                                 });
                             accessor_sigs.push(AccessorSig::Getter {
                                 name: a_name.name.clone(),
@@ -517,6 +523,7 @@ impl<'a> Inferer<'a> {
                                     abstract_property: false,
                                     doc: None,
                                     private_name: false,
+                                    inherited_from: None,
                                 });
                             accessor_sigs.push(AccessorSig::Setter {
                                 name: a_name.name.clone(),
@@ -544,6 +551,7 @@ impl<'a> Inferer<'a> {
             mangled_name: mangled.clone(),
             declaration_span: name.span,
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: generic_names.clone(),
                 fields,
                 narrowing_checks: BTreeMap::new(),
