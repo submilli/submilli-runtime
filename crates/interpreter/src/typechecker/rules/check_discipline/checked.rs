@@ -71,8 +71,9 @@
 //!    (a literal, `new` of a builtin such as `new Map()` or
 //!    `new Uint8Array(n)`, `Array.from`, `Object.keys`, `JSON.parse`,
 //!    `r.json()`, or a copy such as `slice`, `map` or `split`) is the body's
-//!    own; `new` of a package class is a call of its constructor, whose
-//!    result is not new.
+//!    own. It stays so after a method that changes it and returns it (`fill`,
+//!    `sort`, `Map#set`). `new` of a package class is a call of its
+//!    constructor, whose result is not new.
 //!    The change may be read back where the walk cannot see it. Assigning a
 //!    module `let` or a static field counts too;
 //! 5. the body calls itself, so a write after its `check()` runs before the
@@ -158,6 +159,12 @@ const COLLECTION_MUTATORS: &[&str] = &["set", "add", "delete", "clear"];
 
 /// The `Uint8Array` methods that may change the bytes.
 const BYTES_MUTATORS: &[&str] = &["set", "fill", "copyWithin", "sort", "reverse"];
+
+/// The array and `Uint8Array` mutators that return the value they changed.
+const SEQUENCE_MUTATORS_RETURNING_RECEIVER: &[&str] = &["fill", "sort", "reverse", "copyWithin"];
+
+/// The `Map` and `Set` mutators that return the collection they changed.
+const COLLECTION_MUTATORS_RETURNING_RECEIVER: &[&str] = &["set", "add"];
 
 /// The static methods of a builtin constructor that return a new value.
 const CONSTRUCTORS: &[&str] = &["from", "of", "keys", "values", "entries", "fromEntries"];
@@ -520,8 +527,8 @@ enum Breakable {
 /// A method's receiver, when the method may change it.
 struct Changed<'f> {
     flow: &'f Flow,
-    /// Whether the receiver is a new value (see [`is_fresh`]).
-    fresh: bool,
+    /// Whether the receiver is the body's own (see [`Walker::is_own_receiver`]).
+    own: bool,
 }
 
 struct Walker<'a, 'b> {
@@ -1231,7 +1238,7 @@ impl Walker<'_, '_> {
     /// - a local made from one of those, or one that may be such an object
     ///   (see [`Local::may_be_foreign`]);
     /// - a field or element of a container the body built that holds such
-    ///   an object.
+    ///   an object, or what a call on that container computed, as `m.get(k)`.
     ///
     /// A container the body built is its own, and a local made from another
     /// local is covered by `Event::Alias`. A new value (see [`is_fresh`]) is
@@ -1244,7 +1251,7 @@ impl Walker<'_, '_> {
             let foreign = match term.source {
                 Source::Caller(_) => true,
                 Source::Local(local) if self.is_owned(local)? => {
-                    !term.steps.is_empty() && self.local(local)?.holds_foreign
+                    (term.derived || !term.steps.is_empty()) && self.local(local)?.holds_foreign
                 }
                 Source::Local(local) => {
                     self.local(local)?.may_be_foreign || self.is_callers_value(local)?
@@ -1283,12 +1290,25 @@ impl Walker<'_, '_> {
     }
 
     /// Whether `value` holds an object the body does not own: itself, or,
-    /// for a literal, one of its members.
+    /// for a literal, one of its members, or one inside a container the body
+    /// built.
     fn passes_foreign_object(&mut self, value: ExprId) -> Result<bool, CompilerFailure> {
         let mut parts = Vec::new();
         self.parts_of(value, &mut parts)?;
         for part in &parts {
-            if self.is_foreign(part)? {
+            if self.is_foreign(part)? || self.names_holder(part)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `flow` names a local that holds an object the body does not own.
+    fn names_holder(&self, flow: &Flow) -> Result<bool, CompilerFailure> {
+        for term in flow {
+            if let Source::Local(local) = term.source
+                && self.local(local)?.holds_foreign
+            {
                 return Ok(true);
             }
         }
@@ -1708,14 +1728,17 @@ impl<'a> Walker<'a, '_> {
         let mut flow = self.eval(base)?;
         let base_expr = self.package.expr_at(base)?;
         let mut current_ty = &base_expr.ty;
-        let mut fresh = is_fresh(self.package.ta, base_expr)?;
+        let mut own = self.is_own_receiver(base)?;
         for (position, part) in parts.iter().enumerate() {
             let receiver_ty = current_ty;
-            let receiver_fresh = fresh;
-            fresh = matches!(
+            let receiver_own = own;
+            own = matches!(
                 part,
                 TypedChainPart::MethodCall { member, .. }
-                    if member.as_named().is_some_and(|name| copies(receiver_ty, &name.name))
+                    if member.as_named().is_some_and(|name| {
+                        copies(receiver_ty, &name.name)
+                            || (receiver_own && returns_receiver(receiver_ty, &name.name))
+                    })
             );
             flow = match part {
                 TypedChainPart::Field { name, .. }
@@ -1756,7 +1779,7 @@ impl<'a> Walker<'a, '_> {
                         self.call_function_value(flow, callee_name, calls_itself, &args, *span)?
                     } else {
                         let changeable = (!is_primitive(receiver_ty)).then_some(receiver_ty);
-                        self.method_call(flow, changeable, receiver_fresh, &args, &label, *span)?
+                        self.method_call(flow, changeable, receiver_own, &args, &label, *span)?
                     }
                 }
                 TypedChainPart::NonNull { .. } | TypedChainPart::Constraint { .. } => flow,
@@ -1894,20 +1917,56 @@ impl Walker<'_, '_> {
         }
         let holds_nothing = is_primitive(&receiver_expr.ty) || is_runtime_global(receiver_expr);
         let changeable = (!holds_nothing).then_some(&receiver_expr.ty);
-        let fresh = is_fresh(self.package.ta, receiver_expr)?;
-        self.method_call(flow, changeable, fresh, args, method, span)
+        let own = self.is_own_receiver(receiver)?;
+        self.method_call(flow, changeable, own, args, method, span)
+    }
+
+    /// Whether `receiver` is the body's own: a new value (see [`is_fresh`]),
+    /// or a container the body built, by itself or as the result of a method
+    /// that changed it and returned it, as in `ids.sort(f).reverse()`.
+    fn is_own_receiver(&mut self, mut receiver: ExprId) -> Result<bool, CompilerFailure> {
+        let ta = self.package.ta;
+        loop {
+            let expr = self.package.expr_at(receiver)?;
+            if is_fresh(ta, expr)? {
+                return Ok(true);
+            }
+            let (TypedExprKind::MethodCall {
+                receiver: changed,
+                member,
+                ..
+            }
+            | TypedExprKind::GenericMethodCall {
+                receiver: changed,
+                member,
+                ..
+            }) = &expr.kind
+            else {
+                break;
+            };
+            let changed_ty = &self.package.expr_at(*changed)?.ty;
+            if !member
+                .as_named()
+                .is_some_and(|name| returns_receiver(changed_ty, &name.name))
+            {
+                break;
+            }
+            receiver = *changed;
+        }
+        let flow = self.eval(receiver)?;
+        Ok(!self.is_foreign(&flow)?)
     }
 
     /// A method call on the value `receiver` names. `changeable` is the
     /// receiver's type when the receiver can hold anything; the call takes
     /// the receiver as a value it may change only when the method may
-    /// change a value of that type. `fresh` says the receiver is a new
-    /// value (see [`is_fresh`]).
+    /// change a value of that type. `own` says the receiver is the body's own
+    /// (see [`Walker::is_own_receiver`]).
     fn method_call(
         &mut self,
         receiver: Flow,
         changeable: Option<&Type>,
-        fresh: bool,
+        own: bool,
         args: &[ExprId],
         method: &str,
         span: Span,
@@ -1916,7 +1975,7 @@ impl Walker<'_, '_> {
             .filter(|ty| may_change(ty, method))
             .map(|_| Changed {
                 flow: &receiver,
-                fresh,
+                own,
             });
         let mut result = self.call_with(changed, args, method, span)?;
         result.extend(derived(receiver.clone()));
@@ -2028,7 +2087,7 @@ impl Walker<'_, '_> {
         }
         if let Some(receiver) = changed
             && !args.is_empty()
-            && !receiver.fresh
+            && !receiver.own
             && self.is_foreign(receiver.flow)?
         {
             self.foreign_write(format!("the receiver of `{callee}`"), span);
@@ -2081,6 +2140,13 @@ impl Walker<'_, '_> {
     }
 }
 
+fn is_collection(class: &crate::MangledName) -> bool {
+    matches!(
+        class.as_str(),
+        "submilli:prelude#Map" | "submilli:prelude#Set"
+    )
+}
+
 /// Whether calling `method` on a value of type `ty` may change the value.
 /// For a union, whether it may change any member; `null` and primitives
 /// never change.
@@ -2089,12 +2155,7 @@ fn may_change(ty: &Type, method: &str) -> bool {
         Type::Union(members) => members.iter().any(|member| may_change(member, method)),
         Type::Array(_) | Type::Tuple(_) => ARRAY_MUTATORS.contains(&method),
         Type::Uint8Array => BYTES_MUTATORS.contains(&method),
-        Type::ClassRef { mangled, .. }
-            if matches!(
-                mangled.as_str(),
-                "submilli:prelude#Map" | "submilli:prelude#Set"
-            ) =>
-        {
+        Type::ClassRef { mangled, .. } if is_collection(mangled) => {
             COLLECTION_MUTATORS.contains(&method)
         }
         // Matching moves `lastIndex`, which no check reads.
@@ -2121,7 +2182,8 @@ fn may_change(ty: &Type, method: &str) -> bool {
 /// builtin constructor (`new` of a builtin such as `new Map()` or
 /// `new Uint8Array(n)`, `Array.from`, `Object.keys` and the like), a builtin
 /// method that returns a copy (`slice`, `map`, `split` and the like),
-/// `JSON.parse`, or `r.json()`. `Object.assign` returns its first argument,
+/// `JSON.parse`, `r.json()`, or a new value a method changed and returned
+/// (`Array.from(…).fill(0)`). `Object.assign` returns its first argument,
 /// so it is not one, and `new` of a package class is a call of its
 /// constructor.
 fn is_fresh(ta: &crate::TypedAst, expr: &TypedExpr) -> Result<bool, CompilerFailure> {
@@ -2177,7 +2239,10 @@ fn is_fresh(ta: &crate::TypedAst, expr: &TypedExpr) -> Result<bool, CompilerFail
             let parses = crate::stdlib::http::declaration::is_response_json(
                 &crate::mangle::extend(iface, &name.name),
             );
-            constructs || parses || copies(&receiver.ty, &name.name)
+            constructs
+                || parses
+                || copies(&receiver.ty, &name.name)
+                || (returns_receiver(&receiver.ty, &name.name) && is_fresh(ta, receiver)?)
         }
         _ => false,
     })
@@ -2206,6 +2271,23 @@ fn copies(ty: &Type, method: &str) -> bool {
         Type::Union(members) => members.iter().all(|member| copies(member, method)),
         Type::Array(_) | Type::Tuple(_) => ARRAY_COPIES.contains(&method),
         Type::String | Type::StringLiteral(_) => STRING_COPIES.contains(&method),
+        _ => false,
+    }
+}
+
+/// Whether calling `method` on a value of type `ty` returns that value. For a
+/// union every member must, as in [`copies`].
+fn returns_receiver(ty: &Type, method: &str) -> bool {
+    match ty.peel() {
+        Type::Union(members) => members
+            .iter()
+            .all(|member| returns_receiver(member, method)),
+        Type::Array(_) | Type::Tuple(_) | Type::Uint8Array => {
+            SEQUENCE_MUTATORS_RETURNING_RECEIVER.contains(&method)
+        }
+        Type::ClassRef { mangled, .. } if is_collection(mangled) => {
+            COLLECTION_MUTATORS_RETURNING_RECEIVER.contains(&method)
+        }
         _ => false,
     }
 }

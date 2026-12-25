@@ -776,6 +776,8 @@ pub struct CodegenCtx<'a> {
     /// Runtime-validator bodies for expanding recursive aliases and data interfaces.
     pub validator_bodies: &'a recursive_validators::ValidatorBodies,
     pub type_info: &'a crate::TypeInfoTable,
+    /// What each front-end temporary holds, for naming one in a diagnostic.
+    pub(crate) held_values: &'a bounds::HeldValues,
     pub package_string_global_idx: Option<u32>,
     pub(crate) arities: Option<&'a stack_guard::ModuleArities>,
     failure: std::cell::Cell<Option<CompilerFailure>>,
@@ -2596,6 +2598,7 @@ fn codegen_inner(
         file,
         validator_bodies: &validator_bodies,
         type_info: &type_info,
+        held_values: &analysis.held_values,
         package_string_global_idx: pkg_string_global_idx,
         arities: Some(&module_arities),
         failure: std::cell::Cell::new(None),

@@ -42,6 +42,48 @@ fn enum_narrowings_from_an_alternate_front_end() {
     }
 }
 
+/// An enum may hold `NaN` (`A = 0 / 0`), which this crate's own parser doesn't
+/// accept. A cast to the enum takes `NaN` though it isn't equal to itself, and
+/// takes no other number for it.
+#[test]
+fn a_cast_to_an_enum_takes_its_nan_member() {
+    let source = r#"
+        enum E { A = 7, B = 1 }
+        function cast(value: unknown): string {
+            try { return String(value as E); } catch (e) { return "no"; }
+        }
+        function main(): string {
+            return [cast(0 / 0), cast(1), cast(7), cast(0), cast("NaN")].join("|");
+        }
+    "#;
+    let mut tree = super::tests::type_check(source);
+    let mut members = 0;
+    for id in tree.expr_ids().unwrap() {
+        let TypedExprKind::Cast {
+            check: Some(check), ..
+        } = &mut tree.try_expr_mut(id).unwrap().kind
+        else {
+            continue;
+        };
+        let crate::Type::Alias { ty, .. } = check.as_mut() else {
+            continue;
+        };
+        let crate::Type::Union(values) = ty.as_mut() else {
+            continue;
+        };
+        for value in values {
+            if let crate::Type::NumberLiteral(number) = value
+                && number.0 == 7.0
+            {
+                number.0 = f64::NAN;
+                members += 1;
+            }
+        }
+    }
+    assert_eq!(members, 1);
+    assert_eq!(run_tree(source, &tree), "NaN|1|no|no|no");
+}
+
 /// Move each statement's narrowing onto its reads, as an alternate front end
 /// may do. Retain LocalNarrowRef: replacing it with LocalRef would read the
 /// original slot and fail to exercise the narrowed shadow's representation.

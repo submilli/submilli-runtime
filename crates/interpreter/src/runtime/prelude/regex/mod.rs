@@ -323,8 +323,8 @@ fn regex_pattern(
 }
 
 /// Compile normalized source and flags against the tenant's memory
-/// budget, then build the `$regex` state. The `$string` args are reused
-/// verbatim as the cached `source`/`flags` fields.
+/// budget, then build the `$regex` state. The `$string` args are reused as the
+/// cached `source`/`flags` fields, except for a source that needs escaping.
 pub(super) fn construct(
     caller: &mut Caller<'_, StoreData>,
     source: &Val,
@@ -351,6 +351,13 @@ pub(super) fn construct(
             engine::RegexCompileError::Memory(cap) => wasmtime::Error::new(cap).context("RegExp"),
         })?
     };
+    let units = read_string_units(caller, source, "new RegExp(source)")?;
+    let source = match escape_source(&units) {
+        Some(escaped) => Val::AnyRef(Some(
+            write_submilli_string_struct_units(caller, &escaped)?.to_anyref(),
+        )),
+        None => *source,
+    };
     let bits = i32::from(charged.flag_bits());
     let extern_ref = ExternRef::new(&mut *caller, charged)?;
 
@@ -365,7 +372,7 @@ pub(super) fn construct(
             vtable,
             Val::ExternRef(Some(extern_ref)),
             Val::F64(0.0_f64.to_bits()),
-            *source,
+            source,
             *flags,
             Val::I32(bits),
             Val::I64(0),
@@ -560,6 +567,46 @@ pub(crate) fn to_source_string(
     out.extend(read_string_units(caller, &flags, "RegExp#toString flags")?);
     let st = write_submilli_string_struct_units(caller, &out)?;
     Ok(Val::AnyRef(Some(st.to_anyref())))
+}
+
+/// The pattern as `source` gives it (ECMA-262 EscapeRegExpPattern), so that
+/// `/source/flags` reads as a regular expression literal that matches the same
+/// text: a `/` outside a class and every line terminator are escaped, and an
+/// empty pattern is `(?:)`. `None` when the pattern needs no change.
+fn escape_source(pattern: &[u16]) -> Option<Vec<u16>> {
+    const BACKSLASH: u16 = b'\\' as u16;
+    if pattern.is_empty() {
+        return Some("(?:)".encode_utf16().collect());
+    }
+    let mut out = Vec::with_capacity(pattern.len());
+    let mut escaped = false;
+    let mut in_class = false;
+    for &unit in pattern {
+        let terminator = match unit {
+            0x0A => Some("n"),
+            0x0D => Some("r"),
+            0x2028 => Some("u2028"),
+            0x2029 => Some("u2029"),
+            _ => None,
+        };
+        if !escaped && (terminator.is_some() || (unit == u16::from(b'/') && !in_class)) {
+            out.push(BACKSLASH);
+        }
+        match terminator {
+            Some(text) => out.extend(text.encode_utf16()),
+            None => out.push(unit),
+        }
+        if escaped {
+            escaped = false;
+        } else if unit == BACKSLASH {
+            escaped = true;
+        } else if unit == u16::from(b'[') {
+            in_class = true;
+        } else if unit == u16::from(b']') {
+            in_class = false;
+        }
+    }
+    (out != pattern).then_some(out)
 }
 
 /// `RegExp.escape(s)` (ES2025): `s` with every character that has a meaning

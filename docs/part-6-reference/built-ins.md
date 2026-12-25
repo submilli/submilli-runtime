@@ -613,7 +613,7 @@ Compiled regular expression.
 | `readonly ignoreCase: boolean` | `true` if the regex was constructed with the `i` flag (case-insensitive matching). |
 | `lastIndex: number` | Where the next `g` or `y` match starts; matching advances it, and a failed match resets it to 0. |
 | `readonly multiline: boolean` | `true` if the regex was constructed with the `m` flag (`^` / `$` match line boundaries). |
-| `readonly source: string` | The original JS-source pattern (without the leading/trailing `/`). |
+| `readonly source: string` | The pattern as a regex literal writes it between its `/`s: a `/` or a line break in it is escaped, and an empty pattern is `(?:)`. |
 | `readonly sticky: boolean` | `true` if the regex was constructed with the `y` flag (sticky / anchored at `lastIndex`). |
 | `readonly unicode: boolean` | `true` if the regex was constructed with the `u` flag. |
 | `constructor(source: string \| RegExp, flags?: string)` |  |

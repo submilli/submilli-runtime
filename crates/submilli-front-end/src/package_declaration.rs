@@ -343,9 +343,7 @@ impl PackageDeclaration {
                     more_indexes,
                 } => {
                     fields.values().for_each(|field| visit(&field.ty));
-                    for index in crate::stored_index_signatures(index, more_indexes) {
-                        visit(&index.value);
-                    }
+                    index_signature_types(index, more_indexes, visit);
                 }
                 Shape::Array(element) => visit(element),
                 Shape::Tuple(members) => {
@@ -491,9 +489,7 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
                 .chain(construct)
                 .for_each(|method| method_types(method, visit));
             properties.values().for_each(|property| visit(&property.ty));
-            for index in crate::stored_index_signatures(index, more_indexes) {
-                visit(&index.value);
-            }
+            index_signature_types(index, more_indexes, visit);
         }
         TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {}
         TypeKind::Alias {
@@ -557,6 +553,17 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
     }
 }
 
+fn index_signature_types(
+    index: &Option<crate::IndexSignature>,
+    more_indexes: &[crate::IndexSignature],
+    visit: &mut dyn FnMut(&Type),
+) {
+    for signature in crate::stored_index_signatures(index, more_indexes) {
+        visit(&signature.key);
+        visit(&signature.value);
+    }
+}
+
 fn narrowing_check_types(check: &crate::FieldNarrowingCheck, visit: &mut dyn FnMut(&Type)) {
     let crate::FieldNarrowingCheck {
         declaration: _,
@@ -581,9 +588,7 @@ fn narrowing_check_types(check: &crate::FieldNarrowingCheck, visit: &mut dyn FnM
                 nullable: _,
                 undefined: _,
             } = interface;
-            for index in crate::stored_index_signatures(index, more_indexes) {
-                visit(&index.value);
-            }
+            index_signature_types(index, more_indexes, visit);
             members.values().for_each(|member| visit(&member.ty));
             if let Some(call) = call {
                 visit(call);
@@ -1953,6 +1958,75 @@ mod type_limit_checks {
             };
             declaration.types.insert("Deep".into(), symbol);
             assert_eq!(declaration.check_type_limits(), Err(TypeTooLarge::Depth));
+        });
+    }
+
+    /// A key is walked as a value is, wherever a signature is held.
+    #[test]
+    fn index_signature_keys_are_checked() {
+        fn signature(depth: u32) -> crate::IndexSignature {
+            crate::IndexSignature {
+                string_keyof_includes_number: false,
+                key: Box::new(nested(depth)),
+                value: Box::new(Type::Number),
+                readonly: false,
+            }
+        }
+        fn interface(depth: u32) -> PackageDeclaration {
+            let mut declaration = PackageDeclaration::with_package("dep");
+            let mut symbol = alias(Type::Unknown);
+            symbol.kind = TypeKind::Interface {
+                extends: vec![],
+                generics: Default::default(),
+                methods: BTreeMap::new(),
+                properties: BTreeMap::new(),
+                index: Some(signature(depth)),
+                more_indexes: Vec::new(),
+                call: None,
+                construct: None,
+                dispatch: Dispatch::VTable,
+                doc: None,
+            };
+            declaration.types.insert("Deep".into(), symbol);
+            declaration
+        }
+        fn shape(depth: u32) -> PackageDeclaration {
+            let mut declaration = PackageDeclaration::with_package("dep");
+            declaration.shapes.push(Shape::Object {
+                fields: BTreeMap::new(),
+                index: Some(signature(depth)),
+                more_indexes: Vec::new(),
+            });
+            declaration
+        }
+        crate::test_support::on_compiler_stack(|| {
+            for declaration in [interface, shape] {
+                assert_eq!(declaration(MAX_TYPE_DEPTH).check_type_limits(), Ok(()));
+                assert_eq!(
+                    declaration(MAX_TYPE_DEPTH + 1).check_type_limits(),
+                    Err(TypeTooLarge::Depth)
+                );
+            }
+
+            let check = crate::FieldNarrowingCheck {
+                declaration: None,
+                test: crate::FieldNarrowingTest::Interface(crate::InterfaceNarrowingTest {
+                    index: Some(signature(3)),
+                    more_indexes: Vec::new(),
+                    members: BTreeMap::new(),
+                    methods: Default::default(),
+                    call: None,
+                    non_shape_carriers: Default::default(),
+                    shape_allowed: true,
+                    nullable: false,
+                    undefined: false,
+                }),
+                minimal_test_target: None,
+                message: String::new(),
+            };
+            let mut visited = Vec::new();
+            narrowing_check_types(&check, &mut |ty| visited.push(ty.clone()));
+            assert_eq!(visited, [nested(3), Type::Number]);
         });
     }
 

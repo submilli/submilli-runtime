@@ -398,8 +398,8 @@ fn enumerate(
             kind.method()
         )));
     }
-    if let Some(entries) = indexed_entries(caller, obj)? {
-        return enumerated(caller, entries, kind);
+    if let Some(indexed) = indexed_entries(caller, obj)? {
+        return enumerated(caller, indexed, kind);
     }
     let mut elems = Vec::new();
     if let Some((names, values)) = shape_arrays(caller, obj)? {
@@ -484,11 +484,14 @@ fn enumerate(
 /// The `$Array` of `entries` that `Object.keys`, `values` or `entries` gives.
 fn enumerated(
     caller: &mut Caller<'_, StoreData>,
-    entries: Vec<(Val, Val)>,
+    indexed: IndexedEntries,
     kind: Enumerate,
 ) -> wasmtime::Result<Val> {
-    let mut elems = Vec::with_capacity(entries.len());
-    for (name, value) in entries {
+    let mut elems = Vec::new();
+    elems
+        .try_reserve_exact(indexed.entries.len())
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    for (name, value) in indexed.entries {
         elems.push(match kind {
             Enumerate::Keys => name,
             Enumerate::Values => value,
@@ -502,14 +505,25 @@ fn enumerated(
     Ok(Val::AnyRef(Some(arr.to_anyref())))
 }
 
-/// The index properties `"0"`, `"1"`, … of a string or an array, with their
-/// one-unit strings or elements, or `None` for any other value. Neither is an
-/// object shape, but `{}` holds both, as in TypeScript, and `Object.keys` and
-/// spread list their indices as JavaScript does.
+/// The named values [`indexed_entries`] lists, with the tenant's charge for
+/// the host memory that holds them.
+struct IndexedEntries {
+    entries: Vec<(Val, Val)>,
+    _memory: crate::runtime::limits::HostBytes,
+}
+
+/// The index properties `"0"`, `"1"`, … of a string, an array or a
+/// `Uint8Array`, with their one-unit strings, elements or bytes, or `None` for
+/// any other value. None is an object shape, but `{}` holds each, as in
+/// TypeScript, and `Object.keys` and spread list their indices as JavaScript
+/// does.
 fn indexed_entries(
     caller: &mut Caller<'_, StoreData>,
     obj: &Val,
-) -> wasmtime::Result<Option<Vec<(Val, Val)>>> {
+) -> wasmtime::Result<Option<IndexedEntries>> {
+    if let Some(len) = byte_len(caller, obj)? {
+        return byte_entries(caller, obj, len).map(Some);
+    }
     let intr = intrinsic_types(&mut *caller)?;
     let values = if is_a(caller, obj, &intr.string)? {
         let units = read_string_units(caller, obj, "indexed string")?;
@@ -540,34 +554,69 @@ fn indexed_entries(
             entries.push((Val::AnyRef(Some(name.to_anyref())), value));
         }
     }
-    Ok(Some(entries))
+    Ok(Some(IndexedEntries {
+        entries,
+        _memory: crate::runtime::limits::HostBytes::new(&caller.data().tenant_limits, 0)?,
+    }))
 }
 
-/// The length of a string (in UTF-16 units) or an array, or `None` for any
-/// other value.
+/// The bytes of a `Uint8Array` by index, boxed. Listing one takes far more
+/// memory than the byte does, so the tenant pays for it first.
+fn byte_entries(
+    caller: &mut Caller<'_, StoreData>,
+    obj: &Val,
+    len: u32,
+) -> wasmtime::Result<IndexedEntries> {
+    // An entry here, and its value in the list the caller builds.
+    let entry_bytes = std::mem::size_of::<[Val; 3]>() as u64;
+    let memory = crate::runtime::limits::HostBytes::new(
+        &caller.data().tenant_limits,
+        u64::from(len).saturating_mul(entry_bytes),
+    )?;
+    crate::runtime::fuel::charge(&mut *caller, crate::runtime::fuel::ELEM, u64::from(len))?;
+    let bytes = crate::runtime::host::read_uint8_array_arg(caller, obj, "Uint8Array")?;
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(bytes.len())
+        .map_err(crate::runtime::host::fatal_host_error)?;
+    for (index, byte) in bytes.into_iter().enumerate() {
+        let name = write_submilli_string_struct(caller, &index.to_string())?;
+        let number = crate::runtime::host::write_boxed_number_struct(caller, f64::from(byte))?;
+        entries.push((
+            Val::AnyRef(Some(name.to_anyref())),
+            Val::AnyRef(Some(number.to_anyref())),
+        ));
+    }
+    Ok(IndexedEntries {
+        entries,
+        _memory: memory,
+    })
+}
+
+/// The length of a `Uint8Array`, or `None` for any other value.
+fn byte_len(caller: &mut Caller<'_, StoreData>, obj: &Val) -> wasmtime::Result<Option<u32>> {
+    let bytes = intrinsic_types(&mut *caller)?.uint8_array.clone();
+    if !is_a(caller, obj, &bytes)? {
+        return Ok(None);
+    }
+    let len = crate::runtime::host::uint8_array_len(caller, obj, "Uint8Array")?;
+    u32::try_from(len)
+        .map(Some)
+        .map_err(crate::runtime::host::fatal_host_error)
+}
+
+/// The length of a string (in UTF-16 units), an array or a `Uint8Array`, or
+/// `None` for any other value.
 fn indexed_len(caller: &mut Caller<'_, StoreData>, obj: &Val) -> wasmtime::Result<Option<u32>> {
     let intr = intrinsic_types(&mut *caller)?;
     if is_a(caller, obj, &intr.string)? {
-        let units = read_string_units(caller, obj, "indexed string")?;
-        return Ok(Some(u32::try_from(units.len()).unwrap_or(u32::MAX)));
+        let len = crate::runtime::host::string_code_unit_len(caller, obj, "indexed string")?;
+        return Ok(Some(u32::try_from(len).unwrap_or(u32::MAX)));
     }
     if is_a(caller, obj, &intr.array)? {
         return Ok(Some(ArrayStorage::read(caller, obj)?.len));
     }
-    Ok(None)
-}
-
-/// The array index `units` spells canonically ("0", "17", not "017" or "-1").
-fn array_index(units: &[u16]) -> Option<u32> {
-    if units.is_empty() || (units.len() > 1 && units[0] == u16::from(b'0')) {
-        return None;
-    }
-    let mut index: u32 = 0;
-    for &unit in units {
-        let digit = char::from_u32(u32::from(unit))?.to_digit(10)?;
-        index = index.checked_mul(10)?.checked_add(digit)?;
-    }
-    Some(index)
+    byte_len(caller, obj)
 }
 
 /// A marked name identifies an internal accessor slot independently of its
@@ -676,9 +725,9 @@ fn spread(
             crate::runtime::fuel::charge(
                 &mut *caller,
                 crate::runtime::fuel::ELEM,
-                indexed.len() as u64,
+                indexed.entries.len() as u64,
             )?;
-            for (name, value) in indexed {
+            for (name, value) in indexed.entries {
                 let units = read_string_units(caller, &name, FIELD_NAME)?;
                 if source_index == 1 && omitted.contains(&units) {
                     continue;
@@ -1430,9 +1479,13 @@ fn has_own(caller: &mut Caller<'_, StoreData>, obj: &Val, key: &Val) -> wasmtime
             }
         }
     }
+    if let Some(len) = byte_len(caller, obj)? {
+        // Its `length` is a getter of the prototype.
+        return Ok(integer_key(&target).is_some_and(|index| index < len));
+    }
     if let Some(len) = indexed_len(caller, obj)? {
         let length: Vec<u16> = "length".encode_utf16().collect();
-        return Ok(target == length || array_index(&target).is_some_and(|index| index < len));
+        return Ok(target == length || integer_key(&target).is_some_and(|index| index < len));
     }
     let Some((names, values)) = shape_arrays(caller, obj)? else {
         return Ok(false);
@@ -2053,7 +2106,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Array(Box::new(Type::String)),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns the object's field names in canonical sorted order (the same order JSON output uses).\n * An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns the object's field names in canonical sorted order (the same order JSON output uses).\n * An omitted optional field is not listed; one set to `undefined` or `null` is. A string, an array or a `Uint8Array` lists its indices; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
                             abstract_member: false,
@@ -2069,7 +2122,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ret: Type::Array(Box::new(Type::Unknown)),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`.\n * A string or array lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`.\n * A string, an array or a `Uint8Array` lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
                             abstract_member: false,
@@ -2088,7 +2141,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             ].into()))),
                             predicate: None,
                             doc: doc(
-                                "/**\n * Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them.\n * A string or array lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
+                                "/**\n * Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them.\n * A string, an array or a `Uint8Array` lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.\n * @param obj The object to enumerate.\n */",
                             ),
                             private_name: false,
                             abstract_member: false,

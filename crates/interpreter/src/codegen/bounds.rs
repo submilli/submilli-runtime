@@ -8,16 +8,54 @@
 //! `T | undefined`), and a write outside the array throws `RangeError`,
 //! matching how every other runtime fault surfaces (cast mismatch, etc.).
 
+use std::collections::BTreeMap;
+
 use wasm_encoder::{BlockType, Instruction, ValType};
 
 use crate::codegen::CodegenCtx;
 use crate::codegen::function_emitter::{FunctionEmitter, emit_const_string_by_text};
 use crate::runtime::prelude::index::IndexAccess;
-use crate::{ExprId, TypedAst, TypedExprKind};
+use crate::typechecker::infer::narrowing::{PathElem, ReferencePath};
+use crate::{ExprId, TypedAst, TypedExprKind, TypedStmtKind};
+
+/// What a front end's temporaries hold, by name. A front end declares one as a
+/// `const` whose name starts with `#`, which no source binding's does, to read
+/// a value once: `const #chain_0 = b.maybe` for `b.maybe?.[4]`.
+#[derive(Default)]
+pub(crate) struct HeldValues(
+    /// `None` when several temporaries have the name, which alone doesn't tell
+    /// which is read.
+    BTreeMap<String, Option<ExprId>>,
+);
+
+impl HeldValues {
+    pub(crate) fn collect(ta: &TypedAst) -> Result<Self, crate::compiler_error::CompilerFailure> {
+        let mut held = BTreeMap::new();
+        for id in ta.stmt_ids().map_err(crate::codegen::arena_failure)? {
+            let stmt = ta.try_stmt(id).map_err(crate::codegen::arena_failure)?;
+            let TypedStmtKind::Const { name, value, .. } = &stmt.kind else {
+                continue;
+            };
+            if !name.name.starts_with('#') {
+                continue;
+            }
+            held.entry(name.name.clone())
+                .and_modify(|held| *held = None)
+                .or_insert(Some(*value));
+        }
+        Ok(Self(held))
+    }
+
+    fn get(&self, name: &str) -> Option<ExprId> {
+        self.0.get(name).copied().flatten()
+    }
+}
 
 /// A bounded, source-like label. Never evaluate a receiver again for diagnostics.
+/// A front end's temporary is named by the value it holds.
 pub(crate) fn receiver_name(
     ta: &TypedAst,
+    held: &HeldValues,
     mut receiver: ExprId,
 ) -> Result<String, crate::compiler_error::CompilerFailure> {
     let mut fields = Vec::new();
@@ -29,20 +67,29 @@ pub(crate) fn receiver_name(
             TypedExprKind::LocalRef { ident, .. } if is_identifier(&ident.name) => {
                 ident.name.clone()
             }
+            TypedExprKind::LocalRef { ident, .. } => {
+                let Some(value) = held.get(&ident.name) else {
+                    return Ok(String::new());
+                };
+                receiver = value;
+                continue;
+            }
             TypedExprKind::GlobalRef { name, .. } if is_identifier(&name.name) => name.name.clone(),
             TypedExprKind::This => "this".to_string(),
-            TypedExprKind::LocalNarrowRef { path, .. }
-                if path.chain.len() <= 8
-                    && is_identifier(&path.root.render())
-                    && path.chain.iter().all(|segment| {
-                        matches!(
-                            segment,
-                            crate::typechecker::infer::narrowing::PathElem::Field(name)
-                                if is_identifier(name)
-                        )
-                    }) =>
-            {
-                path.render()
+            TypedExprKind::LocalNarrowRef { path, .. } => {
+                let Some(path_fields) = field_names(path) else {
+                    return Ok(String::new());
+                };
+                fields.extend(path_fields.into_iter().rev());
+                let root = path.root.render();
+                if !is_identifier(&root) {
+                    let Some(value) = held.get(&root) else {
+                        return Ok(String::new());
+                    };
+                    receiver = value;
+                    continue;
+                }
+                root
             }
             TypedExprKind::Narrowed { inner, .. } => {
                 receiver = *inner;
@@ -83,12 +130,28 @@ pub(crate) fn receiver_name(
     Ok(String::new())
 }
 
+/// The fields `path` reads from its root, or `None` when it has too many for a
+/// label or reads anything but plainly named fields.
+fn field_names(path: &ReferencePath) -> Option<Vec<&str>> {
+    if path.chain.len() > 8 {
+        return None;
+    }
+    path.chain
+        .iter()
+        .map(|step| match step {
+            PathElem::Field(name) if is_identifier(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(crate) fn chain_receiver_name(
     ta: &TypedAst,
+    held: &HeldValues,
     base: ExprId,
     preceding: &[crate::TypedChainPart],
 ) -> Result<String, crate::compiler_error::CompilerFailure> {
-    let mut name = receiver_name(ta, base)?;
+    let mut name = receiver_name(ta, held, base)?;
     for part in preceding {
         if name.is_empty() {
             break;

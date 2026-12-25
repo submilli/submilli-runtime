@@ -1435,6 +1435,7 @@ mod tests {
         line_index: LineIndex,
         validator_bodies: crate::codegen::recursive_validators::ValidatorBodies,
         type_info: crate::TypeInfoTable,
+        held_values: crate::codegen::bounds::HeldValues,
     }
 
     fn fixture() -> Fixture {
@@ -1450,6 +1451,7 @@ mod tests {
             )
             .expect("empty validator bodies"),
             type_info: crate::TypeInfoTable::default(),
+            held_values: crate::codegen::bounds::HeldValues::default(),
         }
     }
 
@@ -1464,6 +1466,7 @@ mod tests {
             file: crate::FileId(0),
             validator_bodies: &f.validator_bodies,
             type_info: &f.type_info,
+            held_values: &f.held_values,
             package_string_global_idx: None,
             arities: None,
             failure: std::cell::Cell::new(None),

@@ -3043,6 +3043,102 @@ fn a_value_made_only_from_primitives_is_the_bodys_own() {
     );
 }
 
+/// A new value stays the body's own when a method changes it and returns it,
+/// but an object the method put inside it is still the caller's or a global's.
+#[test]
+fn a_new_value_a_method_changed_and_returned_is_the_bodys_own() {
+    for body in [
+        "const flags = Array.from({ length: input.items.length }, () => 1).fill(0);\n\
+         flags[0] = 1;",
+        "const ids = input.channelIds.slice().sort(byName).reverse();\n\
+         ids[0] = \"x\";",
+        "input.channelIds.slice()?.fill(\"\").sort(byName);",
+        "const ids = input.channelIds.slice();\n\
+         ids.sort(byName).reverse().fill(\"\");",
+        "const bytes = new Uint8Array(input.items.length).fill(1);\n\
+         bytes[0] = 2;",
+        "const names = new Map<string, string>().set(input.id, input.kind);\n\
+         names.set(\"x\", \"y\");",
+        "const names = new Set<string>().add(input.id);\n\
+         names.add(\"x\");",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(examined_because(&body), None, "{body}");
+    }
+    for body in [
+        "const held = Array.from({ length: 2 }, () => toBody(\"\", \"\")).fill(input.settings);\n\
+         held[0].id = \"x\";",
+        "const held = Array.from({ length: 2 }, () => toBody(\"\", \"\")).fill(SCRATCH);\n\
+         held[0].id = \"x\";",
+        // Through a local that holds one.
+        "const all = [input.settings];\n\
+         const held = all.slice().reverse();\n\
+         held[0].id = \"x\";",
+        "const all = [input.settings];\n\
+         const held = all.slice();\n\
+         held[0].id = \"x\";",
+        "const all = [SCRATCH];\n\
+         const held = [...all];\n\
+         held[0].id = \"x\";",
+        "const all = [input.settings];\n\
+         const held = new Map<string, Ctx[]>().set(\"a\", all);\n\
+         const group = held.get(\"a\");\n\
+         if (group !== undefined) group[0].id = \"x\";",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(
+            examined_because(&body),
+            Some(
+                "`run` changes a value the body does not own before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+                    .to_string()
+            ),
+            "{body}"
+        );
+    }
+    // One read back by a method, which the walk doesn't follow by key.
+    for body in [
+        "const held = new Map<string, string[]>().set(\"a\", input.channelIds);\n\
+         held.get(\"a\")?.push(\"z\");",
+        "const held = new Map<string, string[]>();\n\
+         held.set(\"a\", input.channelIds);\n\
+         held.get(\"a\")?.push(\"z\");",
+        "const held = [[\"\"]].fill(input.channelIds);\n\
+         held.at(0)?.push(\"z\");",
+        "const held = [[\"\"]].fill(input.channelIds);\n\
+         held.pop()?.push(\"z\");",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(
+            examined_because(&body),
+            Some(
+                "`run` changes the receiver of `push` before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+                    .to_string()
+            ),
+            "{body}"
+        );
+    }
+    for (receiver, method, argument) in [
+        ("input.channelIds", "sort", "byName"),
+        ("box()", "fill", "\"\""),
+    ] {
+        let body = format!(
+            "const ids = {receiver}.{method}({argument});\n\
+             ids[0] = \"x\";\n\
+             check(\"x/run\", {{ id: input.id }});"
+        );
+        assert_eq!(
+            examined_because(&body),
+            Some(format!(
+                "`run` changes the receiver of `{method}` before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+            )),
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn callable_interface_calls_are_treated_as_function_values_without_leaking_at_call() {
     let called = findings(&[(
