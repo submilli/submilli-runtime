@@ -490,6 +490,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         let receiver = Type::ClassRef {
@@ -639,6 +640,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         let sub = TypeParamSubstitution::new();
         let out = format_signature(
@@ -665,6 +667,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         let receiver = Type::Union(vec![
             Type::Array(Box::new(Type::Number)),
@@ -705,6 +708,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         let sub = TypeParamSubstitution::from_pairs(&["T".to_string()], &[Type::Number]);
         let out = format_signature(
@@ -731,6 +735,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         let receiver = Type::InterfaceRef {
             mangled: crate::mangle::prelude("Map"),
@@ -766,6 +771,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         let receiver = Type::InterfaceRef {
             mangled: crate::mangle::prelude("Map"),

@@ -1172,6 +1172,7 @@ mod tests {
             ),
             visibility: crate::Visibility::Public,
             inherited_from: None,
+            reads_this: false,
             doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
         });
         static_accessors.push(crate::StaticAccessorSig {
@@ -1187,6 +1188,7 @@ mod tests {
             ),
             visibility: crate::Visibility::Public,
             inherited_from: None,
+            reads_this: false,
             doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/write */"),
         });
 
@@ -1242,6 +1244,7 @@ mod tests {
             ),
             visibility: crate::Visibility::Private,
             inherited_from: None,
+            reads_this: false,
             doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/internal */"),
         });
         static_accessors.push(crate::StaticAccessorSig {
@@ -1257,6 +1260,7 @@ mod tests {
             ),
             visibility: crate::Visibility::Private,
             inherited_from: None,
+            reads_this: false,
             doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/brand */"),
         });
 
@@ -1312,6 +1316,7 @@ mod tests {
                 ),
                 visibility: crate::Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
             });
         }
@@ -1376,6 +1381,7 @@ mod tests {
                 ),
                 visibility: crate::Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
                     "/** @capability acme.test/admin */",
@@ -1394,6 +1400,7 @@ mod tests {
                 ),
                 visibility: crate::Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
                     "/** @capability acme.test/admin */",
@@ -1412,6 +1419,7 @@ mod tests {
                 ),
                 visibility: crate::Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
                     "/** @capability acme.test/audit */",
@@ -1430,6 +1438,7 @@ mod tests {
                 ),
                 visibility: crate::Visibility::Private,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
                     "/** @capability acme.test/admin */",
@@ -1522,6 +1531,7 @@ mod tests {
                 ),
                 visibility: crate::Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
             });
         }
@@ -1576,6 +1586,7 @@ mod tests {
                 ),
                 visibility: crate::Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(crate::FileId(0), "/** @capability acme.test/read */"),
             });
         }
@@ -1597,6 +1608,7 @@ mod tests {
                 ),
                 visibility: crate::Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(
                     crate::FileId(0),
                     "/** @capability acme.test/admin */",
@@ -1646,6 +1658,7 @@ mod tests {
                     private_name: true,
                     abstract_member: false,
                     inherited_from: None,
+                    reads_this: false,
                     doc: crate::doc_comment::doc(
                         crate::FileId(0),
                         "/** @capability acme.test/secret */",

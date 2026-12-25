@@ -60,6 +60,7 @@ pub(crate) fn insert_temporal_plain_type(
                 private_name: false,
                 abstract_member: false,
                 inherited_from: None,
+                reads_this: false,
             },
         ),
         (
@@ -75,6 +76,7 @@ pub(crate) fn insert_temporal_plain_type(
                 private_name: false,
                 abstract_member: false,
                 inherited_from: None,
+                reads_this: false,
             },
         ),
         (
@@ -90,6 +92,7 @@ pub(crate) fn insert_temporal_plain_type(
                 private_name: false,
                 abstract_member: false,
                 inherited_from: None,
+                reads_this: false,
             },
         ),
     ]);
@@ -157,6 +160,7 @@ pub(crate) fn insert_temporal_plain_type(
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     )]);
     if has_compare {
@@ -178,6 +182,7 @@ pub(crate) fn insert_temporal_plain_type(
                 private_name: false,
                 abstract_member: false,
                 inherited_from: None,
+                reads_this: false,
             },
         );
     }
@@ -310,6 +315,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -342,6 +348,7 @@ fn declare_checker_builtins(defs: &mut PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                 ]),

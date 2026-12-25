@@ -309,6 +309,7 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         private_name: false,
         abstract_member: false,
         inherited_from: None,
+        reads_this: false,
     }
 }
 
@@ -463,6 +464,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
         private_name: false,
         abstract_member: false,
         inherited_from: None,
+        reads_this: false,
     };
     defs.types.insert(
         "Map".to_string(),

@@ -327,6 +327,7 @@ fn method(params: Vec<crate::Param>, ret: Type, doc: &str) -> crate::MethodSig {
         private_name: false,
         abstract_member: false,
         inherited_from: None,
+        reads_this: false,
     }
 }
 

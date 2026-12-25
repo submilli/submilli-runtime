@@ -547,6 +547,7 @@ mod tests {
                             ),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: doc(
                                 FileId(0),
                                 "/** Read current.\n * @capability store.read\n */",
@@ -565,6 +566,7 @@ mod tests {
                             ),
                             visibility: Visibility::Protected,
                             inherited_from: None,
+                            reads_this: false,
                             doc: doc(
                                 FileId(0),
                                 "/** Set target.\n * @capability store.write { target }\n */",
@@ -583,6 +585,7 @@ mod tests {
                             ),
                             visibility: Visibility::Private,
                             inherited_from: None,
+                            reads_this: false,
                             doc: doc(FileId(0), "/** Private.\n * @capability store.secret\n */"),
                         },
                     ],
@@ -633,6 +636,7 @@ mod tests {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                             doc: doc(FileId(0), "/** @capability acme.test/instance_read */"),
                         },
                     )]),
@@ -652,6 +656,7 @@ mod tests {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                             doc: doc(FileId(0), "/** @capability acme.test/static_only */"),
                         },
                     )]),
@@ -671,6 +676,7 @@ mod tests {
                             ),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: doc(FileId(0), "/** @capability acme.test/static_accessor */"),
                         },
                         interpreter::StaticAccessorSig {
@@ -686,6 +692,7 @@ mod tests {
                             ),
                             visibility: Visibility::Protected,
                             inherited_from: None,
+                            reads_this: false,
                             doc: doc(FileId(0), "/** @capability acme.test/static_protected */"),
                         },
                         interpreter::StaticAccessorSig {
@@ -701,6 +708,7 @@ mod tests {
                             ),
                             visibility: Visibility::Private,
                             inherited_from: None,
+                            reads_this: false,
                             doc: doc(FileId(0), "/** @capability acme.test/static_private */"),
                         },
                     ],
@@ -751,6 +759,7 @@ mod tests {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     )]),
@@ -801,6 +810,7 @@ mod tests {
                 ),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             });
         }

@@ -6490,6 +6490,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         let mut overloaded = method(guard.clone());
@@ -6532,6 +6533,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         defs.types.insert(
@@ -6854,6 +6856,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         methods.insert("area".into(), method.clone());
         method_visibility.insert("area".into(), protected);
@@ -6910,6 +6913,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
 
         let mut fields = BTreeMap::new();
@@ -7170,6 +7174,7 @@ mod tests {
                 ),
                 visibility: Visibility::Public,
                 inherited_from,
+                reads_this: false,
                 doc: None,
             });
             let d_ts = render_packages_d_ts(&[&defs], &[]);
@@ -7216,6 +7221,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         let mut statics = BTreeMap::new();
         statics.insert("make".to_string(), method(Type::Number));
@@ -7527,6 +7533,7 @@ mod tests {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     )]),
@@ -7735,6 +7742,7 @@ mod tests {
                 function: fn_name("count", "<set>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7747,6 +7755,7 @@ mod tests {
                 function: fn_name("count", "<get>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(FileId(0), "/** Total instances. */"),
             },
             StaticAccessorSig {
@@ -7759,6 +7768,7 @@ mod tests {
                 function: fn_name("size", "<get>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7771,6 +7781,7 @@ mod tests {
                 function: fn_name("label", "<get>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7783,6 +7794,7 @@ mod tests {
                 function: fn_name("label", "<set>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7795,6 +7807,7 @@ mod tests {
                 function: fn_name("onlySet", "<set>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7807,6 +7820,7 @@ mod tests {
                 function: fn_name("cfg", "<set>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: crate::doc_comment::doc(FileId(0), "/** @param cfg The config. */"),
             },
             StaticAccessorSig {
@@ -7819,6 +7833,7 @@ mod tests {
                 function: fn_name("pair", "<set>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7831,6 +7846,7 @@ mod tests {
                 function: fn_name("prot", "<get>"),
                 visibility: Visibility::Protected,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7843,6 +7859,7 @@ mod tests {
                 function: fn_name("prot", "<set>"),
                 visibility: Visibility::Protected,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7855,6 +7872,7 @@ mod tests {
                 function: fn_name("hidden", "<get>"),
                 visibility: Visibility::Private,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7867,6 +7885,7 @@ mod tests {
                 function: fn_name("#brand", "<get>"),
                 visibility: Visibility::Private,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
             StaticAccessorSig {
@@ -7879,6 +7898,7 @@ mod tests {
                 function: fn_name("weird key", "<get>"),
                 visibility: Visibility::Public,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
         ];
@@ -8342,6 +8362,7 @@ mod tests {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     )]),
@@ -9195,6 +9216,7 @@ mod tests {
                             ),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                         crate::StaticAccessorSig {
@@ -9218,6 +9240,7 @@ mod tests {
                             ),
                             visibility: Visibility::Protected,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                         crate::StaticAccessorSig {
@@ -9238,6 +9261,7 @@ mod tests {
                             ),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                         crate::StaticAccessorSig {
@@ -9258,6 +9282,7 @@ mod tests {
                             ),
                             visibility: Visibility::Private,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     ],

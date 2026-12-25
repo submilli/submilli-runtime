@@ -666,6 +666,7 @@ pub fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
         private_name: _,
         abstract_member: _,
         inherited_from: _,
+        reads_this: _,
         doc: _,
     } = method;
     params.iter().for_each(|param| visit(&param.ty));
@@ -1496,6 +1497,20 @@ pub struct MethodSig {
     /// imports as any static's. Never set on an instance or interface method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_from: Option<crate::MangledName>,
+    /// Whether a static method uses its own `this` or `super` (a call or write
+    /// through `super` runs with that same `this`). Its parameters' defaults,
+    /// the arrow functions inside it, and a nested class's `extends` clause and
+    /// computed keys count. A nested function or class member with a `this` of
+    /// its own doesn't.
+    ///
+    /// JavaScript binds a static's `this` to the class it is called through, so
+    /// only a static that doesn't use it gives the same result through a
+    /// subclass or as a plain function. A consumer may then call the package's
+    /// `<class>#static#<name>` directly. A static listed with `inherited_from`
+    /// has the flag of the static it inherits. Only a consumer's front end
+    /// reads the flag. Never set on an instance or interface method.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_this: bool,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -1528,6 +1543,7 @@ impl MethodSig {
             private_name: self.private_name,
             abstract_member: self.abstract_member,
             inherited_from: self.inherited_from.clone(),
+            reads_this: self.reads_this,
             doc: self.doc.clone(),
         })
     }
@@ -1575,6 +1591,7 @@ impl MethodSig {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         })
     }
 
@@ -1723,6 +1740,12 @@ pub struct StaticAccessorSig {
     /// See [`MethodSig::inherited_from`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_from: Option<crate::MangledName>,
+    /// Whether this getter or setter uses its own `this` or `super`; each half
+    /// has its own flag. See [`MethodSig::reads_this`]. The flag says nothing
+    /// about a half that stands for an inherited static field: in JavaScript a
+    /// write through a subclass gives that subclass a property of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_this: bool,
     pub doc: Option<crate::DocComment>,
 }
 
@@ -2239,6 +2262,7 @@ mod field_sig_tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         let getter = AccessorSig::Getter {
@@ -2395,6 +2419,7 @@ mod field_sig_tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         method
@@ -2488,6 +2513,7 @@ mod field_sig_tests {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         },
                     )]),
@@ -2529,6 +2555,7 @@ mod field_sig_tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         let mut defs = PackageDeclaration::with_package("@test/tree");
@@ -2649,6 +2676,51 @@ mod field_sig_tests {
         );
     }
 
+    /// SUB-2682: a static of an older declaration without `reads_this` doesn't
+    /// read `this`, an unset flag isn't written, and a set one round trips and
+    /// reaches each of an overloaded static's signatures.
+    #[test]
+    fn reads_this_defaults_and_round_trips() {
+        let plain = r#"{"Class":{
+            "generics":{"names":[],"constraints":{}},"fields":{},"methods":{},
+            "method_visibility":{},"accessors":[],"constructor":[],
+            "statics":{"describe":{
+                "overloads":[{"generics":{"names":[],"constraints":{}},"params":[],
+                    "ret":"String","predicate":null}],
+                "generics":{"names":[],"constraints":{}},"params":[],
+                "ret":"Number","predicate":null,"doc":null}},
+            "static_accessors":[{"accessor":{"Getter":{"name":"size","ret_ty":"Number"}},
+                "function":"@test/base#Base#static#size#<get>","visibility":"Public",
+                "doc":null}],
+            "extends":null,"implements":[],"doc":null}}"#;
+        let mut kind: super::TypeKind = serde_json::from_str(plain).unwrap();
+        let json = serde_json::to_string(&kind).unwrap();
+        assert!(!json.contains("reads_this"), "{json}");
+
+        let super::TypeKind::Class {
+            statics,
+            static_accessors,
+            ..
+        } = &mut kind
+        else {
+            panic!("a class");
+        };
+        let describe = statics.get_mut("describe").unwrap();
+        assert!(!describe.reads_this);
+        assert!(!static_accessors[0].reads_this);
+        describe.reads_this = true;
+        static_accessors[0].reads_this = true;
+        assert_eq!(describe.signatures().count(), 2);
+        assert!(describe.signatures().all(|signature| signature.reads_this));
+
+        let json = serde_json::to_string(&kind).unwrap();
+        assert_eq!(json.matches(r#""reads_this":true"#).count(), 2, "{json}");
+        assert_eq!(
+            serde_json::from_str::<super::TypeKind>(&json).unwrap(),
+            kind
+        );
+    }
+
     /// SUB-2643: `TypeKind::Class.static_accessors` omits itself when empty,
     /// deserializes from older payloads without the field, round-trips with
     /// visibility/doc/function/private_name, participates in `has_private_names`,
@@ -2736,6 +2808,7 @@ mod field_sig_tests {
                     function: getter_fn.clone(),
                     visibility: Visibility::Public,
                     inherited_from: None,
+                    reads_this: false,
                     doc: crate::doc_comment::doc(FileId(0), "/** Current size. */"),
                 },
                 StaticAccessorSig {
@@ -2748,6 +2821,7 @@ mod field_sig_tests {
                     function: setter_fn.clone(),
                     visibility: Visibility::Protected,
                     inherited_from: None,
+                    reads_this: false,
                     doc: None,
                 },
             ],
@@ -2809,6 +2883,7 @@ mod field_sig_tests {
                 function: private_fn,
                 visibility: Visibility::Private,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             }],
             extends: None,
@@ -2859,6 +2934,7 @@ mod field_sig_tests {
                             function: getter_fn.clone(),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         }],
                         extends: None,

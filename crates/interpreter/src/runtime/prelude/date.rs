@@ -69,6 +69,7 @@ pub(super) fn declare_types(defs: &mut PackageDeclaration) {
                         private_name: false,
                         abstract_member: false,
                         inherited_from: None,
+                        reads_this: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
