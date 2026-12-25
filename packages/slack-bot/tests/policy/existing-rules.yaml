@@ -1,0 +1,28 @@
+kind: blueprint
+name: slack-bot-existing-rules-test
+packages:
+  - '@submilli/slack-bot'
+default: deny
+# Rules written before reads reported page size, cursor, and time bounds.
+# They name only `channelId`, or no field.
+permissions:
+  main:
+    - capability: slack.com/bot/listMessages
+      filter: channelId == "C0123456789"
+      action: allow
+    - capability: slack.com/bot/getThread
+      filter: channelId == "C0123456789"
+      action: allow
+    - capability: slack.com/bot/getMessage
+      filter: channelId == "C0123456789"
+      action: allow
+    - capability: slack.com/bot/listMembers
+      filter: channelId == "C0123456789"
+      action: allow
+    - capability: slack.com/bot/listConversations
+      action: allow
+    - capability: slack.com/bot/listUsers
+      action: allow
+  # Deliberate sentinel: an allowed call must reach secrets.get, which is
+  # denied here before a token can be read or a request can be sent.
+  '@submilli/slack-bot': []

@@ -23,11 +23,21 @@ provides:
   fields:
     channelId:
       type: string
+    threadTs:
+      type: number
+    ts:
+      type: number
 - name: slack.com/bot/getThread
   description: Return one cursor page containing a thread root and its replies.
   fields:
     channelId:
       type: string
+    cursor:
+      type: string
+    limit:
+      type: number
+    threadTs:
+      type: number
 - name: slack.com/bot/getUser
   description: Fetch one workspace user by Slack user ID.
   fields:
@@ -35,20 +45,40 @@ provides:
       type: string
 - name: slack.com/bot/listConversations
   description: List channels, private groups, DMs, and group DMs visible to the bot token. A returned public channel is not necessarily one the bot has joined.
-  fields: {}
+  fields:
+    cursor:
+      type: string
+    limit:
+      type: number
 - name: slack.com/bot/listMembers
   description: List the Slack user IDs belonging to a conversation.
   fields:
     channelId:
       type: string
+    cursor:
+      type: string
+    limit:
+      type: number
 - name: slack.com/bot/listMessages
   description: Return one cursor page of messages from a conversation the bot can read. Timestamp bounds are Slack timestamps represented as strings.
   fields:
     channelId:
       type: string
+    cursor:
+      type: string
+    latest:
+      type: number
+    limit:
+      type: number
+    oldest:
+      type: number
 - name: slack.com/bot/listUsers
   description: List workspace users visible to the bot token, including deactivated users and bots.
-  fields: {}
+  fields:
+    cursor:
+      type: string
+    limit:
+      type: number
 - name: slack.com/bot/openDirectMessage
   description: Open or resume a 1:1 direct-message conversation without sending a message. Requires Slack's `im:write` bot-token scope.
   fields:

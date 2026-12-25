@@ -1,0 +1,53 @@
+kind: blueprint
+name: slack-user-read-limits-test
+packages:
+  - '@submilli/slack-user'
+default: deny
+permissions:
+  main:
+    # Page size and time window: at most 20 messages from 2023-11-14 to 2027-01-15, first page only.
+    - capability: slack.com/user/listMessages
+      filter: limit <= 20 and cursor == null and oldest >= 1700000000 and latest <= 1800000000
+      action: allow
+    # Cursor gate: the first page of a thread, at most 50 messages, named by a message posted after 2023-11-14.
+    - capability: slack.com/user/getThread
+      filter: cursor == null and limit <= 50 and threadTs >= 1700000000
+      action: allow
+    # A single message only if it, and the thread message it names, were posted after 2023-11-14.
+    - capability: slack.com/user/getMessage
+      filter: ts >= 1700000000 and (threadTs == null or threadTs >= 1700000000)
+      action: allow
+    # Directory reads: first pages only, channels in pages of at most 100 and users of at most 200.
+    - capability: slack.com/user/listChannels
+      filter: cursor == null and limit <= 100
+      action: allow
+    - capability: slack.com/user/listUsers
+      filter: limit <= 200 and cursor == null
+      action: allow
+    # Search: queries beginning with the word "atlas", asking for messages and never for files, at
+    # most 10 per page, first page only, after 2023-11-14 and, when bounded, before 2027-01-15,
+    # in public channels only, with no context channel, and explicitly without surrounding messages.
+    # Omitted options are null, so each negative condition is paired with a positive one: a call
+    # that leaves `channelTypes` or `includeContextMessages` to Slack's default is denied.
+    - capability: slack.com/user/search
+      filter: >-
+        query glob "atlas *" and limit <= 10 and cursor == null and after >= 1700000000
+        and (before == null or before <= 1800000000)
+        and contentTypes contains "messages" and not (contentTypes contains "files")
+        and channelTypes contains "public_channel" and not (channelTypes contains "im")
+        and not (channelTypes contains "mpim") and not (channelTypes contains "private_channel")
+        and contextChannelId == null and includeContextMessages == false
+      action: allow
+    # Files: one file ID, for both metadata and downloads.
+    - capability: slack.com/user/getFile
+      filter: fileId == "F0ALLOWED"
+      action: allow
+    - capability: slack.com/user/downloadFile
+      filter: fileId == "F0ALLOWED"
+      action: allow
+    - capability: fs.write
+      filter: path glob "/downloads/*" and max_bytes <= 20000000
+      action: allow
+  # Deliberate sentinel: an allowed call must reach secrets.get, which is
+  # denied here before a token can be read or a request can be sent.
+  '@submilli/slack-user': []

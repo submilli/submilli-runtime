@@ -8,6 +8,11 @@ const FILES_API = "https://files.slack.com/";
 const DOWNLOAD_MAX_BYTES = 20000000;
 // One Slack user ID: a `U` or `W` followed by capital letters and digits.
 const USER_ID = /^[UW][A-Z0-9]+$/;
+// One Slack timestamp as Slack writes message IDs: up to ten digits of Unix seconds and up to six decimals.
+// The bounds keep the number the check sees finite, and precise enough to compare as the time Slack reads
+// from the text for all practical timestamps: a double's step is about 0.24 microseconds near today's
+// 1.79e9 seconds, and grows to about 1.9 microseconds only above 2^33 seconds (after the year 2242).
+const SLACK_TS = /^[0-9]{1,10}(\.[0-9]{1,6})?$/;
 
 /** A Slack transport or application error with a stable Slack error code. */
 export class SlackError extends Error {
@@ -241,9 +246,9 @@ export interface SearchOptions {
     includeBots?: boolean;
     /** Include relevant surrounding messages. */
     includeContextMessages?: boolean;
-    /** Only results before this Unix timestamp. */
+    /** Only results before this Unix timestamp, in whole seconds. */
     before?: number;
-    /** Only results after this Unix timestamp. */
+    /** Only results after this Unix timestamp, in whole seconds. */
     after?: number;
     /** Sort field: score or timestamp. */
     sort?: string;
@@ -426,7 +431,7 @@ export function getIdentity(): SlackIdentity {
  * @param query Natural-language or keyword search query.
  * @param options Optional result types, context channel, time bounds, sort, and cursor; omit it for Slack's defaults.
   * @returns One page of results grouped by type (messages, files, channels, users); a type with no matches is an empty array, and `nextCursor` is empty on the last page.
- * @capability slack.com/user/search {}
+ * @capability slack.com/user/search { query, limit: number, cursor: string, contentTypes: string[], channelTypes: string[], contextChannelId: string, before: number, after: number, includeContextMessages: boolean } - Each option is null when omitted, and Slack applies its default.
  */
 export function search(query: string, options: SearchOptions = {}): SearchPage {
     const {
@@ -452,13 +457,24 @@ export function search(query: string, options: SearchOptions = {}): SearchPage {
         channelTypes = [];
         for (const channelType of requestedChannelTypes) channelTypes.push(channelType);
     }
-    check("slack.com/user/search", {});
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/user/search", {
+        query: query,
+        limit: pageLimit(limit),
+        cursor: pageCursor,
+        contentTypes: contentTypes ?? null,
+        channelTypes: channelTypes ?? null,
+        contextChannelId: contextChannelId ?? null,
+        before: unixSeconds("before", before),
+        after: unixSeconds("after", after),
+        includeContextMessages: includeContextMessages ?? null,
+    });
     const body: SearchRequest = {
         query: query,
         content_types: contentTypes,
         channel_types: channelTypes,
         limit: limit,
-        cursor: cursor,
+        cursor: pageCursor ?? undefined,
         context_channel_id: contextChannelId,
         include_bots: includeBots,
         include_context_messages: includeContextMessages,
@@ -540,11 +556,15 @@ interface SearchRequest {
  * When reading a thread reply, set `ref.threadTs` to the root message timestamp.
  * @param ref Stable Slack coordinates for the root message or reply.
   * @returns The message, or `null` when no message with that timestamp is found.
- * @capability slack.com/user/getMessage { channelId: string }
+ * @capability slack.com/user/getMessage { channelId: string, ts: number, threadTs: number } - `threadTs` is null for a root message.
  */
 export function getMessage(ref: MessageRef): SlackMessage | null {
     const { channelId, ts, threadTs } = ref;
-    check("slack.com/user/getMessage", { channelId: channelId });
+    check("slack.com/user/getMessage", {
+        channelId: channelId,
+        ts: timestamp("ts", ts),
+        threadTs: optionalTimestamp("threadTs", threadTs),
+    });
     let rootTs = ts;
     if (threadTs !== undefined) rootTs = threadTs;
     const data = messages("conversations.replies", { channel: channelId, ts: rootTs, limit: 100 });
@@ -560,15 +580,22 @@ export function getMessage(ref: MessageRef): SlackMessage | null {
  * @param channelId Conversation whose history should be read.
  * @param options Optional page size, cursor, and Slack timestamp bounds; omit it for Slack's defaults.
   * @returns One page of messages and a `nextCursor` that is empty on the last page.
- * @capability slack.com/user/listMessages { channelId: string }
+ * @capability slack.com/user/listMessages { channelId: string, limit: number, cursor: string, oldest: number, latest: number } - Each option is null when omitted, and Slack applies its default.
  */
 export function listMessages(channelId: string, options: MessageListOptions = {}): MessagePage {
     const { limit, cursor, oldest, latest, inclusive } = options;
-    check("slack.com/user/listMessages", { channelId: channelId });
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/user/listMessages", {
+        channelId: channelId,
+        limit: pageLimit(limit),
+        cursor: pageCursor,
+        oldest: optionalTimestamp("oldest", oldest),
+        latest: optionalTimestamp("latest", latest),
+    });
     const body: HistoryRequest = {
         channel: channelId,
         limit: limit,
-        cursor: cursor,
+        cursor: pageCursor ?? undefined,
         oldest: oldest,
         latest: latest,
         inclusive: inclusive,
@@ -582,12 +609,18 @@ export function listMessages(channelId: string, options: MessageListOptions = {}
  * @param threadTs Timestamp of the thread's root message.
  * @param page Optional page size and continuation cursor; omit it for Slack's defaults.
   * @returns The thread root and replies on this page, with a `nextCursor` that is empty on the last page.
- * @capability slack.com/user/getThread { channelId: string }
+ * @capability slack.com/user/getThread { channelId: string, threadTs: number, limit: number, cursor: string } - Each page option is null when omitted, and Slack applies its default.
  */
 export function getThread(channelId: string, threadTs: string, page: PageOptions = {}): MessagePage {
     const { limit, cursor } = page;
-    check("slack.com/user/getThread", { channelId: channelId });
-    const body: HistoryRequest = { channel: channelId, ts: threadTs, limit: limit, cursor: cursor };
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/user/getThread", {
+        channelId: channelId,
+        threadTs: timestamp("threadTs", threadTs),
+        limit: pageLimit(limit),
+        cursor: pageCursor,
+    });
+    const body: HistoryRequest = { channel: channelId, ts: threadTs, limit: limit, cursor: pageCursor ?? undefined };
     return messagePage(messages("conversations.replies", body));
 }
 
@@ -686,12 +719,13 @@ export function getChannel(channelId: string): SlackChannel {
  * List channels, private groups, DMs, and group DMs visible to the user.
  * @param page Optional page size and continuation cursor; omit it for Slack's defaults.
   * @returns One page of conversations and a `nextCursor` that is empty on the last page.
- * @capability slack.com/user/listChannels {}
+ * @capability slack.com/user/listChannels { limit: number, cursor: string } - Each page option is null when omitted, and Slack applies its default.
  */
 export function listChannels(page: PageOptions = {}): ChannelPage {
     const { limit, cursor } = page;
-    check("slack.com/user/listChannels", {});
-    const body: PageRequest = { types: "public_channel,private_channel,mpim,im", limit: limit, cursor: cursor };
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/user/listChannels", { limit: pageLimit(limit), cursor: pageCursor });
+    const body: PageRequest = { types: "public_channel,private_channel,mpim,im", limit: limit, cursor: pageCursor ?? undefined };
     const data = slackGet("conversations.list", pageQuery(body)).json<ChannelsResponse>();
     requireOk(data, 200);
     const channels: SlackChannel[] = [];
@@ -719,12 +753,13 @@ export function getUser(userId: string): SlackUser {
  * deactivated accounts.
  * @param page Optional page size and continuation cursor; omit it for Slack's defaults.
   * @returns One page of users and a `nextCursor` that is empty on the last page.
- * @capability slack.com/user/listUsers {}
+ * @capability slack.com/user/listUsers { limit: number, cursor: string } - Each page option is null when omitted, and Slack applies its default.
  */
 export function listUsers(page: PageOptions = {}): UserPage {
     const { limit, cursor } = page;
-    check("slack.com/user/listUsers", {});
-    const data = slackGet("users.list", pageQuery({ limit: limit, cursor: cursor })).json<UsersResponse>();
+    const pageCursor = cursorParam(cursor);
+    check("slack.com/user/listUsers", { limit: pageLimit(limit), cursor: pageCursor });
+    const data = slackGet("users.list", pageQuery({ limit: limit, cursor: pageCursor ?? undefined })).json<UsersResponse>();
     requireOk(data, 200);
     const users: SlackUser[] = [];
     for (const item of data.members) users.push(userFrom(item));
@@ -751,10 +786,10 @@ export function findUserByEmail(email: string): SlackUser {
  * Fetch metadata and authenticated private URLs for a Slack-hosted file.
  * @param fileId Slack file ID, such as `F012ABCDEF`.
   * @returns The file's metadata, including its authenticated private URLs.
- * @capability slack.com/user/getFile {}
+ * @capability slack.com/user/getFile { fileId }
  */
 export function getFile(fileId: string): SlackFile {
-    check("slack.com/user/getFile", {});
+    check("slack.com/user/getFile", { fileId: fileId });
     return fetchFile(fileId);
 }
 
@@ -767,11 +802,11 @@ export function getFile(fileId: string): SlackFile {
  * @param fileId Slack file ID to download.
  * @param path Destination path in the session VFS.
   * @returns The download result for the file saved at `path` in the VFS.
- * @capability slack.com/user/downloadFile { path: string }
+ * @capability slack.com/user/downloadFile { path: string, fileId }
  * @capability fs.write { path: string, max_bytes: number }
  */
 export function downloadFile(fileId: string, path: string): DownloadResult {
-    check("slack.com/user/downloadFile", { path: path });
+    check("slack.com/user/downloadFile", { path: path, fileId: fileId });
     check("fs.write", { path: path, max_bytes: DOWNLOAD_MAX_BYTES });
     const file = fetchFile(fileId);
     if (file.urlPrivateDownload === "" || !file.urlPrivateDownload.startsWith(FILES_API)) {
@@ -859,6 +894,45 @@ function authHeaders(): Map<string, string> {
 function singleUserId(value: string): string {
     if (!USER_ID.test(value)) {
         throw new SlackError("invalid_user_id", "user ID must be one Slack user ID, such as U012ABCDEF", 0);
+    }
+    return value;
+}
+
+// Policy compares page sizes as numbers. Slack reads 0 on some methods as "no limit", so a value
+// that is not a whole number of at least 1 could pass a cap such as `limit <= 20` and read more.
+function pageLimit(value: number | undefined): number | null {
+    if (value === undefined) return null;
+    if (!Number.isInteger(value) || value < 1) {
+        throw new SlackError("invalid_limit", "limit must be a whole number of at least 1", 0);
+    }
+    return value;
+}
+
+// Slack reads an empty cursor as the first page, so the check and the request both treat it as no cursor.
+function cursorParam(value: string | undefined): string | null {
+    if (value === undefined || value === "") return null;
+    return value;
+}
+
+// Policy compares Slack timestamps as numbers of seconds.
+function timestamp(name: string, value: string): number {
+    if (!SLACK_TS.test(value)) {
+        throw new SlackError("invalid_ts", name + " must be a Slack timestamp, such as 1712345678.123456", 0);
+    }
+    return Number(value);
+}
+
+function optionalTimestamp(name: string, value: string | undefined): number | null {
+    if (value === undefined) return null;
+    return timestamp(name, value);
+}
+
+// Search bounds take the same range as Slack timestamps, in whole seconds. A non-finite number would
+// reach the check as null, and one outside the range is not a time Slack is known to read as written.
+function unixSeconds(name: string, value: number | undefined): number | null {
+    if (value === undefined) return null;
+    if (!Number.isInteger(value) || value < 0 || value > 9999999999) {
+        throw new SlackError("invalid_ts", name + " must be whole Unix seconds, such as 1712345678", 0);
     }
     return value;
 }
