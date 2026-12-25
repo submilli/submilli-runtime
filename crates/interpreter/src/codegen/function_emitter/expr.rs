@@ -4573,10 +4573,6 @@ fn emit_binary(
         return Ok(());
     }
     let _: () = match op {
-        // `+` dispatches on the result type the typechecker chose: numeric
-        // operands → `f64.add`, string operands → `string_concat` from the
-        // prelude. Mixed-type or other operand combinations were rejected
-        // by the inferer.
         BinOp::BitAnd
         | BinOp::BitOr
         | BinOp::BitXor
@@ -4592,7 +4588,8 @@ fn emit_binary(
                 emit_value_operator_host(emitter, ctx, name, &[lhs, rhs], result_ty)?;
             }
         }
-        // Template literal types use the same string representation as `string`.
+        // `+` dispatches on the result type the front end chose. Template
+        // literal types use the same string representation as `string`.
         BinOp::Add => match &result_ty.widen_literal() {
             Type::Number => {
                 emit_primitive_operand(emitter, ctx, lhs)?;
@@ -4600,15 +4597,21 @@ fn emit_binary(
                 emitter.instruction(Instruction::F64Add);
             }
             ty if ty.is_string_shaped() => {
-                emit_primitive_operand(emitter, ctx, lhs)?;
-                emit_primitive_operand(emitter, ctx, rhs)?;
-                let idx = ctx
-                    .symbols
-                    .prelude_func_idx("string_concat")
-                    .ok_or_else(|| {
-                        crate::codegen::internal_failure("string_concat imported from prelude")
-                    })?;
-                emitter.instruction(Instruction::Call(idx));
+                if has_string_operands(ctx, &[lhs, rhs])? {
+                    emit_primitive_operand(emitter, ctx, lhs)?;
+                    emit_primitive_operand(emitter, ctx, rhs)?;
+                    let idx = ctx
+                        .symbols
+                        .prelude_func_idx("string_concat")
+                        .ok_or_else(|| {
+                            crate::codegen::internal_failure("string_concat imported from prelude")
+                        })?;
+                    emitter.instruction(Instruction::Call(idx));
+                } else {
+                    // JavaScript converts an object beside a string by
+                    // ToPrimitive, which can run its `valueOf`.
+                    emit_value_operator_host(emitter, ctx, "add", &[lhs, rhs], result_ty)?;
+                }
             }
             // `bigint + bigint` → inline host call.
             Type::BigInt => emit_bigint_binop_inline(emitter, ctx, lhs, rhs, "add")?,
@@ -6868,6 +6871,18 @@ fn has_numeric_operands(
             ty.primitive_behavior(),
             Type::Number | Type::NumberLiteral(_)
         ) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn has_string_operands(
+    ctx: &CodegenCtx,
+    operands: &[ExprId],
+) -> Result<bool, crate::compiler_error::CompilerFailure> {
+    for &operand in operands {
+        if !operand_type(ctx, operand)?.is_string_shaped() {
             return Ok(false);
         }
     }

@@ -1308,7 +1308,21 @@ impl CodegenAnalysis {
             TypedExprKind::NumberEnumMember { enum_mangled, .. } => {
                 self.dependency_usage.note_type(enum_mangled.clone());
             }
-            TypedExprKind::Binary { op, lhs, .. } => {
+            TypedExprKind::Binary { op, lhs, rhs } => {
+                // `emit_binary` calls `__value_add` unless both operands are
+                // strings. It resolves alias references and this pass can't,
+                // so an alias of `string` notes an import that may go unused.
+                if matches!(op, BinOp::Add) && expr.ty.is_string_shaped() {
+                    for operand in [*lhs, *rhs] {
+                        let operand = ta
+                            .try_expr(operand)
+                            .map_err(crate::codegen::arena_failure)?;
+                        if !operand.ty.is_string_shaped() {
+                            self.dependency_usage
+                                .note_value(crate::mangle::prelude("__value_add"));
+                        }
+                    }
+                }
                 if let Some(name) = op.bitwise_name() {
                     self.dependency_usage
                         .note_value(crate::mangle::prelude(&format!("__value_{name}")));
