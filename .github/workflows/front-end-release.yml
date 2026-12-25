@@ -177,8 +177,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Check out the commit, not the pushed tag: for a tag, checkout replaces the
+      # local annotated tag with the bare commit, which loses its release notes.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.verify.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
