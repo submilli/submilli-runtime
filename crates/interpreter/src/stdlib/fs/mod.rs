@@ -39,7 +39,7 @@ use crate::runtime::intrinsic_types::{build_intrinsic_types, intrinsic_types};
 use crate::runtime::prelude::iterator::{
     as_struct, build_closable_iterator, iter_done, iter_yield, next_closure_type, void_closure_type,
 };
-use crate::stdlib::abi::{self, backing_struct, externref_field};
+use crate::stdlib::abi::{self, HostView, backing_struct, externref_field};
 use crate::stdlib::shared::{
     check_and_approve_call, quota_refusal, require_writable, write_target_trap,
 };
@@ -59,6 +59,17 @@ fn file_writer_backing_struct(engine: &wasmtime::Engine) -> wasmtime::Result<Str
     let intr = build_intrinsic_types(engine)?;
     backing_struct(engine, &intr, vec![externref_field()])
 }
+
+const FILE_WRITER_VIEW: HostView = HostView {
+    module: MODULE_NAME,
+    interface: "FileWriter",
+    backing: file_writer_backing_struct,
+    properties: &[],
+    own_to_string: None,
+};
+
+/// The host-backed interfaces this package's values are.
+pub(crate) const HOST_VIEWS: &[&HostView] = &[&FILE_WRITER_VIEW];
 
 /// The iterator env: a host-private single-field struct carrying the handle
 /// `externref` through the closure ABI's `(ref any)` slot.

@@ -1445,6 +1445,7 @@ impl<'a> Walker<'a, '_> {
             | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::FunctionRef { .. }
             | TypedExprKind::ClassValue { .. }
+            | TypedExprKind::PrivateStaticDefined { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => Flow::new(),
             TypedExprKind::This => self.this(),

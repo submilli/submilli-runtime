@@ -1,7 +1,7 @@
 //! Shared emission for raising a catchable `Error`: the native-`throw` tail
 //! used by every wasm throw site (user `throw`, array bounds, `as` cast
-//! mismatch, JSON shape mismatch), plus the `TypeError` and `ReferenceError`
-//! raises built on it and their messages.
+//! mismatch, JSON shape mismatch), plus the built-in error raises built on it
+//! and their messages.
 //!
 //! A throw whose message belongs to one subsystem keeps its constructor and
 //! constant there — `bounds::emit_index_oob_throw` does. What lands here is
@@ -59,16 +59,6 @@ pub(crate) fn emit_type_error_throw(
     emit_builtin_error_throw(emitter, ctx, "TypeError", message);
 }
 
-/// Raise a `ReferenceError` carrying `message`, under the same interning
-/// contract as [`emit_type_error_throw`].
-pub(crate) fn emit_reference_error_throw(
-    emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-    message: &str,
-) {
-    emit_builtin_error_throw(emitter, ctx, "ReferenceError", message);
-}
-
 /// Raise a `MissingValueError` carrying `message`, under the same interning
 /// contract as [`emit_type_error_throw`].
 pub(crate) fn emit_missing_value_error_throw(
@@ -79,7 +69,10 @@ pub(crate) fn emit_missing_value_error_throw(
     emit_builtin_error_throw(emitter, ctx, "MissingValueError", message);
 }
 
-fn emit_builtin_error_throw(
+/// Raise the built-in error `error_class` carrying `message`, under the same
+/// interning contract as [`emit_type_error_throw`]. The analysis pass must also
+/// note the class as used.
+pub(crate) fn emit_builtin_error_throw(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     error_class: &str,

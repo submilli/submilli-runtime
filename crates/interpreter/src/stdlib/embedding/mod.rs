@@ -155,6 +155,7 @@ const EMBEDDINGS_VIEW: HostView = HostView {
         ("model", E_MODEL),
         ("inputTokens", E_INPUT_TOKENS),
     ],
+    own_to_string: None,
 };
 
 /// The host-backed interfaces this package's values are.

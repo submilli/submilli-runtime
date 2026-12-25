@@ -899,7 +899,8 @@ pub struct HostAbi {
     pub(crate) bigint_vtable: Global,
     pub(crate) closure_vtable: Global,
     /// Identity vtable for host-only backing structs (stdlib `URL`, `Response`,
-    /// fs `Stat`, …) — opaque `toString`/`toJson`, reference equality.
+    /// fs `FileWriter`, …) — `toString`/`toJson` by the value's interface,
+    /// reference equality.
     pub(crate) opaque_vtable: Global,
     pub(crate) iterator_vtables: super::prelude::vtable::IteratorVtables,
     pub(crate) temporal: super::prelude::temporal::TemporalAbi,

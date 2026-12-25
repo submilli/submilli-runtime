@@ -246,6 +246,9 @@ fn emit_expr_value(
             crate::codegen::init_guard::emit_check(emitter, ctx, class);
             emit_class_value(emitter, ctx, class, &expr.ty)?;
         }
+        TypedExprKind::PrivateStaticDefined { mangled } => {
+            crate::codegen::init_guard::emit_is_defined(emitter, ctx, mangled)?;
+        }
         TypedExprKind::Call { mangled, args, .. } => {
             crate::codegen::init_guard::emit_check(emitter, ctx, mangled);
             if args.is_empty() {

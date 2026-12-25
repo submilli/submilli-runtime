@@ -463,6 +463,7 @@ impl<'a> Walker<'a, '_, '_> {
             | TypedExprKind::TemplateObject { .. }
             | TypedExprKind::FunctionRef { .. }
             | TypedExprKind::ClassValue { .. }
+            | TypedExprKind::PrivateStaticDefined { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => stable(),
             TypedExprKind::This => self.this(span, yields_primitive),

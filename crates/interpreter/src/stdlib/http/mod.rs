@@ -1021,6 +1021,7 @@ const RESPONSE_VIEW: HostView = HostView {
         ("statusText", R_STATUS_TEXT),
         ("url", R_URL),
     ],
+    own_to_string: Some(response_to_string),
 };
 
 /// The host-backed interfaces this package's values are.
@@ -1076,12 +1077,7 @@ fn install_response_members(
         FuncType::new(engine, [receiver.clone()], [string]),
         |caller, params, results| {
             let st = backing_receiver(caller, abi_arg(params, 0)?)?;
-            let (status, status_text, url) = read_response_status_line(caller, &st)?;
-            let text = if status_text.is_empty() {
-                format!("Response({status}, {url})")
-            } else {
-                format!("Response({status} {status_text}, {url})")
-            };
+            let text = response_to_string(caller, &st)?;
             let out = write_submilli_string_struct(caller, &text)?;
             *abi_result(results, 0)? = Val::AnyRef(Some(out.to_anyref()));
             Ok(())
@@ -1165,6 +1161,18 @@ fn read_response_status_line(
     let url_val = st.field(&mut *caller, R_URL)?;
     let url = read_string_arg(caller, &url_val, "Response (url)")?;
     Ok((status, status_text, url))
+}
+
+fn response_to_string(
+    caller: &mut Caller<'_, StoreData>,
+    st: &Rooted<StructRef>,
+) -> wasmtime::Result<String> {
+    let (status, status_text, url) = read_response_status_line(caller, st)?;
+    Ok(if status_text.is_empty() {
+        format!("Response({status}, {url})")
+    } else {
+        format!("Response({status} {status_text}, {url})")
+    })
 }
 
 #[cfg(test)]
@@ -2048,6 +2056,10 @@ function main(): void {
                 const r: Response = get("https://example.test/t");
                 const s: string = r.toString();
                 assert(s === "Response(200 OK, https://example.test/)", s);
+                const erased: unknown = r;
+                assert(String(r) === s, String(r));
+                assert(String(erased) === s, String(erased));
+                assert([r].join() === s, [r].join());
             }
         "#;
         run_with_mock(source, vec![ok_response(200, "")]).await;

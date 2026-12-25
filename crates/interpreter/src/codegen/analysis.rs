@@ -158,24 +158,13 @@ impl CodegenAnalysis {
             analysis.visit_type(ty)?;
             analysis.note_shape_member_names(ty);
         }
-        let guarded_bindings = super::init_guard::guarded_globals(ta)?
-            .into_iter()
-            .map(|guard| guard.binding)
-            .chain(
-                super::init_guard::guarded_classes(ta)?
-                    .into_iter()
-                    .map(|class| class.name),
-            )
-            .collect::<Vec<_>>();
-        if !guarded_bindings.is_empty() {
+        for subject in super::init_guard::guard_subjects(ta)? {
             analysis
                 .dependency_usage
-                .note_type(crate::mangle::prelude("ReferenceError"));
-        }
-        for binding in guarded_bindings {
-            analysis
-                .string_pool
-                .intern_text(&super::init_guard::before_initialization_message(&binding));
+                .note_type(crate::mangle::prelude(subject.error_class()));
+            for message in subject.messages() {
+                analysis.string_pool.intern_text(&message);
+            }
         }
 
         if throw::body_end_may_be_reached(ta) {
@@ -1097,6 +1086,7 @@ impl CodegenAnalysis {
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
             | TypedExprKind::ClassValue { .. }
+            | TypedExprKind::PrivateStaticDefined { .. }
             | TypedExprKind::SuperGet { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
@@ -1730,6 +1720,7 @@ impl CodegenAnalysis {
             | TypedExprKind::Sequence { .. }
             | TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
+            | TypedExprKind::PrivateStaticDefined { .. }
             | TypedExprKind::SuperCtorCall { .. }
             | TypedExprKind::TypeofTag { .. }
             | TypedExprKind::Ternary { .. }
