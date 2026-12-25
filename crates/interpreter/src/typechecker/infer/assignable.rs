@@ -3887,6 +3887,7 @@ mod tests {
                     private_name: false,
                     abstract_member: false,
                     inherited_from: None,
+                    reads_this: false,
                 },
             );
         }

@@ -70,5 +70,6 @@ pub(super) fn signature(ret: Type) -> MethodSig {
         private_name: false,
         abstract_member: false,
         inherited_from: None,
+        reads_this: false,
     }
 }

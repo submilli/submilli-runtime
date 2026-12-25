@@ -857,6 +857,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         }
     }
 
@@ -949,6 +950,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         let ns = ns_with(
             "Array",
@@ -1011,6 +1013,7 @@ mod tests {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         };
         let ns = ns_with(
             "Map",

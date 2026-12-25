@@ -1104,6 +1104,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1120,6 +1121,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1140,6 +1142,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1156,6 +1159,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1172,6 +1176,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1191,6 +1196,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
 
@@ -1217,6 +1223,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1236,6 +1243,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     // pop / at / find — each returns `T | undefined`
@@ -1257,6 +1265,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1276,6 +1285,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1321,6 +1331,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1346,6 +1357,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1380,6 +1392,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1407,6 +1420,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1440,6 +1454,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1463,6 +1478,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1486,6 +1502,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1513,6 +1530,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1529,6 +1547,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     // higher-order methods. Each takes a
@@ -1574,6 +1593,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1599,6 +1619,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1624,6 +1645,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1671,6 +1693,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1697,6 +1720,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1725,6 +1749,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1753,6 +1778,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1781,6 +1807,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1797,6 +1824,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1829,6 +1857,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1859,6 +1888,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1878,6 +1908,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1897,6 +1928,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1916,6 +1948,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                     (
@@ -1946,6 +1979,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     ),
                 ]),
@@ -2053,6 +2087,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         }
                     },
                 ), (
@@ -2072,6 +2107,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         private_name: false,
                         abstract_member: false,
                         inherited_from: None,
+                        reads_this: false,
                     },
                 ), (
                     "isArray".to_string(),
@@ -2092,6 +2128,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                         private_name: false,
                         abstract_member: false,
                         inherited_from: None,
+                        reads_this: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -2120,6 +2157,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                     private_name: false,
                     abstract_member: false,
                     inherited_from: None,
+                    reads_this: false,
                 }),
                 dispatch: Dispatch::Static,
                 doc: doc(
@@ -2201,5 +2239,6 @@ fn predicate_overloaded_method(
         private_name: false,
         abstract_member: false,
         inherited_from: None,
+        reads_this: false,
     }
 }

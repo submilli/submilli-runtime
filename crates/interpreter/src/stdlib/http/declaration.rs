@@ -279,6 +279,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -295,6 +296,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     // Runtime-generic: the call passes `T`'s type descriptor, and the host
@@ -313,6 +315,7 @@ fn insert_response_interface(defs: &mut PackageDeclaration) {
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
 

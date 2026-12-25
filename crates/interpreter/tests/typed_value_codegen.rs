@@ -7832,6 +7832,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                         private_name: false,
                         abstract_member: false,
                         inherited_from: None,
+                        reads_this: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -7886,6 +7887,7 @@ fn sub_2432_overloaded_rest_interface_trial_rollback_and_optional_chain() {
                         private_name: false,
                         abstract_member: false,
                         inherited_from: None,
+                        reads_this: false,
                     },
                 )]),
                 properties: BTreeMap::new(),
@@ -9760,6 +9762,7 @@ impl submilli_engine::FrontEnd for StaticAccessorsFrontEnd {
                     function,
                     visibility,
                     inherited_from: None,
+                    reads_this: false,
                     doc: sig.doc,
                 });
             }
@@ -10149,6 +10152,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                         function: get_fn.clone(),
                         visibility: submilli_engine::Visibility::Public,
                         inherited_from: None,
+                        reads_this: false,
                         doc: submilli_engine::doc_comment::doc(
                             FileId(0),
                             "/** @capability store.read */",
@@ -10167,6 +10171,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                         function: set_fn.clone(),
                         visibility: submilli_engine::Visibility::Public,
                         inherited_from: None,
+                        reads_this: false,
                         doc: submilli_engine::doc_comment::doc(
                             FileId(0),
                             "/** @capability store.write { target } */",
@@ -10200,6 +10205,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                 private_name: false,
                 abstract_member: false,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
         );
@@ -10219,6 +10225,7 @@ fn static_accessors_test_exports_capabilities_and_tdz() {
                 private_name: false,
                 abstract_member: false,
                 inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
         );

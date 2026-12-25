@@ -66,6 +66,7 @@ fn insert_static(
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
 }
@@ -113,6 +114,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -136,6 +138,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -160,6 +163,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -178,6 +182,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -196,6 +201,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -221,6 +227,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -242,6 +249,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -256,6 +264,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -270,6 +279,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -288,6 +298,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -306,6 +317,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -324,6 +336,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -339,6 +352,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -357,6 +371,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -378,6 +393,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     methods.insert(
@@ -406,6 +422,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
             private_name: false,
             abstract_member: false,
             inherited_from: None,
+            reads_this: false,
         },
     );
     defs.types.insert(

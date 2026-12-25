@@ -4049,6 +4049,7 @@ export function unchecked(): void { get("https://example.com"); }
                             ),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: sig.doc,
                         });
                     }
@@ -4089,6 +4090,7 @@ export function unchecked(): void { get("https://example.com"); }
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                             doc: crate::doc_comment::doc(
                                 crate::FileId(0),
                                 "/** @capability ext.shadowed */",
@@ -4114,6 +4116,7 @@ export function unchecked(): void { get("https://example.com"); }
                             ),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: crate::doc_comment::doc(
                                 crate::FileId(0),
                                 "/** @capability ext.token */",
@@ -4132,6 +4135,7 @@ export function unchecked(): void { get("https://example.com"); }
                             ),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: crate::doc_comment::doc(
                                 crate::FileId(0),
                                 "/** @capability ext.inherited */",
@@ -4150,6 +4154,7 @@ export function unchecked(): void { get("https://example.com"); }
                             ),
                             visibility: Visibility::Public,
                             inherited_from: None,
+                            reads_this: false,
                             doc: crate::doc_comment::doc(
                                 crate::FileId(0),
                                 "/** @capability ext.write { target } */",
@@ -4195,6 +4200,7 @@ export function unchecked(): void { get("https://example.com"); }
                         ),
                         visibility: Visibility::Public,
                         inherited_from: None,
+                        reads_this: false,
                         doc: None,
                     }],
                     extends: Some(crate::ClassExtends::plain(base_mangled)),
@@ -4521,6 +4527,7 @@ export function unchecked(): void { get("https://example.com"); }
                     function: rewrites[0].1.clone(),
                     visibility: Visibility::Public,
                     inherited_from: None,
+                    reads_this: false,
                     doc: sig.doc,
                 });
             }
@@ -4536,6 +4543,7 @@ export function unchecked(): void { get("https://example.com"); }
                     function: rewrites[1].1.clone(),
                     visibility: Visibility::Private,
                     inherited_from: None,
+                    reads_this: false,
                     doc: sig.doc,
                 });
             }

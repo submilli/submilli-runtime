@@ -478,6 +478,7 @@ impl<'a> Inferer<'a> {
                         private_name: false,
                         abstract_member: false,
                         inherited_from: None,
+                        reads_this: false,
                     });
                 }
                 InterfaceMember::ConstructSignature {
@@ -520,6 +521,7 @@ impl<'a> Inferer<'a> {
                         private_name: false,
                         abstract_member: false,
                         inherited_from: None,
+                        reads_this: false,
                     });
                 }
                 InterfaceMember::Method {
@@ -580,6 +582,7 @@ impl<'a> Inferer<'a> {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     );
                 }

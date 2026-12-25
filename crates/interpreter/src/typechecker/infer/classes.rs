@@ -304,6 +304,7 @@ impl<'a> Inferer<'a> {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     );
                     static_visibility.insert(m_name.name.clone(), modifiers.visibility);
@@ -372,6 +373,7 @@ impl<'a> Inferer<'a> {
                             private_name: false,
                             abstract_member: false,
                             inherited_from: None,
+                            reads_this: false,
                         },
                     );
                     method_visibility.insert(m_name.name.clone(), modifiers.visibility);
