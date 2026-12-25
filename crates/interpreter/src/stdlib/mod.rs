@@ -272,6 +272,7 @@ fn install_core_host_functions(linker: &mut Linker<StoreData>) -> wasmtime::Resu
 pub(crate) fn host_views() -> impl Iterator<Item = &'static abi::HostView> {
     [
         embedding::HOST_VIEWS,
+        fs::HOST_VIEWS,
         http::HOST_VIEWS,
         skills::HOST_VIEWS,
         url::HOST_VIEWS,
@@ -323,11 +324,11 @@ mod tests {
         );
     }
 
-    /// Every `Direct` interface with properties is a host-backed value whose
-    /// getters and `JSON.stringify` both read its view, so each needs one
-    /// listing exactly its declared properties.
+    /// Every `Direct` interface is a host-backed value whose getters,
+    /// `JSON.stringify` and string all read its view, so each needs one listing
+    /// exactly its declared properties, and its `toString` when it declares one.
     #[test]
-    fn every_host_backed_interface_has_a_view_of_its_properties() {
+    fn every_host_backed_interface_has_a_view_of_its_members() {
         let mut declared = std::collections::BTreeMap::new();
         let all = Stdlib::core()
             .with(OptionalPackage::Agents)
@@ -336,16 +337,16 @@ mod tests {
             for (name, symbol) in &defs.types {
                 if let crate::TypeKind::Interface {
                     properties,
+                    methods,
                     dispatch: crate::Dispatch::Direct,
                     ..
                 } = &symbol.kind
-                    && !properties.is_empty()
                 {
                     let names: std::collections::BTreeSet<String> =
                         properties.keys().cloned().collect();
                     declared.insert(
                         (defs.package_name.clone(), name.as_str().to_string()),
-                        names,
+                        (names, methods.contains_key("toString")),
                     );
                 }
             }
@@ -363,28 +364,30 @@ mod tests {
                 "{} repeats a property",
                 view.interface
             );
-            viewed.insert((view.module.to_string(), view.interface.to_string()), names);
+            viewed.insert(
+                (view.module.to_string(), view.interface.to_string()),
+                (names, view.own_to_string.is_some()),
+            );
         }
         assert_eq!(viewed, declared);
     }
 
-    /// Host-backed values are told apart by their backing struct, so two
-    /// interfaces whose layouts canonicalize to one type must show the same
-    /// properties.
+    /// Host-backed values are told apart by their backing struct, so no two
+    /// interfaces' layouts may canonicalize to one type: a value would print
+    /// the other interface's name.
     #[test]
-    fn views_sharing_a_backing_struct_show_the_same_properties() {
+    fn every_view_has_a_backing_struct_of_its_own() {
         let engine = crate::RuntimeConfig::default().engine().unwrap();
         let mut seen: Vec<(wasmtime::StructType, &abi::HostView)> = Vec::new();
         for view in host_views() {
             let backing = (view.backing)(&engine).unwrap();
             for (other, earlier) in &seen {
-                if *other == backing {
-                    assert_eq!(
-                        earlier.properties, view.properties,
-                        "{} and {} share a layout",
-                        earlier.interface, view.interface
-                    );
-                }
+                assert!(
+                    *other != backing,
+                    "{} and {} share a layout",
+                    earlier.interface,
+                    view.interface
+                );
             }
             seen.push((backing, view));
         }

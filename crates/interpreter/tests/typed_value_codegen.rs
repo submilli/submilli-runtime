@@ -8932,6 +8932,153 @@ fn private_names_are_members_of_their_class_alone() {
     );
 }
 
+/// Gives each static field spelled `pn_x` back its private name `#x`, with its
+/// global and every use of it, and turns each `isDefined(C.pn_x)` into the
+/// contract's test of whether the field is defined. Returns how many fields,
+/// uses and tests it changed.
+fn give_private_static_fields(ast: &mut TypedAst) -> (usize, usize, usize) {
+    let mut globals = std::collections::BTreeMap::new();
+    for decl in &mut ast.types {
+        let submilli_engine::TypedTypeDecl::Class(class) = decl else {
+            continue;
+        };
+        class.static_fields = std::mem::take(&mut class.static_fields)
+            .into_iter()
+            .map(|(name, mut field)| {
+                let Some(private) = restored_private_name(&name) else {
+                    return (name, field);
+                };
+                field.private_name = true;
+                globals.insert(
+                    submilli_engine::mangle::static_member(&class.mangled_name, &name),
+                    submilli_engine::mangle::static_member(&class.mangled_name, &private),
+                );
+                (private, field)
+            })
+            .collect();
+    }
+    for global in &mut ast.globals {
+        if let Some(private) = globals.get(&global.mangled_name) {
+            global.mangled_name = private.clone();
+        }
+    }
+    let (mut uses, mut tests) = (0, 0);
+    let mut rename = |mangled: &mut submilli_engine::MangledName| {
+        if let Some(private) = globals.get(mangled) {
+            *mangled = private.clone();
+            uses += 1;
+        }
+    };
+    for id in ast.stmt_ids().unwrap() {
+        if let TypedStmtKind::AssignGlobal { mangled, .. } = &mut ast.try_stmt_mut(id).unwrap().kind
+        {
+            rename(mangled);
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        if let TypedExprKind::GlobalRef { mangled, .. }
+        | TypedExprKind::PostfixUnary {
+            target: submilli_engine::PostfixTarget::Global { mangled, .. },
+            ..
+        } = &mut ast.try_expr_mut(id).unwrap().kind
+        {
+            rename(mangled);
+        }
+    }
+    for id in ast.expr_ids().unwrap() {
+        let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(id).unwrap().kind else {
+            continue;
+        };
+        if mangled.as_str() != "main#isDefined" {
+            continue;
+        }
+        let TypedExprKind::GlobalRef { mangled, .. } = &ast.try_expr(args[0]).unwrap().kind else {
+            panic!("`isDefined` takes a static field");
+        };
+        let mangled = mangled.clone();
+        ast.try_expr_mut(id).unwrap().kind = TypedExprKind::PrivateStaticDefined { mangled };
+        tests += 1;
+    }
+    (globals.len(), uses, tests)
+}
+
+#[test]
+fn a_private_static_field_is_undefined_until_its_initializer_runs() {
+    // Node's results for the same classes with `#s` and `#s in Counted`
+    // (tsc 6.0.3 `--strict`, target ES2022), but for `Counted.open`, a public
+    // static: JavaScript reads `undefined` there.
+    let source = r#"
+        function isDefined(field: unknown): boolean { return true; }
+        function countedMarker(): unknown { return 0; }
+        function attempt(run: () => number): string {
+            try { return String(run()); } catch (e) {
+                if (e instanceof TypeError) return "TypeError: " + e.message;
+                if (e instanceof ReferenceError) return "ReferenceError: " + e.message;
+                return "other";
+            }
+        }
+        let notes = 0;
+        function noted(value: number): number { notes += 1; return value; }
+        class First {
+            private static pn_s: number = 40;
+            static probe(): boolean { return isDefined(First.pn_s); }
+            static peek(): number { return First.pn_s; }
+        }
+        class Counted {
+            static read: string = attempt(() => Counted.peek());
+            static written: string = attempt(() => Counted.put());
+            static compound: string = attempt(() => Counted.add());
+            static postfix: string = attempt(() => Counted.bump());
+            static public: string = attempt(() => Counted.open);
+            static early: boolean = Counted.probe(countedMarker());
+            private static pn_s: number = 1;
+            static late: boolean = Counted.probe(countedMarker());
+            static other: boolean = Counted.probe({});
+            static unsetEarly: boolean = Counted.hasUnset();
+            private static pn_u: number | undefined = undefined;
+            static unsetLate: boolean = Counted.hasUnset();
+            static hasUnset(): boolean { return isDefined(Counted.pn_u); }
+            static open: number = 2;
+            static peek(): number { return Counted.pn_s; }
+            static put(): number { Counted.pn_s = noted(5); return Counted.pn_s; }
+            static add(): number { Counted.pn_s += 5; return Counted.pn_s; }
+            static bump(): number { return Counted.pn_s++; }
+            static probe(o: unknown): boolean { return o === countedMarker() && isDefined(Counted.pn_s); }
+        }
+        function main(): string {
+            return [
+                Counted.read, Counted.written, Counted.compound, Counted.postfix, Counted.public,
+                `${notes} ${Counted.early} ${Counted.late} ${Counted.other} ${First.probe()} ${First.peek()}`,
+                `${Counted.unsetEarly} ${Counted.unsetLate}`,
+                `${Counted.bump()} ${Counted.add()} ${Counted.put()} ${Counted.peek()}`,
+            ].join("\n");
+        }
+    "#;
+    assert_eq!(
+        run(source, |ast| {
+            assert_eq!(give_private_static_fields(ast), (3, 14, 3));
+            assert_eq!(
+                class_value_markers(
+                    ast,
+                    &[(
+                        "countedMarker",
+                        submilli_engine::mangle::package_symbol("main", "Counted")
+                    )]
+                ),
+                3
+            );
+        }),
+        "TypeError: Cannot read private member #s from an object whose class did not declare it\n\
+         TypeError: Cannot write private member #s to an object whose class did not declare it\n\
+         TypeError: Cannot read private member #s from an object whose class did not declare it\n\
+         TypeError: Cannot read private member #s from an object whose class did not declare it\n\
+         ReferenceError: Cannot access 'Counted' before initialization\n\
+         1 false true false true 40\n\
+         false true\n\
+         1 7 5 5"
+    );
+}
+
 /// The engine front end, with [`give_private_names`] applied to each package
 /// it checks: the tree and the package's declaration.
 struct PrivateNamesFrontEnd;

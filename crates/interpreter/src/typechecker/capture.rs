@@ -928,6 +928,7 @@ impl State<'_> {
             | TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
             | TypedExprKind::ClassValue { .. }
+            | TypedExprKind::PrivateStaticDefined { .. }
             | TypedExprKind::NumberEnumMember { .. }
             | TypedExprKind::StringEnumMember { .. } => {}
         };
@@ -1585,7 +1586,8 @@ mod tests {
             }),
             TypedExprKind::GlobalRef { .. }
             | TypedExprKind::FunctionRef { .. }
-            | TypedExprKind::ClassValue { .. } => {}
+            | TypedExprKind::ClassValue { .. }
+            | TypedExprKind::PrivateStaticDefined { .. } => {}
             TypedExprKind::Number(_)
             | TypedExprKind::BigInt(_)
             | TypedExprKind::String(_)

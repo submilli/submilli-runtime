@@ -554,6 +554,7 @@ const URL_VIEW: HostView = HostView {
         ("query", F_QUERY),
         ("fragment", F_FRAGMENT),
     ],
+    own_to_string: None,
 };
 
 /// The host-backed interfaces this package's values are.

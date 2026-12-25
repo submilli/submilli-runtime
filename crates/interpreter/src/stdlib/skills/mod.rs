@@ -57,6 +57,7 @@ const SKILL_VIEW: HostView = HostView {
         ("content", S_CONTENT),
         ("files", S_FILES),
     ],
+    own_to_string: None,
 };
 
 /// The host-backed interfaces this package's values are.

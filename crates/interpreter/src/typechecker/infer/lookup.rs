@@ -342,8 +342,7 @@ impl<'a> Inferer<'a> {
     /// still needs a guard. Data-only runtime shapes use the same object path,
     /// and so does `Iterator`, whose built-in values print their JavaScript tag
     /// (`[object Array Iterator]`). Other runtime interfaces keep their own
-    /// method contracts: their host values would print `[object Object]` where
-    /// JavaScript names the class.
+    /// method contracts, so a `toString` they don't declare is refused.
     fn undeclared_interface_to_string(
         &self,
         sym: &crate::TypeSymbol,

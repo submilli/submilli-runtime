@@ -7300,7 +7300,9 @@ function main(): void {
                     *boxed = true;
                 }
             }
-            TypedExprKind::LocalNarrowRef { .. } | TypedExprKind::ClassValue { .. } => {}
+            TypedExprKind::LocalNarrowRef { .. }
+            | TypedExprKind::ClassValue { .. }
+            | TypedExprKind::PrivateStaticDefined { .. } => {}
             TypedExprKind::Closure { params, body, .. } => {
                 for (i, p) in params.iter().enumerate() {
                     if names.iter().any(|n| *n == p.name.name)

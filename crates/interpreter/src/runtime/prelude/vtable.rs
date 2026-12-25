@@ -72,8 +72,9 @@ pub(crate) struct HostVtables {
     pub bigint: Global,
     pub closure: Global,
     /// The identity vtable for host-only backing structs (stdlib `URL`,
-    /// `Response`, fs `Stat`, …): `toString` → "[object Object]", `toJson` →
-    /// the value's properties, reference-identity equality, hash 0.
+    /// `Response`, fs `FileWriter`, …): `toString` → the
+    /// interface's own `toString` or `[object <interface>]`, `toJson` → the
+    /// value's properties, reference-identity equality, hash 0.
     pub opaque: Global,
     pub iterators: IteratorVtables,
 }
@@ -1606,14 +1607,15 @@ fn build_regex_vtable(
 }
 
 /// The identity vtable for host-only backing structs (stdlib `URL`,
-/// `Response`, fs `Stat`, …): `[object Object]` and the value's properties as
-/// JSON (`{}` for a resource such as a `FileWriter`, which has none) over
-/// reference-identity equality and hash 0.
+/// `Response`, fs `FileWriter`, …): the interface's own `toString` or its tag,
+/// `[object <interface>]`, and the value's properties as JSON (`{}` for a
+/// resource such as a `FileWriter`, which has none) over reference-identity
+/// equality and hash 0.
 fn build_opaque_vtable(
     store: &mut Store<StoreData>,
     intr: &IntrinsicTypes,
 ) -> wasmtime::Result<[HostVtableFunction; 4]> {
-    let to_string = object_object_slot(store, intr.to_string_fn.clone());
+    let to_string = host_value_string_slot(store, intr);
     let to_json = host_value_json_slot(store, intr);
     let equals = ref_identity_equals_slot(store, intr);
     let hash = zero_hash_slot(store, intr);
@@ -1654,8 +1656,38 @@ fn empty_object_json_slot(
     )
 }
 
+/// `toString` slot of a host-backed value: its interface's own `toString`, else
+/// its tag (`[object URL]`), as JavaScript names an object by its class's
+/// `Symbol.toStringTag`. A value no interface describes gives
+/// `[object Object]`, as an instance of a class without a tag does.
+fn host_value_string_slot(
+    store: &mut Store<StoreData>,
+    intr: &IntrinsicTypes,
+) -> HostVtableFunction {
+    host_vtable_func(
+        &mut *store,
+        intr.to_string_fn.clone(),
+        |caller, params, results| {
+            Box::new(async move {
+                let object = as_struct(caller, abi_arg(params, 0)?, "host value toString")?;
+                let text = match crate::stdlib::abi::host_view(caller, &object)? {
+                    Some(view) => match view.own_to_string {
+                        Some(to_string) => to_string(caller, &object)?,
+                        None => format!("[object {}]", view.interface),
+                    },
+                    None => "[object Object]".to_string(),
+                };
+                let st = write_submilli_string_struct(&mut *caller, &text)?;
+                *abi_result(results, 0)? = Val::AnyRef(Some(st.to_anyref()));
+                Ok(())
+            })
+        },
+    )
+}
+
 /// `toJson` slot of a host-backed value: the properties its interface's
-/// getters read, or `{}` for a value no interface describes.
+/// getters read, or `{}` for one without properties or that no interface
+/// describes.
 fn host_value_json_slot(store: &mut Store<StoreData>, intr: &IntrinsicTypes) -> HostVtableFunction {
     host_vtable_func(
         &mut *store,

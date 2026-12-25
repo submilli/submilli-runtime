@@ -437,7 +437,7 @@ fn emit_assign_global(
     // JavaScript checks the binding only once the value is computed.
     let declares = init_guard::is_declaration(ctx, mangled, stmt);
     if !declares {
-        init_guard::emit_check(emitter, ctx, mangled);
+        init_guard::emit_write_check(emitter, ctx, mangled);
     }
     emitter.instruction(Instruction::GlobalSet(idx));
     if let Some((own_flag, _)) = ctx.symbols.inherited_static(mangled) {

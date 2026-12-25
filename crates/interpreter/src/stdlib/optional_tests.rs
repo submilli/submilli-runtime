@@ -802,6 +802,19 @@ async fn skill_files_are_not_capped_and_invalid_paths_are_omitted() {
 }
 
 #[tokio::test]
+async fn a_skill_converts_to_a_string_by_its_interface() {
+    let out = Harness::default()
+        .skills(FakeSkills::new())
+        .run(
+            r#"import skills from "submilli:skills";
+           function main(): string { return String(skills.load("review")); }"#,
+        )
+        .await
+        .expect("program completes");
+    assert_eq!(out, "[object Skill]");
+}
+
+#[tokio::test]
 async fn loading_a_skill_does_not_expose_its_files_on_the_filesystem() {
     let out = Harness::default()
         .skills(FakeSkills::new())

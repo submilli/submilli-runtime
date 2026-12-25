@@ -3222,18 +3222,21 @@ fn fits_symbolic_mapping(chain: &[super::utility_types::Utility], actual: &Type)
     }
 }
 
-/// Whether `ty` is an interface whose values only the host builds, such as
-/// `fs.Stat`. Its properties read the host's backing struct, so an object or
-/// class of the same shape can't stand in for one: it is nominal. As a target
-/// it refuses every structural source, in the `(Object, InterfaceRef)` and
+/// Whether `ty` is a host-backed interface with properties, such as `url.URL`.
+/// They read the host's backing struct, so an object or class of the same shape
+/// can't stand in for one: it is nominal. As a target it refuses every
+/// structural source, in the `(Object, InterfaceRef)` and
 /// `(ClassRef, InterfaceRef)` arms of `assignable_rec` and in
-/// `satisfies_structurally`.
+/// `satisfies_structurally`. One without properties (`fs.FileWriter`) has none
+/// to read, and is structural.
 pub(crate) fn is_host_backed_interface(ty: &Type) -> bool {
     let Type::InterfaceRef { mangled, .. } = ty.peel() else {
         return false;
     };
     crate::stdlib::host_views().any(|view| {
-        mangled.as_str().split_once(crate::mangle::SEP) == Some((view.module, view.interface))
+        !view.properties.is_empty()
+            && mangled.as_str().split_once(crate::mangle::SEP)
+                == Some((view.module, view.interface))
     })
 }
 
