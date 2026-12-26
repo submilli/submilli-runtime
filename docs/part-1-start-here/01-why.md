@@ -22,7 +22,7 @@ the rules you set.
 
 ## Programmatic tool calling
 
-Programmatic tool calling is an emerging pattern across the industry, and its impact is evidenced by real numbers from market leaders.
+Programmatic tool calling is emerging across the industry. Published results include:
 
 * Anthropic published a piece showing
 [agent's context dropping 98.7%](https://www.anthropic.com/engineering/code-execution-with-mcp) when its tools became code APIs.
@@ -45,11 +45,11 @@ Consider an agent that was asked to investigate a spike in failed payments. It n
 * Look up the affected accounts
 * Search the open support cases
 
-Then, it needs to total the impact, and flag the customers who matter and require a follow up.
+Then it needs to total the impact and flag the customers who matter and need follow-up.
 
-With traditional tool calling, there's a call-wait-read-decide loop, repeated for each step, with "read" and "decide" incurring a hard token cost, the model's context gets loaded with irrelevant information, and there's a time delay while we wait on a tool call or a model turn.
+With traditional tool calling, the model repeats a call-wait-read-decide loop for each step. Reading and deciding incur a token cost, irrelevant information fills the model's context, and each tool call or model turn adds a delay.
 
-With 'Code Execution', the model writes a short program that deals with the structured well defined process. Here is typical LLM-generated code that calls these tools:
+With code execution, the model writes a short program for the structured, well-defined process. Here is typical LLM-generated code that calls these tools:
 
 ```typescript
 async function investigate() {
@@ -76,7 +76,7 @@ async function investigate() {
 }
 ```
 
-This code is written by an agent in vanilla TypeScript. The loop, the conditions, and the calculations run as deterministic code, outside the model's context. The model receives a compact return value, and the charge and account records stay out of its context. It is important for 2 reasons: efficient context management, and preventing the model from accessing any data it doesn't strictly need to perform the task at hand.
+The agent wrote this code in vanilla TypeScript. The loop, conditions and calculations run as deterministic code outside the model's context. The model receives a compact return value, and the charge and account records stay out of its context. This matters for 2 reasons. It manages context efficiently and prevents the model from accessing data it doesn't strictly need for the task.
 
 This is a generic example. Submilli programs are synchronous, with no `await`. The same program handles ten failures or ten thousand. The model sees
 the summary, and the program does the arithmetic.
