@@ -41,6 +41,10 @@ pub(crate) fn absent_method_message(name: &str) -> String {
 pub const MISSING_RETURN_VALUE_MESSAGE: &str =
     "function ended without returning a value: no `case` of an exhaustive `switch` matched";
 
+/// Thrown by a `super(...)` that runs a second time, worded as Node words it.
+/// Only a call in a loop can: a constructor may hold just one.
+pub const SUPER_CALLED_AGAIN_MESSAGE: &str = "Super constructor may only be called once";
+
 /// Whether a value-returning body in `ta` can reach its end, and so throws
 /// [`MISSING_RETURN_VALUE_MESSAGE`] there. Emission and the analysis pass that
 /// interns the message both ask this, so they agree.

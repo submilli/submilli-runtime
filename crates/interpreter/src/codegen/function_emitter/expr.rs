@@ -289,6 +289,9 @@ fn emit_expr_value(
                 &defaults,
             )?;
             emitter.instruction(Instruction::Call(init));
+            if emitter.in_loop() {
+                emit_super_called_once_check(emitter, ctx)?;
+            }
             // Own field initializers / parameter-property copies run right after
             // the parent is initialized, before the rest of the constructor body.
             if let Some(mangled) = emitter.ctor_class().cloned() {
@@ -5096,6 +5099,28 @@ fn emit_in_operator(
         return Ok(());
     };
     emitter.instruction(Instruction::Call(symbol));
+    Ok(())
+}
+
+/// After the parent constructor has returned to a `super(...)` in a loop, throw
+/// if an earlier pass already ran it. JavaScript throws here too: the second
+/// call runs the parent constructor, and then finds `this` bound.
+fn emit_super_called_once_check(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let called = emitter.super_called_local()?;
+    emitter.instruction(Instruction::LocalGet(called));
+    emitter.emit_if(BlockType::Empty);
+    crate::codegen::throw::emit_builtin_error_throw(
+        emitter,
+        ctx,
+        "ReferenceError",
+        crate::codegen::throw::SUPER_CALLED_AGAIN_MESSAGE,
+    );
+    emitter.emit_end();
+    emitter.instruction(Instruction::I32Const(1));
+    emitter.instruction(Instruction::LocalSet(called));
     Ok(())
 }
 

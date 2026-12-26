@@ -8,7 +8,7 @@
 //! some path skips. It is conservative: a call inside a loop's body or a `switch`
 //! case doesn't count as made, and one in a `for` loop's update counts only when
 //! the loop provably reaches it, so the rule never accepts a constructor that can
-//! skip it.
+//! skip it. A loop that reaches the call again throws there, as JavaScript does.
 
 use std::collections::BTreeMap;
 

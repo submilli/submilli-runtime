@@ -2,6 +2,7 @@
 // the call that passes it leads to them.
 interface Named<T> { name: string }
 interface Growing<T> { v: T; next: Growing<T[]> | null }
+interface Cleared extends Required<{ cleared?: undefined }> { kept: number }
 class Box<T> {
   held: T;
   constructor(held: T) {
@@ -34,6 +35,8 @@ function main(): void {
   assert(unused<Map<string, Named<{ onlyInMap: number }>>>() === 1, "inside a Map");
   assert(unused<Box<Named<{ onlyInBox: number }>>>() === 1, "inside a class");
   assert(Methods.make<Named<{ onlyInStatic: number }>>() === 3, "a static method");
+  assert(unused<Cleared>() === 1, "an inherited property no value can have");
+  assert(unused<Required<[undefined?]>>() === 1, "a tuple element no value can have");
   assert(count<Growing<number>>([]) === 0, "an interface whose argument grows");
   assert(step("x,y".split(",").keys()) === 2, "a bound at an inferred argument");
 }

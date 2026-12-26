@@ -945,11 +945,19 @@ impl<'a, 'b> Traversal<'a, 'b> {
                 for index in crate::stored_index_signatures(index, more_indexes) {
                     references |= self.walk(&index.value)?;
                 }
-                self.shapes.insert(Shape::Object {
-                    more_indexes: more_indexes.clone(),
-                    index: index.clone(),
-                    fields: fields.clone(),
-                });
+                // No value has a property of type `<error>`, so none has this
+                // shape. A type argument can still name it: the arena keeps
+                // calls that inference tried and discarded.
+                if !fields
+                    .values()
+                    .any(|field| matches!(field.ty.peel(), Type::Error))
+                {
+                    self.shapes.insert(Shape::Object {
+                        more_indexes: more_indexes.clone(),
+                        index: index.clone(),
+                        fields: fields.clone(),
+                    });
+                }
                 for field in fields.values() {
                     references |= self.walk(&field.ty)?;
                 }
