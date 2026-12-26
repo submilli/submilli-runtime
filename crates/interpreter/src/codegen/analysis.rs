@@ -743,9 +743,9 @@ impl CodegenAnalysis {
                 }
             }
             TypedStmtKind::While { condition, body } => {
-                self.walk_expr(ta, *condition)?;
                 // The desugar pass has made every loop a `while`.
                 let outer = std::mem::replace(&mut self.in_loop, true);
+                self.walk_expr(ta, *condition)?;
                 self.walk_stmt(ta, *body)?;
                 self.in_loop = outer;
             }

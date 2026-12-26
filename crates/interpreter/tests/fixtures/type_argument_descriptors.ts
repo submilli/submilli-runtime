@@ -36,6 +36,8 @@ function main(): void {
   assert(unused<Box<Named<{ onlyInBox: number }>>>() === 1, "inside a class");
   assert(Methods.make<Named<{ onlyInStatic: number }>>() === 3, "a static method");
   assert(unused<Cleared>() === 1, "an inherited property no value can have");
+  assert(unused<Required<{ onlyRequired?: undefined }>>() === 1, "a property no value can have");
+  assert(unused<Box<Required<{ inBox: "a"; onlyInBoxed?: undefined }>>>() === 1, "one inside a class");
   assert(unused<Required<[undefined?]>>() === 1, "a tuple element no value can have");
   assert(count<Growing<number>>([]) === 0, "an interface whose argument grows");
   assert(step("x,y".split(",").keys()) === 2, "a bound at an inferred argument");

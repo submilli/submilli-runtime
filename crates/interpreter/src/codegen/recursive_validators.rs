@@ -511,6 +511,9 @@ pub struct ValidatorPlan {
 pub struct RecursiveValidators {
     pub plans: Vec<ValidatorPlan>,
     pub extra_shapes: Vec<Shape>,
+    /// The property names of the shapes no value can have, which their tests
+    /// still read.
+    pub extra_field_names: Vec<String>,
     pub descriptor_types: BTreeSet<Type>,
 }
 
@@ -802,11 +805,30 @@ impl<'a> Discovery<'a> {
                 }
             }
         }
+        // No value has a property of type `<error>`, so a shape with one needs no
+        // type, equality or hashing. A type argument can still name it: the arena
+        // keeps calls that inference tried and discarded, and `Required` gives a
+        // property that can only be `undefined` that type.
+        let (impossible, extra_shapes): (Vec<Shape>, Vec<Shape>) =
+            self.shapes.into_iter().partition(has_error_property);
         Ok(RecursiveValidators {
             descriptor_types,
             plans,
-            extra_shapes: self.shapes.into_iter().collect(),
+            extra_shapes,
+            extra_field_names: impossible.iter().flat_map(property_names).collect(),
         })
+    }
+}
+
+fn has_error_property(shape: &Shape) -> bool {
+    matches!(shape, Shape::Object { fields, .. }
+        if fields.values().any(|field| matches!(field.ty.peel(), Type::Error)))
+}
+
+fn property_names(shape: &Shape) -> Vec<String> {
+    match shape {
+        Shape::Object { fields, .. } => fields.keys().cloned().collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -945,19 +967,11 @@ impl<'a, 'b> Traversal<'a, 'b> {
                 for index in crate::stored_index_signatures(index, more_indexes) {
                     references |= self.walk(&index.value)?;
                 }
-                // No value has a property of type `<error>`, so none has this
-                // shape. A type argument can still name it: the arena keeps
-                // calls that inference tried and discarded.
-                if !fields
-                    .values()
-                    .any(|field| matches!(field.ty.peel(), Type::Error))
-                {
-                    self.shapes.insert(Shape::Object {
-                        more_indexes: more_indexes.clone(),
-                        index: index.clone(),
-                        fields: fields.clone(),
-                    });
-                }
+                self.shapes.insert(Shape::Object {
+                    more_indexes: more_indexes.clone(),
+                    index: index.clone(),
+                    fields: fields.clone(),
+                });
                 for field in fields.values() {
                     references |= self.walk(&field.ty)?;
                 }
