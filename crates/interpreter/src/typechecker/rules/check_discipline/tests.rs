@@ -3043,6 +3043,102 @@ fn a_value_made_only_from_primitives_is_the_bodys_own() {
     );
 }
 
+#[test]
+fn an_element_a_loop_takes_may_be_the_callers_object() {
+    for body in [
+        "for (const e of [input.settings]) e.id = \"x\";",
+        "for (const e of Array.from([input.settings])) e.id = \"x\";",
+        "for (const e of Array.of(input.settings)) e.id = \"x\";",
+        "for (const e of [SCRATCH]) e.id = \"x\";",
+        "const all: Ctx[] = [];\n\
+         all.push(input.settings);\n\
+         for (const e of all) e.id = \"x\";",
+        "const all = [input.settings];\n\
+         for (const e of all.slice()) e.id = \"x\";",
+        "const byId = new Map<string, Ctx>();\n\
+         byId.set(\"a\", input.settings);\n\
+         for (const [_key, e] of byId) e.id = \"x\";",
+        "const byId = new Map<string, Ctx>([[\"a\", SCRATCH]]);\n\
+         for (const e of byId.values()) e.id = \"x\";",
+        "const all = new Set<Ctx>([input.settings]);\n\
+         for (const e of all) e.id = \"x\";",
+        "const all = new Set<Ctx>(input.byId.values());\n\
+         for (const e of all) e.id = \"x\";",
+        "for (const group of [[input.settings]]) {\n\
+         for (const e of group) e.id = \"x\";\n\
+         }",
+        "for (const e of [input.settings]) { const same = e; same.id = \"x\"; }",
+        "let last: Ctx = { id: \"\" };\n\
+         for (const e of [SCRATCH]) last = e;\n\
+         last.id = \"x\";",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(
+            examined_because(&body),
+            Some(
+                "`run` changes a value the body does not own before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+                    .to_string()
+            ),
+            "{body}"
+        );
+    }
+    for body in [
+        "for (const e of [{ id: input.id }]) e.id = \"x\";",
+        "const all: Ctx[] = [];\n\
+         all.push({ id: input.id });\n\
+         for (const e of all) e.id = \"x\";",
+        "for (const e of [input.settings]) send(e.id);",
+        "const own: Record<string, Ctx> = { a: { id: \"\" } };\n\
+         for (const key of Object.keys({ a: input.settings })) own[key].id = \"x\";",
+    ] {
+        let body = format!("{body}\ncheck(\"x/run\", {{ id: input.id }});");
+        assert_eq!(examined_because(&body), None, "{body}");
+    }
+}
+
+#[test]
+fn a_method_may_change_the_callers_object_a_loop_takes() {
+    for change in ["list.push(\"x\")", "list.sort().push(\"x\")"] {
+        assert_eq!(
+            examined_because(&format!(
+                "for (const list of input.lists.slice()) {change};\n\
+                 check(\"x/run\", {{ id: input.id }});"
+            )),
+            Some(
+                "`run` changes the receiver of `push` before `check()`, \
+                 so every caller-supplied value in `run` is examined"
+                    .to_string()
+            ),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn what_is_passed_with_an_element_a_loop_takes_reaches_the_check() {
+    for head in [
+        "for (const e of [SCRATCH])",
+        "for (const e of [input.settings].slice())",
+        "const byId = new Map<string, Ctx>([[\"a\", { id: \"\" }]]);\n\
+         for (const e of byId.values())",
+    ] {
+        let body = format!(
+            "{head} {{\n\
+             fill(e, input.other);\n\
+             check(\"x/run\", {{ id: e.id }});\n\
+             }}"
+        );
+        let messages = probe(&body);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("`input.other` is read inside a loop")),
+            "{body}: {messages:?}"
+        );
+    }
+}
+
 /// A new value stays the body's own when a method changes it and returns it,
 /// but an object the method put inside it is still the caller's or a global's.
 #[test]
