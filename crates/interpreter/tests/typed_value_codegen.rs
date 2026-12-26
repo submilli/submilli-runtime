@@ -377,18 +377,157 @@ fn adding_a_value_to_a_string_converts_it_as_javascript_does() {
     ];
     let operands = source.matches("addend(").count() - 1;
     let value = run(&source, move |ast| {
-        let mut replaced = 0;
-        for id in ast.expr_ids().unwrap() {
-            if let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(id).unwrap().kind
-                && mangled.as_str() == "main#addend"
-            {
-                *ast.try_expr_mut(id).unwrap() = ast.try_expr(args[0]).unwrap().clone();
-                replaced += 1;
-            }
-        }
-        assert_eq!(replaced, operands);
+        assert_eq!(replace_calls_by_argument(ast, "main#addend"), operands);
     });
     assert_eq!(value, expected.join("|"));
+}
+
+/// Puts the argument of each call of `marker` in the call's place, and returns
+/// how many there were.
+fn replace_calls_by_argument(ast: &mut TypedAst, marker: &str) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        if let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(id).unwrap().kind
+            && mangled.as_str() == marker
+        {
+            *ast.try_expr_mut(id).unwrap() = ast.try_expr(args[0]).unwrap().clone();
+            replaced += 1;
+        }
+    }
+    replaced
+}
+
+/// The engine front end compares only two numbers, two strings or two bigints,
+/// so the source's `operand` becomes a function to `number`, and the tree then
+/// compares its argument.
+#[test]
+fn comparing_values_converts_them_as_javascript_does() {
+    let source = include_str!("typed_value_sources/compare-values.ts").replace(
+        "function operand<T>(value: T): T { return value; }",
+        "function operand(value: unknown): number { return 0; }",
+    );
+    // Each group of digits answers `<`, `>`, `<=` and `>=`, unless the source
+    // passes other comparisons to `bits`.
+    let expected = [
+        "1100",
+        "0011",
+        "1010",
+        "0101",
+        "0101",
+        "0000",
+        "0000",
+        "1010",
+        "1010",
+        "0101",
+        "1010",
+        "0101",
+        "11",
+        "1010",
+        "0101",
+        "0000",
+        "0011",
+        "1010",
+        "0101",
+        "0011",
+        "0101",
+        "1101",
+        "111",
+        "1010",
+        "1010",
+        "0011",
+        "0101",
+        "1010",
+        "1010",
+        "1010",
+        "0000",
+        "1010",
+        "1010",
+        "0101",
+        "1010",
+        "1010",
+        "0000",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "1010",
+        "0000",
+        "0011",
+        "0000",
+        "0101",
+        "0101",
+        "0011",
+        "0000",
+        "0011",
+        "1010",
+        "1010",
+        "TypeError",
+        "TypeError",
+        "RangeError: own",
+        "TypeError",
+        "yes",
+        "no",
+        "abABcdCD",
+        "greater",
+    ];
+    let operands = source.matches("operand(").count() - 1;
+    let value = run(&source, move |ast| {
+        assert_eq!(replace_calls_by_argument(ast, "main#operand"), operands);
+    });
+    assert_eq!(value, expected.join("|"));
+}
+
+/// An operand typed by a reference to an alias of a primitive. Each pair runs in
+/// its own module, so a missing import isn't hidden by another pair's.
+#[test]
+fn comparing_alias_references_reads_the_aliased_type() {
+    let alias_reference = |name: &str| Type::AliasRef {
+        package: submilli_engine::Package("main".into()),
+        name: name.into(),
+        mangled: submilli_engine::mangle::package_symbol("main", name),
+        args: Vec::new(),
+    };
+    for (left, right, expected) in [
+        (("Count", "1"), ("Count", "2"), "true"),
+        (("Text", "\"10\""), ("Text", "\"9\""), "true"),
+        (("Big", "1n"), ("Big", "2n"), "true"),
+        (("Count", "1"), ("Big", "2n"), "true"),
+        (("Big", "2n"), ("Count", "1"), "false"),
+        (("Flag", "false"), ("Flag", "true"), "true"),
+        (("Either", "10"), ("Text", "\"9\""), "false"),
+    ] {
+        let source = format!(
+            "type Count = number; type Text = string; type Big = bigint; type Flag = boolean;
+            type Either = number | string;
+            function left(value: unknown): number {{ return 0; }}
+            function right(value: unknown): number {{ return 0; }}
+            function less(a: unknown, b: unknown): boolean {{ return left(a) < right(b); }}
+            function main(): string {{ return String(less({}, {})); }}",
+            left.1, right.1
+        );
+        let types = [
+            ("main#left", alias_reference(left.0)),
+            ("main#right", alias_reference(right.0)),
+        ];
+        let value = run(&source, move |ast| {
+            for id in ast.expr_ids().unwrap() {
+                let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(id).unwrap().kind
+                else {
+                    continue;
+                };
+                let Some((_, ty)) = types.iter().find(|(name, _)| mangled.as_str() == *name) else {
+                    continue;
+                };
+                let mut operand = ast.try_expr(args[0]).unwrap().clone();
+                operand.ty = ty.clone();
+                *ast.try_expr_mut(id).unwrap() = operand;
+            }
+        });
+        assert_eq!(value, expected, "{left:?} < {right:?}");
+    }
 }
 
 #[test]

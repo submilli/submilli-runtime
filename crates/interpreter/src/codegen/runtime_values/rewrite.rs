@@ -448,11 +448,10 @@ fn rewrite_operation(
                 BinOp::Shl => "shl",
                 BinOp::Shr => "shr",
                 BinOp::UnsignedShr => "ushr",
-                BinOp::Lt => "lt",
-                BinOp::Gt => "gt",
-                BinOp::Le => "le",
-                BinOp::Ge => "ge",
-                _ => return Ok(()),
+                _ => match crate::codegen::comparison::relational_name(op) {
+                    Some(name) => name,
+                    None => return Ok(()),
+                },
             };
             ast.try_expr_mut(id)
                 .map_err(crate::codegen::arena_failure)?
