@@ -340,6 +340,12 @@ pub(super) async fn primitive_with_hint(
                 .await?
         } else if name == "toString" {
             super::vtable::dispatch_vtable_slot(caller, value, 0, &[]).await?
+        } else if let Some(class) = super::temporal::class_of(caller, value)? {
+            // Every Temporal class's `valueOf` throws.
+            return Err(type_error(format!(
+                "cannot convert a `Temporal.{}` to a primitive value; use `toString()` to write it as text",
+                class.local()
+            )));
         } else {
             // The inherited Object.valueOf returns the object itself.
             continue;

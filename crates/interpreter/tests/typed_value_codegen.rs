@@ -310,6 +310,87 @@ fn concatenation_can_have_a_template_literal_type() {
     );
 }
 
+/// The engine front end rejects `+` of a string and an object, so the source's
+/// `addend` becomes a function to `string`, and the tree then adds its argument.
+#[test]
+fn adding_a_value_to_a_string_converts_it_as_javascript_does() {
+    let source = include_str!("typed_value_sources/string-plus-value.ts").replace(
+        "function addend<T>(value: T): T { return value; }",
+        "function addend(value: unknown): string { return \"\"; }",
+    );
+    let expected = [
+        "a1[object Object]",
+        "h1",
+        "i1,2",
+        "b1",
+        "1b",
+        "c[object Object]",
+        "d1,2",
+        "d1,2,3",
+        "dp,4",
+        "d1,2,3",
+        "d2,3",
+        "e3",
+        "true",
+        "eundefined",
+        "enull",
+        "5e",
+        "m1.5",
+        "m2.5",
+        "mnamed",
+        "m[object Object]",
+        "m7",
+        "m[object Map]",
+        "m[object Set]",
+        "m1,2",
+        "m/a/g",
+        "mError: bad",
+        "t1",
+        "t1,2",
+        "t2",
+        "ts",
+        "ttrue",
+        "1t",
+        "1,2t",
+        "2t",
+        "undefinedt",
+        "es",
+        "e1",
+        "e1,2",
+        "enull",
+        "eundefined",
+        "otext",
+        "onull",
+        "o[object Object]",
+        "TypeError",
+        "TypeError",
+        "TypeError",
+        "TypeError",
+        "TypeError",
+        "RangeError: own",
+        "oPT1H",
+        "x1",
+        "1x",
+        "c11,2!3",
+        "vundefined",
+        "123456v",
+    ];
+    let operands = source.matches("addend(").count() - 1;
+    let value = run(&source, move |ast| {
+        let mut replaced = 0;
+        for id in ast.expr_ids().unwrap() {
+            if let TypedExprKind::Call { mangled, args, .. } = &ast.try_expr(id).unwrap().kind
+                && mangled.as_str() == "main#addend"
+            {
+                *ast.try_expr_mut(id).unwrap() = ast.try_expr(args[0]).unwrap().clone();
+                replaced += 1;
+            }
+        }
+        assert_eq!(replaced, operands);
+    });
+    assert_eq!(value, expected.join("|"));
+}
+
 #[test]
 fn logical_and_preserves_falsy_generic_intersections() {
     assert_eq!(
