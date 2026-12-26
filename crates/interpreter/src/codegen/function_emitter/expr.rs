@@ -13,6 +13,7 @@ use crate::codegen::bounds::receiver_name;
 use crate::codegen::bounds::{
     emit_checked_index, emit_checked_index_with_length, stash_array_length, stash_index_operand,
 };
+use crate::codegen::comparison::{Comparison, is_number, relational_name};
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::function_emitter::cast;
 use crate::codegen::symbol_table::{MethodSlotAbi, may_hold_null};
@@ -4692,44 +4693,42 @@ fn emit_binary(
             emitter.instruction(Instruction::Call(remainder));
         }
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
-            // bigint → inline `bigint.cmp` host call; number → f64 ops;
-            // string → `string_cmp` (signed lexicographic diff) vs 0.
-            let operand_ty = operand_type(ctx, lhs)?.primitive_behavior().clone();
-            if operand_ty.is_bigint() {
-                emit_bigint_cmp_inline(emitter, ctx, lhs, rhs, op)?;
-                return Ok(());
-            }
-            emit_primitive_operand(emitter, ctx, lhs)?;
-            emit_primitive_operand(emitter, ctx, rhs)?;
-            if matches!(operand_ty, Type::String | Type::StringLiteral(_)) {
-                let idx = ctx.symbols.prelude_func_idx("string_cmp").ok_or_else(|| {
-                    crate::codegen::internal_failure("string_cmp imported from prelude")
-                })?;
-                emitter.instruction(Instruction::Call(idx));
-                emitter.instruction(Instruction::I32Const(0));
-                emitter.instruction(match op {
-                    BinOp::Lt => Instruction::I32LtS,
-                    BinOp::Gt => Instruction::I32GtS,
-                    BinOp::Le => Instruction::I32LeS,
-                    BinOp::Ge => Instruction::I32GeS,
-                    _ => {
-                        return Err(crate::codegen::internal_failure(
-                            "invalid compiler emission dispatch",
-                        ));
-                    }
-                });
-            } else {
-                emitter.instruction(match op {
-                    BinOp::Lt => Instruction::F64Lt,
-                    BinOp::Gt => Instruction::F64Gt,
-                    BinOp::Le => Instruction::F64Le,
-                    BinOp::Ge => Instruction::F64Ge,
-                    _ => {
-                        return Err(crate::codegen::internal_failure(
-                            "invalid compiler emission dispatch",
-                        ));
-                    }
-                });
+            let comparison = Comparison::of(&operand_type(ctx, lhs)?, &operand_type(ctx, rhs)?);
+            match comparison {
+                Comparison::Numbers => {
+                    emit_primitive_operand(emitter, ctx, lhs)?;
+                    emit_primitive_operand(emitter, ctx, rhs)?;
+                    emitter.instruction(match op {
+                        BinOp::Lt => Instruction::F64Lt,
+                        BinOp::Gt => Instruction::F64Gt,
+                        BinOp::Le => Instruction::F64Le,
+                        BinOp::Ge => Instruction::F64Ge,
+                        _ => {
+                            return Err(crate::codegen::internal_failure(
+                                "invalid compiler emission dispatch",
+                            ));
+                        }
+                    });
+                }
+                Comparison::Strings => {
+                    emit_primitive_operand(emitter, ctx, lhs)?;
+                    emit_primitive_operand(emitter, ctx, rhs)?;
+                    let idx = ctx.symbols.prelude_func_idx("string_cmp").ok_or_else(|| {
+                        crate::codegen::internal_failure("string_cmp imported from prelude")
+                    })?;
+                    emitter.instruction(Instruction::Call(idx));
+                    emit_difference_against_zero(emitter, op)?;
+                }
+                Comparison::BigInts => {
+                    emit_bigint_cmp_call(emitter, ctx, lhs, rhs)?;
+                    emit_difference_against_zero(emitter, op)?;
+                }
+                Comparison::Values => {
+                    let name = relational_name(op).ok_or_else(|| {
+                        crate::codegen::internal_failure("invalid compiler emission dispatch")
+                    })?;
+                    emit_value_operator_call(emitter, ctx, name, &[lhs, rhs])?;
+                }
             }
         }
         BinOp::Eq | BinOp::NotEq => emit_equality(emitter, ctx, op, lhs, rhs)?,
@@ -6866,11 +6865,7 @@ fn has_numeric_operands(
         return Ok(false);
     }
     for &operand in operands {
-        let ty = operand_type(ctx, operand)?;
-        if !matches!(
-            ty.primitive_behavior(),
-            Type::Number | Type::NumberLiteral(_)
-        ) {
+        if !is_number(&operand_type(ctx, operand)?) {
             return Ok(false);
         }
     }
@@ -6957,12 +6952,25 @@ fn emit_to_int32(
     Ok(())
 }
 
+/// [`emit_value_operator_call`], with its result cast to `result_ty`.
 fn emit_value_operator_host(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     name: &str,
     operands: &[ExprId],
     result_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_value_operator_call(emitter, ctx, name, operands)?;
+    cast::emit_cast_to(emitter, ctx, result_ty)
+}
+
+/// Calls `__value_{name}` on the boxed operands and leaves its own result: a
+/// value for arithmetic, and an `i32` boolean for a comparison.
+fn emit_value_operator_call(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    name: &str,
+    operands: &[ExprId],
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     for &operand in operands {
         emit_expr(emitter, ctx, operand)?;
@@ -6978,7 +6986,7 @@ fn emit_value_operator_host(
         crate::codegen::internal_failure(format!("missing value operator host import: {name}"))
     })?;
     emitter.instruction(Instruction::Call(host));
-    cast::emit_cast_to(emitter, ctx, result_ty)
+    Ok(())
 }
 
 fn emit_unary(
@@ -9442,16 +9450,12 @@ fn emit_bigint_pm_one_checked(
     Ok(())
 }
 
-/// inline `cmp` + signed compare against 0 for
-/// `<` / `>` / `<=` / `>=`.
-fn emit_bigint_cmp_inline(
+/// Answers `<`, `>`, `<=` or `>=` from the signed difference `string_cmp` or
+/// `bigint.cmp` left on the stack.
+fn emit_difference_against_zero(
     emitter: &mut FunctionEmitter,
-    ctx: &CodegenCtx,
-    lhs: ExprId,
-    rhs: ExprId,
     op: BinOp,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_bigint_cmp_call(emitter, ctx, lhs, rhs)?;
     emitter.instruction(Instruction::I32Const(0));
     let inst = match op {
         BinOp::Lt => Instruction::I32LtS,
@@ -9460,7 +9464,7 @@ fn emit_bigint_cmp_inline(
         BinOp::Ge => Instruction::I32GeS,
         _ => {
             return Err(crate::codegen::internal_failure(
-                "emit_bigint_cmp_inline called with non-cmp op",
+                "invalid compiler emission dispatch",
             ));
         }
     };

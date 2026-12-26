@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::codegen::bigint_pool::BigIntPool;
 use crate::codegen::closures::{ClosureMeta, ClosureSig};
+use crate::codegen::comparison::{Comparison, relational_name};
 use crate::codegen::dependency_usage::DependencyUsage;
 use crate::codegen::function_adapters::AdapterMeta;
 use crate::codegen::string_pool::StringPool;
@@ -1321,6 +1322,14 @@ impl CodegenAnalysis {
                             self.dependency_usage
                                 .note_value(crate::mangle::prelude("__value_add"));
                         }
+                    }
+                }
+                if let Some(name) = relational_name(*op) {
+                    let lhs = ta.try_expr(*lhs).map_err(crate::codegen::arena_failure)?;
+                    let rhs = ta.try_expr(*rhs).map_err(crate::codegen::arena_failure)?;
+                    if matches!(Comparison::of(&lhs.ty, &rhs.ty), Comparison::Values) {
+                        self.dependency_usage
+                            .note_value(crate::mangle::prelude(&format!("__value_{name}")));
                     }
                 }
                 if let Some(name) = op.bitwise_name() {
