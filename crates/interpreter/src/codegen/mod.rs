@@ -2319,6 +2319,7 @@ fn codegen_inner(
     // dispatch read the global by name. Object-literal field names come from
     // `user_emitted_types`; the cases below do not.
     let mut extra_field_names = analysis.extra_field_names;
+    extra_field_names.extend(recursive_validators.extra_field_names.iter().cloned());
     for dependency_type in &dependency_types {
         let ty_sym = dependency_type.symbol;
         if let TypeKind::Interface {

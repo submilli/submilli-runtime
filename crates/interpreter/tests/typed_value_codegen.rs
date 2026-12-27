@@ -7685,6 +7685,169 @@ fn sub_2432_rest_tuple_union_and_intersection_at_equal_arity() {
     assert_eq!(output, "121|1|17|1");
 }
 
+/// The aliases stand for what [`tagged_type`] gives them.
+#[test]
+fn a_function_satisfies_an_intersection_with_optional_properties() {
+    let source = r#"
+        type Tagged = (x: number) => number;
+        type Labelled = (x: number) => number;
+        type Whole = { stand_in: 1 };
+        type Refined = { stand_in: 1 };
+        type Deep = { nested?: Nested };
+        type Nested = string | Nested[];
+        type Unread = Nested;
+        type Part = { tag?: 1 };
+
+        function isPart(x: Part | number): boolean { return typeof x !== "number"; }
+        function called(u: unknown): string {
+            try {
+                const t = (u as Record<string, Tagged>).d;
+                return t === undefined ? "none" : String(t(5));
+            } catch (e) { return "threw"; }
+        }
+        function calledLabelled(u: unknown): string {
+            try {
+                const t = (u as Record<string, Labelled>).d;
+                return t === undefined ? "none" : String(t(5));
+            } catch (e) { return "threw"; }
+        }
+        function whole<T>(u: unknown): string {
+            try { return typeof (u as Whole); } catch (e) { return "threw"; }
+        }
+        function refined<T>(u: unknown): string {
+            try { return typeof (u as Refined); } catch (e) { return "threw"; }
+        }
+        function deep<T>(u: unknown): string {
+            try { return typeof (u as Deep); } catch (e) { return "threw"; }
+        }
+        function unused<T>(): string { return "unused"; }
+        function main(): string {
+            // Has the module test `{ tag?: 1 }` itself, which rejects a function.
+            isPart({});
+            const double = (x: number): number => x * 2;
+            const good = Object.assign((x: number): number => x * 2, { tag: 1 });
+            const bad = Object.assign((x: number): number => x * 2, { tag: 2 });
+            const object = { tag: 1 };
+            return [
+                [double, good, bad, object].map((d: unknown) => called({ d })).join(),
+                [double, good, bad, object].map((d: unknown) => calledLabelled({ d })).join(),
+                [double, good, bad, object].map((d: unknown) => whole<Tagged>(d)).join(),
+                [double, good, bad, object].map((d: unknown) => whole<Labelled>(d)).join(),
+                [double, good, bad, object].map((d: unknown) => refined<unknown>(d)).join(),
+                [double, good, bad, object].map((d: unknown) => refined<string>(d)).join(),
+                [double, { nested: ["a"] }, { nested: 1 }].map((d: unknown) => deep<unknown>(d)).join(),
+                unused<Unread>(),
+            ].join(" | ");
+        }
+    "#;
+    let output = run(source, |ast| {
+        // A call's callee has the type of the function it calls.
+        let callees: Vec<_> = ast
+            .expr_ids()
+            .unwrap()
+            .filter_map(|id| match ast.try_expr(id).unwrap().kind {
+                TypedExprKind::CallClosure { callee, .. } => Some(callee),
+                _ => None,
+            })
+            .collect();
+        let mut representation_tests = Vec::new();
+        for id in ast.expr_ids().unwrap() {
+            let expr = ast.try_expr_mut(id).unwrap();
+            if !callees.contains(&id) {
+                expr.ty = replace_tagged_types(&expr.ty);
+            }
+            match &mut expr.kind {
+                TypedExprKind::Cast {
+                    target_ty, check, ..
+                } => {
+                    // A front end may leave a recursive object type to its
+                    // representation test.
+                    if let Type::Alias { name, ty, .. } = &*target_ty
+                        && name == "Deep"
+                    {
+                        representation_tests.push(ty.lowered().clone());
+                    }
+                    *target_ty = replace_tagged_types(target_ty);
+                    if let Some(check) = check {
+                        **check = replace_tagged_types(check);
+                    }
+                }
+                TypedExprKind::GenericCall { type_args, .. } => {
+                    for arg in type_args {
+                        *arg = replace_tagged_types(arg);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for ty in representation_tests {
+            ast.runtime_type_tests
+                .insert(ty, submilli_engine::FieldNarrowingTest::Representation);
+        }
+    });
+    assert_eq!(
+        output,
+        "10,10,threw,threw | threw,10,threw,threw | \
+         function,function,threw,threw | threw,function,threw,threw | \
+         function,function,threw,object | threw,threw,threw,threw | \
+         function,object,threw | unused"
+    );
+}
+
+fn replace_tagged_types(ty: &Type) -> Type {
+    if let Type::Alias { name, ty: body, .. } = ty
+        && let Some(tagged) = tagged_type(name, body)
+    {
+        return tagged;
+    }
+    submilli_engine::type_size::map_children_infallible(ty, replace_tagged_types)
+}
+
+/// `Tagged` is its body `& { tag?: 1 }`, `Labelled` its body `& { tag: 1 }`,
+/// `Unread` is a function type `& { unread?: <its body> }`, a property nothing
+/// else names, `Whole` is `T`, `Refined` is `T & { tag?: 1 }`
+/// and `Deep` is `T &` its body.
+fn tagged_type(alias: &str, body: &Type) -> Option<Type> {
+    let type_param = || Type::TypeVar("T".into());
+    let one = Type::NumberLiteral(submilli_engine::types::LiteralF64(1.0));
+    let optional = submilli_engine::ObjectField::optional(one.clone());
+    let (base, name, field) = match alias {
+        "Tagged" => (body.clone(), "tag", optional),
+        "Labelled" => (
+            body.clone(),
+            "tag",
+            submilli_engine::ObjectField::required(one),
+        ),
+        "Unread" => {
+            let function = Type::Function {
+                generics: Default::default(),
+                params: Vec::new(),
+                optional: 0,
+                has_rest: false,
+                ret: Box::new(Type::Number),
+                predicate: None,
+            };
+            (
+                function,
+                "unread",
+                submilli_engine::ObjectField::optional(body.clone()),
+            )
+        }
+        "Whole" => return Some(type_param()),
+        "Deep" => return Some(Type::intersection(vec![type_param(), body.clone()])),
+        "Refined" => (type_param(), "tag", optional),
+        _ => return None,
+    };
+    Some(Type::intersection(vec![
+        base,
+        Type::Object {
+            fields: std::collections::BTreeMap::from([(name.to_string(), field)]),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+    ]))
+}
+
 #[test]
 fn sub_2436_closure_with_signature_optional_but_unmarked_param() {
     let source = r#"

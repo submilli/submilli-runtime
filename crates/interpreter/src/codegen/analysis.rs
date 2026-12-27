@@ -33,6 +33,8 @@ pub struct CodegenAnalysis {
     /// Source span of the first `FunctionRef` for each adapter, for error
     /// reporting when resolving adapter signatures after the walk.
     adapter_spans: std::collections::BTreeMap<crate::MangledName, crate::Span>,
+    /// Whether the statement being walked is in a loop.
+    in_loop: bool,
 }
 
 /// What a class read as a value constructs with.
@@ -66,6 +68,7 @@ impl CodegenAnalysis {
             static_value_bindings: collect_static_value_bindings(dependencies),
             class_constructors: collect_class_constructors(ta, dependencies)?,
             adapter_spans: std::collections::BTreeMap::new(),
+            in_loop: false,
         };
 
         // Generated serializers also cover dependency shapes discovered later,
@@ -740,8 +743,11 @@ impl CodegenAnalysis {
                 }
             }
             TypedStmtKind::While { condition, body } => {
+                // The desugar pass has made every loop a `while`.
+                let outer = std::mem::replace(&mut self.in_loop, true);
                 self.walk_expr(ta, *condition)?;
                 self.walk_stmt(ta, *body)?;
+                self.in_loop = outer;
             }
             TypedStmtKind::For {
                 init,
@@ -1744,10 +1750,17 @@ impl CodegenAnalysis {
             | TypedExprKind::LocalRef { .. }
             | TypedExprKind::LocalNarrowRef { .. }
             | TypedExprKind::PrivateStaticDefined { .. }
-            | TypedExprKind::SuperCtorCall { .. }
             | TypedExprKind::TypeofTag { .. }
             | TypedExprKind::Ternary { .. }
             | TypedExprKind::NullishCoalesce { .. } => {}
+            TypedExprKind::SuperCtorCall { .. } => {
+                if self.in_loop {
+                    self.dependency_usage
+                        .note_type(crate::mangle::prelude("ReferenceError"));
+                    self.string_pool
+                        .intern_text(throw::SUPER_CALLED_AGAIN_MESSAGE);
+                }
+            }
         };
         Ok(())
     }

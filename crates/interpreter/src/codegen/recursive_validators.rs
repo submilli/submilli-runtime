@@ -511,6 +511,9 @@ pub struct ValidatorPlan {
 pub struct RecursiveValidators {
     pub plans: Vec<ValidatorPlan>,
     pub extra_shapes: Vec<Shape>,
+    /// The property names of the shapes no value can have, which their tests
+    /// still read.
+    pub extra_field_names: Vec<String>,
     pub descriptor_types: BTreeSet<Type>,
 }
 
@@ -521,6 +524,7 @@ pub fn discover<'a>(
 ) -> Result<RecursiveValidators, crate::compiler_error::CompilerFailure> {
     let mut discovery = Discovery::new(bodies);
     discovery.scan_expressions(ta)?;
+    discovery.scan_type_arguments(ta)?;
     discovery.scan_runtime_tests(ta)?;
     discovery.scan_local_class_fields(ta)?;
     discovery.scan_dependency_class_fields(dependency_types)?;
@@ -638,6 +642,30 @@ impl<'a> Discovery<'a> {
                     self.walk(&check.check)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Walks the type arguments `runtime_descriptors::allocate` makes
+    /// descriptors for, which must stay the same ones: a descriptor's predicate
+    /// tests its whole type, even where nothing else in the module does.
+    fn scan_type_arguments(
+        &mut self,
+        ta: &TypedAst,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        for ty in super::runtime_descriptors::passed_type_arguments(ta)?
+            .into_iter()
+            .flatten()
+        {
+            self.walk(ty)?;
+        }
+        for context in ta.runtime_class_contexts.values().flatten() {
+            for ty in &context.args {
+                self.walk(ty)?;
+            }
+        }
+        for ty in &super::runtime_descriptors::main_type_arguments(ta) {
+            self.walk(ty)?;
         }
         Ok(())
     }
@@ -777,11 +805,30 @@ impl<'a> Discovery<'a> {
                 }
             }
         }
+        // No value has a property of type `<error>`, so a shape with one needs no
+        // type, equality or hashing. A type argument can still name it: the arena
+        // keeps calls that inference tried and discarded, and `Required` gives a
+        // property that can only be `undefined` that type.
+        let (impossible, extra_shapes): (Vec<Shape>, Vec<Shape>) =
+            self.shapes.into_iter().partition(has_error_property);
         Ok(RecursiveValidators {
             descriptor_types,
             plans,
-            extra_shapes: self.shapes.into_iter().collect(),
+            extra_shapes,
+            extra_field_names: impossible.iter().flat_map(property_names).collect(),
         })
+    }
+}
+
+fn has_error_property(shape: &Shape) -> bool {
+    matches!(shape, Shape::Object { fields, .. }
+        if fields.values().any(|field| matches!(field.ty.peel(), Type::Error)))
+}
+
+fn property_names(shape: &Shape) -> Vec<String> {
+    match shape {
+        Shape::Object { fields, .. } => fields.keys().cloned().collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -878,6 +925,9 @@ struct Traversal<'a, 'b> {
     plain_objects: &'b mut BTreeSet<Type>,
     active_declarations: BTreeSet<MangledName>,
     seen_instantiations: BTreeSet<Type>,
+    /// References whose arguments were walked. The body of one may refer to
+    /// its arguments, so walking them each time is exponential in the nesting.
+    walked_arguments: BTreeSet<Type>,
 }
 
 impl<'a, 'b> Traversal<'a, 'b> {
@@ -896,6 +946,7 @@ impl<'a, 'b> Traversal<'a, 'b> {
             plain_objects,
             active_declarations: BTreeSet::new(),
             seen_instantiations: BTreeSet::new(),
+            walked_arguments: BTreeSet::new(),
         }
     }
 
@@ -951,29 +1002,47 @@ impl<'a, 'b> Traversal<'a, 'b> {
                 }
                 references | self.walk(ret)?
             }
-            Type::AliasRef { mangled, .. } => {
+            Type::AliasRef { mangled, args, .. } => {
                 if expanded(self.bodies, peeled)? != *peeled {
                     self.walk_alias(peeled, mangled)?;
                 }
+                self.walk_arguments(peeled, args)?;
                 true
             }
             Type::ClassRef { mangled, args, .. } => {
+                // Arguments first: a class has no generic validator, so a
+                // `Box<number>` met first inside `Box<Box<number>>` is rejected.
+                self.walk_arguments(peeled, args)?;
                 if expanded(self.bodies, peeled)? != *peeled {
-                    for arg in args {
-                        self.walk(arg)?;
-                    }
                     self.walk_interface(peeled, mangled)?;
                 }
                 true
             }
-            Type::InterfaceRef { mangled, .. } => {
+            Type::InterfaceRef { mangled, args, .. } => {
                 if expanded(self.bodies, peeled)? != *peeled {
                     self.walk_interface(peeled, mangled)?;
                 }
+                self.walk_arguments(peeled, args)?;
                 true
             }
             _ => false,
         })
+    }
+
+    /// Walks the arguments of the reference `ty`. Each has a descriptor of its
+    /// own (`collect_descriptor_arguments`), even one the declaration's body
+    /// doesn't use.
+    fn walk_arguments(
+        &mut self,
+        ty: &Type,
+        args: &[Type],
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        if self.walked_arguments.insert(ty.clone()) {
+            for arg in args {
+                self.walk(arg)?;
+            }
+        }
+        Ok(())
     }
 
     fn walk_alias(

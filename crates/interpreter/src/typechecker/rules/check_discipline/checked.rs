@@ -365,6 +365,11 @@ struct Local {
     /// made from a value that is not new and carries the caller's data, or
     /// a global's. Any write into it may change that object.
     may_be_foreign: bool,
+    /// Whether a loop took it, or a value it was made from, out of a value
+    /// that carries an object the body does not own. A write into it is
+    /// reported as one into such an object, but it is still tracked as the
+    /// body's own: what is stored in it or passed with it may reach `check()`.
+    taken_from_foreign: bool,
     /// Whether an object the body does not own was put inside it, which a
     /// write through one of its fields may then change.
     holds_foreign: bool,
@@ -881,6 +886,9 @@ impl<'a> Walker<'a, '_> {
         let sources = sources_read(&element);
         let local = self.declare(name, element, is_primitive(element_ty));
         self.note_aliases(local, &sources, span, false);
+        // An element is whatever was put in, even when the value iterated is new.
+        self.local_mut(local)?.taken_from_foreign =
+            self.made_from_foreign_object(iter)? || self.made_from_taken_element(iter)?;
         let guard = self.condition_local(&iterated);
         let walked = self.in_loop(span, guard, |walker| walker.stmt(body));
         self.scopes.pop();
@@ -1067,6 +1075,7 @@ impl Walker<'_, '_> {
             name,
             made_from,
             may_be_foreign: false,
+            taken_from_foreign: false,
             holds_foreign: false,
             flow,
             primitive,
@@ -1224,7 +1233,7 @@ impl Walker<'_, '_> {
                 }
             }
         }
-        if self.is_foreign(receiver)? {
+        if self.write_may_change_foreign(receiver)? {
             self.foreign_write("a value the body does not own".to_string(), span);
         }
         Ok(())
@@ -1315,26 +1324,70 @@ impl Walker<'_, '_> {
         Ok(false)
     }
 
+    /// Whether a write into the value `flow` names may change an object the
+    /// body does not own. An element a loop took counts here only: elsewhere it
+    /// is tracked as the body's own (see [`Local::taken_from_foreign`]).
+    fn write_may_change_foreign(&mut self, flow: &Flow) -> Result<bool, CompilerFailure> {
+        Ok(self.is_foreign(flow)? || self.names_taken_element(flow)?)
+    }
+
+    /// Whether `flow` names an object with [`Local::taken_from_foreign`]. A
+    /// primitive, such as a key that picks one of the body's own, is none.
+    fn names_taken_element(&self, flow: &Flow) -> Result<bool, CompilerFailure> {
+        for term in flow {
+            if let Source::Local(local) = term.source {
+                let made = self.local(local)?;
+                if made.taken_from_foreign && !made.primitive {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Records what `local`, made from `value`, may be or hold: an object the
     /// body does not own, when `value` is not new and one of the objects it
-    /// is made from carries the caller's data or a global's, and one inside
-    /// it, when `value` passes one.
+    /// is made from carries the caller's data or a global's, or is an element
+    /// a loop took, and one inside it, when `value` passes one.
     fn note_made_from(&mut self, local: LocalId, value: ExprId) -> Result<(), CompilerFailure> {
         let fresh = is_fresh(self.package.ta, self.package.expr_at(value)?)?;
         let may_be_foreign = !fresh && self.made_from_foreign_object(value)?;
+        let taken_from_foreign = !fresh && self.made_from_taken_element(value)?;
         let holds_foreign = self.passes_foreign_object(value)?;
         let made = self.local_mut(local)?;
         made.may_be_foreign |= may_be_foreign;
+        made.taken_from_foreign |= taken_from_foreign;
         made.holds_foreign |= holds_foreign;
         Ok(())
     }
 
     /// Whether `value` may be an object the body does not own: one of the
-    /// objects it is made from (itself, or a call's receiver and arguments)
-    /// carries the caller's data or a global's. A primitive holds no object,
-    /// so a call made only with primitives, as `toBody(input.kind)`, makes
-    /// the body's own value.
+    /// objects it is made from carries the caller's data or a global's.
     fn made_from_foreign_object(&mut self, value: ExprId) -> Result<bool, CompilerFailure> {
+        for part in &self.objects_made_from(value)? {
+            if self.carries_foreign(part)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether one of the objects `value` is made from is an element a loop
+    /// took from a value that carries an object the body does not own.
+    fn made_from_taken_element(&mut self, value: ExprId) -> Result<bool, CompilerFailure> {
+        for part in &self.objects_made_from(value)? {
+            if self.names_taken_element(part)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The flows of the objects `value` is made from: itself, or a call's
+    /// receiver and arguments. A primitive holds no object, so a call made
+    /// only with primitives, as `toBody(input.kind)`, makes the body's own
+    /// value.
+    fn objects_made_from(&mut self, value: ExprId) -> Result<Vec<Flow>, CompilerFailure> {
         let expr = self.package.expr_at(value)?;
         let mut parts = Vec::new();
         match &expr.kind {
@@ -1342,7 +1395,7 @@ impl Walker<'_, '_> {
             | TypedExprKind::NonNullAssert { value }
             | TypedExprKind::InstantiateFunction { value, .. }
             | TypedExprKind::Narrowed { inner: value, .. } => {
-                return self.made_from_foreign_object(*value);
+                return self.objects_made_from(*value);
             }
             TypedExprKind::Call { args, .. }
             | TypedExprKind::VirtualCall { args, .. }
@@ -1386,12 +1439,7 @@ impl Walker<'_, '_> {
             }
             _ => self.parts_of(value, &mut parts)?,
         }
-        for part in &parts {
-            if self.carries_foreign(part)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(parts)
     }
 
     /// Whether `flow` carries a value the body does not own: a term from
@@ -1955,7 +2003,7 @@ impl Walker<'_, '_> {
             receiver = *changed;
         }
         let flow = self.eval(receiver)?;
-        Ok(!self.is_foreign(&flow)?)
+        Ok(!self.write_may_change_foreign(&flow)?)
     }
 
     /// A method call on the value `receiver` names. `changeable` is the
@@ -2089,7 +2137,7 @@ impl Walker<'_, '_> {
         if let Some(receiver) = changed
             && !args.is_empty()
             && !receiver.own
-            && self.is_foreign(receiver.flow)?
+            && self.write_may_change_foreign(receiver.flow)?
         {
             self.foreign_write(format!("the receiver of `{callee}`"), span);
         }
