@@ -15103,6 +15103,82 @@ fn an_operation_reads_through_an_alias_applied_to_itself() {
     assert_eq!(value, "3,2,e");
 }
 
+/// `for…in` tests its object for `null` and `undefined`, and a `typeof` test
+/// narrows its value: both give a value typed by the reference another type.
+#[test]
+fn a_guard_narrows_a_value_typed_by_a_bare_alias_reference() {
+    let source = include_str!("typed_value_sources/alias-narrowing.ts");
+    let value = run(source, |ast| {
+        let referred = refer_to_aliases(ast);
+        assert!(referred > 60, "{referred} types referred to an alias");
+    });
+    assert_eq!(
+        value,
+        "a1b2|abxy01c|s4|n8|od|AB|o1|f2|none|v3|null|14|TEXT\
+         |f1,AB,5,7,7,yes,5,2,1,9,n,0,1"
+    );
+}
+
+/// An interface can extend a class, an array, or an alias of either. The
+/// engine's own typechecker takes none of them as a base.
+#[test]
+fn an_interface_extends_a_class_or_an_alias_of_one() {
+    let source = r#"
+        interface Base { readonly size: number; get(key: string): number | undefined }
+        interface Extended extends Base { extra?: number }
+        interface Again extends Extended { more?: number }
+
+        function read(map: Extended): number {
+            return map.size + (map.extra ?? 0) + (map.get("a") ?? 0) - 1;
+        }
+        function readAgain(map: Again): number {
+            return read(map) + (map.more ?? 0);
+        }
+
+        function main(): string {
+            const map = new Map<string, number>();
+            map.set("a", 2);
+            return [read(map), readAgain(map)].join();
+        }
+    "#;
+    let map = Type::ClassRef {
+        package: submilli_engine::Package("submilli:prelude".into()),
+        name: "Map".into(),
+        mangled: submilli_engine::mangle::prelude("Map"),
+        args: vec![Type::String, Type::Number],
+    };
+    let readonly = Type::Readonly(Box::new(map.clone()));
+    let reference = Type::AliasRef {
+        package: submilli_engine::Package("submilli:prelude".into()),
+        name: "ReadonlyMap".into(),
+        mangled: submilli_engine::mangle::prelude("ReadonlyMap"),
+        args: vec![Type::String, Type::Number],
+    };
+    let alias = Type::alias_ty(
+        submilli_engine::Package("submilli:prelude".into()),
+        "ReadonlyMap",
+        submilli_engine::mangle::prelude("ReadonlyMap"),
+        vec![Type::String, Type::Number],
+        Box::new(readonly.clone()),
+    );
+    let array = Type::Array(Box::new(Type::Number));
+    for base in [map, readonly, alias, reference, array] {
+        let shown = format!("{base:?}");
+        let value = run(source, |ast| {
+            let extended = ast.types.iter_mut().find_map(|decl| match decl {
+                submilli_engine::TypedTypeDecl::Interface(iface)
+                    if iface.name.name == "Extended" =>
+                {
+                    Some(iface)
+                }
+                _ => None,
+            });
+            extended.unwrap().extends = vec![base];
+        });
+        assert_eq!(value, "2,2", "{shown}");
+    }
+}
+
 /// A package's tree holds the aliases of all its modules. Another module's
 /// alias of the same name must not type this one's value.
 #[test]
@@ -15281,7 +15357,9 @@ fn refer_to_aliases(ast: &mut TypedAst) -> usize {
         }
     }
     for id in ast.stmt_ids().unwrap().collect::<Vec<_>>() {
-        if let TypedStmtKind::Const { ty, .. } | TypedStmtKind::Let { ty, .. } =
+        if let TypedStmtKind::Const { ty, .. }
+        | TypedStmtKind::Let { ty, .. }
+        | TypedStmtKind::AssignLocal { target_ty: ty, .. } =
             &mut ast.try_stmt_mut(id).unwrap().kind
         {
             refer(ty);

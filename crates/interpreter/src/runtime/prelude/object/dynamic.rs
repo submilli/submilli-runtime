@@ -5,10 +5,12 @@ use super::{
     ctor_key, field_array, field_is_present, field_is_private, is_accessor_slot, is_method_slot,
     is_protocol_slot, shape_arrays,
 };
+use crate::codegen::field_names::{GET_FIELD, GET_REQUIRED_FIELD};
 use crate::runtime::StoreData;
 use crate::runtime::fuel;
 use crate::runtime::host::{register_host_fn, register_host_fn_async, write_submilli_array_struct};
 use crate::runtime::prelude::collection::FIELD_NAME;
+use crate::runtime::prelude::index::missing_property_message;
 use crate::runtime::prelude::keep::KeptValues;
 use crate::runtime::prelude::vtable::read_string_units;
 use crate::runtime::prelude::{MODULE_NAME, declare_method};
@@ -78,6 +80,35 @@ pub(super) async fn get(
     name: &Val,
 ) -> wasmtime::Result<Val> {
     get_property(caller, object, name, Visibility::PublicOnly).await
+}
+
+/// [`get`], but throws `MissingValueError` for a property a spread's type
+/// promises and its copy lacks ([`field_names::PROMISED`](crate::codegen::field_names::PROMISED)).
+async fn get_required(
+    caller: &mut Caller<'_, StoreData>,
+    object: &Val,
+    name: &Val,
+) -> wasmtime::Result<Val> {
+    let value = get(caller, object, name).await?;
+    if !super::super::undefined::is_undefined(caller, &value)?
+        || shape_arrays(caller, object)?.is_none()
+    {
+        return Ok(value);
+    }
+    // A getter may have run, so this check settles its fuel.
+    fuel::settle_result(caller, |caller| {
+        let key = read_string_units(caller, name, FIELD_NAME)?;
+        if let Some(property) = find(caller, object, &key, false, Visibility::PublicOnly)?
+            && !field_is_present(caller, &property.name, &property.value)?
+            && super::field_is_promised(caller, &property.name)?
+        {
+            let key = String::from_utf16_lossy(&key);
+            return Err(crate::runtime::host::missing_value_error(
+                missing_property_message(&key),
+            ));
+        }
+        Ok(value)
+    })
 }
 
 pub(super) async fn get_property(
@@ -280,7 +311,7 @@ pub(super) async fn set_property(
     let obj_struct = super::super::iterator::as_struct(caller, object, "property receiver")?;
     let incoming_method = super::is_method_slot(caller, name)?;
     let own_data =
-        super::index::lookup_own_data(caller, &obj_struct, &key, visibility.public_only())?;
+        super::index::lookup_writable_data(caller, &obj_struct, &key, visibility.public_only())?;
     if let Some((slot, true)) = own_data {
         return write_own_slot(caller, &obj_struct, slot, value);
     }
@@ -590,6 +621,12 @@ enum RecordEntry {
 /// The `"get "` prefix of a getter's slot name.
 const GETTER_PREFIX: [u16; 4] = [b'g' as u16, b'e' as u16, b't' as u16, b' ' as u16];
 
+/// The property of an accessor slot named `slot`: `x` for `get x` and `set x`,
+/// whose prefixes are of one length.
+pub(super) fn accessor_property(slot: &[u16]) -> Option<&[u16]> {
+    slot.get(GETTER_PREFIX.len()..)
+}
+
 fn record_entry(
     caller: &mut Caller<'_, StoreData>,
     name: &Val,
@@ -652,8 +689,7 @@ fn matches_entry(
     };
     let units = read_string_units(caller, name, FIELD_NAME)?;
     let units = match entry {
-        RecordEntry::Getter => units
-            .get(GETTER_PREFIX.len()..)
+        RecordEntry::Getter => accessor_property(&units)
             .ok_or_else(|| crate::runtime::host::fatal_host_error("getter name prefix missing"))?,
         RecordEntry::Data => &units,
     };
@@ -672,7 +708,7 @@ fn getter_is_shadowed_by_own_data(
         });
     }
     let units = read_string_units(caller, getter_name, FIELD_NAME)?;
-    let Some(prop) = units.get(GETTER_PREFIX.len()..) else {
+    let Some(prop) = accessor_property(&units) else {
         return Ok(false);
     };
     let obj_struct = super::super::iterator::as_struct(caller, object, "record receiver")?;
@@ -782,7 +818,7 @@ fn quoted_keys(
         }
         let units = read_string_units(caller, &name, FIELD_NAME)?;
         let key = match entry {
-            RecordEntry::Getter => units.get(GETTER_PREFIX.len()..).unwrap_or_default(),
+            RecordEntry::Getter => accessor_property(&units).unwrap_or_default(),
             RecordEntry::Data => &units,
         };
         let quoted = crate::runtime::prelude::vtable::quote_string(caller, key)?;
@@ -803,7 +839,7 @@ pub(super) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     let intr = crate::runtime::intrinsic_types::build_intrinsic_types(&engine)?;
     let object = ValType::Ref(RefType::new(true, HeapType::ConcreteStruct(intr.object)));
     let string = ValType::Ref(RefType::new(false, HeapType::ConcreteStruct(intr.string)));
-    for name in ["#getField", "#setField", "#recordValues"] {
+    for name in [GET_FIELD, GET_REQUIRED_FIELD, "#setField", "#recordValues"] {
         let mut params = vec![object.clone()];
         params.push(string.clone());
         if name == "#setField" {
@@ -822,8 +858,11 @@ pub(super) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
             move |caller, params, results| {
                 Box::pin(async move {
                     match (name, params, results) {
-                        ("#getField", [object, key], [result]) => {
+                        (GET_FIELD, [object, key], [result]) => {
                             *result = get(caller, object, key).await?;
+                        }
+                        (GET_REQUIRED_FIELD, [object, key], [result]) => {
+                            *result = get_required(caller, object, key).await?;
                         }
                         ("#setField", [object, key, value], []) => {
                             set(caller, object, key, value).await?;
@@ -897,7 +936,8 @@ pub(super) fn install(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
 
 pub(super) fn declare(defs: &mut PackageDeclaration) {
     for name in [
-        "#getField",
+        GET_FIELD,
+        GET_REQUIRED_FIELD,
         "#setField",
         "#recordValues",
         "#hasField",

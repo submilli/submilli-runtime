@@ -343,13 +343,10 @@ fn install_internal_module(
         |caller, params, results| -> wasmtime::Result<()> {
             let bytes =
                 read_uint8_array_arg(&mut *caller, abi_arg(params, 0)?, "textdecoder_decode")?;
-            let s = std::str::from_utf8(&bytes).map_err(|e| {
-                type_error(format!(
-                    "TextDecoder.decode: invalid UTF-8 at byte {}: {e}",
-                    e.valid_up_to(),
-                ))
-            })?;
-            let arr = write_submilli_string(&mut *caller, s)?;
+            fuel::charge(&mut *caller, fuel::SCAN, bytes.len() as u64)?;
+            let units = crate::runtime::prelude::textcodec::decode_utf8(&bytes)
+                .map_err(fatal_host_error)?;
+            let arr = write_code_units(&mut *caller, &units)?;
             *abi_result(results, 0)? = Val::AnyRef(Some(arr.to_anyref()));
             Ok(())
         },

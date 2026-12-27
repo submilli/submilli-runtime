@@ -1,7 +1,9 @@
 //! Shared two-pass lookup for data, method, and accessor names on ObjectShape values.
 use wasm_encoder::{BlockType, Function, HeapType, Instruction, RefType, ValType};
 
-use super::field_names::{ACCESSOR_MARKER, METHOD_MARKER, PROTOCOL_MARKER, emit_name_flag};
+use super::field_names::{
+    ACCESSOR_MARKER, INTERNAL, METHOD_MARKER, PROMISED, PROTOCOL_MARKER, emit_name_flag,
+};
 use super::{CodegenCtx, function_emitter::FunctionEmitter};
 use crate::{Ident, Span};
 
@@ -12,7 +14,7 @@ pub(crate) const LOOKUP_ACCESSOR: i32 = 1;
 /// Own data lookup: present own data property only (ignores methods/accessors/absent).
 pub(crate) const LOOKUP_OWN_DATA: i32 = 2;
 /// Writable data lookup: present own data property first, else absent data slot
-/// (never overwrites a method or protocol slot in place).
+/// (never a promised one, and never overwrites a method or protocol slot in place).
 pub(crate) const LOOKUP_WRITABLE_DATA: i32 = 3;
 
 #[derive(Clone, Copy)]
@@ -191,13 +193,19 @@ fn emit_field_name_scan_pass(
     emitter.instruction(Instruction::LocalGet(i_local));
     emitter.instruction(Instruction::ArrayGet(field_names_type_idx));
     emit_slot_filter(emitter, ctx, filter)?;
-    // A built-in class's internal slot is no property. It is present data,
-    // so only that filter could match it.
-    if matches!(filter, SlotFilter::PresentOwnData) {
+    // A built-in class's internal slot is no property, and a write adds a
+    // promised property rather than fill its slot. The first is present data
+    // and the second absent, so no other filter could match them.
+    let excluded = match filter {
+        SlotFilter::PresentOwnData => Some(INTERNAL),
+        SlotFilter::AbsentData => Some(PROMISED),
+        SlotFilter::PrototypeMember | SlotFilter::Accessor => None,
+    };
+    if let Some(privacy) = excluded {
         emitter.instruction(Instruction::LocalGet(names_local));
         emitter.instruction(Instruction::LocalGet(i_local));
         emitter.instruction(Instruction::ArrayGet(field_names_type_idx));
-        super::field_names::emit_name_is_internal(emitter, ctx)?;
+        super::field_names::emit_name_has_privacy(emitter, ctx, privacy)?;
         emitter.instruction(Instruction::I32Eqz);
         emitter.instruction(Instruction::I32And);
     }

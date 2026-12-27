@@ -358,8 +358,7 @@ pub fn emit_statement(
                 if !super::expr::reads_maybe_missing_local(emitter, ctx, *source)? {
                     let shadow_val = ctx.symbols.value_type(&cast_info.to_ty)?;
                     let shadow = emitter.add_anonymous_local(shadow_val)?;
-                    emit_expr(emitter, ctx, *source)?;
-                    cast::emit_narrowing_cast(emitter, ctx, cast_info)?;
+                    super::expr::emit_narrowed_source(emitter, ctx, *source, cast_info)?;
                     emitter.instruction(Instruction::LocalSet(shadow));
                     emitter.install_narrow_shadow(&binding.name, shadow, shadow_val)?;
                 }

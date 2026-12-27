@@ -15,12 +15,13 @@ use crate::codegen::bounds::{
     emit_checked_index, emit_checked_index_with_length, stash_array_length, stash_index_operand,
 };
 use crate::codegen::comparison::{Comparison, is_number, relational_name};
+use crate::codegen::field_names::{GET_FIELD, GET_REQUIRED_FIELD};
 use crate::codegen::function_emitter::FunctionEmitter;
 use crate::codegen::function_emitter::cast;
 use crate::codegen::symbol_table::{MethodSlotAbi, may_hold_null};
 use crate::runtime::prelude::index::IndexAccess;
 use crate::typechecker::infer::narrowing::{
-    BindingId, ReferencePath, cast_info_for, falsy_part, truthy_part,
+    BindingId, CastInfo, ReferencePath, cast_info_for, falsy_part, truthy_part,
 };
 use crate::{
     BinOp, ExprId, Ident, Intrinsic, Type, TypedExprKind, TypedObjectFieldSource,
@@ -661,10 +662,7 @@ fn emit_expr_value(
             } else if !reads_maybe_missing_local(emitter, ctx, *source)? {
                 let shadow_val = ctx.symbols.value_type(&cast_info.to_ty)?;
                 let shadow = emitter.define_local(binding, shadow_val)?;
-                emit_expr(emitter, ctx, *source)?;
-                crate::codegen::function_emitter::cast::emit_narrowing_cast(
-                    emitter, ctx, cast_info,
-                )?;
+                emit_narrowed_source(emitter, ctx, *source, cast_info)?;
                 emitter.instruction(Instruction::LocalSet(shadow));
             }
             emit_expr(emitter, ctx, *inner)?;
@@ -1417,7 +1415,7 @@ fn emit_index_access(
         emitter.instruction(Instruction::LocalTee(key));
         let Some(symbol) = ctx.require(
             ctx.symbols
-                .prelude_member_idx("ObjectConstructor", "#getField"),
+                .prelude_member_idx("ObjectConstructor", GET_FIELD),
             "dynamic read imported",
         ) else {
             return Ok(());
@@ -2088,7 +2086,7 @@ fn emit_field_access(
         let key = KeyOperand::Global(symbol);
         let Some(symbol) = ctx.require(
             ctx.symbols
-                .prelude_member_idx("ObjectConstructor", "#getField"),
+                .prelude_member_idx("ObjectConstructor", GET_FIELD),
             "record read imported",
         ) else {
             return Ok(());
@@ -2115,7 +2113,12 @@ fn emit_field_access(
         && !interface_property_may_be_absent_on_closure(ctx.ta, &receiver_ty, &name.name)
     {
         emit_expr(emitter, ctx, *receiver)?;
-        return emit_dynamic_property_read(emitter, ctx, &name.name, result_ty);
+        let getter = property_getter(
+            ctx.ta
+                .source_type(id)
+                .map_err(crate::codegen::arena_failure)?,
+        );
+        return emit_dynamic_property_read(emitter, ctx, &name.name, result_ty, getter);
     }
     // Class instance: nominal receiver, array-backed object payload.
     if let Type::ClassRef { mangled, args, .. } = receiver_ty.lowered() {
@@ -2488,6 +2491,30 @@ fn emit_missing_local_check(
     Ok(())
 }
 
+/// Push the value of a narrowing's `source`, cast to the narrowed type.
+///
+/// A value typed by a bare alias reference sits in the reference's slot, while
+/// `cast_info` may start from the alias's body, whose slot can differ. The cast
+/// then starts from the value's own type.
+pub(super) fn emit_narrowed_source(
+    emitter: &mut FunctionEmitter<'_>,
+    ctx: &CodegenCtx<'_>,
+    source: ExprId,
+    cast_info: &CastInfo,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    emit_expr(emitter, ctx, source)?;
+    let source_ty = &ctx
+        .ta
+        .try_expr(source)
+        .map_err(crate::codegen::arena_failure)?
+        .ty;
+    if ctx.symbols.value_type(source_ty)? == ctx.symbols.value_type(&cast_info.from_ty)? {
+        return cast::emit_narrowing_cast(emitter, ctx, cast_info);
+    }
+    let from_source = cast_info_for(source_ty.clone(), cast_info.to_ty.clone());
+    cast::emit_narrowing_cast(emitter, ctx, &from_source)
+}
+
 fn emit_local_narrow_ref(
     emitter: &mut FunctionEmitter<'_>,
     ctx: &CodegenCtx<'_>,
@@ -2560,7 +2587,13 @@ fn emit_local_narrow_ref(
     emitter.instruction(Instruction::LocalGet(slot));
     let stack_ty = unbox_if_boxed(emitter, ctx, slot_ty)?;
     let _: () = if stack_ty != ctx.symbols.value_type(narrowed_ty)? {
-        cast::emit_cast_to(emitter, ctx, narrowed_ty)?;
+        // A narrowed type kept as a bare alias reference is read from a boxed
+        // slot, while the shadow holds the alias's own number or boolean.
+        match stack_ty {
+            ValType::F64 => cast::emit_box(emitter, ctx, &Type::Number)?,
+            ValType::I32 => cast::emit_box(emitter, ctx, &Type::Boolean)?,
+            _ => cast::emit_cast_to(emitter, ctx, narrowed_ty)?,
+        }
     };
     Ok(())
 }
@@ -2992,7 +3025,15 @@ fn emit_postfix_unary(
                     emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
                 emitter.instruction(Instruction::LocalSet(object));
                 super::emit_const_string_by_text(emitter, ctx, &name.name)?;
-                emit_record_postfix_on_stack(emitter, ctx, *receiver, object, op, target_ty)?;
+                // A record's read reports a missing key itself.
+                let getter = if ctx.ta.has_string_index(&receiver_ty) {
+                    GET_FIELD
+                } else {
+                    property_getter(check_ty)
+                };
+                emit_record_postfix_on_stack(
+                    emitter, ctx, *receiver, object, op, target_ty, getter,
+                )?;
                 cast::emit_cast_to(emitter, ctx, result_ty)?;
                 return Ok(());
             }
@@ -3675,7 +3716,8 @@ fn emit_chain_operation(
                     interface_property_may_be_absent_on_closure(ctx.ta, ty, &name.name)
                 }) =>
             {
-                return emit_dynamic_property_read(emitter, ctx, &name.name, result_ty);
+                let getter = property_getter(check_ty.unwrap_or(result_ty));
+                return emit_dynamic_property_read(emitter, ctx, &name.name, result_ty, getter);
             }
             crate::TypedChainPart::InterfaceProperty {
                 iface,
@@ -4223,7 +4265,7 @@ fn emit_chain_access(
                 let key = KeyOperand::Global(symbol);
                 let Some(symbol) = ctx.require(
                     ctx.symbols
-                        .prelude_member_idx("ObjectConstructor", "#getField"),
+                        .prelude_member_idx("ObjectConstructor", GET_FIELD),
                     "record read imported",
                 ) else {
                     return Ok(());
@@ -4302,7 +4344,7 @@ fn emit_chain_access(
                 emitter.instruction(Instruction::LocalTee(key));
                 let Some(symbol) = ctx.require(
                     ctx.symbols
-                        .prelude_member_idx("ObjectConstructor", "#getField"),
+                        .prelude_member_idx("ObjectConstructor", GET_FIELD),
                     "record read imported",
                 ) else {
                     return Ok(());
@@ -5235,7 +5277,50 @@ pub(crate) fn emit_object_field_read_by_name(
         ctx,
         object_local,
         name_global,
+        AbsentRead::Undefined,
     ));
+}
+
+/// What a property read gives when the object has no such property.
+#[derive(Clone, Copy)]
+enum AbsentRead {
+    Undefined,
+    /// `undefined`, or `MissingValueError` where a spread's type promises the
+    /// property ([`GET_REQUIRED_FIELD`]).
+    Required,
+}
+
+/// A class instance never holds a promised property, and a type with
+/// `undefined` in it takes the missing value.
+fn absent_read(nominal_class: Option<NominalClass<'_>>, check_ty: &Type) -> AbsentRead {
+    if nominal_class.is_some() || check_ty.holds_undefined() {
+        AbsentRead::Undefined
+    } else {
+        AbsentRead::Required
+    }
+}
+
+/// Push what reading the absent property `name_global` of `object_local` gives.
+fn emit_absent_value(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    object_local: u32,
+    name_global: u32,
+    absent: AbsentRead,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    match absent {
+        AbsentRead::Undefined => emit_undefined(emitter, ctx),
+        AbsentRead::Required => {
+            let getter = ctx
+                .symbols
+                .prelude_member_idx("ObjectConstructor", GET_REQUIRED_FIELD)
+                .ok_or_else(|| crate::codegen::internal_failure("required getter collected"))?;
+            emitter.instruction(Instruction::LocalGet(object_local));
+            emitter.instruction(Instruction::GlobalGet(name_global));
+            emitter.instruction(Instruction::Call(getter));
+            Ok(())
+        }
+    }
 }
 
 fn emit_object_field_read_by_name_checked(
@@ -5243,6 +5328,7 @@ fn emit_object_field_read_by_name_checked(
     ctx: &CodegenCtx,
     object_local: u32,
     name_global: u32,
+    absent: AbsentRead,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let intrinsics = ctx
         .symbols
@@ -5261,7 +5347,7 @@ fn emit_object_field_read_by_name_checked(
     emitter.instruction(Instruction::I32Const(0));
     emitter.instruction(Instruction::I32LtS);
     emitter.emit_if(BlockType::Empty);
-    emit_undefined(emitter, ctx)?;
+    emit_absent_value(emitter, ctx, object_local, name_global, absent)?;
     emitter.instruction(Instruction::Br(1));
     emitter.emit_end();
     emitter.instruction(Instruction::LocalGet(object_local));
@@ -5444,7 +5530,7 @@ fn emit_receiver_property_read_as(
         emitter.instruction(Instruction::I32Eqz);
         emitter.emit_if(BlockType::Result(ctx.symbols.value_type(field_ty)?));
         emitter.instruction(Instruction::LocalGet(receiver));
-        emit_dynamic_property_read(emitter, ctx, prop_name, field_ty)?;
+        emit_dynamic_property_read(emitter, ctx, prop_name, field_ty, property_getter(check_ty))?;
         emitter.emit_else();
         emitter.instruction(Instruction::LocalGet(receiver));
     }
@@ -5538,13 +5624,22 @@ fn emit_hybrid_has_no_length(
     Ok(())
 }
 
-/// Read the live receiver without requiring the shape its static type names.
+/// The helper that reads a property of type `ty`.
+fn property_getter(ty: &Type) -> &'static str {
+    match absent_read(None, ty) {
+        AbsentRead::Undefined => GET_FIELD,
+        AbsentRead::Required => GET_REQUIRED_FIELD,
+    }
+}
+
+/// Read the live receiver with `getter`, without requiring the shape its static type names.
 /// The host keeps accessor and class-field guards and rejects nullish values.
 fn emit_dynamic_property_read(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
     name: &str,
     result_ty: &Type,
+    getter: &str,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let name = ctx
         .symbols
@@ -5552,7 +5647,7 @@ fn emit_dynamic_property_read(
         .ok_or_else(|| crate::codegen::internal_failure("property name collected"))?;
     let getter = ctx
         .symbols
-        .prelude_member_idx("ObjectConstructor", "#getField")
+        .prelude_member_idx("ObjectConstructor", getter)
         .ok_or_else(|| crate::codegen::internal_failure("dynamic property getter collected"))?;
     emitter.instruction(Instruction::GlobalGet(name));
     emitter.instruction(Instruction::Call(getter));
@@ -5593,7 +5688,7 @@ struct NominalClass<'a> {
 /// Read property `prop_name` from an `$ObjectShape`-typed receiver, accessor-aware:
 /// a data field reads its payload slot; an accessor property invokes its
 /// `get <prop>` method closure; a property with neither slot is absent and reads
-/// `undefined`. The choice is made at runtime, since an interface or abstract
+/// as [`AbsentRead`] says. The choice is made at runtime, since an interface or abstract
 /// class property may be backed by a field on one impl, an accessor on another,
 /// and nothing at all on a third that reached the type through an optional or
 /// uninitialized abstract member. Leaves the value on the stack at `field_ty`'s
@@ -5624,7 +5719,13 @@ fn emit_object_property_read_as(
             .next()
             .is_some();
     if !accessor_emittable && !has_structural_narrowing {
-        emit_object_field_read_by_name(emitter, ctx, object_local, name_global);
+        emit_object_field_read_by_name_checked(
+            emitter,
+            ctx,
+            object_local,
+            name_global,
+            absent_read(nominal_class, check_ty),
+        )?;
         emit_property_slot_cast_as(
             emitter,
             ctx,
@@ -5706,7 +5807,7 @@ fn emit_object_property_read_as(
     Ok(())
 }
 
-/// Emit an absent property read (`undefined`): nominal class receivers go
+/// Emit an absent property read ([`emit_absent_value`]): nominal class receivers go
 /// through `emit_nominal_property_slot_cast_as` (enforcing any narrowing check
 /// or non-widened carrier check, matching the fast path); structural receivers
 /// skip descendant narrowing checks on absent optional properties and enforce
@@ -5720,7 +5821,17 @@ fn emit_absent_property_read(
     check_ty: &Type,
     nominal_class: Option<NominalClass<'_>>,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
-    emit_undefined(emitter, ctx)?;
+    let name_global = ctx
+        .symbols
+        .field_name_string_global_idx(prop_name)
+        .ok_or_else(|| crate::codegen::internal_failure("property name collected"))?;
+    emit_absent_value(
+        emitter,
+        ctx,
+        object_local,
+        name_global,
+        absent_read(nominal_class, check_ty),
+    )?;
     if let Some(class) = nominal_class {
         emit_nominal_property_slot_cast_as(
             emitter,
@@ -7703,7 +7814,8 @@ fn emit_shape_method_with_type_arguments(
             stash_receiver_as_object_shape(emitter, &Type::Unknown, intrinsics.object_shape)?;
         emit_field_slot_get(emitter, intrinsics, shape, index_local);
     } else {
-        emit_dynamic_property_read(emitter, ctx, method, &Type::Unknown)?;
+        // A missing method reports that it isn't callable.
+        emit_dynamic_property_read(emitter, ctx, method, &Type::Unknown, GET_FIELD)?;
     }
 
     let method_value = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::Unknown)?)?;
@@ -9683,10 +9795,11 @@ fn emit_object_index_postfix(
             .ty,
         &Type::String,
     )?;
-    emit_record_postfix_on_stack(emitter, ctx, receiver, object, op, read_ty)
+    emit_record_postfix_on_stack(emitter, ctx, receiver, object, op, read_ty, GET_FIELD)
 }
 
-/// The receiver and key have already been evaluated exactly once.
+/// The receiver and key have already been evaluated exactly once. `getter`
+/// reads the old value.
 fn emit_record_postfix_on_stack(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -9694,14 +9807,14 @@ fn emit_record_postfix_on_stack(
     object: u32,
     op: crate::PostfixOp,
     read_ty: &Type,
+    getter: &str,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     let key = emitter.add_anonymous_local(ctx.symbols.value_type(&Type::String)?)?;
     emitter.instruction(Instruction::LocalSet(key));
     emitter.instruction(Instruction::LocalGet(object));
     emitter.instruction(Instruction::LocalGet(key));
     let Some(symbol) = ctx.require(
-        ctx.symbols
-            .prelude_member_idx("ObjectConstructor", "#getField"),
+        ctx.symbols.prelude_member_idx("ObjectConstructor", getter),
         "record read imported",
     ) else {
         return Ok(());

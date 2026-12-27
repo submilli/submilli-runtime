@@ -5,6 +5,7 @@ use crate::codegen::bigint_pool::BigIntPool;
 use crate::codegen::closures::{ClosureMeta, ClosureSig};
 use crate::codegen::comparison::{Comparison, is_number, relational_name};
 use crate::codegen::dependency_usage::DependencyUsage;
+use crate::codegen::field_names::{GET_FIELD, GET_REQUIRED_FIELD};
 use crate::codegen::function_adapters::AdapterMeta;
 use crate::codegen::string_pool::StringPool;
 use crate::codegen::{bounds, cast_check, throw};
@@ -359,7 +360,7 @@ impl CodegenAnalysis {
     fn note_conversion_dispatch(&mut self) -> Result<(), crate::compiler_error::CompilerFailure> {
         self.dependency_usage.note_member(crate::mangle::extend(
             &crate::mangle::prelude("ObjectConstructor"),
-            "#getField",
+            GET_FIELD,
         ));
         self.string_pool.intern_text("Value is not callable");
         self.string_pool
@@ -1883,7 +1884,7 @@ impl CodegenAnalysis {
         // an object shape. Its property lookup uses the live carrier.
         self.dependency_usage.note_member(crate::mangle::extend(
             &crate::mangle::prelude("ObjectConstructor"),
-            "#getField",
+            GET_FIELD,
         ));
         if crate::typechecker::infer::narrowing::strip_nullish(receiver_ty)
             .primitive_union_members()
@@ -2088,10 +2089,12 @@ impl CodegenAnalysis {
     /// never sees the consumer's accessor implementation.
     fn note_shaped_property_access(&mut self, receiver_ty: &Type, prop: &str, kind: AccessorKind) {
         if matches!(kind, AccessorKind::Get) {
-            self.dependency_usage.note_member(crate::mangle::extend(
-                &crate::mangle::prelude("ObjectConstructor"),
-                "#getField",
-            ));
+            for getter in [GET_FIELD, GET_REQUIRED_FIELD] {
+                self.dependency_usage.note_member(crate::mangle::extend(
+                    &crate::mangle::prelude("ObjectConstructor"),
+                    getter,
+                ));
+            }
         }
         // An interface's optional length can be read from a plain closure.
         if prop == "length" && matches!(kind, AccessorKind::Get) {
