@@ -979,30 +979,33 @@ mod tests {
         );
 
         // ArrayConstructor: `new <T>(arrayLength: number): T[]`, then
-        // `new <T>(...items: T[]): T[]`.
+        // `new <T>(...items: T[]): T[]`, and the same two without `new`.
         let TypeKind::Interface {
             methods,
+            call: Some(call),
             construct: Some(construct),
             ..
         } = &defs.types["ArrayConstructor"].kind
         else {
-            panic!("ArrayConstructor is an interface with a construct signature");
+            panic!("ArrayConstructor is an interface with call and construct signatures");
         };
-        let signatures = construct.signatures().collect::<Vec<_>>();
         let t_array = Type::Array(Box::new(t.clone()));
-        assert_eq!(
-            signatures
-                .iter()
-                .map(|signature| signature.params.as_slice())
-                .collect::<Vec<_>>(),
-            [
-                &[Param::new("arrayLength", Type::Number)][..],
-                &[Param::rest("items", t_array.clone())][..],
-            ]
-        );
-        for signature in &signatures {
-            assert_eq!(signature.generics.names, vec!["T"]);
-            assert_eq!(signature.ret, t_array);
+        for member in [construct, call] {
+            let signatures = member.signatures().collect::<Vec<_>>();
+            assert_eq!(
+                signatures
+                    .iter()
+                    .map(|signature| signature.params.as_slice())
+                    .collect::<Vec<_>>(),
+                [
+                    &[Param::new("arrayLength", Type::Number)][..],
+                    &[Param::rest("items", t_array.clone())][..],
+                ]
+            );
+            for signature in &signatures {
+                assert_eq!(signature.generics.names, vec!["T"]);
+                assert_eq!(signature.ret, t_array);
+            }
         }
 
         // ArrayConstructor#from and #isArray.

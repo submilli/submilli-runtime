@@ -1101,15 +1101,18 @@ fn indent_block(body: &str, pad: &str) -> String {
 
 fn builtin_package_declaration() -> PackageDeclaration {
     let mut defs = prelude_package_declaration();
-    // Declared for front ends. The checker rejects `Date` and `new Array(…)`,
-    // so agents and editors are not offered them.
+    // Declared for front ends. The checker rejects `Date`, `new Array(…)` and
+    // `Array(…)`, so agents and editors are not offered them.
     defs.values.remove("Date");
     defs.types.remove("DateConstructor");
     if let Some(TypeSymbol {
-        kind: TypeKind::Interface { construct, .. },
+        kind: TypeKind::Interface {
+            call, construct, ..
+        },
         ..
     }) = defs.types.get_mut("ArrayConstructor")
     {
+        *call = None;
         *construct = None;
     }
     let prelude_decl = crate::runtime::prelude::package_declaration();

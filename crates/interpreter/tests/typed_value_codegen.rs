@@ -480,6 +480,202 @@ fn comparing_values_converts_them_as_javascript_does() {
     assert_eq!(value, expected.join("|"));
 }
 
+/// The engine front end rejects arithmetic on a type parameter, so the source's
+/// `num` and `big` become functions to `number` and `bigint`, and the tree then
+/// computes their arguments. The answers are Node's for the source as written.
+#[test]
+fn arithmetic_on_a_type_parameter_computes_as_javascript_does() {
+    let source =
+        generic_arithmetic_operands(include_str!("typed_value_sources/generic-arithmetic.ts"));
+    let operands = source.matches("num(").count() + source.matches("big(").count() - 2;
+    let value = run(&source, move |ast| {
+        assert_eq!(replace_arithmetic_operands(ast), operands);
+    });
+    assert_eq!(
+        value,
+        [
+            "9,5,14,3.5,1,49",
+            "-5,-9,-14,-3.5,-1,49",
+            "0.30000000000000004,-0.1,0.020000000000000004,0.5,0.1,0.6309573444801932",
+            "0,0,0,NaN,NaN,1",
+            "NaN,NaN,NaN,NaN,NaN,NaN",
+            "Infinity,-Infinity,Infinity,0,1,NaN",
+            "9,5,14,3.5,1,49",
+            "9,5,14,3.5,1,49",
+            "9,5,14,3,1,49",
+            "-5,-9,-14,-3,-1,49",
+            "8",
+            "3",
+            "6 4 2.50 12",
+        ]
+        .join("|")
+    );
+}
+
+/// TypeScript types `a - b` as `number` for operands that may hold bigints. The
+/// value stays the bigint JavaScript gives, as for `-a`, until something needs a
+/// number. Each operation runs in its own module, so a missing import isn't
+/// hidden by another's.
+#[test]
+fn arithmetic_on_bigints_typed_as_numbers_gives_bigints() {
+    for (operator, expected) in [
+        ("+", "7"),
+        ("-", "3"),
+        ("*", "10"),
+        ("/", "2"),
+        ("%", "1"),
+        ("**", "25"),
+        ("&", "0"),
+        ("|", "7"),
+        ("^", "7"),
+        ("<<", "20"),
+        (">>", "1"),
+    ] {
+        for (bound, call, expected) in [
+            (
+                "bigint",
+                "compute<bigint>(5n, 2n)",
+                format!("bigint {expected}"),
+            ),
+            (
+                "number | bigint",
+                "compute<bigint>(5n, 2n)",
+                format!("bigint {expected}"),
+            ),
+            (
+                "number | bigint",
+                "compute<number>(5, 2)",
+                format!("number {}", if operator == "/" { "2.5" } else { expected }),
+            ),
+        ] {
+            let source = generic_arithmetic_operands(&format!(
+                "function num<T>(value: T): T {{ return value; }}
+                function compute<T extends {bound}>(a: T, b: T): string {{
+                    const result = num(a) {operator} num(b);
+                    return `${{typeof result}} ${{result}}`;
+                }}
+                function main(): string {{ return {call}; }}"
+            ));
+            let value = run(&source, |ast| {
+                assert_eq!(replace_arithmetic_operands(ast), 2);
+            });
+            assert_eq!(value, expected, "{operator} on {bound}: {call}");
+        }
+    }
+}
+
+/// Such a result throws where only a number will do: a receiver, and required
+/// and optional parameters of host functions and of the program's own. An index is
+/// a property name, so it takes a bigint.
+#[test]
+fn a_bigint_typed_as_a_number_throws_where_a_number_is_needed() {
+    for (use_, number, bigint) in [
+        ("(num(a) - num(b)).toFixed(1)", "3.0", "TypeError"),
+        ("\"abcdef\".charAt(num(a) - num(b))", "d", "TypeError"),
+        ("\"abcdef\".slice(num(a) - num(b))", "def", "TypeError"),
+        (
+            "[1, 2, 3, 4].slice(num(a) - num(b)).join()",
+            "4",
+            "TypeError",
+        ),
+        ("(1.5).toFixed(num(a) - num(b))", "1.500", "TypeError"),
+        ("[1, 2, 3, 4][num(a) - num(b)]", "4", "4"),
+        ("half(num(a) - num(b))", "1.5", "TypeError"),
+        ("half(1, num(a) & num(b))", "0.5", "TypeError"),
+        ("half(1, num(a) - num(b))", "3.5", "TypeError"),
+    ] {
+        for (call, expected) in [
+            ("compute<number>(5, 2)", number),
+            ("compute<bigint>(5n, 2n)", bigint),
+        ] {
+            let source = generic_arithmetic_operands(&format!(
+                "function num<T>(value: T): T {{ return value; }}
+                function half(n: number, extra?: number): number {{ return n / 2 + (extra ?? 0); }}
+                function compute<T extends number | bigint>(a: T, b: T): string {{
+                    try {{ return String({use_}); }}
+                    catch (error) {{ return error instanceof TypeError ? \"TypeError\" : \"other\"; }}
+                }}
+                function main(): string {{ return {call}; }}"
+            ));
+            let value = run(&source, |ast| {
+                assert_eq!(replace_arithmetic_operands(ast), 2);
+            });
+            assert_eq!(value, expected, "{use_} in {call}");
+        }
+    }
+}
+
+/// An exponent too large for the result cap is refused before any work, as in
+/// `**` of two operands typed `bigint`.
+#[test]
+fn a_bigint_power_on_a_type_parameter_is_capped() {
+    let source = generic_arithmetic_operands(
+        "function big<T>(value: T): T { return value; }
+        function power<T extends bigint>(a: T, b: T): bigint { return big(a) ** big(b); }
+        function main(): string {
+            try { power<bigint>(10n, 4000000000n); return \"computed\"; }
+            catch (error) { return error instanceof RangeError ? \"RangeError\" : \"other\"; }
+        }",
+    );
+    let value = run(&source, |ast| {
+        assert_eq!(replace_arithmetic_operands(ast), 2);
+    });
+    assert_eq!(value, "RangeError");
+}
+
+/// Without a charge for the operands, the loop finishes within the lower fuel.
+#[test]
+fn bigint_arithmetic_on_a_type_parameter_pays_for_its_operands() {
+    for operator in ["+", "-", "*", "/", "%"] {
+        let run = |fuel| {
+            let source = generic_arithmetic_operands(&format!(
+                "function big<T>(value: T): T {{ return value; }}
+                function compute<T extends bigint>(a: T, b: T): void {{ big(a) {operator} big(b); }}
+                function main(): string {{
+                    const a = 7n ** 20000n;
+                    const b = 7n ** 10000n;
+                    for (let i = 0; i < 400; i++) {{ compute<bigint>(a, b); }}
+                    return \"computed\";
+                }}"
+            ));
+            let config = RuntimeConfig {
+                fuel,
+                ..RuntimeConfig::default()
+            };
+            try_run(&source, config, |ast| {
+                assert_eq!(replace_arithmetic_operands(ast), 2);
+            })
+        };
+        let error = run(3_000_000).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<wasmtime::Trap>(),
+            Some(&wasmtime::Trap::OutOfFuel),
+            "{operator}: {error:?}"
+        );
+        assert_eq!(
+            run(RuntimeConfig::default().fuel).unwrap().as_deref(),
+            Some("computed"),
+            "{operator}"
+        );
+    }
+}
+
+fn generic_arithmetic_operands(source: &str) -> String {
+    source
+        .replace(
+            "function num<T>(value: T): T { return value; }",
+            "function num(value: unknown): number { return 0; }",
+        )
+        .replace(
+            "function big<T>(value: T): T { return value; }",
+            "function big(value: unknown): bigint { return 0n; }",
+        )
+}
+
+fn replace_arithmetic_operands(ast: &mut TypedAst) -> usize {
+    replace_calls_by_argument(ast, "main#num") + replace_calls_by_argument(ast, "main#big")
+}
+
 /// An operand typed by a reference to an alias of a primitive. Each pair runs in
 /// its own module, so a missing import isn't hidden by another pair's.
 #[test]
@@ -1258,16 +1454,35 @@ fn construct_call(
     }
 }
 
+/// Writes each `new Array(…)` as `Array(…)`, and returns how many there were.
+fn call_array_without_new(ast: &mut TypedAst) -> usize {
+    let mut replaced = 0;
+    for id in ast.expr_ids().unwrap() {
+        if let TypedExprKind::MethodCall { iface, member, .. } =
+            &mut ast.try_expr_mut(id).unwrap().kind
+            && *iface == submilli_engine::mangle::prelude("ArrayConstructor")
+            && let submilli_engine::Member::ConstructSignature(span) = *member
+        {
+            *member = submilli_engine::Member::CallSignature(span);
+            replaced += 1;
+        }
+    }
+    replaced
+}
+
 /// SUB-2628: the expected values are Node's for the same program, with
-/// `newArray(…)` written as `new Array(…)` and `construct(C, …)` as
-/// `new C(…)`.
+/// `newArray(…)` written as `new Array(…)` or `Array(…)` and `construct(C, …)`
+/// as `new C(…)`.
 #[test]
 fn new_array_builds_an_array_of_its_arguments() {
     let source = include_str!("typed_value_sources/new-array-elements.ts");
-    for packed in [true, false] {
+    for (packed, called) in [(true, false), (false, false), (true, true), (false, true)] {
         assert_eq!(
             run(source, move |ast| {
                 assert_eq!(replace_array_constructs(ast, packed), 14);
+                if called {
+                    assert_eq!(call_array_without_new(ast), 9);
+                }
             }),
             [
                 "[1,2,3]",
@@ -1288,7 +1503,7 @@ fn new_array_builds_an_array_of_its_arguments() {
                 "RangeError:Invalid array length",
             ]
             .join("|"),
-            "packed: {packed}"
+            "packed: {packed}, called: {called}"
         );
     }
 }
@@ -1312,11 +1527,65 @@ fn constructing_an_array_of_holes_throws() {
             return outcome(() => newArray(3)) + "|" + outcome(() => construct(C, 3));
         }
     "#;
+    for called in [false, true] {
+        assert_eq!(
+            run(source, move |ast| {
+                assert_eq!(replace_array_constructs(ast, true), 2);
+                if called {
+                    assert_eq!(call_array_without_new(ast), 1);
+                }
+            }),
+            ["TypeError:`new Array(3)` makes an array of holes, which arrays cannot have"; 2]
+                .join("|"),
+            "called: {called}"
+        );
+    }
+}
+
+/// The expected values are Node's, but for `one(3)`: Node makes three holes.
+#[test]
+fn array_held_as_a_function_builds_an_array_of_its_arguments() {
+    let source = r#"
+        function outcome(make: () => unknown[]): string {
+            try {
+                return JSON.stringify(make());
+            } catch (e) {
+                return e.name + ":" + e.message;
+            }
+        }
+        function main(): string {
+            const loose: unknown = Array;
+            const make = loose as (...items: unknown[]) => unknown[];
+            const pair = loose as (a: unknown, b: unknown) => unknown[];
+            const one = loose as (a: unknown) => unknown[];
+            const mapper = loose as (value: string, index: number, all: string[]) => unknown[];
+            return [
+                outcome(() => make("a", "b")),
+                outcome(() => make()),
+                outcome(() => pair(1, 2)),
+                outcome(() => one("x")),
+                outcome(() => one([1])),
+                outcome(() => one(0)),
+                outcome(() => one(3)),
+                outcome(() => one(-1)),
+                outcome(() => ["x", "y"].map(mapper)),
+            ].join("|");
+        }
+    "#;
     assert_eq!(
-        run(source, |ast| {
-            assert_eq!(replace_array_constructs(ast, true), 2);
-        }),
-        ["TypeError:`new Array(3)` makes an array of holes, which arrays cannot have"; 2].join("|")
+        run(source, |_| {}),
+        [
+            r#"["a","b"]"#,
+            "[]",
+            "[1,2]",
+            r#"["x"]"#,
+            "[[1]]",
+            "[]",
+            "TypeError:`new Array(3)` makes an array of holes, which arrays cannot have",
+            "RangeError:Invalid array length",
+            r#"[["x",0,["x","y"]],["y",1,["x","y"]]]"#,
+        ]
+        .join("|")
     );
 }
 
@@ -14794,6 +15063,257 @@ function main(): string {
         output,
         "c|b|ok|opt|20|21|6|6|hi|3|2|2|hi a|hi b|example.com|example.com|1|1"
     );
+}
+
+/// Every alias the source's types name, as a front end that keeps only the
+/// reference writes them.
+#[test]
+fn an_operation_reads_what_a_bare_alias_reference_refers_to() {
+    let source = include_str!("typed_value_sources/alias-receivers.ts");
+    let value = run(source, |ast| {
+        let referred = refer_to_aliases(ast);
+        assert!(referred > 60, "{referred} types referred to an alias");
+    });
+    assert_eq!(
+        value,
+        "1,1,2,20,3,y,7,seven,250,e,c,6,5,b,none\
+         |1,2,no,20,no,255,no,y,no,3,no\
+         |6,3,6,1/21/30,20,1,0,255\
+         |3,101,ab"
+    );
+}
+
+/// The arguments of an alias are references too, so an alias can be applied to
+/// itself without a cycle.
+#[test]
+fn an_operation_reads_through_an_alias_applied_to_itself() {
+    let source = r#"
+        type Nullable<T> = T | null;
+        type Add = (a: number, b: number) => number;
+        function add(): Nullable<Nullable<Add>> { return (a, b) => a + b; }
+        function bytes(): Nullable<Nullable<Uint8Array>> { return new Uint8Array([1, 2]); }
+        function text(): Nullable<Nullable<string>> { return "hey"; }
+        function main(): string {
+            return [String(add()?.(1, 2)), String(bytes()?.[1]), String(text()?.[1])].join();
+        }
+    "#;
+    let value = run(source, |ast| {
+        assert!(refer_to_aliases(ast) > 0);
+    });
+    assert_eq!(value, "3,2,e");
+}
+
+/// A package's tree holds the aliases of all its modules. Another module's
+/// alias of the same name must not type this one's value.
+#[test]
+fn an_operation_ignores_another_modules_alias_of_the_same_name() {
+    let source = "
+        type Row = number[];
+        function row(): Row { return [7]; }
+        function main(): number { return row()[0]!; }
+    ";
+    let value = run(source, |ast| {
+        let mut other = ast.types[0].clone();
+        let submilli_engine::TypedTypeDecl::Alias(alias) = &mut other else {
+            panic!("`Row` is an alias");
+        };
+        alias.name.span.file = FileId(1);
+        alias.ty = Type::String;
+        ast.types.push(other);
+        assert!(refer_to_aliases(ast) > 0);
+    });
+    assert_eq!(value, "7");
+}
+
+/// Two modules' aliases of one name, which the typed declarations don't tell
+/// apart: neither body is used for the other's value. The package compiles, but
+/// the element reads fail when they run, as SUB-2836 describes.
+#[test]
+fn a_package_whose_modules_name_different_aliases_alike_compiles() {
+    let package = compile_alias_references(&[
+        (
+            "lib",
+            r#"
+                import { other, read } from "./other";
+                type Row = number[];
+                function rows(): Row { return [1]; }
+                export function own(): number { return rows()[0]!; }
+                export function across(): number { return other(); }
+                export function reading(): number { return read(); }
+            "#,
+        ),
+        (
+            "other",
+            r#"
+                type Row = { [key: string]: number };
+                function row(): Row { return { a: 7 }; }
+                export function other(): number { return Object.keys(row()).length; }
+                export function read(): number { return row()["a"]!; }
+            "#,
+        ),
+    ]);
+    // An unknown body may hold a getter, so the element reads are reported.
+    assert_eq!(
+        effect_counts(&package),
+        std::collections::BTreeMap::from([("own", 1), ("across", 0), ("reading", 1)])
+    );
+}
+
+/// A front end that types values with bare alias references.
+struct AliasReferencesFrontEnd;
+
+impl submilli_engine::FrontEnd for AliasReferencesFrontEnd {
+    fn parse_script(&self, source: String, file: FileId) -> Box<dyn submilli_engine::ParsedScript> {
+        submilli_engine::EngineFrontEnd.parse_script(source, file)
+    }
+
+    fn check_package(
+        &self,
+        request: &submilli_engine::PackageRequest<'_>,
+    ) -> Result<submilli_engine::CheckedPackage, submilli_engine::CompileError> {
+        let mut checked = submilli_engine::EngineFrontEnd.check_package(request)?;
+        assert!(refer_to_aliases(&mut checked.typed_ast) > 0);
+        Ok(checked)
+    }
+}
+
+/// The authority map reads a receiver's alias as what it refers to: a read of a
+/// record may run a getter, and a read of an array may not.
+#[test]
+fn authority_reads_what_a_bare_alias_reference_refers_to() {
+    let package = compile_alias_references(&[(
+        "lib",
+        r#"
+            export type Fields = { [key: string]: unknown };
+            export type Names = string[];
+            export function read(r: Fields): unknown { return r["x"]; }
+            export function readOptional(r: Fields | undefined): unknown { return r?.["x"]; }
+            export function write(r: Fields): void { r["x"] = 1; }
+            export function readArray(a: Names): string { return a[0]!; }
+            export function readArrayLength(a: Names | null): number { return a?.length ?? 0; }
+        "#,
+    )]);
+    assert_eq!(
+        effect_counts(&package),
+        std::collections::BTreeMap::from([
+            ("read", 1),
+            ("readArray", 0),
+            ("readArrayLength", 0),
+            ("readOptional", 1),
+            ("write", 1),
+        ])
+    );
+}
+
+fn compile_alias_references(modules: &[(&str, &str)]) -> submilli_engine::CompiledPackage {
+    let modules: Vec<_> = modules
+        .iter()
+        .map(
+            |(path, source)| submilli_engine::compile::PackageSourceModule {
+                path: submilli_engine::ModulePath::from(*path),
+                source,
+            },
+        )
+        .collect();
+    let stdlib = submilli_engine::Stdlib::core().package_declarations();
+    let stdlib: Vec<_> = stdlib.iter().collect();
+    let sources = submilli_engine::compile::package_sources(&modules).unwrap();
+    let runtime = submilli_engine::runtime_declarations();
+    submilli_engine::compile::compile_package_request(
+        &AliasReferencesFrontEnd,
+        &submilli_engine::PackageRequest {
+            name: "@test/aliases",
+            root_module: &submilli_engine::ModulePath::from("lib"),
+            modules: &submilli_engine::compile::package_modules(&sources),
+            sources: &sources,
+            prelude: runtime.prelude,
+            host: runtime.host,
+            stdlib: &stdlib,
+            dependencies: &[],
+            transitive: &[],
+            config: None,
+            surface: submilli_engine::PackageSurface::Public,
+        },
+    )
+    .unwrap()
+}
+
+/// How many effects each exported function of `package` may have.
+fn effect_counts(
+    package: &submilli_engine::CompiledPackage,
+) -> std::collections::BTreeMap<&str, usize> {
+    package
+        .authority_map
+        .routes
+        .iter()
+        .map(|route| {
+            let (_, name) = route.callable.rsplit_once('#').unwrap();
+            (name, route.effects.len())
+        })
+        .collect()
+}
+
+/// Replaces each alias written with its body by a bare reference to it in the
+/// types of values, bindings and signatures, and returns how many there were.
+fn refer_to_aliases(ast: &mut TypedAst) -> usize {
+    let mut referred = 0;
+    let mut refer = |ty: &mut Type| {
+        if let Some(reference) = bare_alias_reference(ty) {
+            *ty = reference;
+            referred += 1;
+        }
+    };
+    for function in &mut ast.functions {
+        refer(&mut function.return_type);
+        for param in &mut function.params {
+            refer(&mut param.ty);
+        }
+    }
+    for id in ast.expr_ids().unwrap().collect::<Vec<_>>() {
+        let expr = ast.try_expr_mut(id).unwrap();
+        refer(&mut expr.ty);
+        if let TypedExprKind::OptionalChain { parts, .. } = &mut expr.kind {
+            for part in parts {
+                let mut ty = part.result_ty().clone();
+                refer(&mut ty);
+                part.set_result_ty(ty);
+            }
+        }
+    }
+    for id in ast.stmt_ids().unwrap().collect::<Vec<_>>() {
+        if let TypedStmtKind::Const { ty, .. } | TypedStmtKind::Let { ty, .. } =
+            &mut ast.try_stmt_mut(id).unwrap().kind
+        {
+            refer(ty);
+        }
+    }
+    referred
+}
+
+fn bare_alias_reference(ty: &Type) -> Option<Type> {
+    match ty {
+        Type::Alias {
+            mangled,
+            package,
+            name,
+            args,
+            ..
+        } => Some(Type::AliasRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: args.clone(),
+        }),
+        Type::Union(members) if members.iter().any(|m| bare_alias_reference(m).is_some()) => {
+            Some(Type::union(
+                members
+                    .iter()
+                    .map(|member| bare_alias_reference(member).unwrap_or_else(|| member.clone()))
+                    .collect(),
+            ))
+        }
+        _ => None,
+    }
 }
 
 #[test]

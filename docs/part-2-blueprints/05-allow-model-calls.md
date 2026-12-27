@@ -93,8 +93,8 @@ submilli docs submilli:llm
 ```text
 submilli:llm — Gated model calls: call/batch, and models() to discover them.
 …
-function batch<T>(model: string, prompts: (string | Prompt)[]): Completion<T>[];
-function call<T>(model: string, prompt: string, files?: string[]): Completion<T>;
+function batch<T>(model: string, prompts: readonly (string | Prompt)[]): Completion<T>[];
+function call<T>(model: string, prompt: string, files?: readonly string[]): Completion<T>;
 function models(): Model[];
 …
 ```

@@ -65,7 +65,10 @@ pub fn package_declaration() -> PackageDeclaration {
         &mut defs,
         "stringify",
         vec![
-            Param::new("rows", rows_type()),
+            Param::new(
+                "rows",
+                crate::stdlib::read_only_array(crate::stdlib::read_only_array(Type::String)),
+            ),
             optional_param("options", stringify_options_type()),
         ],
         Type::String,
@@ -218,7 +221,7 @@ fn insert_record_options_interface(defs: &mut PackageDeclaration) {
     insert_optional_property(
         &mut properties,
         "columns",
-        Type::Array(Box::new(Type::String)),
+        crate::stdlib::read_only_array(Type::String),
         "/** Project only the named columns during parsing. Throws `TypeError` if any requested column is missing from the header. */",
     );
 

@@ -232,11 +232,11 @@ fn build_converting_closure(
     };
     let (function_ty, closure_ty) = value_closure_type(caller.engine(), intr, arity)?;
     let convert = host_value_async(&mut *caller, function_ty, move |caller, params| {
-        let key = key.clone();
         Box::new(async move {
-            // The closure ABI passes its environment first.
+            // The closure ABI passes its environment first. The callers bind the
+            // arguments by the parameters it carries, so a rest is packed already.
             let args = params.get(1..).unwrap_or_default();
-            super::super::member::call_builtin(caller, function, None, args, &key).await
+            super::super::member::call_bound_builtin(caller, function, None, args).await
         })
     });
     let closure_pre = StructRefPre::new(&mut *caller, closure_ty);

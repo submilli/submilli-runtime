@@ -257,7 +257,7 @@ fn insert_repository_class(defs: &mut PackageDeclaration, statics: BTreeMap<Stri
         MethodSig { overloads: Vec::new(),
             optional: false,
             generics: Default::default(),
-            params: vec![Param::new("paths", array(Type::String))],
+            params: vec![Param::new("paths", crate::stdlib::read_only_array(Type::String))],
             ret: Type::Void,
             predicate: None,
             doc: crate::doc(FileId::GIT, "/** Stage explicit files or directories, including deletions. Use . for the working tree.\n * @capability git.write { path: string }\n */"),

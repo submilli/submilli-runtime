@@ -345,7 +345,7 @@ pub(super) async fn call_builtin(
 }
 
 /// Invoke a native function after its caller has applied defaults and packed rest arguments.
-async fn call_bound_builtin(
+pub(super) async fn call_bound_builtin(
     caller: &mut Caller<'_, StoreData>,
     function: Func,
     receiver: Option<Val>,
