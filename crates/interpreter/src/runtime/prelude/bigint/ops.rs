@@ -214,7 +214,7 @@ pub(crate) fn install(
                 }
                 let dividend =
                     read_bigint_arg(caller, &params[0], &params[1], &format!("{name} lhs"))?;
-                fuel::charge_host_fuel(&mut *caller, Cost::Product.of(&dividend, &divisor)?)?;
+                Cost::Product.charge(caller, &dividend, &divisor)?;
                 let result = match kind {
                     DivKind::Div => dividend / divisor,
                     DivKind::Rem => dividend % divisor,
@@ -411,7 +411,7 @@ const MAX_POW_LIMBS: u64 = 1 << 16;
 
 /// How a binary operation's work scales with its operands.
 #[derive(Copy, Clone)]
-enum Cost {
+pub(crate) enum Cost {
     /// A pass over the longer operand: add, sub.
     Linear,
     /// A limb pair per step: mul, div, mod.
@@ -421,6 +421,16 @@ enum Cost {
 }
 
 impl Cost {
+    /// Charges for `a op b` before the work.
+    pub(crate) fn charge(
+        self,
+        caller: &mut Caller<'_, StoreData>,
+        a: &num_bigint::BigInt,
+        b: &num_bigint::BigInt,
+    ) -> wasmtime::Result<()> {
+        fuel::charge_host_fuel(caller, self.of(a, b)?)
+    }
+
     /// The fuel for `a op b`, sized before the work. `Pow` refuses a result
     /// over the cap here, before any of it is built.
     fn of(self, a: &num_bigint::BigInt, b: &num_bigint::BigInt) -> wasmtime::Result<u64> {
@@ -476,7 +486,7 @@ fn run_binop(
         abi_arg(params, 3)?,
         &format!("{op_name} rhs"),
     )?;
-    fuel::charge_host_fuel(&mut *caller, cost.of(&a, &b)?)?;
+    cost.charge(caller, &a, &b)?;
     let r = op(a, b)?;
     write_binop_result(caller, results, r)
 }

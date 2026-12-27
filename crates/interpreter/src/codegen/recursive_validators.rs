@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::alias_bodies::AliasBodies;
 use crate::codegen::dependency_usage::DependencyType;
 use crate::type_size::{TypeLimits, TypeTooLarge};
 use crate::typechecker::type_param_substitution::TypeParamSubstitution;
@@ -29,8 +30,7 @@ use crate::{
 /// typed declaration nodes do not retain their mangled identities.
 pub struct ValidatorBodies {
     class_fields: BTreeMap<Type, Type>,
-    imported_aliases: BTreeMap<MangledName, (Vec<String>, Type)>,
-    local_aliases: BTreeMap<String, (Vec<String>, Type)>,
+    aliases: AliasBodies,
     /// Interface identity → (generics, property field map). Method-bearing
     /// interfaces are omitted — they can't be constructed as plain objects, so
     /// the typechecker rejects them as JSON/cast targets before codegen.
@@ -46,16 +46,12 @@ impl ValidatorBodies {
         dependency_types: impl IntoIterator<Item = &'a DependencyType<'a>>,
     ) -> Result<Self, TypeTooLarge> {
         let limits = TypeLimits::default();
-        let mut imported_aliases = BTreeMap::new();
+        let mut aliases = AliasBodies::local(ta);
         let mut imported_interfaces = BTreeMap::new();
         for dependency_type in dependency_types {
             let sym = dependency_type.symbol;
             match &sym.kind {
-                TypeKind::Alias { generics, ty, .. } => {
-                    imported_aliases
-                        .entry(sym.mangled_name.clone())
-                        .or_insert_with(|| (generics.to_vec(), ty.clone()));
-                }
+                TypeKind::Alias { .. } => aliases.import(sym),
                 TypeKind::Interface {
                     generics,
                     methods,
@@ -88,17 +84,6 @@ impl ValidatorBodies {
                 _ => {}
             }
         }
-        let local_aliases = ta
-            .types
-            .iter()
-            .filter_map(|decl| match decl {
-                TypedTypeDecl::Alias(alias) => Some((
-                    alias.name.name.clone(),
-                    (alias.generics.to_vec(), alias.ty.clone()),
-                )),
-                _ => None,
-            })
-            .collect();
         let mut pending: BTreeMap<_, _> = ta
             .types
             .iter()
@@ -139,8 +124,7 @@ impl ValidatorBodies {
         imported_interfaces.retain(|_, (_, fields)| !fields.values().any(|field| field.method));
         Ok(Self {
             class_fields: ta.runtime_class_fields.clone(),
-            imported_aliases,
-            local_aliases,
+            aliases,
             imported_interfaces,
             local_interfaces,
             limits,
@@ -153,50 +137,25 @@ impl ValidatorBodies {
     /// `Type::Unknown`.
     pub fn register_imported_aliases(&mut self, dependencies: &[&crate::PackageDeclaration]) {
         for package in dependencies {
-            for symbol in package.types.values().chain(package.runtime_types.values()) {
-                self.insert_imported_alias(symbol);
-            }
-            self.register_namespace_aliases(&package.namespaces);
+            self.aliases.import_package(package);
         }
     }
 
-    fn register_namespace_aliases(
-        &mut self,
-        namespaces: &BTreeMap<String, crate::NamespaceSymbol>,
-    ) {
-        for namespace in namespaces.values() {
-            for symbol in namespace.types.values() {
-                self.insert_imported_alias(symbol);
-            }
-            self.register_namespace_aliases(&namespace.namespaces);
-        }
-    }
-
-    fn insert_imported_alias(&mut self, symbol: &crate::TypeSymbol) {
-        if let TypeKind::Alias { generics, ty, .. } = &symbol.kind {
-            self.imported_aliases
-                .entry(symbol.mangled_name.clone())
-                .or_insert_with(|| (generics.to_vec(), ty.clone()));
-        }
+    /// The body a bare alias reference stands for; see [`AliasBodies::resolve`].
+    pub(crate) fn resolve_alias(&self, ty: &Type) -> Result<Option<Type>, TypeTooLarge> {
+        self.aliases.resolve(ty, &self.limits)
     }
 
     /// One helper per generic declaration, with its arguments supplied as predicates.
     pub fn generic_key(&self, ty: &Type) -> Option<Type> {
         let generics = match ty.peel() {
-            Type::AliasRef { mangled, name, .. } => {
-                &self
-                    .imported_aliases
-                    .get(mangled)
-                    .or_else(|| self.local_aliases.get(name))?
-                    .0
-            }
-            Type::InterfaceRef { mangled, name, .. } => {
-                &self
-                    .imported_interfaces
-                    .get(mangled)
-                    .or_else(|| self.local_interfaces.get(name))?
-                    .0
-            }
+            Type::AliasRef { mangled, name, .. } => self.aliases.generics(mangled, name)?,
+            Type::InterfaceRef { mangled, name, .. } => self
+                .imported_interfaces
+                .get(mangled)
+                .or_else(|| self.local_interfaces.get(name))?
+                .0
+                .as_slice(),
             _ => return None,
         };
         if generics.is_empty() {
@@ -242,27 +201,10 @@ impl ValidatorBodies {
                 .get(ty.peel())
                 .cloned()
                 .unwrap_or_else(|| ty.peel().clone()),
-            Type::AliasRef {
-                mangled,
-                name,
-                args,
-                ..
-            } => {
-                let Some((generics, body)) = self
-                    .imported_aliases
-                    .get(mangled)
-                    .or_else(|| self.local_aliases.get(name))
-                else {
-                    return Ok(ty.peel().clone());
-                };
-                let expanded = if generics.is_empty() {
-                    body.clone()
-                } else {
-                    TypeParamSubstitution::instantiation(generics, args)
-                        .apply(body, &self.limits)?
-                };
-                expanded.peel().clone()
-            }
+            Type::AliasRef { .. } => self
+                .aliases
+                .body(ty, &self.limits)?
+                .unwrap_or_else(|| ty.peel().clone()),
             Type::InterfaceRef {
                 mangled,
                 name,

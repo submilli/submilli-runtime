@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
+use crate::codegen::arithmetic::{Arithmetic, arithmetic_name};
 use crate::codegen::bigint_pool::BigIntPool;
 use crate::codegen::closures::{ClosureMeta, ClosureSig};
-use crate::codegen::comparison::{Comparison, relational_name};
+use crate::codegen::comparison::{Comparison, is_number, relational_name};
 use crate::codegen::dependency_usage::DependencyUsage;
 use crate::codegen::function_adapters::AdapterMeta;
 use crate::codegen::string_pool::StringPool;
@@ -458,6 +459,25 @@ impl CodegenAnalysis {
             | crate::FieldNarrowingTest::Substituted
             | crate::FieldNarrowingTest::Representation => {}
         };
+        Ok(())
+    }
+
+    /// What checking a `__value_*` operator's result needs. Plain numbers don't
+    /// go through the host.
+    fn note_host_operator_result(
+        &mut self,
+        ta: &TypedAst,
+        operands: &[ExprId],
+        result_ty: &Type,
+    ) -> Result<(), crate::compiler_error::CompilerFailure> {
+        for &operand in operands {
+            let operand = ta
+                .try_expr(operand)
+                .map_err(crate::codegen::arena_failure)?;
+            if !is_number(&operand.ty) {
+                return self.note_cast(result_ty, None);
+            }
+        }
         Ok(())
     }
 
@@ -1316,18 +1336,16 @@ impl CodegenAnalysis {
                 self.dependency_usage.note_type(enum_mangled.clone());
             }
             TypedExprKind::Binary { op, lhs, rhs } => {
-                // `emit_binary` calls `__value_add` unless both operands are
-                // strings. It resolves alias references and this pass can't,
-                // so an alias of `string` notes an import that may go unused.
-                if matches!(op, BinOp::Add) && expr.ty.is_string_shaped() {
-                    for operand in [*lhs, *rhs] {
-                        let operand = ta
-                            .try_expr(operand)
-                            .map_err(crate::codegen::arena_failure)?;
-                        if !operand.ty.is_string_shaped() {
-                            self.dependency_usage
-                                .note_value(crate::mangle::prelude("__value_add"));
-                        }
+                if let Some(name) = arithmetic_name(*op) {
+                    let lhs = ta.try_expr(*lhs).map_err(crate::codegen::arena_failure)?;
+                    let rhs = ta.try_expr(*rhs).map_err(crate::codegen::arena_failure)?;
+                    if matches!(
+                        Arithmetic::of(&expr.ty, &lhs.ty, &rhs.ty),
+                        Some(Arithmetic::Values)
+                    ) {
+                        self.dependency_usage
+                            .note_value(crate::mangle::prelude(&format!("__value_{name}")));
+                        self.note_cast(&expr.ty, None)?;
                     }
                 }
                 if let Some(name) = relational_name(*op) {
@@ -1341,11 +1359,12 @@ impl CodegenAnalysis {
                 if let Some(name) = op.bitwise_name() {
                     self.dependency_usage
                         .note_value(crate::mangle::prelude(&format!("__value_{name}")));
+                    self.note_host_operator_result(ta, &[*lhs, *rhs], &expr.ty)?;
                     // The inline ToInt32 falls back to `x | 0` for huge values.
                     self.dependency_usage
                         .note_value(crate::mangle::prelude("__value_bitor"));
                 }
-                if matches!(op, BinOp::Pow) && matches!(expr.ty.peel(), Type::Number) {
+                if matches!(op, BinOp::Pow) && is_number(&expr.ty) {
                     self.dependency_usage
                         .note_value(crate::runtime::prelude::math::math_key("pow"));
                 }
@@ -1403,6 +1422,9 @@ impl CodegenAnalysis {
                 }
             }
             TypedExprKind::Unary { op, operand } => {
+                if !matches!(op, crate::UnOp::Not) {
+                    self.note_host_operator_result(ta, &[*operand], &expr.ty)?;
+                }
                 if matches!(op, crate::UnOp::BitNot) {
                     self.dependency_usage
                         .note_value(crate::mangle::prelude("__value_bitnot"));

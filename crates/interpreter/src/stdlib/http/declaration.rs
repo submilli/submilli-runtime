@@ -178,7 +178,7 @@ fn optional_body_type() -> Type {
         Type::Uint8Array,
         // JSON-encoded at runtime via the `$Object` `toJson` vtable slot.
         Type::any_object(),
-        Type::Array(Box::new(Type::Unknown)),
+        crate::stdlib::read_only_array(Type::Unknown),
         Type::Null,
         Type::Undefined,
     ])

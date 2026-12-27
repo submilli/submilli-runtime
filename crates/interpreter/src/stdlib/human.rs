@@ -82,7 +82,7 @@ pub fn package_declaration() -> PackageDeclaration {
                 overloads: vec![MethodOverload {
                     generics: Default::default(),
                     params: vec![
-                        Param::new("questions", Type::Array(Box::new(alias_ref("Question")))),
+                        Param::new("questions", crate::stdlib::read_only_array(alias_ref("Question"))),
                         options_param(),
                     ],
                     ret: interface_ref("Answers"),
@@ -1020,7 +1020,7 @@ fn insert_questions(defs: &mut PackageDeclaration) {
             (
                 "choices".to_string(),
                 property(
-                    Type::Array(Box::new(interface_ref("Choice"))),
+                    crate::stdlib::read_only_array(interface_ref("Choice")),
                     false,
                     "/** What the person may pick: 1 to 20, with unique values. */",
                 ),
@@ -1063,7 +1063,7 @@ fn insert_options(defs: &mut PackageDeclaration) {
             Type::String,
             Type::Number,
             Type::Boolean,
-            Type::Array(Box::new(Type::String)),
+            crate::stdlib::read_only_array(Type::String),
         ]),
         "/** Scalar or string-array parameter value inside `DismissCondition.params`. */",
     );

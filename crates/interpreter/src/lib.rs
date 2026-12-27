@@ -9,6 +9,7 @@ pub use submilli_front_end::{
     syntax, type_rendering, type_size, type_walk, typed_ast, types, utility_names,
 };
 
+pub(crate) mod alias_bodies;
 pub mod asi;
 pub mod ast;
 pub mod authority;

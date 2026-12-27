@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::alias_bodies::AliasBodies;
 use crate::compiler_error::{CompilerFailure, CompilerStage};
+use crate::type_size::TypeLimits;
 use crate::typechecker::rules::body_walk::{self, Visitor};
 use crate::{
     ClosureBody, DocCapability, ExportKind, ExprId, MangledName, PackageDeclaration, Param,
@@ -196,6 +198,8 @@ pub fn analyse<'a>(
 
 struct Builder<'a> {
     declaration: &'a PackageDeclaration,
+    alias_bodies: AliasBodies,
+    type_limits: TypeLimits,
     ta: &'a TypedAst,
     sources: &'a Sources,
     local_class_declarations: BTreeMap<MangledName, &'a crate::TypedClassDecl>,
@@ -242,6 +246,8 @@ impl<'a> Builder<'a> {
         let dependencies: Vec<_> = dependencies.collect();
         let mut builder = Self {
             declaration,
+            alias_bodies: AliasBodies::of(ta, &dependencies),
+            type_limits: TypeLimits::default(),
             ta,
             sources,
             local_class_declarations,
@@ -1448,6 +1454,18 @@ impl<'a> Builder<'a> {
         )
     }
 
+    /// What a member read's receiver is: `ty` without its `null` and
+    /// `undefined`, with alias references read as their bodies.
+    fn receiver_type(&self, ty: &Type) -> Result<Type, CompilerFailure> {
+        let resolved = self
+            .alias_bodies
+            .resolve_members(ty, &self.type_limits)
+            .map_err(|exceeded| exceeded.into_failure(CompilerStage::Infer, None))?;
+        Ok(crate::typechecker::infer::narrowing::strip_nullish(
+            resolved.as_ref().unwrap_or(ty),
+        ))
+    }
+
     fn add_unresolved(
         &mut self,
         caller: usize,
@@ -2051,6 +2069,9 @@ impl Visitor for CallVisitor<'_, '_> {
         if let TypedStmtKind::AssignField { receiver, name, .. } = kind {
             self.accessor(*receiver, &name.name, true, name.span)?;
         }
+        if let TypedStmtKind::AssignIndex { receiver, .. } = kind {
+            self.element(*receiver, stmt.span)?;
+        }
         if let TypedStmtKind::SuperSet { owner, name, .. } = kind {
             self.super_accessor(owner, &name.name, true, stmt.span)?;
         }
@@ -2161,10 +2182,18 @@ impl Visitor for CallVisitor<'_, '_> {
                 receiver,
                 name,
                 private_name: _,
-            }
-            | TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
+            } => {
                 self.accessor(*receiver, &name.name, false, span)?;
             }
+            TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
+                let ty = self.expr_type(*receiver)?;
+                self.interface_property(ty, &name.name, span)?;
+            }
+            TypedExprKind::IndexAccess { receiver, .. }
+            | TypedExprKind::PostfixUnary {
+                target: PostfixTarget::Index { receiver, .. },
+                ..
+            } => self.element(*receiver, span)?,
             TypedExprKind::PostfixUnary {
                 target: PostfixTarget::Field { receiver, name, .. },
                 ..
@@ -2181,7 +2210,7 @@ impl Visitor for CallVisitor<'_, '_> {
     }
 }
 
-impl CallVisitor<'_, '_> {
+impl<'b> CallVisitor<'_, 'b> {
     fn optional_chain(
         &mut self,
         base: ExprId,
@@ -2238,17 +2267,21 @@ impl CallVisitor<'_, '_> {
                     receiver_type = result_ty.clone();
                 }
                 TypedChainPart::InterfaceProperty {
-                    result_ty, span, ..
+                    name,
+                    result_ty,
+                    span,
+                    ..
                 } => {
-                    self.builder.add_unresolved(
-                        self.caller,
-                        *span,
-                        "interface property may invoke an accessor",
-                    )?;
+                    self.interface_property(&receiver_type, &name.name, *span)?;
                     receiver_type = result_ty.clone();
                 }
-                TypedChainPart::Index { result_ty, .. }
-                | TypedChainPart::NonNull { result_ty, .. }
+                TypedChainPart::Index {
+                    result_ty, span, ..
+                } => {
+                    self.element_of_type(&receiver_type, *span)?;
+                    receiver_type = result_ty.clone();
+                }
+                TypedChainPart::NonNull { result_ty, .. }
                 | TypedChainPart::Constraint { result_ty, .. } => {
                     receiver_type = result_ty.clone();
                 }
@@ -2464,12 +2497,8 @@ impl CallVisitor<'_, '_> {
         setter: bool,
         span: Span,
     ) -> Result<(), CompilerFailure> {
-        let receiver = self
-            .builder
-            .ta
-            .try_expr(receiver)
-            .map_err(crate::typechecker::arena_failure)?;
-        self.accessor_for_type(&receiver.ty, name, setter, span)
+        let ty = self.expr_type(receiver)?;
+        self.accessor_for_type(ty, name, setter, span)
     }
 
     fn accessor_for_type(
@@ -2479,18 +2508,79 @@ impl CallVisitor<'_, '_> {
         setter: bool,
         span: Span,
     ) -> Result<(), CompilerFailure> {
-        let receiver = crate::typechecker::infer::narrowing::strip_null(receiver);
-        let Type::ClassRef { mangled, .. } = receiver.peel() else {
-            if receiver.is_structural_object() {
-                self.builder.add_unresolved(
-                    self.caller,
-                    span,
-                    "structural property may invoke an accessor",
-                )?;
-            }
-            return Ok(());
+        self.member(
+            receiver,
+            Key::Named { name, setter },
+            span,
+            STRUCTURAL_ACCESSOR,
+        )
+    }
+
+    /// A property an interface declares, in or outside an optional chain.
+    fn interface_property(
+        &mut self,
+        receiver: &Type,
+        name: &str,
+        span: Span,
+    ) -> Result<(), CompilerFailure> {
+        self.member(
+            receiver,
+            Key::Named {
+                name,
+                setter: false,
+            },
+            span,
+            INTERFACE_ACCESSOR,
+        )
+    }
+
+    /// `receiver[key]`, read or written.
+    fn element(&mut self, receiver: ExprId, span: Span) -> Result<(), CompilerFailure> {
+        let ty = self.expr_type(receiver)?;
+        self.element_of_type(ty, span)
+    }
+
+    fn element_of_type(&mut self, receiver: &Type, span: Span) -> Result<(), CompilerFailure> {
+        self.member(receiver, Key::Computed, span, STRUCTURAL_ACCESSOR)
+    }
+
+    /// A member of `receiver`. A class says which of its names are accessors.
+    /// Any other receiver may hold a getter or a setter, unless the runtime
+    /// provides all its properties.
+    fn member(
+        &mut self,
+        receiver: &Type,
+        key: Key<'_>,
+        span: Span,
+        reason: &str,
+    ) -> Result<(), CompilerFailure> {
+        let receiver = self.builder.receiver_type(receiver)?;
+        let members = match receiver.peel() {
+            Type::Union(members) => members.as_slice(),
+            receiver => std::slice::from_ref(receiver),
         };
-        self.accessor_for_class(mangled, name, setter, span)
+        let mut unresolved = false;
+        for member in members {
+            match (member.peel(), key) {
+                (Type::ClassRef { mangled, .. }, Key::Named { name, setter }) => {
+                    self.accessor_for_class(mangled, name, setter, span)?;
+                }
+                (member, _) => unresolved |= !is_accessor_free(member),
+            }
+        }
+        if unresolved {
+            self.builder.add_unresolved(self.caller, span, reason)?;
+        }
+        Ok(())
+    }
+
+    fn expr_type(&self, id: ExprId) -> Result<&'b Type, CompilerFailure> {
+        Ok(&self
+            .builder
+            .ta
+            .try_expr(id)
+            .map_err(crate::typechecker::arena_failure)?
+            .ty)
     }
 
     fn accessor_for_class(
@@ -2529,6 +2619,37 @@ impl CallVisitor<'_, '_> {
             class = parent.clone();
         }
         Ok(())
+    }
+}
+
+/// How an operation names the member it reads or writes.
+#[derive(Clone, Copy)]
+enum Key<'k> {
+    Named { name: &'k str, setter: bool },
+    Computed,
+}
+
+const STRUCTURAL_ACCESSOR: &str = "structural property may invoke an accessor";
+const INTERFACE_ACCESSOR: &str = "interface property may invoke an accessor";
+
+/// Whether every value of `ty` is a primitive, an array, a byte array or a
+/// function, whose properties the runtime provides.
+fn is_accessor_free(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Array(_) | Type::Tuple(_) | Type::Uint8Array | Type::Function { .. } => true,
+        ty if ty.is_regexp_match_array() => true,
+        Type::Union(members) => members.iter().all(is_accessor_free),
+        // `string & { tag: "id" }` holds strings only.
+        Type::Intersection(members) => members.iter().any(is_accessor_free),
+        ty => matches!(
+            ty.primitive_behavior(),
+            Type::Number
+                | Type::NumberLiteral(_)
+                | Type::String
+                | Type::StringLiteral(_)
+                | Type::Boolean
+                | Type::BigInt
+        ),
     }
 }
 
@@ -3764,6 +3885,106 @@ export function unchecked(): void { get("https://example.com"); }
         assert!(route(&map, "#read").effects.iter().any(|effect| {
             effect.effect.known_bindings.get("name") == Some(&"\"OPTIONAL\"".to_string())
         }));
+    }
+
+    /// A getter can run behind a property read, an element read or an interface
+    /// read alike, so each form of the read reports it.
+    #[test]
+    fn every_form_of_a_structural_read_may_invoke_an_accessor() {
+        const STRUCTURAL: &str = "structural property may invoke an accessor";
+        let map = compile(&[(
+            "lib",
+            r#"
+                import llm from "submilli:llm";
+                export interface Options { notify: string[]; name: string }
+                export type Fields = { [key: string]: unknown };
+                export type Tree = { [key: string]: Tree | string };
+
+                export function hostAlias(): boolean { return llm.text("m", "p").ok; }
+                export function recursiveAlias(tree: Tree): unknown { return tree["a"]; }
+
+                export function element(r: Record<string, unknown>): unknown { return r["x"]; }
+                export function elementOfAlias(r: Fields): unknown { return r["x"]; }
+                export function elementOfOptional(r: Fields | undefined): unknown { return r?.["x"]; }
+                export function elementOfNullable(r: Fields | null): unknown { return r?.["x"]; }
+                export function elementWrite(r: Fields): void { r["x"] = 1; }
+
+                export function property(o: Options): string { return o.name; }
+                export function propertyOfOptional(o: Options | undefined): string | undefined { return o?.name; }
+
+                export function matchIndex(m: RegExpExecArray): number { return m.index; }
+                export function matchIndexChained(m: RegExpExecArray | null): number { return m?.index ?? 0; }
+
+                export function arrayElement(a: string[]): string { return a[0]!; }
+                export function arrayLength(a: string[]): number { return a.length; }
+                export function arrayLengthChained(a: string[] | null): number { return a?.length ?? 0; }
+                export function textLength(s: string): number { return s.length; }
+                export function textLengthChained(s: string | null): number { return s?.length ?? 0; }
+                export function bytesElement(b: Uint8Array): number { return b[0]!; }
+
+                export function matchElement(m: RegExpExecArray): string { return m[0]!; }
+                export function matchLength(m: RegExpExecArray): number { return m.length; }
+                export function functionLength(f: () => void): number { return f.length; }
+
+                export class Leaky { get secret(): string { return "s"; } plain: string = ""; }
+                export class Other { secret: string = ""; }
+                export function className(c: Leaky): string { return c.plain; }
+                export function classUnion(c: Leaky | Other): string { return c.secret; }
+                export function classElement<K extends keyof Leaky>(c: Leaky, k: K): unknown { return c[k]; }
+                export function genericElement<T, K extends keyof T>(c: T, k: K): T[K] { return c[k]; }
+                export function unionElement(r: Record<string, string> | string[]): unknown { return Array.isArray(r) ? r[0] : r["x"]; }
+                export function unionProperty(c: Other | { secret: string }): string { return c.secret; }
+
+                export function nested(o: Options): number { return o.notify.length; }
+                export function nestedChained(o: Options | null): number { return o?.notify.length ?? 0; }
+            "#,
+        )]);
+        let reasons = |name: &str| -> Vec<String> {
+            route(&map, name)
+                .effects
+                .iter()
+                .filter_map(|effect| effect.effect.reason.clone())
+                .collect()
+        };
+        for name in [
+            "#hostAlias",
+            "#recursiveAlias",
+            "#element",
+            "#elementOfAlias",
+            "#elementOfOptional",
+            "#elementOfNullable",
+            "#elementWrite",
+            "#property",
+            "#propertyOfOptional",
+            "#nested",
+            "#nestedChained",
+            "#classElement",
+            "#genericElement",
+            "#unionElement",
+            "#unionProperty",
+        ] {
+            assert_eq!(reasons(name), [STRUCTURAL], "{name}");
+        }
+        assert_eq!(
+            reasons("#classUnion"),
+            ["virtual accessor target may be overridden"]
+        );
+        for name in [
+            "#arrayElement",
+            "#arrayLength",
+            "#arrayLengthChained",
+            "#textLength",
+            "#textLengthChained",
+            "#bytesElement",
+            "#matchElement",
+            "#matchIndex",
+            "#matchIndexChained",
+            "#matchLength",
+            "#functionLength",
+            "#className",
+        ] {
+            assert_eq!(reasons(name), Vec::<String>::new(), "{name}");
+        }
     }
 
     #[test]

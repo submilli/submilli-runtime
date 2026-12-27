@@ -1739,7 +1739,7 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             generics: Default::default(),
                             params: vec![Param::new(
                                 "values",
-                                Type::Array(Box::new(Type::Number)),
+                                crate::stdlib::read_only_array(Type::Number),
                             )],
                             ret: Type::Uint8Array,
                             predicate: None,
@@ -1850,8 +1850,8 @@ pub(crate) fn declare_types(defs: &mut crate::PackageDeclaration) {
                             generics: Default::default(),
                             params: vec![Param::with_default(
                                 "values",
-                                Type::Union(vec![
-                                    Type::Array(Box::new(Type::Number)),
+                                Type::union(vec![
+                                    crate::stdlib::read_only_array(Type::Number),
                                     Type::Number,
                                 ]),
                                 crate::DefaultValue::Number(0.0),

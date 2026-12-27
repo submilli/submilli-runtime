@@ -46,8 +46,8 @@ pub fn package_declaration() -> PackageDeclaration {
     let options = object(
         &[
             ("path", Type::String),
-            ("include", array(Type::String)),
-            ("exclude", array(Type::String)),
+            ("include", crate::stdlib::read_only_array(Type::String)),
+            ("exclude", crate::stdlib::read_only_array(Type::String)),
             ("caseSensitive", Type::Boolean),
             ("context", Type::Number),
             ("mode", Type::String),

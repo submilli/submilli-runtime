@@ -27,6 +27,7 @@ use crate::{
 };
 
 use super::MODULE_NAME;
+use crate::stdlib::read_only_array;
 
 /// The export names of the checked reads. Shared with the typechecker's gate
 /// so the declaration and the check that keeps it sound cannot drift apart.
@@ -251,9 +252,9 @@ fn with_prompts_doc(doc: &str) -> String {
     )
 }
 
-/// `(string | Prompt)[]`, the prompts of `texts` and `batch`.
+/// `readonly (string | Prompt)[]`, the prompts of `texts` and `batch`.
 fn prompts_type() -> Type {
-    Type::Array(Box::new(Type::Union(vec![Type::String, prompt_type()])))
+    read_only_array(Type::Union(vec![Type::String, prompt_type()]))
 }
 
 fn prompt_type() -> Type {
@@ -276,7 +277,7 @@ fn insert_prompt_interface(defs: &mut PackageDeclaration) {
     insert_optional_property(
         &mut properties,
         "files",
-        Type::Array(Box::new(Type::String)),
+        read_only_array(Type::String),
         "/** Paths of files in this program's filesystem, sent to the model with this prompt only, before its text. */",
     );
     insert_interface(
@@ -288,11 +289,11 @@ fn insert_prompt_interface(defs: &mut PackageDeclaration) {
     );
 }
 
-/// `files?: string[]`, last of what a program writes.
+/// `files?: readonly string[]`, last of what a program writes.
 fn files_param() -> Param {
     Param::with_default(
         "files",
-        Type::Union(vec![Type::Array(Box::new(Type::String)), Type::Undefined]),
+        Type::Union(vec![read_only_array(Type::String), Type::Undefined]),
         crate::DefaultValue::Undefined,
     )
 }

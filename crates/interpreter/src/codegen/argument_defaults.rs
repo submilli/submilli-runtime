@@ -41,7 +41,12 @@ pub(super) fn emit_argument(
     emitter.instruction(Instruction::LocalGet(saved));
     // The value is known not to be `undefined` here, so a primitive slot
     // takes the defined part's representation.
-    let present = crate::typechecker::infer::narrowing::strip_undefined(source);
+    // An `unknown` converts as it does for a parameter without a default.
+    let present = if source == &Type::Unknown {
+        Type::Unknown
+    } else {
+        crate::typechecker::infer::narrowing::strip_undefined(source)
+    };
     if present != *source {
         cast::emit_cast_to(emitter, ctx, &present)?;
     }

@@ -9,6 +9,7 @@
 //! the owned emitter and module before publishing Wasm.
 
 use crate::codegen::CodegenCtx;
+use crate::codegen::arithmetic::{Arithmetic, arithmetic_name};
 use crate::codegen::bounds::receiver_name;
 use crate::codegen::bounds::{
     emit_checked_index, emit_checked_index_with_length, stash_array_length, stash_index_operand,
@@ -4592,108 +4593,8 @@ fn emit_binary(
                 emit_value_operator_host(emitter, ctx, name, &[lhs, rhs], result_ty)?;
             }
         }
-        // `+` dispatches on the result type the front end chose. Template
-        // literal types use the same string representation as `string`.
-        BinOp::Add => match &result_ty.widen_literal() {
-            Type::Number => {
-                emit_primitive_operand(emitter, ctx, lhs)?;
-                emit_primitive_operand(emitter, ctx, rhs)?;
-                emitter.instruction(Instruction::F64Add);
-            }
-            ty if ty.is_string_shaped() => {
-                if has_string_operands(ctx, &[lhs, rhs])? {
-                    emit_primitive_operand(emitter, ctx, lhs)?;
-                    emit_primitive_operand(emitter, ctx, rhs)?;
-                    let idx = ctx
-                        .symbols
-                        .prelude_func_idx("string_concat")
-                        .ok_or_else(|| {
-                            crate::codegen::internal_failure("string_concat imported from prelude")
-                        })?;
-                    emitter.instruction(Instruction::Call(idx));
-                } else {
-                    // JavaScript converts an object beside a string by
-                    // ToPrimitive, which can run its `valueOf`.
-                    emit_value_operator_host(emitter, ctx, "add", &[lhs, rhs], result_ty)?;
-                }
-            }
-            // `bigint + bigint` → inline host call.
-            Type::BigInt => emit_bigint_binop_inline(emitter, ctx, lhs, rhs, "add")?,
-            other => {
-                return Err(crate::codegen::internal_failure(format!(
-                    "typechecker rejects `+` for {other:?}"
-                )));
-            }
-        },
-        BinOp::Sub | BinOp::Mul | BinOp::Div => {
-            // bigint operands route to inline host calls.
-            if result_ty.is_bigint() {
-                let name = match op {
-                    BinOp::Sub => "sub",
-                    BinOp::Mul => "mul",
-                    BinOp::Div => "div",
-                    _ => {
-                        return Err(crate::codegen::internal_failure(
-                            "invalid compiler emission dispatch",
-                        ));
-                    }
-                };
-                emit_bigint_binop_inline(emitter, ctx, lhs, rhs, name)?;
-                return Ok(());
-            }
-            if !matches!(result_ty, Type::Number) {
-                return Err(crate::codegen::internal_failure(
-                    "numeric operator has a non-number result type",
-                ));
-            }
-            emit_primitive_operand(emitter, ctx, lhs)?;
-            emit_primitive_operand(emitter, ctx, rhs)?;
-            let inst = match op {
-                BinOp::Sub => Instruction::F64Sub,
-                BinOp::Mul => Instruction::F64Mul,
-                BinOp::Div => Instruction::F64Div,
-                _ => {
-                    return Err(crate::codegen::internal_failure(
-                        "invalid compiler emission dispatch",
-                    ));
-                }
-            };
-            emitter.instruction(inst);
-        }
-        BinOp::Pow => {
-            // exponentiation. BigInt routes to the
-            // `submilli:bigint.pow` host call (which validates the
-            // exponent is non-negative and fits in u32, else traps).
-            // Number routes to the prelude-host `Math#pow` function.
-            if result_ty.is_bigint() {
-                emit_bigint_binop_inline(emitter, ctx, lhs, rhs, "pow")?;
-                return Ok(());
-            }
-            if !matches!(result_ty, Type::Number) {
-                return Err(crate::codegen::internal_failure(
-                    "numeric operator has a non-number result type",
-                ));
-            }
-            emit_primitive_operand(emitter, ctx, lhs)?;
-            emit_primitive_operand(emitter, ctx, rhs)?;
-            let idx = ctx
-                .symbols
-                .func_idx(&crate::runtime::prelude::math::math_key("pow"))
-                .ok_or_else(|| crate::codegen::internal_failure("Math#pow host import recorded"))?;
-            emitter.instruction(Instruction::Call(idx));
-        }
-        BinOp::Rem => {
-            // `bigint % bigint` → inline host call.
-            if result_ty.is_bigint() {
-                emit_bigint_binop_inline(emitter, ctx, lhs, rhs, "mod")?;
-                return Ok(());
-            }
-            emit_primitive_operand(emitter, ctx, lhs)?;
-            emit_primitive_operand(emitter, ctx, rhs)?;
-            let remainder = ctx.symbols.number_remainder_function.ok_or_else(|| {
-                crate::codegen::internal_failure("numeric remainder helper registered")
-            })?;
-            emitter.instruction(Instruction::Call(remainder));
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Pow => {
+            emit_arithmetic(emitter, ctx, op, lhs, rhs, result_ty)?;
         }
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
             let comparison = Comparison::of(&operand_type(ctx, lhs)?, &operand_type(ctx, rhs)?);
@@ -4746,6 +4647,81 @@ fn emit_binary(
             ));
         }
     };
+    Ok(())
+}
+
+fn emit_arithmetic(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    op: BinOp,
+    lhs: ExprId,
+    rhs: ExprId,
+    result_ty: &Type,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let arithmetic = Arithmetic::of(
+        result_ty,
+        &operand_type(ctx, lhs)?,
+        &operand_type(ctx, rhs)?,
+    )
+    .ok_or_else(|| {
+        crate::codegen::internal_failure(format!("typechecker rejects {op:?} for {result_ty:?}"))
+    })?;
+    let name = arithmetic_name(op)
+        .ok_or_else(|| crate::codegen::internal_failure("invalid compiler emission dispatch"))?;
+    match arithmetic {
+        Arithmetic::Numbers => {
+            emit_primitive_operand(emitter, ctx, lhs)?;
+            emit_primitive_operand(emitter, ctx, rhs)?;
+            emit_number_arithmetic(emitter, ctx, op)
+        }
+        Arithmetic::Strings => {
+            emit_primitive_operand(emitter, ctx, lhs)?;
+            emit_primitive_operand(emitter, ctx, rhs)?;
+            let idx = ctx
+                .symbols
+                .prelude_func_idx("string_concat")
+                .ok_or_else(|| {
+                    crate::codegen::internal_failure("string_concat imported from prelude")
+                })?;
+            emitter.instruction(Instruction::Call(idx));
+            Ok(())
+        }
+        Arithmetic::BigInts => {
+            let host_name = if op == BinOp::Rem { "mod" } else { name };
+            emit_bigint_binop_inline(emitter, ctx, lhs, rhs, host_name)
+        }
+        Arithmetic::Values => emit_value_operator_host(emitter, ctx, name, &[lhs, rhs], result_ty),
+    }
+}
+
+/// `op` on the two `f64`s on the stack.
+fn emit_number_arithmetic(
+    emitter: &mut FunctionEmitter,
+    ctx: &CodegenCtx,
+    op: BinOp,
+) -> Result<(), crate::compiler_error::CompilerFailure> {
+    let instruction = match op {
+        BinOp::Add => Instruction::F64Add,
+        BinOp::Sub => Instruction::F64Sub,
+        BinOp::Mul => Instruction::F64Mul,
+        BinOp::Div => Instruction::F64Div,
+        BinOp::Rem => {
+            Instruction::Call(ctx.symbols.number_remainder_function.ok_or_else(|| {
+                crate::codegen::internal_failure("numeric remainder helper registered")
+            })?)
+        }
+        BinOp::Pow => Instruction::Call(
+            ctx.symbols
+                .func_idx(&crate::runtime::prelude::math::math_key("pow"))
+                .ok_or_else(|| crate::codegen::internal_failure("Math#pow host import recorded"))?,
+        ),
+        _ => {
+            return Err(crate::codegen::internal_failure(
+                "invalid compiler emission dispatch",
+            ));
+        }
+    };
+    emitter.instruction(instruction);
     Ok(())
 }
 
@@ -6897,18 +6873,6 @@ fn has_numeric_operands(
     Ok(true)
 }
 
-fn has_string_operands(
-    ctx: &CodegenCtx,
-    operands: &[ExprId],
-) -> Result<bool, crate::compiler_error::CompilerFailure> {
-    for &operand in operands {
-        if !operand_type(ctx, operand)?.is_string_shaped() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 fn emit_number_bitwise(
     emitter: &mut FunctionEmitter,
     ctx: &CodegenCtx,
@@ -6986,7 +6950,12 @@ fn emit_value_operator_host(
     result_ty: &Type,
 ) -> Result<(), crate::compiler_error::CompilerFailure> {
     emit_value_operator_call(emitter, ctx, name, operands)?;
-    cast::emit_cast_to(emitter, ctx, result_ty)
+    crate::codegen::cast_check::emit_operation_cast_on_stack(
+        emitter,
+        ctx,
+        &Type::Unknown,
+        result_ty,
+    )
 }
 
 /// Calls `__value_{name}` on the boxed operands and leaves its own result: a

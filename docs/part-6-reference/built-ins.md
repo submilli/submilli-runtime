@@ -878,9 +878,9 @@ Constructor object for `Uint8Array`.
 | Member | Description |
 | --- | --- |
 | `readonly BYTES_PER_ELEMENT: number` | The size in bytes of each element: always `1`. |
-| `new (values?: number \| number[]): Uint8Array` | Build a new `Uint8Array`. |
+| `new (values?: number \| readonly number[]): Uint8Array` | Build a new `Uint8Array`. |
 | `alloc(n: number): Uint8Array` | Allocate a zero-filled `Uint8Array` of length `n`. |
-| `fromArray(values: number[]): Uint8Array` | Build a new `Uint8Array` from `values` — canonical name for `new Uint8Array(values)`. |
+| `fromArray(values: readonly number[]): Uint8Array` | Build a new `Uint8Array` from `values` — canonical name for `new Uint8Array(values)`. |
 | `fromBase64(s: string, options?: Base64Options): Uint8Array` | Decode `s` as base64; `options.alphabet` picks standard vs URL-safe. |
 | `fromBytes(other: Uint8Array): Uint8Array` | Returns a deep copy of `other`. |
 | `fromHex(s: string): Uint8Array` | Decode `s` as a hex string. |

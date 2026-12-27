@@ -1,5 +1,5 @@
 use super::{Flow, Place};
-use crate::{BinOp, ExprId, Ident, StmtId, Type, TypedAst, TypedExprKind, TypedStmtKind};
+use crate::{ExprId, Ident, StmtId, Type, TypedAst, TypedExprKind, TypedStmtKind};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn rewrite(
@@ -174,9 +174,8 @@ fn rewrite_expressions(
         if flow.expr_is_wide(id) {
             ast.runtime_source_types.insert(
                 id,
-                ast.try_expr(id)
+                ast.source_type(id)
                     .map_err(crate::codegen::arena_failure)?
-                    .ty
                     .clone(),
             );
             ast.try_expr_mut(id)
@@ -378,13 +377,11 @@ fn rewrite_operation(
         }
 
         TypedExprKind::OptionalChain { base, parts } => {
-            let mut source_types = vec![
-                ast.source_type(base)
-                    .map_err(crate::codegen::arena_failure)?
-                    .clone(),
-            ];
-            source_types.extend(parts.iter().map(|part| part.result_ty().clone()));
-            ast.runtime_chain_types.insert(id, source_types);
+            // `alias_receivers` recorded the chains that read through an alias.
+            if !ast.runtime_chain_types.contains_key(&id) {
+                let source_types = super::chain_source_types(ast, base, &parts)?;
+                ast.runtime_chain_types.insert(id, source_types);
+            }
             if let TypedExprKind::OptionalChain { parts, .. } = &mut ast
                 .try_expr_mut(id)
                 .map_err(crate::codegen::arena_failure)?
@@ -433,25 +430,13 @@ fn rewrite_operation(
             }
         }
         TypedExprKind::Binary { op, lhs, rhs }
-            if flow.expr_is_wide(lhs) || flow.expr_is_wide(rhs) =>
+            if flow.expr_is_wide(lhs) || flow.expr_is_wide(rhs) || flow.expr_is_wide(id) =>
         {
-            let helper = match op {
-                BinOp::Add => "add",
-                BinOp::Sub => "sub",
-                BinOp::Mul => "mul",
-                BinOp::Div => "div",
-                BinOp::Rem => "rem",
-                BinOp::Pow => "pow",
-                BinOp::BitAnd => "bitand",
-                BinOp::BitOr => "bitor",
-                BinOp::BitXor => "bitxor",
-                BinOp::Shl => "shl",
-                BinOp::Shr => "shr",
-                BinOp::UnsignedShr => "ushr",
-                _ => match crate::codegen::comparison::relational_name(op) {
-                    Some(name) => name,
-                    None => return Ok(()),
-                },
+            let Some(helper) = crate::codegen::arithmetic::arithmetic_name(op)
+                .or_else(|| op.bitwise_name())
+                .or_else(|| crate::codegen::comparison::relational_name(op))
+            else {
+                return Ok(());
             };
             ast.try_expr_mut(id)
                 .map_err(crate::codegen::arena_failure)?

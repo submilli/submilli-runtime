@@ -17,6 +17,7 @@ pub mod classes;
 mod closure_coercions;
 pub(crate) use closure_coercions::ADAPTER_ORIGINAL_FIELD;
 pub(crate) use intrinsics::CALLABLE_SHAPE_CLOSURE;
+mod arithmetic;
 pub mod closures;
 mod comparison;
 pub mod dependency_usage;

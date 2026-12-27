@@ -26,7 +26,7 @@ pub fn package_declaration() -> PackageDeclaration {
         "embed",
         vec![
             Param::new("model", Type::String),
-            Param::new("texts", Type::Array(Box::new(Type::String))),
+            Param::new("texts", crate::stdlib::read_only_array(Type::String)),
             Param::new("purpose", purpose_type()),
         ],
         interface_type(EMBEDDINGS),
