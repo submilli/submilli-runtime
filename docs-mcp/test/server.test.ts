@@ -80,6 +80,17 @@ test('parseIndex keeps docs links on the docs or canonical origin and assigns pr
 	);
 });
 
+test('parseIndex handles escaped labels and runs in linear time on backslash runs', () => {
+	const base = new URL(ORIGIN);
+	const [entry] = parseIndex('- [A \\[b\\] \\\\ c](https://docs.example/docs/a.md): D', base);
+	assert.equal(entry.title, 'A [b] \\ c');
+	const started = performance.now();
+	// The earlier pattern took seconds here: each backslash could start an escape or stand alone.
+	assert.deepEqual(parseIndex(`- [${'\\'.repeat(48)}](`, base), []);
+	assert.deepEqual(parseIndex(`- [${'\\'.repeat(50_001)}](https://docs.example/docs/a.md)`, base), []);
+	assert.ok(performance.now() - started < 500, 'no catastrophic backtracking');
+});
+
 test('htmlPathFor maps Markdown exports to page URLs', () => {
 	assert.equal(htmlPathFor('/docs/index.md'), '/docs/');
 	assert.equal(htmlPathFor('/docs/agents/reference/api.md'), '/docs/agents/reference/api/');

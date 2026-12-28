@@ -170,7 +170,7 @@ Return to [the first agent tutorial](/docs/agents/first-agent/) to finish your c
 
 ## Enterprise onboarding ($5,000/month minimum)
 
-Enterprise has a $5,000/month minimum with no setup fee, metered by compute ([WebAssembly fuel](/docs/agents/deploy-byoc/)). It adds optional [bring your own cloud (BYOC)](/docs/agents/deploy-byoc/), self-hosted code execution and model-free (deterministic) agents.
+Enterprise has a $5,000/month minimum with no setup fee, metered by compute ([WebAssembly fuel](https://submilli.ai/pricing/)). It adds optional [bring your own cloud (BYOC)](/docs/agents/deploy-byoc/), self-hosted code execution and model-free (deterministic) agents.
 
 1. [Contact Submilli](https://submilli.ai/contact/) and ask for Enterprise. Say whether you want Submilli’s cloud, the default, or your own cloud account.
 2. Agree on terms. See [pricing](https://submilli.ai/pricing/).

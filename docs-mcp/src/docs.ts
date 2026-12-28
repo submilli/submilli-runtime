@@ -41,7 +41,9 @@ const PRODUCT_HEADINGS: Record<string, Product> = {
 const CANONICAL_ORIGIN = 'https://submilli.ai';
 /** Base for resolving references that name no site, such as `agents/quickstart`. */
 const RELATIVE_BASE = 'https://relative.invalid';
-const INDEX_LINK = /^- \[((?:\\.|[^\]])+)\]\((\S+?\.md)\)(?::\s*(.*))?$/;
+// The two label alternatives never match the same character (a backslash
+// always starts an escape), so matching takes linear time.
+const INDEX_LINK = /^- \[((?:\\.|[^\]\\])+)\]\((\S+?\.md)\)(?::\s*(.*))?$/;
 const FETCH_CONCURRENCY = 8;
 
 /**
