@@ -229,8 +229,9 @@ async function ensureBinary() {
   throw lastError;
 }
 
-// Signals whose default action in Node terminates the process.
-const RERAISED_SIGNALS = new Set(['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGKILL', 'SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGILL', 'SIGFPE']);
+// Signals whose default action terminates Node without a core dump; re-raising
+// a core-dumping signal would overwrite the child's core file with Node's.
+const RERAISED_SIGNALS = new Set(['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL']);
 
 function run(binary, args) {
   // argv0 keeps usage text naming `submilli`, not the cached asset file name.
@@ -253,8 +254,9 @@ function run(binary, args) {
       // the default action terminates this process.
       process.kill(process.pid, signal);
     } else if (signal) {
-      // Node gives other signals a meaning (SIGUSR1 starts the inspector) or
-      // ignores them (SIGPIPE), so exit as a shell reports a signal death.
+      // Node gives other signals a meaning (SIGUSR1 starts the inspector),
+      // ignores them (SIGPIPE) or would dump core, so exit as a shell reports
+      // a signal death.
       process.exit(128 + (os.constants.signals[signal] ?? 0));
     } else {
       process.exit(code ?? 1);

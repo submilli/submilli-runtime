@@ -236,10 +236,11 @@ async function dispatch(message: unknown, options: DocsServerOptions, corpus: Co
 	if (!isObject(message) || message.jsonrpc !== '2.0') return rpcError(null, -32600, 'Invalid Request');
 	// Responses from the client need no reply.
 	if (!('method' in message) && ('result' in message || 'error' in message)) return undefined;
+	// Without a valid method the message is neither a request nor a notification.
+	if (typeof message.method !== 'string') return rpcError(isRequestId(message.id) ? message.id : null, -32600, 'Invalid Request');
 	const isNotification = !('id' in message);
 	if (!isNotification && !isRequestId(message.id)) return rpcError(null, -32600, 'id must be a string or number');
 	const id = isNotification ? null : (message.id as string | number);
-	if (typeof message.method !== 'string') return isNotification ? undefined : rpcError(id, -32600, 'Invalid Request');
 	if (message.params !== undefined && !isObject(message.params)) return isNotification ? undefined : rpcError(id, -32602, 'params must be an object');
 
 	const request = message as unknown as JsonRpcRequest;

@@ -340,6 +340,8 @@ test('protocol errors return JSON-RPC errors', async () => {
 		assert.deepEqual((await rpc({ jsonrpc: '2.0', id, method: 'ping' })).json.error.code, -32600, JSON.stringify(id));
 	}
 	assert.equal((await rpc({ jsonrpc: '2.0', method: 'notifications/initialized', params: [] })).status, 202);
+	// The JSON-RPC 2.0 specification's own invalid Request example.
+	assert.deepEqual((await rpc({ jsonrpc: '2.0', method: 1, params: 'bar' })).json, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
 	assert.deepEqual((await rpc({ jsonrpc: '2.0', id: 7, method: 'ping', params: [] })).json, { jsonrpc: '2.0', id: 7, error: { code: -32602, message: 'params must be an object' } });
 	assert.equal((await rpc({ jsonrpc: '2.0', id: 1, method: 'ping' }, { 'MCP-Protocol-Version': '1999-01-01' })).status, 400);
 	assert.equal((await rpc([])).status, 400);
