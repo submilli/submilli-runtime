@@ -74,7 +74,9 @@ class BodyTooLarge extends Error {}
 
 /**
  * Holds the current documentation index. A failed refresh keeps serving the
- * last good corpus and is retried after another refresh interval.
+ * last good corpus and is retried after another refresh interval. Until the
+ * first load succeeds, each request retries it; concurrent requests share one
+ * attempt.
  */
 export class Corpus {
 	private index?: DocsIndex;
@@ -234,12 +236,13 @@ async function dispatch(message: unknown, options: DocsServerOptions, corpus: Co
 	if (!isObject(message) || message.jsonrpc !== '2.0') return rpcError(null, -32600, 'Invalid Request');
 	// Responses from the client need no reply.
 	if (!('method' in message) && ('result' in message || 'error' in message)) return undefined;
-	const id = isRequestId(message.id) ? message.id : null;
-	if (typeof message.method !== 'string') return rpcError(id, -32600, 'Invalid Request');
-	if (message.params !== undefined && !isObject(message.params)) return rpcError(id, -32602, 'params must be an object');
+	const isNotification = !('id' in message);
+	if (!isNotification && !isRequestId(message.id)) return rpcError(null, -32600, 'id must be a string or number');
+	const id = isNotification ? null : (message.id as string | number);
+	if (typeof message.method !== 'string') return isNotification ? undefined : rpcError(id, -32600, 'Invalid Request');
+	if (message.params !== undefined && !isObject(message.params)) return isNotification ? undefined : rpcError(id, -32602, 'params must be an object');
 
 	const request = message as unknown as JsonRpcRequest;
-	const isNotification = !('id' in message);
 	try {
 		const result = await call(request, options, corpus);
 		return isNotification ? undefined : { jsonrpc: '2.0', id, result };
@@ -295,7 +298,7 @@ async function callTool(params: Record<string, unknown>, options: DocsServerOpti
 	let outcome: ToolOutcome;
 	try {
 		if (!isObject(args)) throw new InvalidArguments('Tool arguments must be an object');
-		const unknown = Object.keys(args).filter((key) => !(key in tool.inputSchema.properties));
+		const unknown = Object.keys(args).filter((key) => !Object.hasOwn(tool.inputSchema.properties, key));
 		if (unknown.length) throw new InvalidArguments(`Unknown argument: ${unknown.join(', ')}`);
 		product = optionalProduct(args.product);
 		if (name === 'search_submilli_docs') outcome = await searchDocs(args, product, corpus, origin);

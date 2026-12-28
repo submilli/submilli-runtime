@@ -287,9 +287,8 @@ does not trigger another workflow through a release event.
   `gh run watch <run-id> --exit-status`. Check all jobs. Use bounded polling;
   report queued or stalled runs as pending, not successful.
 - Derive expected assets from the workflow upload step. Currently it uploads both
-  binaries for macOS arm64/x86_64, Linux x86_64 musl, and Windows x86_64, plus
-  `install.sh`, `install.ps1`, and `SHA256SUMS`. Linux arm64 binaries are built for
-  the container but are not currently uploaded as release assets.
+  binaries for macOS arm64/x86_64, Linux x86_64 and arm64 musl, and Windows
+  x86_64, plus `install.sh`, `install.ps1`, and `SHA256SUMS`.
 - Verify assets are present and nonempty. Download them to a temporary directory
   and check their SHA-256 values against `SHA256SUMS`. Smoke-test host-compatible
   binaries with `--version`; do not overwrite the user's installation.

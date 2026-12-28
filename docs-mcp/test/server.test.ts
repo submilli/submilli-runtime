@@ -120,6 +120,15 @@ test('splitSections only closes a fence with a bare matching fence', () => {
 	assert.deepEqual(splitSections(tilde, 'T').map((section) => section.heading), ['T', 'After']);
 });
 
+test('splitSections follows CommonMark fence indentation and info strings', () => {
+	const headings = (markdown: string) => splitSections(markdown, 'T').map((section) => section.heading);
+	assert.deepEqual(headings('# T\n\n1. Step\n   ```sh\n## inside\n   ```\n\n## After\n'), ['T', 'After']);
+	assert.deepEqual(headings('# T\n\n    ```\n\n## Real\n'), ['T', 'Real'], 'four spaces is indented code, not a fence');
+	assert.deepEqual(headings('# T\n\n```js `x`\n\n## Real\n'), ['T', 'Real'], 'a backtick in the info string is not a fence');
+	assert.deepEqual(headings('# T\r\n\r\nSource: x\r\n\r\nIntro.\r\n\r\n## After\r\n'), ['T', 'After']);
+	assert.equal(splitSections('# T\r\n\r\nSource: x\r\n\r\nIntro.\r\n', 'T')[0].text, 'Intro.');
+});
+
 test('splitSections numbers duplicate anchors like github-slugger', () => {
 	const sections = splitSections('# T\n\n## Foo\n\na\n\n## Foo-1\n\nb\n\n## Foo\n\nc', 'T');
 	assert.deepEqual(sections.map((section) => section.anchor), ['foo', 'foo-1', 'foo-2']);
@@ -146,13 +155,15 @@ test('find accepts URLs, paths and slugs, with anchors', async () => {
 	]) {
 		assert.equal(index.find(reference)?.chapter.markdownPath, '/docs/agents/quickstart.md', reference);
 	}
-	for (const reference of ['/docs/', '/', '#', 'index', 'https://submilli.ai', 'https://submilli.ai/docs']) {
+	for (const reference of ['/docs/', '/', '#', 'index', '/docs/index', 'https://submilli.ai', 'https://submilli.ai/docs']) {
 		assert.equal(index.find(reference)?.chapter.markdownPath, '/docs/index.md', reference);
 	}
 	assert.equal(index.find('agents/quickstart#Troubleshoot-Setup')?.anchor, 'troubleshoot-setup');
 	assert.equal(index.find('agents/quickstart#%ZZ')?.anchor, '%zz');
 	assert.equal(index.find('agents/missing'), undefined);
 	assert.equal(index.find('https://evil.example/docs/agents/quickstart'), undefined);
+	assert.equal(index.find('https://submilli.ai/agents/quickstart'), undefined, 'a site page outside /docs');
+	assert.equal(index.find('docs-agents/quickstart'), undefined);
 	assert.equal(index.find(''), undefined);
 });
 
@@ -190,6 +201,22 @@ test('a failed refresh keeps the last corpus and waits a full interval to retry'
 	for (let i = 0; i < 3; i++) assert.equal(await corpus.get(), first);
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(calls.length, fetchesAfterFailedRefresh, 'no reload before the next interval');
+
+	failing = false;
+	t.mock.timers.tick(1001);
+	await corpus.get();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.notEqual(await corpus.get(), first, 'a new corpus after the next interval');
+});
+
+test('a failed first load is retried by the next request', async () => {
+	let failing = true;
+	const inner = fetcherFor(FILES);
+	const fetcher: Fetcher = async (url, init) => (failing ? new Response('down', { status: 503 }) : inner(url, init));
+	const corpus = new Corpus({ origin: ORIGIN, fetcher, refreshMs: 60_000 });
+	await assert.rejects(corpus.get(), /503/);
+	failing = false;
+	assert.equal((await corpus.get()).chapters.length, 3);
 });
 
 test('the reported server version matches package.json', () => {
@@ -297,6 +324,7 @@ test('invalid tool arguments are tool errors the model can read', async () => {
 		['search_submilli_docs', {}],
 		['read_submilli_doc', { page: 'agents/quickstart', section: '' }],
 		['list_submilli_docs', []],
+		['list_submilli_docs', { constructor: 1 }],
 	] as const) {
 		const result = (await callTool(name, args)).result;
 		assert.equal(result?.isError, true, `${name} ${JSON.stringify(args)}`);
@@ -308,6 +336,10 @@ test('protocol errors return JSON-RPC errors', async () => {
 	assert.equal((await rpc({ jsonrpc: '2.0', id: 9, method: 'resources/list' })).json.error.code, -32601);
 	assert.equal((await rpc({ hello: 'world' })).json.error.code, -32600);
 	assert.equal((await rpc(5)).json.error.code, -32600);
+	for (const id of [{ a: 1 }, true, null]) {
+		assert.deepEqual((await rpc({ jsonrpc: '2.0', id, method: 'ping' })).json.error.code, -32600, JSON.stringify(id));
+	}
+	assert.equal((await rpc({ jsonrpc: '2.0', method: 'notifications/initialized', params: [] })).status, 202);
 	assert.deepEqual((await rpc({ jsonrpc: '2.0', id: 7, method: 'ping', params: [] })).json, { jsonrpc: '2.0', id: 7, error: { code: -32602, message: 'params must be an object' } });
 	assert.equal((await rpc({ jsonrpc: '2.0', id: 1, method: 'ping' }, { 'MCP-Protocol-Version': '1999-01-01' })).status, 400);
 	assert.equal((await rpc([])).status, 400);

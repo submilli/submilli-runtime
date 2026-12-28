@@ -229,6 +229,9 @@ async function ensureBinary() {
   throw lastError;
 }
 
+// Signals whose default action in Node terminates the process.
+const RERAISED_SIGNALS = new Set(['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGKILL', 'SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGILL', 'SIGFPE']);
+
 function run(binary, args) {
   // argv0 keeps usage text naming `submilli`, not the cached asset file name.
   const child = spawn(binary, args, { stdio: 'inherit', argv0: 'submilli' });
@@ -245,11 +248,14 @@ function run(binary, args) {
   });
   child.once('exit', (code, signal) => {
     for (const [name, handler] of Object.entries(handlers)) process.removeListener(name, handler);
-    if (signal) {
-      // Re-raise so the caller sees the same signal. Node ignores some signals,
-      // such as SIGPIPE, so fall back to the shell's 128 + signal number.
+    if (signal && RERAISED_SIGNALS.has(signal)) {
+      // Re-raise so the caller sees the same signal; the handlers are gone, so
+      // the default action terminates this process.
       process.kill(process.pid, signal);
-      setTimeout(() => process.exit(128 + (os.constants.signals[signal] ?? 0)), 100);
+    } else if (signal) {
+      // Node gives other signals a meaning (SIGUSR1 starts the inspector) or
+      // ignores them (SIGPIPE), so exit as a shell reports a signal death.
+      process.exit(128 + (os.constants.signals[signal] ?? 0));
     } else {
       process.exit(code ?? 1);
     }

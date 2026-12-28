@@ -68,7 +68,11 @@ jobs:
             exit 1
           fi
           # Before the first stable release there is no latest release (404).
-          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+          # Any other failure stops here rather than mislabel the release.
+          if ! latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest.err"); then
+            grep -q "HTTP 404" "$RUNNER_TEMP/latest.err" || { cat "$RUNNER_TEMP/latest.err"; exit 1; }
+            latest=
+          fi
           if [ "$(jq -r .isPrerelease <<<"$release")" = true ]; then
             npm_tag=next homebrew=false
           elif [ "$RELEASE_TAG" = "$latest" ]; then

@@ -39,6 +39,8 @@ const PRODUCT_HEADINGS: Record<string, Product> = {
 };
 
 const CANONICAL_ORIGIN = 'https://submilli.ai';
+/** Base for resolving references that name no site, such as `agents/quickstart`. */
+const RELATIVE_BASE = 'https://relative.invalid';
 const INDEX_LINK = /^- \[((?:\\.|[^\]])+)\]\((\S+?\.md)\)(?::\s*(.*))?$/;
 const FETCH_CONCURRENCY = 8;
 
@@ -152,13 +154,14 @@ export function splitSections(markdown: string, title: string): Section[] {
 		lines.length = 0;
 	};
 
-	for (const line of stripExportHeader(markdown).split('\n')) {
+	for (const line of stripExportHeader(markdown.replace(/\r\n?/g, '\n')).split('\n')) {
 		if (fence === undefined) {
-			const opening = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+			// CommonMark: up to three spaces, and a backtick fence's info string has no backtick.
+			const opening = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
 			if (opening) fence = opening[1];
 		} else {
 			// A closing fence repeats the opening character at least as many times and has no info string.
-			const closing = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
+			const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
 			if (closing && closing[1][0] === fence[0] && closing[1].length >= fence.length) fence = undefined;
 			lines.push(line);
 			continue;
@@ -218,7 +221,6 @@ export class DocsIndex {
 	private readonly documents: { chapter: Chapter; section: Section; terms: Map<string, number>; length: number }[] = [];
 	private readonly documentFrequency = new Map<string, number>();
 	private readonly averageLength: number;
-
 	private readonly origins: Set<string>;
 
 	constructor(chapters: Chapter[], origin: string = CANONICAL_ORIGIN) {
@@ -283,9 +285,13 @@ export class DocsIndex {
 		} catch {
 			return undefined;
 		}
-		if (url.origin !== RELATIVE_BASE && !this.origins.has(url.origin)) return undefined;
+		const relative = url.origin === RELATIVE_BASE;
+		if (!relative && !this.origins.has(url.origin)) return undefined;
 		let path = url.pathname.replace(/\/+$/, '').replace(/\.md$/, '');
-		if (path !== '/docs' && !path.startsWith('/docs/')) path = `/docs${path}`;
+		const underDocs = path === '/docs' || path.startsWith('/docs/');
+		// A site URL outside /docs is another page of the site, not a docs page.
+		if (!underDocs && !relative && path !== '') return undefined;
+		if (!underDocs) path = `/docs${path}`;
 		if (path === '/docs' || path === '/docs/index') path = '/docs/index';
 		const chapter = this.chapters.find((candidate) => candidate.markdownPath === `${path}.md`);
 		if (!chapter) return undefined;
@@ -293,8 +299,6 @@ export class DocsIndex {
 		return { chapter, anchor: anchor || undefined };
 	}
 }
-
-const RELATIVE_BASE = 'https://relative.invalid';
 
 function decodeAnchor(anchor: string): string {
 	try {

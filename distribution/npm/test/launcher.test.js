@@ -2,6 +2,9 @@
 
 // Offline checks for the launcher's platform mapping and checksum parsing.
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
@@ -54,9 +57,6 @@ test('honors HTTPS_PROXY and NO_PROXY', () => {
 });
 
 // SUBMILLI_BINARY skips the download, so these run the real launcher offline.
-const { spawnSync } = require('node:child_process');
-const fs = require('node:fs');
-const os = require('node:os');
 
 function runWithBinary(script) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'submilli-launcher-'));
@@ -82,4 +82,8 @@ test('reports a child killed by a signal', { skip: process.platform === 'win32' 
   assert.equal(runWithBinary('kill -TERM $$').signal, 'SIGTERM');
   // Node ignores SIGPIPE, so the launcher exits 128 + 13 as a shell would.
   assert.equal(runWithBinary('kill -PIPE $$').status, 141);
+  // Re-raising SIGUSR1 would start Node's inspector instead of exiting.
+  const usr1 = runWithBinary('kill -USR1 $$');
+  assert.equal(usr1.status, 128 + os.constants.signals.SIGUSR1);
+  assert.doesNotMatch(usr1.stderr, /Debugger listening/);
 });
