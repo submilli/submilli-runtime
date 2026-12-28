@@ -4,6 +4,7 @@
   "title": "Submilli Runtime",
   "description": "Run agent-written TypeScript under Blueprint-defined permissions through a local MCP server.",
   "version": "0.6.7",
+  "websiteUrl": "https://submilli.ai/docs/runtime/",
   "repository": {
     "source": "github",
     "url": "https://github.com/submilli/submilli-runtime"

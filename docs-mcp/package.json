@@ -1,0 +1,15 @@
+{
+  "name": "submilli-docs-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Streamable HTTP MCP server that searches and reads the public Submilli documentation.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types src/main.ts",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  }
+}

@@ -1,0 +1,64 @@
+name: Docs MCP
+
+# Tests the public Docs MCP server and, on main, publishes its container image.
+# Publishing an image deploys nothing: the host pulls a tag when an operator
+# chooses to roll it out (see docs-mcp/README.md).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs-mcp/**"
+      - ".github/workflows/docs-mcp.yml"
+  pull_request:
+    paths:
+      - "docs-mcp/**"
+      - ".github/workflows/docs-mcp.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t submilli-docs-mcp:candidate docs-mcp
+      - name: Smoke test
+        run: |
+          docker run -d --name docs-mcp -p 127.0.0.1:8080:8080 submilli-docs-mcp:candidate
+          for attempt in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8080/healthz && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/mcp \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | grep -q search_submilli_docs
+          docker rm -f docs-mcp
+      - name: Publish
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/submilli-docs-mcp
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag submilli-docs-mcp:candidate "$IMAGE:${GITHUB_SHA}"
+          docker tag submilli-docs-mcp:candidate "$IMAGE:latest"
+          docker push "$IMAGE:${GITHUB_SHA}"
+          docker push "$IMAGE:latest"
